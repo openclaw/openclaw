@@ -118,27 +118,41 @@ it.each(["Sunny.", ""])(
   },
 );
 
+const multibyte = "é".repeat(4_000);
+const forecastTail = "a".repeat(3_999) + "🌦follow-up";
 it.each([
-  { label: "multibyte", suffix: "é".repeat(100), saved: "é".repeat(100) },
-  { label: "overlong", suffix: "a".repeat(3_999) + "🌦follow-up", saved: "a".repeat(3_999) },
-])(
-  "keeps a $label public readback in one bounded final until hang-up",
-  async ({ suffix, saved }) => {
-    const onDelegationConsultDelivery = vi.fn();
-    const h = createDelegationHarness({ onDelegationConsultDelivery });
-    h.transcript("input", "Read the forecast.", 0, 100);
-    h.delegate("weather", 100);
-    await nextEventLoopTurn();
-    const first = "é".repeat(4_000);
-    h.transcript("output", first, 100, 200);
-    expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
-    h.transcript("output", suffix, 200, 300);
-    expect(h.onTranscript).toHaveBeenCalledWith("assistant", suffix, false);
-    expect(h.finals("assistant")).toHaveLength(0);
-    h.controller.flushTranscript();
-    expect(h.finals("assistant")).toEqual([["assistant", first + saved, true]]);
+  { label: "multibyte", fragments: [multibyte, "é".repeat(100)], saved: "é".repeat(4_100) },
+  { label: "exact-limit", fragments: [multibyte, multibyte], saved: "é".repeat(8_000) },
+  {
+    label: "overlong",
+    fragments: [multibyte, forecastTail],
+    saved: "é".repeat(256) + "\n…\n" + "é".repeat(3_731) + forecastTail,
   },
-);
+  {
+    label: "repeated overflow splitting emoji at both edges",
+    fragments: ["a".repeat(255) + "🌦" + "b".repeat(7_743), "c", "🌦" + "d".repeat(7_741)],
+    saved: "a".repeat(255) + "\n…\n" + "d".repeat(7_741),
+  },
+])("keeps one bounded public readback final on hang-up ($label)", async ({ fragments, saved }) => {
+  const onDelegationConsultDelivery = vi.fn();
+  const h = createDelegationHarness({ onDelegationConsultDelivery });
+  h.transcript("input", "Read the forecast.", 0, 100);
+  h.delegate("weather", 100);
+  await nextEventLoopTurn();
+  for (const [index, fragment] of fragments.entries()) {
+    h.transcript("output", fragment, 100 * (index + 1), 100 * (index + 2));
+  }
+  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
+  expect(
+    h.onTranscript.mock.calls
+      .filter(([role]) => role === "assistant")
+      .map(([, text]) => text)
+      .join(""),
+  ).toBe(fragments.join(""));
+  expect(h.finals("assistant")).toHaveLength(0);
+  h.controller.flushTranscript();
+  expect(h.finals("assistant")).toEqual([["assistant", saved, true]]);
+});
 
 it.each([false, true])(
   "keeps a delayed public acknowledgment standalone after a fast answer (confirmed=%s)",

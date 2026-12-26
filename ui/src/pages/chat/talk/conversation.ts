@@ -1,6 +1,5 @@
 import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/browser";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
 import {
   readAssistantSpokenResponse,
@@ -21,6 +20,7 @@ import type {
   RealtimeTalkConversationRole,
   RealtimeTalkConversationState,
 } from "./conversation-state.ts";
+import { boundRealtimeConversationText } from "./conversation-text.ts";
 import type {
   RealtimeTalkConsultDelivery,
   RealtimeTalkTranscript,
@@ -99,9 +99,6 @@ type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   afterMessageId?: string | null;
 };
 
-const MAX_CONVERSATION_ENTRY_CHARS = 8_000;
-const CONVERSATION_ENTRY_PREFIX_CHARS = 256;
-const CONVERSATION_ENTRY_TRUNCATION_MARKER = "\n…\n";
 const USER_FINAL_REWRITE_GRACE_MS = 1_500;
 
 // A Duplex final can arrive after another call has reused its item ID.
@@ -457,22 +454,6 @@ function mergeRealtimeTranscriptText(
   }
   const separator = overlap > 0 || !shouldInsertTranscriptSpace(existing, suffix) ? "" : " ";
   return `${existing}${separator}${suffix}`;
-}
-
-function boundRealtimeConversationText(text: string): string {
-  if (text.length <= MAX_CONVERSATION_ENTRY_CHARS) {
-    return text;
-  }
-  const markerIndex = text.indexOf(CONVERSATION_ENTRY_TRUNCATION_MARKER);
-  const hasBoundedPrefix =
-    markerIndex >= CONVERSATION_ENTRY_PREFIX_CHARS - 1 &&
-    markerIndex <= CONVERSATION_ENTRY_PREFIX_CHARS;
-  const prefixEnd = hasBoundedPrefix ? markerIndex : CONVERSATION_ENTRY_PREFIX_CHARS;
-  const prefix = sliceUtf16Safe(text, 0, prefixEnd).replace(/[\uD800-\uDBFF]$/, "");
-  const tailChars =
-    MAX_CONVERSATION_ENTRY_CHARS - prefix.length - CONVERSATION_ENTRY_TRUNCATION_MARKER.length;
-  const tail = sliceUtf16Safe(text, -tailChars);
-  return `${prefix}${CONVERSATION_ENTRY_TRUNCATION_MARKER}${tail}`;
 }
 
 function looksLikeTranscriptReplacement(existing: string, incoming: string): boolean {
