@@ -209,6 +209,21 @@ it("answers during the summary and applies it when the chat reaches the trigger"
   expect(chat.errors).toEqual([]);
 }, 180_000);
 
+it("keeps the provider available when messages arrive while the summary starts", async () => {
+  await start();
+  const keys = [1, 2, 3, 4, 5, 6].map((index) => `agent:main:quick-${index}`);
+  for (const key of keys) {
+    await fill(key, ABOVE_EARLY_MARK);
+    await send(key, "Sent right away", ABOVE_EARLY_MARK);
+    await send(key, "Sent right after that", ABOVE_EARLY_MARK);
+    expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+    await until(() => expect(held).toHaveLength(1));
+    held.shift()?.();
+    await settled();
+    expect(stored(key)?.idleSummary).toBeDefined();
+  }
+}, 300_000);
+
 it("waits for the running summary instead of writing a second one", async () => {
   await start();
   const key = "agent:main:waits";
