@@ -546,28 +546,24 @@ export function handleAgentEnd(
 
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     ctx.state.terminalPhase = undefined;
-    if (ctx.state.presentationClosed) {
-      if (decision?.suppressTerminalDelivery === true) {
-        ctx.clearDeferredBlockReplies();
-      } else {
-        ctx.releaseDeferredReplies();
+    if (decision?.suppressTerminalDelivery === true) {
+      ctx.clearAssistantStream();
+      ctx.clearDeferredBlockReplies();
+      if (!ctx.state.unsubscribed) {
+        finalizeAgentEnd();
       }
+      return undefined;
+    }
+    if (decision?.continueCurrentTurn === true || ctx.state.presentationClosed) {
+      ctx.releaseDeferredReplies();
       if (ctx.state.unsubscribed) {
         return undefined;
       }
       finalizeAgentEnd();
+      if (decision?.continueCurrentTurn === true) {
+        return ctx.state.presentationClosed ? undefined : ctx.flushBlockReplyBuffer();
+      }
       return emitLifecycleTerminalOnce();
-    }
-    if (decision?.suppressTerminalDelivery === true) {
-      ctx.clearAssistantStream();
-      ctx.clearDeferredBlockReplies();
-      finalizeAgentEnd();
-      return undefined;
-    }
-    if (decision?.continueCurrentTurn === true) {
-      ctx.releaseDeferredReplies();
-      finalizeAgentEnd();
-      return ctx.flushBlockReplyBuffer();
     }
     try {
       ctx.releaseDeferredReplies();

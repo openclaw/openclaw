@@ -5,6 +5,7 @@ import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { AssistantMessage } from "../llm/types.js";
 import { RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./embedded-agent-runner/run/abortable.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
+import { readSubscriptionCompletionEvidence } from "./embedded-agent-runner/run/subscription-completion-evidence.js";
 import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import {
   createSubscribedSessionHarness,
@@ -291,6 +292,75 @@ it.each([false, true])(
     expect(decide).not.toHaveBeenCalled();
     expectNoReplies(h);
     expectMediaState(h, generatedMedia, 0);
+  },
+);
+
+it("returns staged media when unsubscribe skips an ordinary queued terminal", async () => {
+  const boundary = createEnteredGate();
+  const decide = vi.fn();
+  const h = setup({
+    internalEvents,
+    onToolStreamBoundary: boundary.hold,
+    onBeforeTerminalDelivery: decide,
+  });
+  const reply = answer("Completed track.");
+  h.message(reply, false);
+  await h.drain();
+  expectMediaState(h, null, 0);
+  h.tool("lookup");
+  await boundary.entered;
+  h.end([reply]);
+  h.subscription.unsubscribe();
+  boundary.release();
+  await h.drain();
+  expect(decide).not.toHaveBeenCalled();
+  expectNoReplies(h);
+  expectMediaState(h, generatedMedia, 0);
+});
+
+it.each(["suppress", "continue", "unsubscribe and suppress", "unsubscribe and release"])(
+  "honors the active terminal decision after approval abort (%s)",
+  async (action) => {
+    const notice = createEnteredGate();
+    const decision = createEnteredGate();
+    const detach = vi.fn();
+    const h = setup({
+      internalEvents,
+      onToolResult: notice.hold,
+      onBeforeLifecycleTerminal: detach,
+      onBeforeTerminalDelivery: async () => {
+        await decision.hold();
+        return {
+          suppressTerminalDelivery: action.endsWith("suppress"),
+          continueCurrentTurn: action === "continue",
+        };
+      },
+    });
+    const reply = answer("Completed track.");
+    h.message(reply, false);
+    await h.drain();
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    const drain = h.finish([reply]);
+    void h.subscription.interruptApprovalDelivery?.();
+    try {
+      await decision.waitForEntry(drain, "No terminal decision");
+      void h.subscription.interruptApprovalDelivery?.("abort");
+      if (action.startsWith("unsubscribe")) {
+        h.subscription.unsubscribe();
+      }
+      const evidence = readSubscriptionCompletionEvidence(h.subscription);
+      expect(evidence.lastToolError?.errorCode).toBe("approval_delivery_unconfirmed");
+      expect(evidence.toolMediaUrls).toBeUndefined();
+    } finally {
+      notice.release();
+      decision.release();
+      await drain;
+    }
+    expectNoReplies(h);
+    expect(detach).not.toHaveBeenCalled();
+    expect(h.lifecycleEnded()).toBe(false);
+    expectMediaState(h, action.endsWith("suppress") ? null : generatedMedia, 0);
   },
 );
 
