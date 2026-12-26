@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
+import { listAgentIds, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
@@ -15,7 +15,10 @@ import {
   resolveOutboundSessionRoute,
   type OutboundSessionRoute,
 } from "../infra/outbound/outbound-session.js";
-import type { OutboundSessionContext } from "../infra/outbound/session-context.js";
+import {
+  isHistoryDestinationSessionContext,
+  type OutboundSessionContext,
+} from "../infra/outbound/session-context.js";
 import { isSharedMainDirectAlias } from "../infra/outbound/shared-main-direct-alias.js";
 import { hasReplyChannelData } from "../interactive/payload.js";
 import { logWarn } from "../logger.js";
@@ -85,7 +88,15 @@ export async function commitConfirmedVisibleMessage(
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
   const producerKey = producer?.key ? toStoreKey(producer.key) : undefined;
 
-  const resolved = await resolveConfirmedDestination({ params, agentId, storePath });
+  const historySessionKey = isHistoryDestinationSessionContext(producer)
+    ? producer.historySessionKey
+    : undefined;
+  const resolved = await resolveConfirmedDestination({
+    params,
+    agentId,
+    storePath,
+    historySessionKey,
+  });
   if ("skip" in resolved) {
     return skipped(resolved.skip);
   }
@@ -94,7 +105,15 @@ export async function commitConfirmedVisibleMessage(
   if (producerKey === destinationKey) {
     return { ok: true };
   }
-  if (!(await belongsToAgent(params, destination, agentId))) {
+  if (historySessionKey) {
+    const ownership = await readConversationOwnership(params, destination, agentId);
+    if (ownership === "unavailable") {
+      return skipped("Conversation context skipped: the destination's agent is not known yet.");
+    }
+    if (ownership === "denied") {
+      return skipped("Conversation context skipped: the destination belongs to a different agent.");
+    }
+  } else if (!belongsToAgent(params, destination, agentId)) {
     return skipped("Conversation context skipped: the destination belongs to a different agent.");
   }
   if (!hasRecordablePayload(params.payload)) {
@@ -158,6 +177,7 @@ async function resolveConfirmedDestination(input: {
   params: ConfirmedVisibleMessageParams;
   agentId: string;
   storePath: string;
+  historySessionKey?: string;
 }): Promise<
   | {
       destination: ConfirmedDestination;
@@ -195,6 +215,14 @@ async function resolveConfirmedDestination(input: {
           threadId: params.threadId,
           assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         });
+  if (input.historySessionKey) {
+    const discovered = await discoverRoute();
+    if (!discovered) {
+      return { skip: "Conversation context skipped: destination conversation is unavailable." };
+    }
+    const route = { ...discovered, sessionKey: input.historySessionKey };
+    return { destination: route, route, bindOnlyIfMissing: "session" };
+  }
   if (selection.ambiguous) {
     const primary = selection.primaryToConfirm;
     if (primary) {
@@ -290,24 +318,35 @@ function deliveryAddressKey(
   });
 }
 
-async function belongsToAgent(
+function belongsToAgent(
   params: ConfirmedVisibleMessageParams,
   destination: ConfirmedDestination,
   agentId: string,
-): Promise<boolean> {
-  const { peer } = destination;
-  const bound = resolveAgentRoute({
-    cfg: params.config,
-    channel: params.channel,
-    defaultAgentId: agentId,
-    accountId: params.accountId,
-    peer,
-  });
-  if (normalizeAgentId(bound.agentId) === normalizeAgentId(agentId)) {
-    return true;
+): boolean {
+  return (
+    normalizeAgentId(
+      resolveAgentRoute({
+        cfg: params.config,
+        channel: params.channel,
+        defaultAgentId: agentId,
+        accountId: params.accountId,
+        peer: destination.peer,
+      }).agentId,
+    ) === normalizeAgentId(agentId)
+  );
+}
+
+async function readConversationOwnership(
+  params: ConfirmedVisibleMessageParams,
+  { peer }: ConfirmedDestination,
+  agentId: string,
+) {
+  const agentIds = listAgentIds(params.config);
+  if (agentIds.length === 1) {
+    return agentIds[0] === normalizeAgentId(agentId) ? "eligible" : "denied";
   }
   if (!peer) {
-    return false;
+    return "denied";
   }
   const { resolveConversationRouteEligibilitiesForAgent } =
     await import("../gateway/conversation-route-ownership.js");
@@ -322,11 +361,11 @@ async function belongsToAgent(
         peerId: peer.id,
         target: params.to,
         ...(params.threadId == null ? {} : { threadId: String(params.threadId) }),
-        ...(peer.kind === "channel" ? {} : { routeContextObserved: true as const }),
+        routeContextObserved: true,
       },
     ],
   });
-  return eligibility === "eligible";
+  return eligibility ?? "unavailable";
 }
 
 function hasRecordablePayload(payload: ReplyPayload): boolean {

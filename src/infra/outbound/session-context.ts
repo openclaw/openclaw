@@ -18,7 +18,16 @@ export type OutboundSessionContext = {
   requesterSenderE164?: string;
 };
 
-export type HistoryOwnerSessionContext = OutboundSessionContext & { historyOwnerOnly: true };
+export type HistoryDestinationSessionContext = OutboundSessionContext & {
+  agentId: string;
+  historySessionKey: string;
+};
+
+export function isHistoryDestinationSessionContext(
+  session: OutboundSessionContext | undefined,
+): session is HistoryDestinationSessionContext {
+  return session !== undefined && "historySessionKey" in session;
+}
 
 export function buildOutboundSessionContext(params: {
   cfg: OpenClawConfig;

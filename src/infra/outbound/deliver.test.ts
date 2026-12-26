@@ -43,7 +43,7 @@ import {
 import { registerOutboundQueueAckTests } from "./deliver.queue-ack.test-support.js";
 import { createOutboundPayloadPlan, projectOutboundPayloadPlanForOutbound } from "./payloads.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
-import type { HistoryOwnerSessionContext } from "./session-context.js";
+import type { HistoryDestinationSessionContext } from "./session-context.js";
 
 type EnqueueDeliveryTestParams = Record<string, unknown> & {
   preparedBatch?: {
@@ -2562,11 +2562,14 @@ describe("deliverOutboundPayloads", () => {
     }
   });
 
-  it("does not warn about a skipped internal hook for a send that only names a history owner", async () => {
+  it("does not warn about a skipped internal hook for a send that only names a history destination", async () => {
     hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
     const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
 
-    const session: HistoryOwnerSessionContext = { agentId: "beta", historyOwnerOnly: true };
+    const session: HistoryDestinationSessionContext = {
+      agentId: "beta",
+      historySessionKey: "agent:beta:main",
+    };
 
     await deliverMatrix({
       payloads: [{ text: "echo" }],

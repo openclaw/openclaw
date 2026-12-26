@@ -54,6 +54,7 @@ import {
   failedOutboundAuditTerminals,
 } from "./outbound-audit.js";
 import type { NormalizedOutboundPayload } from "./payloads.js";
+import { isHistoryDestinationSessionContext } from "./session-context.js";
 
 const log = createSubsystemLogger("outbound/deliver");
 
@@ -107,7 +108,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   if (
     hasMessageSentHooks &&
     params.session?.agentId &&
-    !("historyOwnerOnly" in params.session) &&
+    !isHistoryDestinationSessionContext(params.session) &&
     !sessionKeyForInternalHooks
   ) {
     log.warn(
