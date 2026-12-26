@@ -138,6 +138,8 @@ export function historyReplacement(
     : "incomplete";
 }
 
+const heldHistoryGapResponses = new WeakSet<object>();
+
 export function prepareHeldHistory(
   state: ChatHistoryHost,
   res: ChatHistoryResult,
@@ -168,6 +170,7 @@ export function prepareHeldHistory(
   const tail =
     retainsTranscriptIdentity && heldSession
       ? reconcileHistoryTail({
+          ...(heldHistoryGapResponses.has(res) ? { refilled: true as const } : { refilled: false }),
           sameLeaf:
             state.chatDisplayedLeafEntryId === undefined ||
             state.chatDisplayedLeafEntryId === nextDisplayedLeafEntryId,
@@ -454,6 +457,7 @@ export function compactOpeningOverlapsSavedHistory(state: ChatState, result: Cha
 }
 
 function reconcileHistoryTail(options: {
+  refilled: boolean;
   sameLeaf: boolean;
   nextMessages: unknown[];
   nextPagination: ChatHistoryPagination;
@@ -531,15 +535,37 @@ function reconcileHistoryTail(options: {
     previousStart !== null && typeof nextTotal === "number"
       ? nextTotal - previousStart + 1
       : undefined;
+  // When the cursorless refill owns the oldest displayed row and extended the
+  // window with newly fetched rows, its continuation replaces the cached
+  // boundary. A retained complete cached prefix also cannot stay marked
+  // complete when the Gateway page still reports earlier rows before it.
+  const previousIdentities = new Set(
+    previousMessages
+      .map((message) => nativeHistoryMessageIdentity(message))
+      .filter((identity): identity is string => identity != null),
+  );
+  const refillExtended = messages.some((message) => {
+    const identity = nativeHistoryMessageIdentity(message);
+    return identity != null && !previousIdentities.has(identity);
+  });
+  const useRefillContinuation =
+    options.refilled &&
+    ((prefix.length === 0 && refillExtended) ||
+      (prefix.length > 0 && !options.previousPagination.hasMore && options.nextPagination.hasMore));
   return {
     retainedBoundary: true,
     messages: [...prefix, ...messages],
-    pagination: {
-      ...options.previousPagination,
-      ...(unavailable ? { needsBoundary: true as const } : {}),
-      ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
-      ...(options.previousPagination.hasMore && nextOffset !== undefined ? { nextOffset } : {}),
-    },
+    pagination: useRefillContinuation
+      ? {
+          ...options.nextPagination,
+          ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
+        }
+      : {
+          ...options.previousPagination,
+          ...(unavailable ? { needsBoundary: true as const } : {}),
+          ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
+          ...(options.previousPagination.hasMore && nextOffset !== undefined ? { nextOffset } : {}),
+        },
   };
 }
 
@@ -638,13 +664,15 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   if (!older || older.windowReset || historySessionId(older) !== historySessionId(tail)) {
     return tail;
   }
-  return {
+  const filled = {
     ...tail,
     messages: prependUniqueNativeMessages(older.messages ?? [], tail.messages ?? []),
     hasMore: older.hasMore,
     olderCursor: older.olderCursor,
     nextOffset: older.nextOffset,
   };
+  heldHistoryGapResponses.add(filled);
+  return filled;
 }
 
 function resetHistoryVisibility(

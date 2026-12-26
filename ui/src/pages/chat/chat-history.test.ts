@@ -603,7 +603,7 @@ it("recovers a paged held window when the compaction tail starts at an unheld to
   );
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
-    olderCursor: "older:held",
+    olderCursor: "older:recovered",
     nextOffset: 4,
     totalMessages: 2003,
   });
@@ -955,11 +955,35 @@ describe("full tail after a long live turn", () => {
 });
 
 it.each([
-  { name: "past them", first: 1901, held: 1950, total: 2090, older: 1935, limit: 76 },
-  { name: "exactly where they end", first: 1901, held: 1950, total: 2030, older: 1935, limit: 16 },
-  { name: "with fewer than 16", first: 1944, held: 1951, total: 2090, older: 1936, limit: 75 },
+  {
+    name: "past them",
+    first: 1901,
+    held: 1950,
+    total: 2090,
+    older: 1935,
+    limit: 76,
+    olderCursor: "older:held",
+  },
+  {
+    name: "exactly where they end",
+    first: 1901,
+    held: 1950,
+    total: 2030,
+    older: 1935,
+    limit: 16,
+    olderCursor: "older:held",
+  },
+  {
+    name: "with fewer than 16",
+    first: 1944,
+    held: 1951,
+    total: 2090,
+    older: 1936,
+    limit: 75,
+    olderCursor: "older:gap",
+  },
 ])("joins positioned answers and imported tool rows reopened $name", async (testCase) => {
-  const { first: firstHeld, held, total, older, limit } = testCase;
+  const { first: firstHeld, held, total, older, limit, olderCursor } = testCase;
   const rows = (first: number, last: number) =>
     Array.from({ length: last - first + 1 }, (_, index) => {
       const seq = first + index;
@@ -1007,7 +1031,54 @@ it.each([
     expect.anything(),
   );
   expect(state.chatMessages).toEqual(rows(Math.min(firstHeld, older), total));
-  expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:held" });
+  expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor });
+});
+
+it("keeps backscroll available when a complete cached prefix joins a cursorless refill", async () => {
+  const row = (seq: number) =>
+    message("assistant", `row ${seq}`, {
+      id: `row-${seq}`,
+      seq,
+      transcriptPosition: { source: "transcript", rawSeq: seq },
+    });
+  const rows = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => row(first + index));
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatDisplayedLeafEntryId = "leaf-old";
+  state.chatMessages = rows(1, 24);
+  state.chatHistoryPagination = { hasMore: false, totalMessages: 24 };
+  const sessionInfo = { ...historySession, activeLeafEntryId: "leaf-new" };
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) =>
+    (params as { cursor?: string }).cursor === "older:tail"
+      ? {
+          messages: rows(9, 59),
+          hasMore: true,
+          olderCursor: "older:gap",
+          nextOffset: 131,
+          totalMessages: 139,
+          sessionInfo,
+        }
+      : {
+          messages: rows(60, 139),
+          hasMore: true,
+          olderCursor: "older:tail",
+          nextOffset: 80,
+          totalMessages: 139,
+          sessionInfo,
+        },
+  );
+  await loadChatHistory(state);
+  expect(request).toHaveBeenCalledWith(
+    "chat.history",
+    expect.objectContaining({ cursor: "older:tail" }),
+    expect.anything(),
+  );
+  expect(state.chatMessages).toEqual(rows(1, 139));
+  expect(state.chatHistoryPagination).toMatchObject({
+    hasMore: true,
+    olderCursor: "older:gap",
+  });
 });
 
 it("clears live projection ownership after history access is denied", async () => {
