@@ -1,6 +1,9 @@
 import { performance } from "node:perf_hooks";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../packages/gateway-protocol/src/client-info.js";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import {
@@ -502,17 +505,27 @@ export function createAgentEventHandler({
           const timestamp = Date.now();
           const terminalAssistantTranscriptIdempotencyKey =
             lifecycleKey && run?.supersededReceipts?.has(lifecycleKey) ? undefined : lifecycleKey;
-          const saved = run?.liveTextEpoch?.terminalReply;
-          const handoff =
+          const acceptsReceipt = (key?: string) =>
             terminalState === "done" &&
             evt.data.yielded !== true &&
             (!terminalReply || terminalReply.disposition === "visible") &&
             (!terminalAssistantTranscriptIdempotencyKey ||
-              terminalAssistantTranscriptIdempotencyKey === saved?.idempotencyKey)
-              ? saved
-              : undefined;
-          broadcastBufferedChatDelta(terminalDelivery, !handoff);
+              terminalAssistantTranscriptIdempotencyKey === key);
+          const saved = run?.liveTextEpoch?.terminalReply;
+          const matching = acceptsReceipt(saved?.idempotencyKey) ? saved : undefined;
+          const occurrence = run?.assistantOccurrenceId;
+          const lastItem = run?.assistantItems?.get(occurrence);
+          broadcastBufferedChatDelta(terminalDelivery, !matching);
           const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
+            const handoff =
+              matching ??
+              (typeof occurrence === "string" &&
+              lastItem?.committed &&
+              lastItem.published === false &&
+              lastItem.revision !== "pre-tool" &&
+              acceptsReceipt(lastItem.receiptKey)
+                ? { occurrence, idempotencyKey: lastItem.receiptKey }
+                : undefined);
             const terminalBuffer = readBuffer(handoff?.occurrence);
             const text = terminalBuffer.text;
             const shouldSuppressSilent = terminalReply?.disposition === "silent";
@@ -523,16 +536,42 @@ export function createAgentEventHandler({
               ...(terminalAgentId ? { agentId: terminalAgentId } : {}),
               seq: terminalDelivery.seq,
             };
+            const unowned =
+              terminalState === "done" &&
+              !handoff &&
+              lastItem?.committed &&
+              lastItem.published !== false &&
+              terminalBuffer.displayText !== undefined &&
+              (terminalBuffer.displayText.trim() || canvasBlocks.length);
+            const receiptKey = unowned
+              ? lastItem.receiptKey
+              : (terminalAssistantTranscriptIdempotencyKey ?? handoff?.idempotencyKey);
+            const receiptId = !receiptKey && (unowned || handoff) ? lastItem?.receiptId : undefined;
+            const receiptStart =
+              !receiptKey && !receiptId
+                ? undefined
+                : unowned
+                  ? "after"
+                  : handoff
+                    ? (terminalBuffer.receiptStart ?? (canvasBlocks.length ? 0 : undefined))
+                    : undefined;
+            const independentCorrection =
+              terminalState === "done" &&
+              !receiptKey &&
+              !handoff &&
+              (lastItem?.revision === "replacement" || run?.supersededReceipts?.size);
             const message =
               (hasDisplayContent && !shouldSuppressSilent) || canvasOnly
                 ? projectChatTerminalMessage({
                     runId: terminalRunId,
                     text,
-                    displayText: terminalBuffer.displayText,
+                    displayText:
+                      terminalBuffer.displayText ?? (independentCorrection ? text : undefined),
+                    receiptStart,
+                    receiptId,
                     timestamp,
                     canvasBlocks,
-                    idempotencyKey:
-                      terminalAssistantTranscriptIdempotencyKey ?? handoff?.idempotencyKey,
+                    idempotencyKey: receiptKey,
                   })
                 : undefined;
             if (terminalState !== "error") {
@@ -551,6 +590,31 @@ export function createAgentEventHandler({
               }
               sendLivePayload("chat", terminalSessionKey, payload, {
                 ...terminalDelivery,
+                wholeReceipt:
+                  message && handoff && receiptKey && receiptStart === undefined
+                    ? {
+                        ...message,
+                        __openclaw: {
+                          runId: terminalRunId,
+                          idempotencyKey: receiptKey,
+                          receiptStart: 0,
+                        },
+                      }
+                    : undefined,
+                legacyMessage:
+                  !message || (receiptStart === undefined && !receiptId)
+                    ? undefined
+                    : projectChatTerminalMessage({
+                        runId: terminalRunId,
+                        text,
+                        displayText:
+                          !unowned && receiptStart !== undefined
+                            ? readBuffer().displayText
+                            : terminalBuffer.displayText,
+                        idempotencyKey: terminalAssistantTranscriptIdempotencyKey,
+                        timestamp,
+                        canvasBlocks,
+                      }),
                 notificationRun: markMediaReply(
                   notificationRun,
                   !payload.message &&
@@ -728,23 +792,28 @@ export function createAgentEventHandler({
     pendingTerminalLifecycleErrors.set(evt.runId, { timer, event: evt, opts });
   };
 
-  const broadcastChatDelta = (delivery: ChatDelivery, text: string) => {
+  const broadcastBufferedChatDelta = (delivery: ChatDelivery, forceClear = false) => {
     if (!canPublishToSession(delivery)) {
       return;
     }
     const { sessionKey, agentId, clientRunId, sourceRunId, seq } = delivery;
     cancelPendingLiveTextFlush(chatRunState.runs.get(clientRunId), "chat");
     const run = chatRunState.getOrCreate(clientRunId);
+    const saved = run.liveTextEpoch?.terminalReply;
+    const fallback = saved && run.assistantItems?.get(saved.occurrence)?.published === false;
     if (
       transcriptPublication.holdDelta(clientRunId, () =>
-        broadcastBufferedChatDelta({
-          ...delivery,
-          seq: agentRunSeq.get(sourceRunId) ?? seq,
-        }),
-      )
+        broadcastBufferedChatDelta(
+          { ...delivery, seq: agentRunSeq.get(sourceRunId) ?? seq },
+          forceClear || fallback,
+        ),
+      ) ||
+      (saved && !forceClear && !fallback)
     ) {
       return;
     }
+    const projected = chatRunState.resolveBuffer(clientRunId);
+    const text = projected.suppress ? "" : projected.text;
     const broadcastDelta = chatRunState.takeBufferDelta(clientRunId, text);
     if (!broadcastDelta) {
       return;
@@ -805,14 +874,6 @@ export function createAgentEventHandler({
     });
   };
 
-  const broadcastBufferedChatDelta = (delivery: ChatDelivery, forceClear = false) => {
-    if (!forceClear && chatRunState.runs.get(delivery.clientRunId)?.liveTextEpoch?.terminalReply) {
-      return;
-    }
-    const { text, suppress } = chatRunState.resolveBuffer(delivery.clientRunId);
-    broadcastChatDelta(delivery, suppress ? "" : text);
-  };
-
   const transcriptPublication = createChatTranscriptPublication({
     chatRunState,
     agentRunSeq,
@@ -832,7 +893,11 @@ export function createAgentEventHandler({
     sessionKey: string | undefined,
     pending: ChatEvent | AgentEventPayload,
     opts?: LivePayloadOptions &
-      Pick<ChatDelivery, "readIncognitoRow"> & { readTerminalParent?: () => string | null },
+      Pick<ChatDelivery, "readIncognitoRow"> & {
+        readTerminalParent?: () => string | null;
+        wholeReceipt?: ReturnType<typeof projectChatTerminalMessage>;
+        legacyMessage?: ReturnType<typeof projectChatTerminalMessage>;
+      },
   ) => {
     const state = event === "chat" && "state" in pending ? pending.state : undefined;
     const settle = state === "final" || state === "error";
@@ -856,7 +921,30 @@ export function createAgentEventHandler({
       ? resolveSessionDeliveryKeys(sessionKey, opts?.agentId)
       : undefined;
     const liveText = opts?.liveText ?? liveTextDelivery(chatRunState, payload.runId);
+    const precisePayload = opts?.wholeReceipt
+      ? { ...payload, message: opts.wholeReceipt }
+      : payload;
+    const nodeMessage = opts?.legacyMessage;
+    const legacyPayload = nodeMessage && {
+      ...payload,
+      message: {
+        ...nodeMessage,
+        __openclaw: nodeMessage["__openclaw"] && { runId: nodeMessage["__openclaw"].runId },
+      },
+    };
     const broadcastOpts: GatewayBroadcastOpts = {
+      ...(legacyPayload || opts?.wholeReceipt
+        ? {
+            prepareSessionProjection: () => (client) => ({
+              payload: hasGatewayClientCap(
+                client.connect.caps,
+                GATEWAY_CLIENT_CAPS.CHAT_RECEIPT_BOUNDARY,
+              )
+                ? precisePayload
+                : (legacyPayload ?? payload),
+            }),
+          }
+        : {}),
       dropIfSlow: event === "agent" && visible ? undefined : opts?.dropIfSlow,
       excludeClientCapability:
         event === "agent" &&
@@ -876,7 +964,12 @@ export function createAgentEventHandler({
     if (visible) {
       broadcast(event, payload, broadcastOpts);
       if (deliverySessionKeys?.[0]) {
-        nodeSendToSession(deliverySessionKeys[0], event, payload, broadcastOpts);
+        nodeSendToSession(
+          deliverySessionKeys[0],
+          event,
+          nodeMessage ? { ...payload, message: nodeMessage } : payload,
+          broadcastOpts,
+        );
       }
       return;
     }
@@ -1200,7 +1293,7 @@ export function createAgentEventHandler({
       }
       run.bufferIsCurrent = isCurrent;
       if (!hasRawText) {
-        broadcastChatDelta(chatDelivery, "");
+        broadcastBufferedChatDelta(chatDelivery, true);
       } else if (run.deltaSentAt !== undefined && !input.replace) {
         scheduleLiveTextFlush(
           run,

@@ -273,7 +273,10 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     record: ChatRunRecord | undefined,
     options?: { final?: boolean },
     keepOccurrence?: string,
-  ): ReturnType<typeof projectLiveAssistantBufferedText> & { displayText?: string } => {
+  ): ReturnType<typeof projectLiveAssistantBufferedText> & {
+    displayText?: string;
+    receiptStart?: number;
+  } => {
     if (!record) {
       return projectLiveAssistantBufferedText("");
     }
@@ -288,17 +291,16 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     const createProjector = () => createLiveAssistantTextProjection(projectionOptions);
     const rawText = source;
     const tail = assistantText.bufferVisibleText(record, keepOccurrence);
-    const contextEvicted = (record.rawOffset ?? 0) > 0;
+    const offset = record.rawOffset ?? 0;
+    const contextEvicted = offset > 0;
+    const displayPart = (text: string) =>
+      contextEvicted ? text : normalizeLiveAssistantBufferedText(text, projectionOptions);
     const projectTail = (full: LiveDisplayState["current"]) => {
       if (tail === source && !contextEvicted) {
         return full;
       }
       const suppressed = !contextEvicted && full.suppress;
-      const text = suppressed
-        ? ""
-        : contextEvicted
-          ? tail
-          : normalizeLiveAssistantBufferedText(tail, projectionOptions);
+      const text = suppressed ? "" : displayPart(tail);
       return {
         ...full,
         text,
@@ -307,9 +309,25 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     };
     if (options?.final) {
       const complete = createProjector().replace(source);
+      const displayText =
+        tail !== source || contextEvicted ? projectTail(complete).text : undefined;
+      const start = keepOccurrence && record.assistantItems?.get(keepOccurrence)?.start;
+      let receiptStart: number | undefined;
+      if (start && start > offset) {
+        const answer = source.slice(start - offset);
+        const boundary = tail.length - answer.length;
+        if (boundary > 0 && tail.endsWith(answer)) {
+          const prefix = displayPart(tail.slice(0, boundary));
+          const saved = displayPart(answer);
+          if (prefix.trim() && saved.trim() && prefix + saved === (displayText ?? complete.text)) {
+            receiptStart = prefix.length;
+          }
+        }
+      }
       return {
         ...complete,
-        ...(tail !== source || contextEvicted ? { displayText: projectTail(complete).text } : {}),
+        ...(displayText === undefined ? {} : { displayText }),
+        receiptStart,
       };
     }
     let display = record.display;

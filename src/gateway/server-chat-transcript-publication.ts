@@ -20,6 +20,10 @@ import {
   extractAssistantTranscriptSourceText,
   isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
+import {
+  hasAssistantDisplayableNonTextContent,
+  hasTranscriptMediaFacts,
+} from "./chat-display-projection.helpers.js";
 import { isSupersededSource, replyDigest } from "./server-chat-buffer.js";
 import { isChatAbortMarkerCurrent, type ChatRunState } from "./server-chat-state.js";
 import { readTranscriptMessageIdempotencyKey } from "./session-transcript-entry-message.js";
@@ -180,12 +184,11 @@ export function createChatTranscriptPublication(params: {
         (committedSeq === undefined || committedSeq === source.committedMessageSeq)
           ? source
           : undefined;
+      const displayed = Array.isArray(display)
+        ? { phase: message.phase, content: display }
+        : message;
       const text =
-        targetsCurrent || committedSource
-          ? extractAssistantPhaseText(
-              Array.isArray(display) ? { phase: message.phase, content: display } : message,
-            )
-          : undefined;
+        targetsCurrent || committedSource ? extractAssistantPhaseText(displayed) : undefined;
       const matches =
         targetsCurrent &&
         text &&
@@ -208,6 +211,12 @@ export function createChatTranscriptPublication(params: {
       const publicationIds = source?.itemId ? (previousRevision ? [] : [source.itemId]) : ids;
       const items = run.assistantItems;
       const retired = publicationIds.map((id) => items?.get(id));
+      for (const item of retired) {
+        if (item?.committed) {
+          item.receiptKey = mirrorKey;
+          item.receiptId = event.messageId ?? committedSource?.committedMessageId;
+        }
+      }
       const eligibleText =
         message.display !== false &&
         message.endTurn !== false &&
@@ -216,7 +225,9 @@ export function createChatTranscriptPublication(params: {
           message.stopReason === "end_turn") &&
         resolveTerminalAssistantTranscriptRunId(message, sourceRunId) &&
         !isIntermediateAssistantTranscriptMessage(message) &&
-        !isSilentAssistantTranscriptMessage(message)
+        !isSilentAssistantTranscriptMessage(message) &&
+        !hasAssistantDisplayableNonTextContent(displayed) &&
+        !hasTranscriptMediaFacts(message)
           ? text
           : undefined;
       if (committedSource?.itemId && !previousRevision) {
@@ -281,8 +292,10 @@ export function createChatTranscriptPublication(params: {
               item.published = published || item.published === true;
             }
           }
-          if (run.assistantItems === items && run.display) {
-            run.display.reset = true;
+          if (run.assistantItems === items) {
+            if (run.display) {
+              run.display.reset = true;
+            }
             if (!published && retired.some((item) => item?.published === false)) {
               run.liveTextEpoch = { ...run.liveTextEpoch, transcriptHandoff: undefined };
             }

@@ -33,6 +33,8 @@ export type ChatRunBufferState = {
     string | symbol | undefined,
     {
       committed?: true;
+      receiptKey?: string;
+      receiptId?: string;
       revision?: "pre-tool" | "replacement";
       source?: AgentAssistantSourceReceipt;
       lastCommit?: SourceCommit;
@@ -288,6 +290,8 @@ export const updateBuffer = (
       ...item,
       revision: "replacement",
       deferredReply: undefined,
+      receiptKey: undefined,
+      receiptId: undefined,
       committed: undefined,
       published: undefined,
     });
@@ -302,7 +306,7 @@ export const updateBuffer = (
     const reply = item.deferredReply;
     if (end - start === reply.length && replyDigest(text.slice(start)) === reply.digest) {
       record.liveTextEpoch = {
-        transcriptHandoff: true,
+        transcriptHandoff: item.published === false ? undefined : true,
         terminalReply: { occurrence: itemId, idempotencyKey: reply.idempotencyKey },
       };
       delete item.deferredReply;

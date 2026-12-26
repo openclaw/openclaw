@@ -4,12 +4,19 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { Value } from "typebox/value";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { transformMessages } from "../../packages/ai/src/transcript-transform.js";
+import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
+import { handleChatGatewayEvent } from "../../ui/src/pages/chat/chat-gateway.ts";
+import { createState } from "../../ui/src/pages/chat/chat-history.inflight.test-support.ts";
+import { buildChatItems } from "../../ui/src/pages/chat/chat-thread-build.ts";
+import { applySessionMessagePayload } from "../../ui/src/pages/chat/session-message-apply.ts";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -26,7 +33,12 @@ import type { OpenClawConfig } from "../config/types.js";
 import { projectInFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../gateway/server-chat.agent-events.test-helpers.js";
-import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
+import { projectSessionMessagePayload } from "../gateway/session-transcript-message.js";
+import {
+  emitAgentEvent,
+  readAgentAssistantSource,
+  type AgentEventRuntimePayload,
+} from "../infra/agent-events.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import {
   initializeGlobalHookRunner,
@@ -158,13 +170,17 @@ afterEach(async () => {
 });
 
 describe("guardSessionManager transcript updates", () => {
-  async function openSourceProjection(deferred: boolean) {
+  async function openSourceProjection(
+    deferred: boolean,
+    options: Parameters<typeof guardSessionManager>[1] = {},
+  ) {
     const { guard, target } = await openPersistedSessionManager();
     const runId = `source-${target.sessionId}`;
-    const manager = guard({ runId });
+    const manager = guard({ runId, ...options });
     const gateway = createAgentEventTestHarness();
     gateway.register(runId, target.sessionKey, runId);
     const sourceEvents: AgentEventRuntimePayload[] = [];
+    const transcriptUpdates: InternalSessionTranscriptUpdate[] = [];
     const unsubscribeAgent = subscribeAgentEvents(async (event) => {
       if (event.runId === runId) {
         if (event.stream === "assistant") {
@@ -175,6 +191,7 @@ describe("guardSessionManager transcript updates", () => {
     });
     const unsubscribeTranscript = onInternalSessionTranscriptUpdate((event) => {
       if (event.sessionId === target.sessionId) {
+        transcriptUpdates.push(event);
         gateway.handler.retireTranscript(event);
       }
     });
@@ -211,7 +228,11 @@ describe("guardSessionManager transcript updates", () => {
     };
     return {
       ...source,
+      gateway,
+      target,
+      runId,
       sourceEvents,
+      transcriptUpdates,
       stream,
       commit,
       snapshot,
@@ -228,6 +249,109 @@ describe("guardSessionManager transcript updates", () => {
       },
     };
   }
+
+  it.each([true, false].flatMap((early) => [true, false].map((keyed) => ({ early, keyed }))))(
+    "keeps a distinct introduction when the transcript writer transforms an answer (early: $early, keyed: $keyed)",
+    async ({ early, keyed }) => {
+      await using h = await openSourceProjection(false, {
+        prepareAssistantTranscriptMessage: (message) => {
+          const prepared = structuredClone(message);
+          if (Array.isArray(prepared.content)) {
+            for (const block of prepared.content) {
+              if (block.type === "text") {
+                block.text = "The train departs at one.";
+              }
+            }
+          }
+          return prepared;
+        },
+      });
+      vi.useRealTimers();
+      vi.stubGlobal("window", globalThis);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const state = createState({ messages: [] });
+      state.sessionKey = h.target.sessionKey;
+      state.chatRunId = h.runId;
+      h.gateway.broadcast.mockImplementation((name: string, payload: unknown) => {
+        if (name === "chat" && Value.Check(ChatEventSchema, payload)) {
+          handleChatGatewayEvent(state, payload);
+        }
+      });
+      const intro = assistantText("Travel update.");
+      const answer = {
+        ...assistantText("The train departs at noon."),
+        idempotencyKey: "saved-answer",
+      };
+      h.stream(intro);
+      h.emit({ type: "message_end", message: intro });
+      h.stream(answer);
+      h.emit({ type: "message_end", message: answer });
+      await h.subscription.waitForPendingEvents();
+      await h.snapshot();
+
+      const entryId = await h.commit(answer);
+      assert(entryId);
+      const source = readAgentAssistantSource(answer);
+      expect(source).toMatchObject({ committedMessageId: entryId });
+      expect(source?.committedMessageSeq).toBeGreaterThan(0);
+      await h.snapshot();
+      expect(h.transcriptUpdates.at(-1)?.message).toMatchObject({
+        content: [{ type: "text", text: "The train departs at one." }],
+      });
+      const row = projectSessionMessagePayload({
+        sessionKey: h.target.sessionKey,
+        runId: h.runId,
+        message: h.transcriptUpdates.at(-1)?.message,
+        messageId: entryId,
+        messageSeq: source?.committedMessageSeq ?? undefined,
+      }).payload;
+      assert(row);
+      const receive = () =>
+        applySessionMessagePayload(state, row, Boolean(state.chatRunId), {
+          kind: "live",
+          activeRunId: state.chatRunId,
+        });
+      if (early) {
+        receive();
+      }
+      emitAgentEvent({
+        runId: h.runId,
+        sessionKey: h.target.sessionKey,
+        stream: "lifecycle",
+        data: {
+          phase: "end",
+          assistantTranscriptIdempotencyKey: keyed ? "saved-answer" : undefined,
+        },
+      });
+      await h.snapshot();
+      const final = h.gateway.chat().findLast(([, payload]) => payload.state === "final")?.[1];
+      assert(final);
+      if (!early) {
+        receive();
+      }
+      const visible = buildChatItems({
+        paneId: "history",
+        sessionKey: state.sessionKey,
+        runId: state.chatRunId,
+        messages: state.chatMessages,
+        toolMessages: state.chatToolMessages,
+        streamSegments: state.chatStreamSegments,
+        stream: state.chatStream,
+        streamStartedAt: state.chatStreamStartedAt,
+        showToolCalls: true,
+        persistCommentary: true,
+      }).flatMap((item) =>
+        item.kind === "group" && item.role !== "tool"
+          ? item.messages.flatMap(({ message }) => extractText(message) || [])
+          : item.kind === "stream"
+            ? [item.text]
+            : [],
+      );
+      expect(visible).toEqual(["Travel update.", "The train departs at one."]);
+    },
+  );
 
   it.each(["superseded", "retained by steer"])(
     "retires a committed deferred occurrence %s without hiding identical later output",

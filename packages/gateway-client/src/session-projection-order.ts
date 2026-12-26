@@ -1,4 +1,5 @@
 import { asNullableRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
+import { isWholeAnswerReceipt } from "./session-projection-final-identity.js";
 import type { SessionProjectionEntry } from "./session-projection-message-identity.js";
 import type { SessionProjectionRun } from "./session-projection.js";
 
@@ -28,23 +29,31 @@ export function insertSessionProjectionEntry(
 ): SessionProjectionEntry[] {
   const sequence = incoming.identity?.sequence;
   let nextIndex =
-    sequence === undefined || sequence === null
+    sequence == null
       ? -1
-      : entries.findIndex((entry) => {
-          const candidate = entry.identity?.sequence;
-          return candidate !== undefined && candidate !== null && candidate > sequence;
-        });
-  if (sequence !== undefined && sequence !== null && nextIndex < 0) {
+      : entries.findIndex(
+          ({ identity }) => identity?.sequence != null && identity.sequence > sequence,
+        );
+  if (nextIndex < 0) {
     nextIndex = entries.length;
   }
   const runId = incoming.identity?.runId;
-  if (runId && incoming.identity?.role === "assistant" && !incoming.identity.isImported) {
+  if (
+    sequence != null &&
+    runId &&
+    incoming.identity?.role === "assistant" &&
+    !incoming.identity.isImported
+  ) {
     while (nextIndex > 0) {
       const previous = entries[nextIndex - 1];
-      if (
-        previous?.identity?.sequence !== null ||
-        !isPendingSteerFor(previous, runId, runs?.[runId])
-      ) {
+      if (previous?.identity?.sequence !== null) {
+        break;
+      }
+      const pendingAnswer =
+        !incoming.identity.idempotencyKey &&
+        previous.identity.runId === runId &&
+        isWholeAnswerReceipt(previous);
+      if (!pendingAnswer && !isPendingSteerFor(previous, runId, runs?.[runId])) {
         break;
       }
       nextIndex--;
@@ -61,7 +70,7 @@ export function insertSessionProjectionEntry(
         (entry.identity.runId === runId || entry.message === run?.message)) ||
       isPendingSteerFor(entry, runId, run) ||
       (typeof target === "string" && isPendingSteerFor(entry, target, runs?.[target]));
-    if (sequence !== undefined && sequence !== null) {
+    if (sequence != null) {
       const before: SessionProjectionEntry[] = [];
       const dependents: SessionProjectionEntry[] = [];
       for (const entry of entries.slice(0, nextIndex)) {
@@ -72,11 +81,9 @@ export function insertSessionProjectionEntry(
       return [...before, incoming, ...dependents, ...entries.slice(nextIndex)];
     }
     const terminalIndex = entries.findIndex(belongsToRun);
-    if (terminalIndex >= 0 && (nextIndex < 0 || terminalIndex < nextIndex)) {
+    if (terminalIndex >= 0) {
       nextIndex = terminalIndex;
     }
   }
-  return nextIndex < 0
-    ? [...entries, incoming]
-    : [...entries.slice(0, nextIndex), incoming, ...entries.slice(nextIndex)];
+  return entries.toSpliced(nextIndex, 0, incoming);
 }

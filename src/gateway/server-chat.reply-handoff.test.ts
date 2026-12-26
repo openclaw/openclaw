@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { bindAgentAssistantSource } from "../infra/agent-events.js";
 import { MAX_LIVE_CHAT_BUFFER_CHARS } from "./live-chat-projector.js";
+import { broadcastFor, createBroadcastPeer } from "./server-broadcast.test-support.js";
 import {
   createAgentEventTestHarness,
   widgetResult,
@@ -517,3 +519,201 @@ it.each([
     }
   },
 );
+
+it.each([true, false])(
+  "delivers deferred text on failure and retires it on retry (failed first: %s)",
+  async (failedFirst) => {
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, sessionKey, runId);
+    const source = { itemId, committedMessageSeq: 1 };
+    const message = { ...saved };
+    bindAgentAssistantSource(message, source);
+    const first = Promise.withResolvers<boolean>();
+    try {
+      gateway.handler.retireTranscript({ sessionKey, message }, first.promise);
+      if (failedFirst) {
+        first.resolve(false);
+        await first.promise;
+      }
+      await gateway.handler({
+        runId,
+        seq: 1,
+        ts: 1,
+        stream: "assistant",
+        data: { itemId, text: answer },
+        assistantSource: source,
+      });
+      if (!failedFirst) {
+        expect(gateway.deltas()).toEqual([]);
+        first.resolve(false);
+        await first.promise;
+      }
+      expect(gateway.deltas()).toEqual([answer]);
+      expect(gateway.inFlight(runId).text).toBe(answer);
+      expect(
+        gateway.chatRunState.runs.get(runId)?.liveTextEpoch?.transcriptHandoff,
+      ).toBeUndefined();
+      const retry = Promise.resolve(true);
+      gateway.handler.retireTranscript({ sessionKey, message }, retry);
+      await retry;
+      expect(gateway.inFlight(runId).text).toBe("");
+      expect(gateway.deltas()).toEqual([answer, ""]);
+      await gateway.end(runId);
+      const final = gateway.chat().at(-1)?.[1];
+      expect(final.message.openclawDisplayContent ?? final.message.content).toEqual(content);
+      expect(final.message).toHaveProperty("__openclaw.idempotencyKey", saved.idempotencyKey);
+    } finally {
+      first.resolve(false);
+      await gateway.handler.dispose();
+    }
+  },
+);
+
+it("keeps the lifecycle key on a whole saved reply for a legacy connection", async () => {
+  const legacy = createBroadcastPeer("legacy", true);
+  const gateway = createAgentEventTestHarness();
+  gateway.register(runId, sessionKey, runId);
+  gateway.broadcast.mockImplementation(broadcastFor([legacy]).broadcast);
+  try {
+    await gateway.emit(runId, "assistant", { itemId, text: answer });
+    gateway.handler.retireTranscript(event, Promise.resolve(true));
+    await gateway.emit(runId, "lifecycle", end, { seq: 2 });
+    const final = legacy.frames.at(-1)?.payload;
+    expect(final).toMatchObject({
+      state: "final",
+      message: { content, __openclaw: { runId, idempotencyKey: saved.idempotencyKey } },
+    });
+    expect(final).not.toHaveProperty("message.__openclaw.receiptStart");
+  } finally {
+    await gateway.handler.dispose();
+  }
+});
+
+it.each(["keyed", "unkeyed", "silent"] as const)(
+  "keeps a partial receipt off a legacy connection sharing the same final (%s)",
+  async (kind) => {
+    const current = createBroadcastPeer("current", true, {
+      caps: [GATEWAY_CLIENT_CAPS.CHAT_RECEIPT_BOUNDARY],
+    });
+    const legacy = createBroadcastPeer("legacy", true);
+    const unused = (): never => {
+      throw new Error("Chat finals do not project session rows");
+    };
+    const wire = broadcastFor([current, legacy], {
+      prepareSessionEventProjection: (name, payload, scope) =>
+        scope.prepareSessionProjection?.(name, payload, scope, {
+          isCurrentProjection: unused,
+          resolveAgentScope: unused,
+          forgetAncestors: unused,
+          references: unused,
+          createRunProjector: unused,
+        }),
+    });
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, sessionKey, runId);
+    gateway.broadcast.mockImplementation(wire.broadcast);
+    const intro = "Travel update.";
+    try {
+      await gateway.emit(runId, "assistant", { itemId: "intro", text: intro });
+      await gateway.emit(runId, "assistant", { itemId, text: answer }, { seq: 2 });
+      gateway.handler.retireTranscript(event, Promise.resolve(true));
+      const terminal =
+        kind === "silent"
+          ? { ...end, terminalReply: { disposition: "silent" } }
+          : kind === "keyed"
+            ? end
+            : { phase: "end" };
+      await gateway.emit(runId, "lifecycle", terminal, { seq: 3 });
+      const combined = [{ type: "text", text: intro + "\n\n" + answer }];
+      const modern = current.frames.at(-1)?.payload;
+      const fallback = legacy.frames.at(-1)?.payload;
+      expect(current.frames.map((frame) => frame.seq)).toEqual(
+        legacy.frames.map((frame) => frame.seq),
+      );
+      if (kind === "silent") {
+        for (const frame of [modern, fallback]) {
+          expect(frame).toMatchObject({ state: "final" });
+          expect(frame).not.toHaveProperty("message");
+        }
+        expect(gateway.nodeChat().at(-1)?.[2]).toMatchObject({
+          state: "final",
+          message: undefined,
+        });
+        return;
+      }
+      expect(modern).toMatchObject({
+        state: "final",
+        message: {
+          content: combined,
+          __openclaw: {
+            runId,
+            idempotencyKey: saved.idempotencyKey,
+            receiptStart: intro.length + 2,
+          },
+        },
+      });
+      expect(fallback).toMatchObject({
+        state: "final",
+        message: { content: combined, openclawDisplayContent: [{ type: "text", text: intro }] },
+      });
+      expect(fallback).not.toHaveProperty("message.__openclaw.idempotencyKey");
+    } finally {
+      await gateway.handler.dispose();
+    }
+  },
+);
+
+const image = { type: "image", url: "https://example.test/chart.png" };
+it("measures the receipt in displayed UTF-16 text after retirement and directive removal", async () => {
+  const gateway = createAgentEventTestHarness();
+  gateway.register(runId, sessionKey, runId);
+  try {
+    await gateway.emit(runId, "assistant", { itemId: "prior", text: "Earlier." });
+    gateway.handler.retireTranscript({
+      ...event,
+      assistantItemIds: ["prior"],
+      message: {
+        ...saved,
+        idempotencyKey: "earlier",
+        content: [{ type: "text", text: "Earlier." }],
+      },
+    });
+    await gateway.emit(
+      runId,
+      "assistant",
+      { itemId: "intro", text: "[[reply_to_current]]Trip 🚆" },
+      { seq: 2 },
+    );
+    await gateway.emit(runId, "assistant", { itemId, text: answer }, { seq: 3 });
+    gateway.handler.retireTranscript(event);
+    await gateway.end(runId, 4);
+    const prefix = "Trip 🚆\n\n";
+    expect(gateway.chat().at(-1)?.[1]).toMatchObject({
+      state: "final",
+      message: {
+        content: [{ type: "text", text: "Earlier.\n\n" + prefix + answer }],
+        openclawDisplayContent: [{ type: "text", text: prefix + answer }],
+        __openclaw: { runId, idempotencyKey: saved.idempotencyKey, receiptStart: prefix.length },
+      },
+    });
+  } finally {
+    await gateway.handler.dispose();
+  }
+});
+it.each([
+  { name: "image", fields: { content: [...content, image] } },
+  { name: "display image", fields: { openclawDisplayContent: [...content, image] } },
+  { name: "media fact", fields: { __openclaw: { runId, media: [image] } } },
+])("preserves history recovery for a saved $name beside the caption", async ({ fields }) => {
+  const gateway = await stream();
+  try {
+    gateway.handler.retireTranscript({ ...event, message: { ...saved, ...fields } });
+    await gateway.emit(runId, "lifecycle", end, { seq: 2 });
+    expect(gateway.chat().at(-1)?.[1]).toMatchObject({
+      state: "final",
+      message: { openclawDisplayContent: [] },
+    });
+  } finally {
+    await gateway.handler.dispose();
+  }
+});

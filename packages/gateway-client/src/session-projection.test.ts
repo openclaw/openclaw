@@ -471,6 +471,322 @@ const tool = (id = "later-tool", seq = 218, stopReason?: string) => ({
 const announce = (message: unknown = selected, state = projection(), cloneLive = false) =>
   project(terminal(state, { message }), cloneLive ? structuredClone(message) : message, { runId });
 const text = (...parts: string[]) => parts.map((value) => ({ type: "text", text: value }));
+it("keeps only the unsaved display prefix before a corrected receipt across snapshots", () => {
+  const meta = { runId, idempotencyKey: "answer" };
+  const intro = "Travel 🚆";
+  const prefix = intro + "\n\n";
+  const final = {
+    ...reply("Prior saved work.\n\n" + prefix + "Noon", { ...meta, receiptStart: prefix.length }),
+    openclawDisplayContent: text(prefix + "Noon"),
+  };
+  const corrected = savedReply("One", "saved", 2, meta);
+  const prior = savedReply("Prior saved work.", "prior", 1, { runId, idempotencyKey: "prior" });
+  const later = savedUser("Next", "next", 3);
+  const history = [prior, corrected, later];
+  const state = snapshot(announce(final), history);
+  expectRows(state, prior, reply(intro), corrected, later);
+  expectRows(snapshot(state, history), prior, reply(intro), corrected, later);
+  expectRows(reconcile(state, history, { ...primaryScope, sessionId: "other" }), ...history);
+  const other = savedReply("Unrelated", "other", 4, { ...meta, runId: "other" });
+  expectRows(terminal(projection([other]), { message: final }), other);
+});
+
+it.each([true, false])(
+  "keeps a live preview when only the sequence identifies the saved row (early: %s)",
+  (early) => {
+    const meta = { runId, idempotencyKey: "answer" };
+    const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+    const durable = reply("One", { ...meta, seq: 2 });
+    const state = early
+      ? announce(final, projection([durable]))
+      : persist(announce(final), durable);
+    expectRows(state, reply("Intro"), durable);
+    expectRows(snapshot(state, [durable]), reply("Intro"), durable);
+  },
+);
+
+it("places a late prompt before the entire reply, including its unsaved text", () => {
+  const meta = { runId, idempotencyKey: "answer" };
+  const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+  const durable = savedReply("One", "saved", 2, meta);
+  const prompt = savedUser("When?", "prompt", 1, { runId });
+  const state = persist(persist(announce(final), durable), prompt);
+  expectRows(state, prompt, reply("Intro"), durable);
+});
+
+it("keeps a boundary receipt separate from a different run using the same key", () => {
+  const meta = { runId, idempotencyKey: "answer" };
+  const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+  const other = savedReply("Other", "other", 1, { ...meta, runId: "other-run" });
+  const correct = savedReply("One", "saved", 2, meta);
+  const state = announce(final, projection([other]));
+  expectRows(state, other, final);
+  expectRows(snapshot(announce(final), [other]), other, final);
+  expectRows(persist(state, correct), other, reply("Intro"), correct);
+});
+
+it("keeps the streamed introduction when history first delivers a late final's saved row", () => {
+  const meta = { runId, idempotencyKey: "answer" };
+  const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+  const durable = savedReply("One", "saved", 2, meta);
+  const ended = terminal(delta(projection(), runId, reply("Intro")));
+  const state = snapshot(announce(final, ended), [durable]);
+  expectRows(state, reply("Intro"), durable);
+  expectRows(snapshot(state, [durable]), reply("Intro"), durable);
+});
+
+it("keeps a keyless receipt bound to one saved row, not just its run", () => {
+  const final = reply("Intro\n\nNoon", { runId, receiptId: "answer", receiptStart: 7 });
+  const other = savedReply("Other", "other", 1, { runId });
+  const correct = savedReply("One", "answer", 2, { runId });
+  const state = announce(final, projection([other]));
+  expectRows(state, other, final);
+  expectRows(snapshot(state, [other, correct]), other, reply("Intro"), correct);
+  expectRows(announce(final, projection([other, correct])), other, reply("Intro"), correct);
+});
+
+it.each([true, false])(
+  "keeps a keyed receipt separate from a keyless row in the same run (saved first: %s)",
+  (savedFirst) => {
+    const meta = { runId, idempotencyKey: "answer" };
+    const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+    const other = savedReply("Earlier", "first", 1, { runId });
+    const durableRow = savedReply("One", "second", 2, meta);
+    const state = savedFirst
+      ? announce(final, projection([other]))
+      : persist(announce(final), other);
+    expect(state.messages).toHaveLength(2);
+    expect(state.messages).toContainEqual(final);
+    expectRows(persist(state, durableRow), other, reply("Intro"), durableRow);
+    expectRows(snapshot(state, [other, durableRow]), other, reply("Intro"), durableRow);
+  },
+);
+
+it("restricts an explicit whole-answer receipt to its own saved row", () => {
+  const meta = { runId, idempotencyKey: "answer" };
+  const final = reply("Noon", { ...meta, receiptStart: 0 });
+  const earlier = savedReply("Earlier", "first", 1, { runId });
+  const actual = savedReply("One", "second", 2, meta);
+  for (const state of [announce(final, projection([earlier])), persist(announce(final), earlier)]) {
+    expectRows(state, earlier, final);
+    expectRows(snapshot(state, [earlier]), earlier, final);
+    expectRows(persist(state, actual), earlier, actual);
+    expectRows(snapshot(state, [earlier, actual]), earlier, actual);
+  }
+  expectRows(announce(final, projection([earlier, actual])), earlier, actual);
+});
+
+it("retains whole-reply matching without an explicit receipt boundary", () => {
+  const durableRow = savedReply("Noon", "saved", 1, { runId });
+  const final = reply("Noon", { runId, idempotencyKey: "answer" });
+  expectRows(persist(announce(final), durableRow), durableRow);
+});
+
+it("keeps a visible preview through run eviction and repeated history refresh", () => {
+  const meta = { runId, idempotencyKey: "answer" };
+  const preview = { type: "canvas", preview: { title: "Route" } };
+  const final = {
+    ...reply("Noon", { ...meta, receiptStart: 0 }),
+    content: [...text("Noon"), preview],
+  };
+  const row = savedReply("One", "saved", 1, meta);
+  let state = snapshot(announce(final), [row]);
+  for (let i = 0; i < 200; i++) {
+    state = terminal(state, { runId: `later-${i}` });
+  }
+  expect(state.runs[runId]).toBeUndefined();
+  expect(state.messages).toHaveLength(2);
+  const refreshed = snapshot(snapshot(state, [row]), [row]);
+  expect(refreshed.messages).toEqual([expect.objectContaining({ content: [preview] }), row]);
+  for (const hidden of state.messages) {
+    const filtered = reconcile(state, [row], primaryScope, {
+      shouldIncludeMessage: (message) => message !== hidden,
+    });
+    expectRows(snapshot(filtered, [row]), row);
+  }
+  expectRows(reconcile(state, [row], { ...primaryScope, sessionId: "other" }), row);
+});
+
+it("restores only paired cache prefixes when older saved replies return", () => {
+  const meta = { runId, idempotencyKey: "first" };
+  const intro = reply("Intro", { ...meta, receiptStart: "after" });
+  const first = savedReply("One", "saved", 1, meta);
+  const other = { runId, idempotencyKey: "second" };
+  const preview = {
+    ...reply("", { ...other, receiptStart: "after" }),
+    content: [{ type: "canvas", preview: { title: "Route" } }],
+  };
+  const second = savedReply("Two", "next", 2, other);
+  const newer = savedUser("Next", "prompt", 3);
+  const cached = structuredClone([intro, first, preview, second]);
+  const restored = snapshot(projection(), cached);
+  expectRows(restored, ...cached);
+  const newerOnly = snapshot(snapshot(restored, [newer]), [newer]);
+  expectRows(newerOnly, newer);
+  const page = snapshot(newerOnly, [second, newer]);
+  expectRows(page, preview, second, newer);
+  expectRows(snapshot(page, [first, second, newer]), ...cached, newer);
+  expectRows(persist(newerOnly, first), intro, first, newer);
+  const filtered = reconcile(newerOnly, [first, second, newer], primaryScope, {
+    shouldIncludeMessage: (message) => message !== first,
+  });
+  expectRows(snapshot(filtered, [first, second, newer]), first, preview, second, newer);
+  for (const retired of [
+    reduce(newerOnly, { type: "sessionReset" }),
+    reconcile(newerOnly, [newer], { ...primaryScope, sessionId: "another" }),
+    reconcile(newerOnly, [newer], primaryScope, {
+      shouldIncludeMessage: (message) => message === newer,
+    }),
+    reconcile(restored, [newer], primaryScope, {
+      shouldIncludeMessage: (message) => message === newer,
+    }),
+  ]) {
+    expectRows(snapshot(retired, [first, second, newer]), first, second, newer);
+  }
+});
+
+it.each(["intro", "answer"] as const)(
+  "retires a live receipt prefix when history filters its %s",
+  (filtered) => {
+    const meta = { runId, idempotencyKey: "answer" };
+    const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+    const durableRow = savedReply("One", "saved", 1, meta);
+    const state = snapshot(announce(final), [durableRow]);
+    expectRows(state, reply("Intro"), durableRow);
+    const hidden = filtered === "intro" ? state.messages[0] : durableRow;
+    const next = reconcile(state, [durableRow], primaryScope, {
+      shouldIncludeMessage: (message) => message !== hidden,
+    });
+    expect(next.messages).toEqual(filtered === "intro" ? [durableRow] : []);
+    expectRows(snapshot(next, [durableRow]), durableRow);
+  },
+);
+
+it("keeps bounded cache prefixes without retaining an unpaired final", () => {
+  const newer = savedUser("Next", "prompt", 300);
+  const pair = (key: string, seq: number) => {
+    const meta = { runId, idempotencyKey: key };
+    return [
+      reply("Intro", { ...meta, receiptStart: "after" }),
+      savedReply("One", key, seq, meta),
+    ] as const;
+  };
+  const [first, savedFirst] = pair("first", 1);
+  const [last, savedLast] = pair("last", 201);
+  const rows = Array.from({ length: 199 }, (_, index) => pair(String(index), index + 2)).flat();
+  const restored = snapshot(projection(), [first, savedFirst, ...rows, last, savedLast]);
+  const newerOnly = snapshot(restored, [newer]);
+  expectRows(
+    snapshot(newerOnly, [savedFirst, savedLast, newer]),
+    savedFirst,
+    last,
+    savedLast,
+    newer,
+  );
+  expectRows(snapshot(snapshot(projection([first]), [newer]), [savedFirst]), savedFirst);
+});
+
+it("matches an explicit receipt ID even when the saved row has its own key", () => {
+  const meta = { runId, receiptId: "saved" };
+  const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+  const row = savedReply("One", "saved", 2, { runId, idempotencyKey: "independent" });
+  for (const state of [
+    announce(final, projection([row])),
+    persist(announce(final), row),
+    snapshot(announce(final), [row]),
+  ]) {
+    expectRows(state, reply("Intro"), row);
+    expectRows(persist(state, structuredClone(row)), reply("Intro"), row);
+  }
+  const cached = reply("Intro", { ...meta, receiptStart: "after" });
+  const restored = snapshot(projection(), [cached, row]);
+  expectRows(snapshot(restored, [row]), cached, row);
+  const sequenceOnly = reply("Other", { ...meta, seq: 3 });
+  const truncated = snapshot(restored, [sequenceOnly]);
+  expectRows(truncated, sequenceOnly);
+  expectRows(snapshot(truncated, [row, sequenceOnly]), cached, row, sequenceOnly);
+});
+
+it("does not treat a key, sequence or foreign ID as a saved receipt ID", () => {
+  const final = reply("Intro\n\nNoon", { runId, receiptId: "saved", receiptStart: 7 });
+  const meta = { runId, idempotencyKey: "saved" };
+  for (const other of [
+    savedReply("Other", "different", 1, meta),
+    savedReply("Other", "saved", 1, { ...meta, runId: "other" }),
+    savedReply("Other", "saved", 1, { ...meta, importedFrom: "external" }),
+    reply("Other", { ...meta, seq: 1 }),
+  ]) {
+    expectRows(announce(final, projection([other])), other, final);
+  }
+  const keyed = reply("Keyed", { ...meta, receiptId: "saved", receiptStart: "after" });
+  const other = savedReply("Other", "saved", 1, { runId, idempotencyKey: "different" });
+  expectRows(announce(keyed, projection([other])), other, keyed);
+  const topLevelKey = { ...final, idempotencyKey: "conflicting" };
+  expectRows(announce(topLevelKey, projection([other])), other, topLevelKey);
+  const second = savedReply("Another", "next", 2, { runId, idempotencyKey: "different" });
+  expectRows(persist(projection([other]), second), other, second);
+});
+
+it.each(["text", "canvas"] as const)(
+  "preserves the second final's %s prefix when its saved row first arrives in history",
+  (kind) => {
+    const first = { runId, idempotencyKey: "first" };
+    const firstRow = savedReply("Ready", "row-a", 1, first);
+    const earlier = persist(
+      announce(reply("Lead\n\nReady", { ...first, receiptStart: 6 })),
+      firstRow,
+    );
+    const meta =
+      kind === "text" ? { runId, idempotencyKey: "second" } : { runId, receiptId: "first" };
+    const canvas = { type: "canvas", preview: { title: "Route" } };
+    const final =
+      kind === "text"
+        ? reply("Intro\n\nNoon", { ...meta, receiptStart: 7 })
+        : { ...reply("Noon", { ...meta, receiptStart: 0 }), content: [...text("Noon"), canvas] };
+    const second = savedReply("One", "first", 2, { runId, idempotencyKey: "second" });
+    const prefix = {
+      ...reply("", { ...meta, receiptStart: "after" }),
+      content: kind === "text" ? text("Intro") : [canvas],
+    };
+    const announced = announce(final, earlier);
+    const expected = [reply("Lead"), firstRow, prefix, second];
+    expectRows(persist(announced, second), ...expected);
+    const restored = snapshot(announced, [firstRow, second]);
+    expectRows(restored, ...expected);
+    expectRows(announce(final, restored, true), ...expected);
+    const later = savedUser("Next", "row-c", 3);
+    const recent = snapshot(restored, [later]);
+    expectRows(recent, later);
+    expectRows(snapshot(recent, [firstRow, second, later]), ...expected, later);
+    for (const filtered of [restored.messages[2], second]) {
+      const hidden = reconcile(restored, [firstRow, second], primaryScope, {
+        shouldIncludeMessage: (message) => message !== filtered,
+      });
+      expectRows(snapshot(hidden, [firstRow, second]), reply("Lead"), firstRow, second);
+    }
+  },
+);
+
+it("keeps the introduction when a visible final recovers an empty terminal", () => {
+  const meta = { runId, idempotencyKey: "answer" };
+  const final = reply("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+  const durable = savedReply("One", "saved", 2, meta);
+  const state = announce(final, terminal(projection(), {}));
+  expectRows(persist(state, durable), reply("Intro"), durable);
+});
+
+it.each([undefined, null, "3", 0, -1, 1, 2.5, 8, 9, Number.NaN, Number.POSITIVE_INFINITY])(
+  "treats an omitted or invalid receipt start (%s) as a whole-row receipt",
+  (receiptStart) => {
+    const meta = { runId, idempotencyKey: "saved" };
+    const combined = reply("🚆\n\nNoon", {
+      ...meta,
+      ...(receiptStart === undefined ? {} : { receiptStart }),
+    });
+    const durable = savedReply("Noon", "saved", 2, meta);
+    expectRows(persist(announce(combined), durable), durable);
+  },
+);
 it("recovers an empty terminal only with its matching saved occurrence", () => {
   const empty = { ...partial({ runId, idempotencyKey: "selected" }), content: [] };
   let state = terminal(projection(), { message: empty });
@@ -858,4 +1174,125 @@ it("bounds retained content receipts while remembering distinct late finals", ()
   const accepted = terminal(state, { message: different });
   expect(accepted.runs[runId]?.message).toBe(first);
   expect(acceptedFinal(accepted.runs[runId], different)).toBe(true);
+});
+
+it("accepts identical final text for distinct native receipt IDs while rejecting replay", () => {
+  const first = reply("Same answer", { runId, receiptId: "first" });
+  const second = reply("Same answer", { runId, receiptId: "second" });
+  let state = terminal(projection(), { message: first });
+  expect(acceptedFinal(state.runs[runId], structuredClone(first))).toBe(true);
+  expect(acceptedFinal(state.runs[runId], second)).toBe(false);
+  expect(
+    acceptedFinal(state.runs[runId], reply("Same answer", { runId: "other", receiptId: "first" })),
+  ).toBe(false);
+  state = terminal(state, { message: second });
+  expect(acceptedFinal(state.runs[runId], second)).toBe(true);
+  expect(terminal(state, { message: structuredClone(second) })).toBe(state);
+});
+
+it.each(["key", "id"] as const)(
+  "does not reinsert a first-arrival filtered %s receipt as live text",
+  (kind) => {
+    for (const hasPrefix of [true, false]) {
+      const receiptMeta = kind === "key" ? { idempotencyKey: "answer" } : { receiptId: "saved" };
+      const final = reply(hasPrefix ? "Intro\n\nNoon" : "Noon", {
+        runId,
+        ...receiptMeta,
+        ...(hasPrefix ? { receiptStart: 7 } : {}),
+      });
+      const savedRow = savedReply("One", "saved", 2, {
+        runId,
+        ...(kind === "key" ? { idempotencyKey: "answer" } : {}),
+      });
+      const state = announce(final);
+      const filtered = reconcile(state, [savedRow], primaryScope, {
+        shouldIncludeMessage: (message) => message !== savedRow,
+      });
+      expectRows(filtered);
+      expectRows(snapshot(filtered, [savedRow]), savedRow);
+    }
+  },
+);
+
+it("uses final receipt IDs only for native assistant messages with a run and without a key", () => {
+  const sameContent = (meta: Record<string, unknown>) => reply("Same answer", meta);
+  const cases = [
+    [
+      sameContent({ runId, idempotencyKey: "key", receiptId: "first" }),
+      sameContent({ runId, idempotencyKey: "key", receiptId: "second" }),
+    ],
+    [
+      sameContent({ runId, id: "saved", receiptId: "first" }),
+      sameContent({ runId, id: "saved", receiptId: "second" }),
+    ],
+    [
+      sameContent({ runId, receiptId: "first", importedFrom: "other" }),
+      sameContent({ runId, receiptId: "second", importedFrom: "other" }),
+    ],
+    [sameContent({ receiptId: "first" }), sameContent({ receiptId: "second" })],
+    [sameContent({ runId, receiptId: " " }), sameContent({ runId, receiptId: 123 })],
+  ];
+  for (const [first, replay] of cases) {
+    const state = terminal(projection(), { message: first });
+    expect(acceptedFinal(state.runs[runId], replay)).toBe(true);
+  }
+  const keyed = terminal(projection(), {
+    message: sameContent({ runId, idempotencyKey: "first", receiptId: "same" }),
+  });
+  expect(
+    acceptedFinal(
+      keyed.runs[runId],
+      sameContent({ runId, idempotencyKey: "second", receiptId: "same" }),
+    ),
+  ).toBe(false);
+});
+
+it.each(["other-run", "other-identity", "imported"] as const)(
+  "does not hide a live receipt when the filtered row is %s",
+  (kind) => {
+    const final = reply("Intro\n\nNoon", { runId, idempotencyKey: "answer", receiptStart: 7 });
+    const row = savedReply("One", "saved", 2, {
+      runId: kind === "other-run" ? "other" : runId,
+      idempotencyKey: kind === "other-identity" ? "other" : "answer",
+      ...(kind === "imported" ? { importedFrom: "other" } : {}),
+    });
+    const result = reconcile(announce(final), [row], primaryScope, {
+      shouldIncludeMessage: (message) => message !== row,
+    });
+    expectRows(result, final);
+  },
+);
+
+it.each(["key", "id"] as const)(
+  "does not restore the prefix of an excluded provisional %s final",
+  (kind) => {
+    const receiptMeta = kind === "key" ? { idempotencyKey: "answer" } : { receiptId: "saved" };
+    const final = reply("Intro\n\nNoon", { runId, ...receiptMeta, receiptStart: 7 });
+    const row = savedReply("One", "saved", 2, {
+      runId,
+      ...(kind === "key" ? { idempotencyKey: "answer" } : {}),
+    });
+    const filtered = reconcile(announce(final), [row], primaryScope, {
+      shouldIncludeMessage: (message) => message !== final,
+    });
+    expectRows(filtered, row);
+    expectRows(snapshot(filtered, [row]), row);
+  },
+);
+
+it("keeps the first receipt's prefix when a different same-run final is filtered", () => {
+  const first = { runId, idempotencyKey: "first" };
+  const firstRow = savedReply("Ready", "one", 1, first);
+  const earlier = persist(
+    announce(reply("Lead\n\nReady", { ...first, receiptStart: 6 })),
+    firstRow,
+  );
+  const second = { runId, receiptId: "two" };
+  const final = reply("Intro\n\nNoon", { ...second, receiptStart: 7 });
+  const secondRow = savedReply("One", "two", 2, { runId });
+  const filtered = reconcile(announce(final, earlier), [firstRow, secondRow], primaryScope, {
+    shouldIncludeMessage: (message) => message !== final,
+  });
+  expectRows(filtered, reply("Lead"), firstRow, secondRow);
+  expectRows(snapshot(filtered, [firstRow, secondRow]), reply("Lead"), firstRow, secondRow);
 });

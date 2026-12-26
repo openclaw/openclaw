@@ -8,12 +8,66 @@ import {
   projectSessionTerminalReplyMessage,
 } from "./session-projection-message-content.js";
 import {
+  isPersistedIdentity,
   readSessionMessageIdentity,
-  sameAssistantPersistenceReceipt,
+  sameTranscriptIdentity,
   type SessionMessageIdentity,
+  type SessionProjectionEntry,
 } from "./session-projection-message-identity.js";
 
 const contentIdentityEncoder = new TextEncoder();
+
+export function isWholeAnswerReceipt(entry: SessionProjectionEntry): boolean {
+  const id = entry.identity;
+  if (
+    !entry.live ||
+    id?.role !== "assistant" ||
+    !id.runId ||
+    id.isImported ||
+    isPersistedIdentity(id)
+  ) {
+    return false;
+  }
+  const meta = readRecord(readRecord(entry.message)?.["__openclaw"]);
+  return Boolean(
+    id.idempotencyKey &&
+    meta?.receiptStart === 0 &&
+    meta.runId === id.runId &&
+    meta.idempotencyKey === id.idempotencyKey,
+  );
+}
+
+export function receiptMessageId(identity: SessionMessageIdentity) {
+  return isPersistedIdentity(identity) ? identity.id : (identity.receiptId ?? null);
+}
+
+export function matchesReceiptTarget(
+  receipt: { idempotencyKey?: string | null; receiptId?: string },
+  target: SessionMessageIdentity,
+): boolean {
+  return receipt.idempotencyKey
+    ? receipt.idempotencyKey === target.idempotencyKey
+    : Boolean(receipt.receiptId && receipt.receiptId === receiptMessageId(target));
+}
+
+export function sameAssistantPersistenceReceipt(
+  left: SessionMessageIdentity | null,
+  right: SessionMessageIdentity | null,
+): boolean {
+  if (
+    left?.role !== "assistant" ||
+    right?.role !== "assistant" ||
+    left.isImported ||
+    right.isImported ||
+    !left.runId ||
+    left.runId !== right.runId
+  ) {
+    return false;
+  }
+  return isPersistedIdentity(left)
+    ? !isPersistedIdentity(right) && matchesReceiptTarget(right, left)
+    : matchesReceiptTarget(left, right);
+}
 
 export function isToolUsePersistedFinalRow(message: unknown): boolean {
   const record = readRecord(message);
@@ -46,8 +100,7 @@ export function isSessionProjectionToolContinuation(message: unknown): boolean {
   return record?.stopReason === "toolUse" && !hasDisplayableSessionMessage(message);
 }
 
-function readPersistedFinalIdentity(message: unknown): string | null {
-  const identity = readSessionMessageIdentity(message);
+function readPersistedFinalIdentity(identity: SessionMessageIdentity | null): string | null {
   if (identity?.externalSource) {
     return `import:${identity.role}:${identity.externalSource}`;
   }
@@ -57,51 +110,28 @@ function readPersistedFinalIdentity(message: unknown): string | null {
   if (identity?.sequence !== null && identity?.sequence !== undefined) {
     return `seq:${identity.role}:${identity.sequence}`;
   }
-  if (identity?.role === "assistant" && !identity.isImported && identity.idempotencyKey) {
-    return `key:assistant:${identity.idempotencyKey}`;
+  if (identity?.role === "assistant" && !identity.isImported) {
+    if (identity.idempotencyKey) {
+      return `key:assistant:${identity.idempotencyKey}`;
+    }
+    if (identity.runId && identity.receiptId) {
+      return `receipt:assistant:${JSON.stringify([identity.runId, identity.receiptId])}`;
+    }
   }
   return null;
 }
 
-function hasCompatiblePersistedFinalIdentity(currentMessage: unknown, incomingMessage: unknown) {
-  const current = readSessionMessageIdentity(currentMessage);
-  const incoming = readSessionMessageIdentity(incomingMessage);
-  if (!current || !incoming || current.role !== incoming.role) {
-    return false;
-  }
-  if (current.isImported || incoming.isImported) {
-    if (!current.isImported || !incoming.isImported) {
-      return false;
-    }
-    if (current.externalSource && incoming.externalSource) {
-      return current.externalSource === incoming.externalSource;
-    }
-    return (
-      current.sequence !== null &&
-      incoming.sequence !== null &&
-      current.sequence === incoming.sequence
-    );
-  }
-  if (sameAssistantPersistenceReceipt(current, incoming)) {
-    return true;
-  }
-  if (current.id && incoming.id) {
-    return current.id === incoming.id;
-  }
-  return (
-    current.sequence !== null &&
-    incoming.sequence !== null &&
-    current.sequence === incoming.sequence
-  );
-}
-
-export function readFinalContentIdentity(message: unknown): string | null {
+export function readFinalContentIdentity(
+  message: unknown,
+  preparedIdentity?: SessionMessageIdentity | null,
+): string | null {
   const terminalMessage = projectSessionTerminalReplyMessage(message);
   const display = readSessionMessageDisplayContent(terminalMessage);
   if (!display.text && !display.hasNonText) {
     return null;
   }
-  const identity = readSessionMessageIdentity(message);
+  const identity =
+    preparedIdentity === undefined ? readSessionMessageIdentity(message) : preparedIdentity;
   const record = readRecord(terminalMessage);
   const metadata = readRecord(record?.["__openclaw"]);
   const hash = sha256.create();
@@ -145,19 +175,22 @@ export function readSessionProjectionFinalMessageIdentity(message: unknown): str
   if (!hasDisplayableSessionMessage(message)) {
     return null;
   }
-  return readPersistedFinalIdentity(message) ?? readFinalContentIdentity(message);
+  const identity = readSessionMessageIdentity(message);
+  return readPersistedFinalIdentity(identity) ?? readFinalContentIdentity(message, identity);
 }
 
 export function canRecoverSessionProjectionFinal(
   currentMessage: unknown,
   incomingMessage: unknown,
 ): boolean {
-  if (hasDisplayableSessionMessage(currentMessage)) {
-    return false;
+  const current = readSessionMessageIdentity(currentMessage);
+  if (!readPersistedFinalIdentity(current)) {
+    return true;
   }
-  const currentIdentity = readPersistedFinalIdentity(currentMessage);
+  const incoming = readSessionMessageIdentity(incomingMessage);
   return (
-    currentIdentity === null || hasCompatiblePersistedFinalIdentity(currentMessage, incomingMessage)
+    sameTranscriptIdentity(current, incoming, true) ||
+    sameAssistantPersistenceReceipt(current, incoming)
   );
 }
 
@@ -174,102 +207,75 @@ export function hasSessionProjectionAcceptedFinal(
   );
 }
 
+const directMatch = { inferred: false };
+
 export function findUniqueSnapshotTerminalMatch(
   current: TerminalProjectionEntry,
   matches: readonly TerminalProjectionEntry[],
   run: TerminalProjectionRun | undefined,
   snapshot: readonly TerminalProjectionEntry[],
-): { entry: TerminalProjectionEntry; inferred: boolean } | null {
+  allowOrdinary = false,
+): { entry?: TerminalProjectionEntry; inferred: boolean } | null {
+  if (!matches.length) {
+    return null;
+  }
+  const single = allowOrdinary && matches.length === 1 ? matches[0] : undefined;
+  const ordinary = single ? directMatch : null;
   if (
     !current.live ||
     current.identity?.role !== "assistant" ||
     current.identity.id ||
     current.identity.sequence !== null ||
     !run ||
-    run.status === "streaming" ||
-    matches.length === 0
+    run.status === "streaming"
   ) {
-    return null;
+    return ordinary;
   }
-  const terminalContent = readFinalContentIdentity(current.message);
-  if (!terminalContent || readFinalContentIdentity(run.message) !== terminalContent) {
-    return null;
+  const terminalContent = readFinalContentIdentity(current.message, current.identity);
+  if (
+    current.message !== run.message &&
+    terminalContent !== readFinalContentIdentity(run.message)
+  ) {
+    return ordinary;
   }
-  let snapshotIndexes: Map<TerminalProjectionEntry, number> | undefined;
-  let firstUserIndex = -1;
-  let lastAssistantIndex = -1;
-  const ensureRunIndexes = (): void => {
-    if (snapshotIndexes) {
-      return;
-    }
-    const runId = current.identity?.runId;
-    const indexes = new Map<TerminalProjectionEntry, number>();
-    if (runId) {
-      snapshot.forEach((candidate, index) => {
-        if (candidate.identity?.runId === runId) {
-          if (!indexes.has(candidate)) {
-            indexes.set(candidate, index);
-          }
-          if (candidate.identity.role === "user" && firstUserIndex < 0) {
-            firstUserIndex = index;
-          } else if (candidate.identity.role === "assistant") {
-            lastAssistantIndex = index;
-          }
-        }
-      });
-    }
-    snapshotIndexes = indexes;
-  };
-  const hasTerminalSnapshotPosition = (
-    entry: TerminalProjectionEntry,
-    requireUser: boolean,
-  ): boolean => {
-    const runId = current.identity?.runId;
-    if (!runId || entry.identity?.runId !== runId) {
-      return false;
-    }
-    ensureRunIndexes();
-    const entryIndex = snapshotIndexes?.get(entry);
-    return (
-      entryIndex !== undefined &&
-      lastAssistantIndex <= entryIndex &&
-      (requireUser ? firstUserIndex >= 0 && firstUserIndex < entryIndex : lastAssistantIndex >= 0)
-    );
-  };
-  const durableTerminalMatches = matches.filter((entry) => {
+  const receipt =
+    single && sameAssistantPersistenceReceipt(single.identity, current.identity)
+      ? directMatch
+      : null;
+  if (!terminalContent) {
+    return receipt;
+  }
+  const runId = current.identity.runId;
+  let tail: number | undefined;
+  let match = null;
+  for (const entry of matches) {
     const metadata = readRecord(readRecord(entry.message)?.["__openclaw"]);
-    return (
-      (metadata?.runTerminal === true ||
-        (entry.identity?.runId === current.identity?.runId &&
-          (hasTerminalStopReason(entry.message) ||
-            (isToolUsePersistedFinalRow(entry.message) &&
-              hasTerminalSnapshotPosition(entry, false)))) ||
-        hasTerminalSnapshotPosition(entry, true)) &&
-      readFinalContentIdentity(entry.message) === terminalContent
-    );
-  });
-  const entry = durableTerminalMatches.length === 1 ? durableTerminalMatches[0] : undefined;
-  if (!entry) {
-    return null;
+    const sameRun = entry.identity?.runId === runId;
+    const inferred =
+      metadata?.runTerminal !== true && !(sameRun && hasTerminalStopReason(entry.message));
+    if (inferred) {
+      if (!runId || !sameRun) {
+        continue;
+      }
+      const index = (tail ??= snapshot.findLastIndex(
+        ({ identity }) => identity?.runId === runId && identity.role === "assistant",
+      ));
+      if (
+        snapshot[index] !== entry ||
+        (!isToolUsePersistedFinalRow(entry.message) &&
+          !snapshot.some(
+            ({ identity }, i) => i < index && identity?.runId === runId && identity.role === "user",
+          ))
+      ) {
+        continue;
+      }
+    }
+    if (readFinalContentIdentity(entry.message, entry.identity) === terminalContent) {
+      if (match) {
+        return null;
+      }
+      match = inferred ? { entry, inferred } : directMatch;
+    }
   }
-  const metadata = readRecord(readRecord(entry.message)?.["__openclaw"]);
-  return {
-    entry,
-    inferred: metadata?.runTerminal !== true && !hasTerminalStopReason(entry.message),
-  };
-}
-
-export function isUnsequencedLiveTerminal(
-  current: TerminalProjectionEntry,
-  run: TerminalProjectionRun | undefined,
-): boolean {
-  return Boolean(
-    current.live &&
-    current.identity?.role === "assistant" &&
-    !current.identity.id &&
-    current.identity.sequence === null &&
-    run &&
-    run.status !== "streaming" &&
-    readFinalContentIdentity(current.message) === readFinalContentIdentity(run.message),
-  );
+  return match ?? receipt;
 }

@@ -42,13 +42,14 @@ export function reduceSessionProjectionRunEvent(
     event.state === "delta"
       ? mergeChatStreamMessage(projection.runs[runId]?.message, event)
       : event.message;
-  const messageStopReason = isRecord(message) ? readNonemptyString(message.stopReason) : null;
-  const stopReason = readNonemptyString(event.stopReason) ?? messageStopReason;
+  const stopReason =
+    readNonemptyString(event.stopReason) ??
+    (isRecord(message) ? readNonemptyString(message.stopReason) : null);
   const errorKind = readNonemptyString(event.errorKind);
   const base = {
     runId,
     seq: typeof event.seq === "number" ? event.seq : undefined,
-    ...(message === undefined ? {} : { message }),
+    message,
     scope,
   };
   const action: SessionProjectionEvent =
@@ -69,10 +70,10 @@ export function reduceSessionProjectionRunEvent(
                   : stopReason === "error"
                     ? "error"
                     : "completed",
-          ...(event.suppressErrorNotice === true ? { suppressErrorNotice: true } : {}),
-          ...(stopReason === null ? {} : { stopReason }),
-          ...(errorKind === null ? {} : { errorKind }),
-          ...(typeof event.errorMessage === "string" ? { errorMessage: event.errorMessage } : {}),
+          suppressErrorNotice: event.suppressErrorNotice === true ? true : undefined,
+          stopReason: stopReason ?? undefined,
+          errorKind: errorKind ?? undefined,
+          errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : undefined,
         };
   const next = reduceSessionProjection(projection, action);
   return { projection: next, previousRun: projection.runs[runId], currentRun: next.runs[runId] };

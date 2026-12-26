@@ -13,6 +13,7 @@ import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createState } from "./chat-gateway.test-support.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
+import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { createState as createInFlightState } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -714,6 +715,113 @@ describe("handleChatGatewayEvent", () => {
       expect(readChatMessagesFromCache(cache, states[0]!, { sessionKey })).toEqual([
         replyText("background final"),
       ]);
+    },
+  );
+
+  it("keeps a saved introduction through run eviction, cache restoration and backfill", () => {
+    const cache = new Map();
+    const target = { sessionKey: "main" };
+    const state = createState({
+      ...target,
+      chatRunId: "run-1",
+      currentSessionId: "s1",
+      chatMessagesBySession: cache,
+    });
+    const saved = replyText("One", { runId: "run-1", id: "saved", seq: 1 });
+    receive(state, "final", {
+      message: replyText("Intro\n\nNoon", { runId: "run-1", receiptId: "saved", receiptStart: 7 }),
+    });
+    applySessionMessagePayload(state, { message: saved }, false, { kind: "history-delta" });
+    let projection = getChatSessionProjection(state);
+    for (let i = 0; i < 200; i++) {
+      projection = reduceSessionProjection(projection, {
+        type: "runTerminal",
+        runId: `later-${i}`,
+        status: "completed",
+      });
+    }
+    publishChatSessionProjection(state, projection);
+    expect(getChatSessionProjection(state).runs["run-1"]).toBeUndefined();
+    expectAssistant(state, "Intro", "One");
+    commitCurrentChatHistorySnapshot(state);
+    const cached = structuredClone(readChatSessionSnapshot(cache, state, target)!);
+    const restored = createState(target);
+    applyChatCacheSnapshot(restored, cached);
+    const newer = replyText("Next", { id: "newer", seq: 2 });
+    applyChatCacheSnapshot(restored, { ...cached, messages: [newer] });
+    expectAssistant(restored, "Next");
+    publishChatSessionProjectionMessages(restored, [saved, newer]);
+    expectAssistant(restored, "Intro", "One", "Next");
+    publishChatSessionProjectionMessages(restored, [saved, newer]);
+    applyChatCacheSnapshot(restored, { ...cached, messages: [saved, newer] });
+    expectAssistant(restored, "One", "Next");
+  });
+
+  it("keeps an unsaved introduction after restoring the selected pane from cache", async () => {
+    const cache = new Map();
+    const target = { sessionKey: "main" };
+    const state = createState({
+      ...target,
+      chatRunId: "run-1",
+      chatMessagesBySession: cache,
+      currentSessionId: "s1",
+    });
+    const meta = { runId: "run-1", idempotencyKey: "receipt" };
+    const saved = replyText("One", { ...meta, id: "saved", seq: 2 });
+    receive(state, "final", { message: replyText("Intro\n\nNoon", { ...meta, receiptStart: 7 }) });
+    applySessionMessagePayload(state, { message: saved }, false, { kind: "history-delta" });
+    expectAssistant(state, "Intro", "One");
+    commitCurrentChatHistorySnapshot(state);
+    const cached = readChatSessionSnapshot(cache, state, target)!;
+    const prepared = await createSnapshotRecord(target.sessionKey, {
+      savedAt: 1,
+      snapshot: cached,
+    });
+    const record = await parseSnapshotRecord(structuredClone(prepared?.record), target.sessionKey);
+    if (!record) {
+      throw new Error("Expected a restorable saved answer");
+    }
+    const restored = createState(target);
+    applyChatCacheSnapshot(restored, record.snapshot);
+    expectAssistant(restored, "Intro", "One");
+    applyChatCacheSnapshot(restored, { ...record.snapshot, messages: [saved] });
+    expectAssistant(restored, "Intro", "One");
+    applyChatCacheSnapshot(restored, { ...record.snapshot, messages: [saved], sessionId: "s2" });
+    expectAssistant(restored, "One");
+  });
+
+  it.each([true, false])(
+    "keeps unsaved text in a background chat after history loads (saved first: %s)",
+    (early) => {
+      const target = { sessionKey: "background" };
+      const cache = new Map();
+      const state = createState({ sessionKey: "other", chatMessagesBySession: cache });
+      const meta = { runId: "run-1", idempotencyKey: "receipt" };
+      const saved = replyText("One", { ...meta, id: "saved", seq: 1 });
+      cacheChatSessionSnapshot(cache, state, target, {
+        messages: early ? [saved] : [],
+        pagination: { hasMore: false, completeSnapshot: true },
+        sessionId: "cached-session",
+      });
+      const message = replyText("Intro\n\nNoon", { ...meta, receiptStart: 7 });
+      receive(state, "final", { ...target, message });
+      receive(state, "final", { ...target, message });
+      expect(state.chatMessages).toEqual([]);
+      const restored = createState(target);
+      const cached = readChatSessionSnapshot(cache, state, target)!;
+      for (const snapshot of [cached, structuredClone(cached)]) {
+        applyChatCacheSnapshot(restored, snapshot);
+        expectAssistant(restored, ...(early ? ["Intro", "One"] : ["Intro\n\nNoon"]));
+      }
+      const history = {
+        messages: [saved],
+        pagination: restored.chatHistoryPagination,
+        sessionId: "cached-session",
+      };
+      applyChatCacheSnapshot(restored, history);
+      expectAssistant(restored, "Intro", "One");
+      applyChatCacheSnapshot(restored, history);
+      expectAssistant(restored, "Intro", "One");
     },
   );
 
@@ -1864,4 +1972,91 @@ describe("aborted chat diagnostics", () => {
       }
     },
   );
+});
+
+it("accepts two same-run finals with identical text and different native receipt IDs", () => {
+  const state = createState({ chatRunId: "run-1" });
+  const first = textMessage("assistant", "Same answer", { runId: "run-1", receiptId: "first" });
+  const second = textMessage("assistant", "Same answer", { runId: "run-1", receiptId: "second" });
+  receive(state, "final", { message: first });
+  receive(state, "final", { message: structuredClone(first) });
+  expectAssistant(state, "Same answer");
+  receive(state, "final", { message: second });
+  receive(state, "final", { message: structuredClone(second) });
+  expectAssistant(state, "Same answer", "Same answer");
+});
+
+it("keeps a later keyless final's introduction when its saved row arrived first", () => {
+  const state = createState({ chatRunId: "run-1" });
+  const first = textMessage("assistant", "Lead\n\nReady", {
+    runId: "run-1",
+    idempotencyKey: "first",
+    receiptStart: 6,
+  });
+  const firstRow = textMessage("assistant", "Ready", {
+    runId: "run-1",
+    idempotencyKey: "first",
+    id: "one",
+    seq: 1,
+  });
+  const second = textMessage("assistant", "Intro\n\nNoon", {
+    runId: "run-1",
+    receiptId: "two",
+    receiptStart: 7,
+  });
+  const secondRow = textMessage("assistant", "One", { runId: "run-1", id: "two", seq: 2 });
+  receive(state, "final", { message: first });
+  applySessionMessagePayload(
+    state,
+    { message: firstRow, runId: "run-1", sessionKey: "main" },
+    false,
+    { kind: "history-delta" },
+  );
+  applySessionMessagePayload(
+    state,
+    { message: secondRow, runId: "run-1", sessionKey: "main" },
+    false,
+    { kind: "history-delta" },
+  );
+  receive(state, "final", { message: second });
+  expectAssistant(state, "Lead", "Ready", "Intro", "One");
+});
+
+it("keeps a later canvas preview when its saved row arrived before the final", () => {
+  const state = createState({ chatRunId: "run-1" });
+  const first = textMessage("assistant", "Lead\n\nReady", {
+    runId: "run-1",
+    idempotencyKey: "first",
+    receiptStart: 6,
+  });
+  const firstRow = textMessage("assistant", "Ready", {
+    runId: "run-1",
+    idempotencyKey: "first",
+    id: "one",
+    seq: 1,
+  });
+  const secondRow = textMessage("assistant", "One", { runId: "run-1", id: "two", seq: 2 });
+  const canvas = { type: "canvas", preview: { title: "Route" } };
+  const second = {
+    ...textMessage("assistant", "Noon", { runId: "run-1", receiptId: "two", receiptStart: 0 }),
+    content: [{ type: "text", text: "Noon" }, canvas],
+  };
+  receive(state, "final", { message: first });
+  applySessionMessagePayload(
+    state,
+    { message: firstRow, runId: "run-1", sessionKey: "main" },
+    false,
+    { kind: "history-delta" },
+  );
+  applySessionMessagePayload(
+    state,
+    { message: secondRow, runId: "run-1", sessionKey: "main" },
+    false,
+    { kind: "history-delta" },
+  );
+  receive(state, "final", { message: second });
+  expect(state.chatMessages).toHaveLength(4);
+  expect(state.chatMessages.slice(0, 2).map(extractText)).toEqual(["Lead", "Ready"]);
+  expect(state.chatMessages[2]).toMatchObject({ content: [canvas] });
+  expect(extractText(state.chatMessages[3])).toBe("One");
 });

@@ -7,6 +7,8 @@ import {
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
+import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import {
@@ -507,6 +509,39 @@ it("retires every materialized local assistant when its pending send fails", () 
   expect(owner.chatMessages).toEqual([canonical, afterBoundary]);
 });
 
+it.each(["cached", "live"] as const)(
+  "restores a %s intro when older rows are prepended outside snapshot reconciliation",
+  (source) => {
+    const owner = emptyPane();
+    const meta = { runId: "reply", idempotencyKey: "answer" };
+    const intro = message(
+      "assistant",
+      "Intro",
+      source === "cached" ? { ...meta, receiptStart: "after" } : undefined,
+    );
+    const saved = message("assistant", "One", { ...meta, id: "saved", seq: 1 });
+    const newer = persistedMessage("user", "Next", "newer", 2);
+    if (source === "cached") {
+      snapshot(owner, [intro, saved]);
+    } else {
+      reduceChat(owner, {
+        type: "runTerminal",
+        runId: meta.runId,
+        status: "completed",
+        message: message("assistant", "Intro\n\nNoon", { ...meta, receiptStart: 7 }),
+      });
+      snapshot(owner, [saved]);
+    }
+    expect(owner.chatMessages).toEqual([intro, saved]);
+    snapshot(owner, [newer]);
+    expect(owner.chatMessages).toEqual([newer]);
+    publishMessages(owner, [saved, newer]);
+    expect(owner.chatMessages).toEqual([intro, saved, newer]);
+    publishMessages(owner, owner.chatMessages);
+    expect(owner.chatMessages).toEqual([intro, saved, newer]);
+  },
+);
+
 it("keeps a retained live prefix across a later empty snapshot", () => {
   const owner = emptyPane();
   const prefix = message("assistant", "causal prefix", { runId: "same-run" });
@@ -608,4 +643,157 @@ it("does not consume a retained correction for a case-distinct sibling thread", 
     "sending",
   );
   expect(sibling.chatMessages).toEqual([]);
+});
+
+function laterReceiptFixture() {
+  const owner = emptyPane();
+  const runId = "reply";
+  const first = message("assistant", "Lead\n\nReady", {
+    runId,
+    idempotencyKey: "first",
+    receiptStart: 6,
+  });
+  const firstRow = message("assistant", "Ready", {
+    runId,
+    idempotencyKey: "first",
+    id: "one",
+    seq: 1,
+  });
+  const second = message("assistant", "Intro\n\nNoon", {
+    runId,
+    idempotencyKey: "second",
+    receiptStart: 7,
+  });
+  const secondRow = message("assistant", "One", {
+    runId,
+    idempotencyKey: "second",
+    id: "two",
+    seq: 2,
+  });
+  return { owner, runId, first, firstRow, second, secondRow };
+}
+
+it("publishes a later same-run receipt with its own prefix through the UI message owner", () => {
+  const { owner, runId, first, firstRow, second, secondRow } = laterReceiptFixture();
+  const terminal = (final: unknown) => {
+    reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: final });
+    publishMessages(owner, [...owner.chatMessages, final], {
+      event: { type: "messagePersisted", message: final, envelope: { runId } },
+    });
+  };
+  const save = (row: unknown) => {
+    publishMessages(owner, [...owner.chatMessages.slice(0, -1), row], {
+      event: { type: "messagePersisted", message: row, envelope: { runId } },
+    });
+  };
+  terminal(first);
+  save(firstRow);
+  terminal(second);
+  save(secondRow);
+  expect(owner.chatMessages.map(extractText)).toEqual(["Lead", "Ready", "Intro", "One"]);
+  expect(owner.chatMessages[1]).toBe(firstRow);
+  expect(owner.chatMessages[2]).toMatchObject({
+    __openclaw: { runId, idempotencyKey: "second", receiptStart: "after" },
+  });
+  expect(owner.chatMessages[3]).toBe(secondRow);
+  publishMessages(owner, owner.chatMessages, {
+    event: { type: "messagePersisted", message: secondRow, envelope: { runId } },
+  });
+  snapshot(owner, [firstRow, secondRow]);
+  expect(owner.chatMessages.map(extractText)).toEqual(["Lead", "Ready", "Intro", "One"]);
+});
+
+it("keeps a later final's prefix when its saved row reaches the UI owner first", () => {
+  const { owner, runId, first, firstRow, second, secondRow } = laterReceiptFixture();
+  reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: first });
+  publishMessages(owner, [first], {
+    event: { type: "messagePersisted", message: first, envelope: { runId } },
+  });
+  reduceChat(owner, { type: "messagePersisted", message: firstRow });
+  reduceChat(owner, { type: "messagePersisted", message: secondRow });
+  reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: second });
+  publishMessages(owner, [...owner.chatMessages, second], {
+    event: { type: "messagePersisted", message: second, envelope: { runId } },
+  });
+  expect(owner.chatMessages.map(extractText)).toEqual(["Lead", "Ready", "Intro", "One"]);
+  expect(owner.chatMessages[1]).toBe(firstRow);
+  expect(owner.chatMessages[2]).toMatchObject({
+    __openclaw: { runId, idempotencyKey: "second", receiptStart: "after" },
+  });
+  expect(owner.chatMessages[3]).toBe(secondRow);
+});
+
+it("does not restore an omitted event or another caller-removed row", () => {
+  const owner = emptyPane();
+  const runId = "reply";
+  const first = message("assistant", "First", { runId, idempotencyKey: "first" });
+  const removed = message("user", "Remove", { id: "old", seq: 1 });
+  const second = message("assistant", "Intro\n\nNoon", {
+    runId,
+    idempotencyKey: "second",
+    receiptStart: 7,
+  });
+  const secondRow = message("assistant", "One", {
+    runId,
+    idempotencyKey: "second",
+    id: "two",
+    seq: 2,
+  });
+  reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: first });
+  publishMessages(owner, [removed, first]);
+  reduceChat(owner, { type: "messagePersisted", message: secondRow });
+  reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: second });
+  publishMessages(owner, [first, secondRow], {
+    event: { type: "messagePersisted", message: second, envelope: { runId } },
+  });
+  expect(owner.chatMessages).toEqual([first, secondRow]);
+});
+
+it("does not restore an earlier prefix removed by the caller while publishing a later receipt", () => {
+  const { owner, runId, first, firstRow, second, secondRow } = laterReceiptFixture();
+  reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: first });
+  publishMessages(owner, [first], {
+    event: { type: "messagePersisted", message: first, envelope: { runId } },
+  });
+  reduceChat(owner, { type: "messagePersisted", message: firstRow });
+  reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: second });
+  publishMessages(owner, [...owner.chatMessages, second], {
+    event: { type: "messagePersisted", message: second, envelope: { runId } },
+  });
+  publishMessages(owner, [firstRow, secondRow], {
+    event: { type: "messagePersisted", message: secondRow, envelope: { runId } },
+  });
+  expect(owner.chatMessages.map(extractText)).toEqual(["Ready", "Intro", "One"]);
+  snapshot(owner, [firstRow, secondRow]);
+  expect(owner.chatMessages.map(extractText)).toEqual(["Ready", "Intro", "One"]);
+});
+
+it("honors the real history visibility filter on a first-arrival saved receipt", () => {
+  const owner = emptyPane();
+  const runId = "reply";
+  const final = message("assistant", "Intro\n\nNoon", {
+    runId,
+    idempotencyKey: "answer",
+    receiptStart: 7,
+  });
+  const hidden = message("assistant", "HEARTBEAT_OK", {
+    runId,
+    idempotencyKey: "answer",
+    id: "saved",
+    seq: 1,
+  });
+  expect(isVisibleChatHistoryMessage(hidden)).toBe(false);
+  expect(isVisibleChatHistoryMessage(final)).toBe(true);
+  reduceChat(owner, { type: "runTerminal", runId, status: "completed", message: final });
+  publishMessages(owner, [final], {
+    event: { type: "messagePersisted", message: final, envelope: { runId } },
+  });
+  reduceChat(owner, {
+    type: "snapshotLoaded",
+    messages: [hidden],
+    options: { shouldIncludeMessage: isVisibleChatHistoryMessage },
+  });
+  expect(owner.chatMessages).toEqual([]);
+  snapshot(owner, [hidden]);
+  expect(owner.chatMessages).toEqual([hidden]);
 });
