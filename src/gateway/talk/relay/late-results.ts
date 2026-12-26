@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { prepareAgentRunTerminalReply } from "../../../agents/agent-run-terminal-reply.js";
+import { prepareTerminalAssistantReply } from "../../../agents/assistant-terminal-reply.js";
 import { hasPendingExecResultFromRun } from "../../../agents/bash-process-registry.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -11,7 +11,6 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../../sessions/transcript-events.js";
-import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
   buildRealtimeVoiceAgentConsultSpeechPrompt,
   REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT,
@@ -192,9 +191,7 @@ export class RelayLateResults {
       run = { source: source.source ?? source, answered: false, late: true };
       this.track(runId, run);
     }
-    const { terminalReply } = prepareAgentRunTerminalReply({
-      rawText: extractAssistantPhaseText(message),
-    });
+    const { terminalReply } = prepareTerminalAssistantReply(asOptionalRecord(message));
     const text =
       terminalReply.disposition === "visible"
         ? readSpeakableRealtimeVoiceToolResult(terminalReply.text)

@@ -3099,10 +3099,10 @@ describe("talk realtime gateway relay", () => {
       registerAgentRunContext("other-1", { sessionKey: "agent:main:main" });
       commitAnswer("other-1", "Unrelated typed answer");
       commitAnswer("run-1", "Another chat's answer", "agent:main:other");
-      commitAnswer("wake-1", "42 tests passed");
+      commitAnswer("wake-1", "[[reply_to_current]] 42 tests passed");
       commitAnswer("wake-1", "42 tests passed");
       expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("42 tests passed"),
+        expect.stringMatching(/\n42 tests passed$/),
       );
     } finally {
       deleteSession(command.id);
