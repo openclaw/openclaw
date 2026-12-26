@@ -965,6 +965,51 @@ it("keeps a learned skill on and locked in a chat that saved it as off", async (
   expect(view.getAllByText("Saved as off")).toHaveLength(1);
 });
 
+it("does not offer a skill turned off in config as switchable for one chat", async () => {
+  const skill = (name: string, disabled: boolean) => ({
+    name,
+    skillKey: name,
+    source: "openclaw-workspace",
+    disabled,
+    blockedByAllowlist: false,
+    blockedByAgentFilter: false,
+    missing: { anyBins: [], bins: [], env: [], config: [], os: [] },
+  });
+  const client = {
+    request: async () => ({ skills: [skill("diffs", true), skill("team-notes", false)] }),
+  } as unknown as GatewayBrowserClient;
+  const catalog = new ComposerSkillCatalog(() => {});
+  catalog.load(client, 1, "main", () => true);
+  await catalog.read("main");
+  const toolOverrides = { skills: { diffs: true } };
+  const patch = vi.fn();
+  const [selected, setSelected] = createSignal<Menu["view"]>("skills");
+  const view = mountSolid(() => (
+    <ChatComposerPlusMenu
+      menu={makeMenu({
+        open: true,
+        view: selected(),
+        toolOverrides,
+        capabilityMenu: makeCapabilities({
+          skills: catalog.rows("main", toolOverrides),
+          onPatchToolOverrides: patch,
+        }),
+      })}
+    />
+  ));
+  await waitForMenuControl(view, "menuitemcheckbox", "team-notes");
+  expect(view.queryByRole("menuitemcheckbox", { name: "diffs", hidden: true })).toBeNull();
+  const row = view.getByRole("menuitem", { name: "diffs", description: "Disabled", hidden: true });
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  row.click();
+  expect(patch).not.toHaveBeenCalled();
+
+  setSelected("session-tools");
+  await waitForSolid(() =>
+    expect(view.getByText("Saved as on, currently unavailable")).not.toBeNull(),
+  );
+});
+
 it("does not call a saved skill off while skill status is loading or failed", async () => {
   const pending = createDeferred<null>();
   const view = mountSolid(() => (

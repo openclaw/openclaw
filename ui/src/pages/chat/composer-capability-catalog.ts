@@ -31,6 +31,10 @@ export function composerWebSearchBaseEnabled(config: Record<string, unknown> | n
   return asRecord(asRecord(asRecord(config?.tools)?.web)?.search)?.enabled !== false;
 }
 
+export function isComposerSkillUnavailable(skill: ChatComposerMenuSkill) {
+  return !skill.baseEnabled || Boolean(skill.missingDeps || skill.blocked);
+}
+
 export function resolveComposerSkills(
   skills: readonly ChatComposerMenuSkill[] | null,
   toolOverrides: SessionToolOverrides | null | undefined,
@@ -38,12 +42,9 @@ export function resolveComposerSkills(
   return (
     skills?.map((skill) => ({
       ...skill,
-      enabled:
-        skill.missingDeps || skill.blocked
-          ? false
-          : skill.learned
-            ? skill.baseEnabled
-            : (readOwnEntry(toolOverrides?.skills, skill.key) ?? skill.baseEnabled),
+      enabled: isComposerSkillUnavailable(skill)
+        ? false
+        : skill.learned || (readOwnEntry(toolOverrides?.skills, skill.key) ?? true),
     })) ?? null
   );
 }

@@ -12,7 +12,10 @@ import {
   readOwnEntry,
   resolveToolOverrideState,
 } from "../../../lib/sessions/tool-overrides.ts";
-import { resolveComposerSkills } from "../composer-capability-catalog.ts";
+import {
+  isComposerSkillUnavailable,
+  resolveComposerSkills,
+} from "../composer-capability-catalog.ts";
 import type { ChatComposerMenuSkill } from "../composer-capability-types.ts";
 import {
   handleComposerLibrarySelection,
@@ -66,9 +69,7 @@ function skillRows(
   const entries: MenuEntry[] = [];
   const filtered = rows?.filter((skill) => matches(skill.name)) ?? [];
   for (const unavailable of [false, true]) {
-    const group = filtered.filter(
-      (skill) => Boolean(skill.missingDeps || skill.blocked) === unavailable,
-    );
+    const group = filtered.filter((skill) => isComposerSkillUnavailable(skill) === unavailable);
     if (!group.length) {
       continue;
     }
@@ -94,7 +95,9 @@ function skillRows(
           ? t("chat.composer.menu.depsMissing")
           : skill.blocked
             ? t("chat.composer.menu.skillBlocked")
-            : (learnedNote ?? menu.mutationBlockedReason),
+            : unavailable
+              ? t("common.disabled")
+              : (learnedNote ?? menu.mutationBlockedReason),
       });
       groupRows.push({
         ...row,
@@ -183,7 +186,7 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       menuSection(
         `skill-setting:${key}`,
         skill?.name ?? key,
-        enabled && (skill?.missingDeps || skill?.blocked)
+        enabled && skill && isComposerSkillUnavailable(skill)
           ? t("chat.composer.menu.savedOnUnavailable")
           : state(enabled),
       ),
@@ -314,7 +317,7 @@ function handleSubviewSelection(
   if (value.startsWith("skill:")) {
     event.preventDefault();
     const skill = props.skills?.find((entry) => entry.key === value.slice("skill:".length));
-    if (skill && !skill.missingDeps && !skill.blocked && !props.mutationBlockedReason) {
+    if (skill && !isComposerSkillUnavailable(skill) && !props.mutationBlockedReason) {
       toggleCapability("skills", skill.key, skill.enabled, skill.baseEnabled);
     }
     return;
