@@ -155,6 +155,7 @@ export function createTelegramInboundBuffers({
     }
     return hydrated;
   };
+  const updateIdOf = (entry: TelegramDebounceEntry) => entry.ctx.update?.update_id ?? 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
     maxWaitMs: (entry) => (entry.debounceLane === "forward" ? undefined : fragmentGapMs * 5),
@@ -310,14 +311,42 @@ export function createTelegramInboundBuffers({
     },
   });
 
-  const cancelPending = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
+  const cancelPending = ({
+    chatId,
+    threadSpec,
+    senderId,
+    stopUpdateId,
+  }: TelegramPendingInboundTarget) => {
     if (!senderId) {
       return;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
-    inboundDebouncer.cancelKey(
-      buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId }),
-    );
+    const key = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
+    const filterKey = Symbol.for("openclaw.internal.inbound.cancelKeyWhere");
+    const internal = inboundDebouncer as typeof inboundDebouncer & {
+      [filterKey]?: (key: string, test: (entry: TelegramDebounceEntry) => boolean) => boolean;
+    };
+    const cancelKeyWhere = internal[filterKey];
+    if (!cancelKeyWhere) {
+      // Older hosts only support whole-key cancellation.
+      inboundDebouncer.cancelKey(key);
+      return;
+    }
+    let lastCancelled: TelegramDebounceEntry | undefined;
+    cancelKeyWhere(key, (entry) => {
+      const continuesCancelled =
+        lastCancelled !== undefined &&
+        isNearLimit(lastCancelled) &&
+        lastCancelled.debounceLane === "default" &&
+        entry.debounceLane === "default" &&
+        entry.msg.message_id === lastCancelled.msg.message_id + 1 &&
+        entry.msg.date - lastCancelled.msg.date <= 1;
+      if (updateIdOf(entry) > (stopUpdateId ?? Infinity) && !continuesCancelled) {
+        return false;
+      }
+      lastCancelled = entry;
+      return true;
+    });
   };
 
   return {

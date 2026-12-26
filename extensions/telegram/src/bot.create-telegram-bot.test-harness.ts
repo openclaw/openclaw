@@ -714,14 +714,19 @@ export async function dispatchSpooledPrivateText(
     updateId: number;
     replayUpdate?: "id" | "full";
   },
+  lifecycle?: Parameters<typeof runWithTelegramSpooledReplayUpdate>[2],
 ) {
   const ctx = makePrivateTextContext(params);
   const update = ctx.update ?? {};
   const replayUpdate =
     params.replayUpdate === "full" ? Object.assign({}, update, { message: ctx.message }) : update;
-  return await runWithTelegramSpooledReplayUpdate(replayUpdate, async () => {
-    await runTelegramMiddlewareChain({ ctx, finalHandler: messageHandler });
-  });
+  return await runWithTelegramSpooledReplayUpdate(
+    replayUpdate,
+    async () => {
+      await runTelegramMiddlewareChain({ ctx, finalHandler: messageHandler });
+    },
+    lifecycle,
+  );
 }
 
 export async function runTelegramMiddlewareChain(params: {

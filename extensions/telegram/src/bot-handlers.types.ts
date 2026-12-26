@@ -21,6 +21,7 @@ export type TelegramPendingInboundTarget = {
   chatId: number;
   threadSpec: TelegramThreadSpec;
   senderId: string;
+  stopUpdateId: number | undefined;
 };
 
 type TelegramMessageProcessorTurnContext = {

@@ -185,7 +185,11 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
   };
   const reportFlushError = (error: unknown, items: T[]) =>
     notifyObserver(() => params.onError?.(error, items));
-  const cancelItems = (items: T[]) => notifyObserver(() => params.onCancel?.(items));
+  const cancelItems = (items: T[]) => {
+    if (items.length > 0) {
+      notifyObserver(() => params.onCancel?.(items));
+    }
+  };
 
   const runFlush = async (items: T[]) => {
     let flush: InboundDebounceFlush;
@@ -276,26 +280,37 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     await flushBuffer(key, buffer);
   };
 
-  const cancelKey = (key: string): boolean => {
+  const cancelKeyWhere = (key: string, shouldCancel: (item: T) => boolean): boolean => {
     const pending = pendingBuffers.get(key);
     if (!pending?.size && !keyChains.has(key)) {
       return false;
     }
+    const takeCanceled = (items: T[]) => {
+      const canceled: T[] = [];
+      const kept: T[] = [];
+      for (const item of items) {
+        (shouldCancel(item) ? canceled : kept).push(item);
+      }
+      items.splice(0, items.length, ...kept);
+      return canceled;
+    };
     for (const buffer of pending ?? []) {
+      const canceledItems = takeCanceled(buffer.items);
+      if (buffer.items.length > 0) {
+        cancelItems(canceledItems);
+        continue;
+      }
       detachBuffer(key, buffer);
-      const canceledItems = buffer.items;
-      buffer.items = [];
       cancelItems(canceledItems);
       buffer.releaseReady();
     }
     for (const items of pendingImmediate.get(key) ?? []) {
-      if (items.length > 0) {
-        cancelItems(items.splice(0));
-      }
+      cancelItems(takeCanceled(items));
     }
-    pendingBuffers.delete(key);
     return true;
   };
+
+  const cancelKey = (key: string): boolean => cancelKeyWhere(key, () => true);
 
   const settleQuietFlush = async (key: string, buffer: DebounceBuffer<T>): Promise<void> => {
     if (!params.shouldHoldFlush || performance.now() >= buffer.flushDeadlineMs) {
@@ -427,5 +442,10 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     }
   };
 
-  return { enqueue, shouldBuffer, flushKey, cancelKey, drain };
+  // Private to the bundled Telegram adapter; keep the shipped SDK shape unchanged.
+  const debouncer = { enqueue, shouldBuffer, flushKey, cancelKey, drain };
+  Object.defineProperty(debouncer, Symbol.for("openclaw.internal.inbound.cancelKeyWhere"), {
+    value: cancelKeyWhere,
+  });
+  return debouncer;
 }

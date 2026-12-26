@@ -12,6 +12,7 @@ import { buildTelegramOpaqueCallbackData } from "./native-command-callback-data.
 const {
   dispatchReplyWithBufferedBlockDispatcher,
   editMessageReplyMarkupSpy,
+  getChatSpy,
   getLoadConfigMock,
   getOnHandler,
   replySpy,
@@ -173,4 +174,68 @@ it("stamps a /stop submitted by a plugin button like a tapped one", async () => 
     MessageSid: "callback:cbq-agent-choice",
     Timestamp: 1_799_999_999_000,
   });
+});
+
+it("answers a message received while a typed /stop waits for its permission check", async () => {
+  const chatId = -100778;
+  getLoadConfigMock().mockReturnValue(
+    makeTelegramConfig(
+      {
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["9"],
+        groups: { "*": { requireMention: false } },
+      },
+      { messages: { inbound: { debounceMs: 40_000 } } },
+    ),
+  );
+
+  const chat = { id: chatId, type: "supergroup", title: "Ops" };
+  const send = async (id: number, text: string, isForum?: boolean) => {
+    const message = {
+      chat: { ...chat, ...(isForum === undefined ? {} : { is_forum: isForum }) },
+      from: { id: 9, first_name: "Ada" },
+      date: 1_736_380_800 + id,
+      message_id: id,
+      text,
+    };
+    await getOnHandler("message")({
+      update: { update_id: id, message },
+      message,
+      me: telegramBotInfoForTest,
+      getFile: async () => ({}),
+    });
+  };
+  const capture = vi.spyOn(
+    await import("./bot-handlers.inbound-buffer.js"),
+    "createTelegramInboundBuffers",
+  );
+  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  const buffers = capture.mock.results[0];
+  if (buffers?.type !== "return") {
+    throw new Error("Missing inbound buffers");
+  }
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    getChatSpy.mockImplementationOnce(async () => {
+      await send(101, "sent before", false);
+      await send(103, "sent after", false);
+      return { ...chat, is_forum: false };
+    });
+    await send(102, "/stop");
+    expect(getChatSpy).toHaveBeenCalledOnce();
+
+    const index = timers.mock.calls.findLastIndex(
+      ([, delay]) => Number(delay) > 39_000 && Number(delay) <= 40_000,
+    );
+    clearTimeout(timers.mock.results[index]?.value as ReturnType<typeof setTimeout>);
+    const flush = timers.mock.calls[index]?.[0] as (() => void) | undefined;
+    if (!flush) {
+      throw new Error("Missing Telegram debounce timer");
+    }
+    flush();
+    await buffers.value.inboundDebouncer.drain();
+    expect(replySpy.mock.calls.map(([ctx]) => ctx.RawBody)).toEqual(["/stop", "sent after"]);
+  } finally {
+    timers.mockRestore();
+  }
 });

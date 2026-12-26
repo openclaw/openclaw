@@ -255,7 +255,12 @@ export function createTelegramInboundPipeline({
           : Promise.resolve(false);
 
       if (await abortControlAuthorized) {
-        cancelPending({ chatId, threadSpec, senderId });
+        cancelPending({
+          chatId,
+          threadSpec,
+          senderId,
+          stopUpdateId: syntheticContext.update?.update_id,
+        });
       }
 
       if (
