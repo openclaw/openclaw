@@ -355,7 +355,6 @@ async function loadGitHubDetailWithIdentity(
       source?.itemPage ??
       (await readPage(parsed.kind === "commit" ? itemUrl + "?per_page=" + FILE_LIMIT : itemUrl));
     const host = session?.host ?? "github.com";
-    let avatar: Promise<string | undefined> | undefined;
     const fetchDetail = async (): Promise<ControlUiLinkReaderDocument> => {
       if (!isRecord(itemPage.value)) {
         throw new ControlUiGitHubError(502, "GitHub response was not an object");
@@ -421,9 +420,10 @@ async function loadGitHubDetailWithIdentity(
       }
 
       const { preview, avatarUrl } = parseControlUiGitHubPreviewResponse(parsed, value);
-      if (section === undefined || section === "overview") {
-        avatar = fetchAvatarDataUrl(avatarUrl, fetchImpl, AbortSignal.timeout(AVATAR_BUDGET_MS));
-      }
+      const avatar =
+        section === undefined || section === "overview"
+          ? fetchAvatarDataUrl(avatarUrl, fetchImpl, AbortSignal.timeout(AVATAR_BUDGET_MS))
+          : undefined;
       const content = markdownBody(value.body, BODY_MAX_CHARS);
       const discussionCount = includeDiscussion ? requiredCount(value, "comments") : 0;
       const reviewCount =
@@ -476,7 +476,8 @@ async function loadGitHubDetailWithIdentity(
       const commentsTotal = (discussion?.commentsTotal ?? 0) + (review?.commentsTotal ?? 0);
       const commentsTruncated =
         discussion?.commentsTruncated === true || review?.commentsTruncated === true;
-      const view = githubPreviewView(preview, host);
+      const avatarDataUrl = await avatar;
+      const view = githubPreviewView(avatarDataUrl ? { ...preview, avatarDataUrl } : preview, host);
       const metadata = githubChangeMetadata(preview.additions, preview.deletions);
       const headRef = readOptionalGitHubString(head, "ref")?.slice(0, 256);
       const baseRef = readOptionalGitHubString(base, "ref")?.slice(0, 256);
@@ -527,10 +528,7 @@ async function loadGitHubDetailWithIdentity(
       }
     }
     const result = { document, repositoryId, repositoryUrls: [...repositoryUrls] };
-    const [imageUrl] = await Promise.all([avatar, assertDelivery(result)]);
-    if (imageUrl) {
-      document.imageUrl = imageUrl;
-    }
+    await assertDelivery(result);
     return section === "overview" && parsed.kind !== "issue" ? { ...result, itemPage } : result;
   };
   const entry = {

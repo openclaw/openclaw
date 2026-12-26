@@ -9,6 +9,7 @@ import UIKit
 struct ChatPRReaderTests {
     private final class Transport: ChatPRReaderTransport, @unchecked Sendable {
         var refreshes: [Bool] = []
+        var checkRefreshes: [Bool] = []
         var overview: @Sendable (String) async throws -> Data? = { Transport.overview($0) }
         var checks: @Sendable (String) async throws -> Data? = { Transport.checks($0) }
         var picture: @Sendable (String) async throws -> Data? = { _ in nil }
@@ -29,8 +30,9 @@ struct ChatPRReaderTests {
             return try await self.overview(url)
         }
 
-        func pullRequestChecks(url: String, sessionKey _: String) async throws -> Data? {
-            try await self.checks(url)
+        func pullRequestChecks(url: String, sessionKey _: String, refresh: Bool) async throws -> Data? {
+            self.checkRefreshes.append(refresh)
+            return try await self.checks(url)
         }
 
         func pullRequestAuthorImage(url: String, sessionKey _: String) async throws -> Data? {
@@ -103,6 +105,7 @@ struct ChatPRReaderTests {
         self.transport.checks = { Transport.checks($0) }
         await self.load(pr, retry: true)
         #expect(self.reader.entries[pr.url]?.checksRead == .settled)
+        #expect(self.transport.refreshes == [false] && self.transport.checkRefreshes == [false, true])
     }
 
     @Test(.testWaitLimit, arguments: ["a1", "b2"])
@@ -139,6 +142,22 @@ struct ChatPRReaderTests {
         #expect(entry.pullRequest?.details?.checks?.passed == (revision == "a1" ? 1 : nil))
         checksRelease.open()
         await task.value
+        #expect(self.transport.refreshes == [false, true])
+    }
+
+    @Test func `retrying checks after a push reads the pull request again`() async throws {
+        let pr = try self.pull(42)
+        self.transport.checks = { _ in throw URLError(.timedOut) }
+        await self.load(pr)
+        self.transport.overview = { Transport.overview($0, state: "Draft", revision: "b2") }
+        self.transport.checks = { url in
+            let checks = #"{"total":1,"items":[{"name":"build","state":"success"}]}"#
+            return Data(#"{"url":"\#(url)","revision":"b2","checks":\#(checks)}"#.utf8)
+        }
+        await self.load(pr, retry: true)
+        let entry = try #require(self.reader.entries[pr.url])
+        #expect(entry.pullRequest?.details?.state == "draft" && entry.checksRead == .settled)
+        #expect(entry.pullRequest?.details?.checks?.passed == 1)
         #expect(self.transport.refreshes == [false, true])
     }
 

@@ -51,6 +51,9 @@ struct ChatPullRequestLinksTests {
             #expect(ChatPullRequestLink.title(of: url, in: ["Hi", "See [\(label)](\(link))."]) ==
                 "Keep the sheet still", "\(label)")
         }
+        let first = "[#210798 Keep the sheet still](\(link))"
+        #expect(ChatPullRequestLink.title(of: url, in: [first, "Again: \(first)"]) == "Keep the sheet still")
+        #expect(ChatPullRequestLink.title(of: url, in: ["\(first) or [#210798 Another name](\(link))"]) == nil)
     }
 
     @Test func unlinkedPullRequestFromSheetID() throws {

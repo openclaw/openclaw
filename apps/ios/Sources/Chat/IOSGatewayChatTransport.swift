@@ -34,12 +34,13 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true
     }
 
-    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data? {
+    func pullRequestChecks(url: String, sessionKey: String, refresh: Bool) async throws -> Data? {
         let scoped = URL(string: url)?.host?.lowercased() != "github.com"
         let method = scoped ? "github.sessionDetail" : "github.detail"
         guard let route = await self.currentSessionMutationRoute(),
               await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
         var params: [String: AnyCodable] = ["url": .init(url), "section": .init("checks")]
+        if refresh { params["refresh"] = .init(true) }
         if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }

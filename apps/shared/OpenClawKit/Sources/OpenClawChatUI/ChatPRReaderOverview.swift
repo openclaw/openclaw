@@ -8,14 +8,14 @@ import UIKit
 public protocol ChatPRReaderTransport: Sendable {
     func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data?
     /// The reader's checks section. The overview leaves checks for a later read.
-    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data?
+    func pullRequestChecks(url: String, sessionKey: String, refresh: Bool) async throws -> Data?
     func pullRequestAuthorImage(url: String, sessionKey: String) async throws -> Data?
     /// Whether the connected Gateway can read this pull request at all.
     func canReadPullRequest(url: String) async -> Bool
 }
 
 extension ChatPRReaderTransport {
-    public func pullRequestChecks(url _: String, sessionKey _: String) async throws -> Data? {
+    public func pullRequestChecks(url _: String, sessionKey _: String, refresh _: Bool) async throws -> Data? {
         nil
     }
 
@@ -159,6 +159,13 @@ final class ChatPRReader {
         if let last, !changed, !retry, self.failures[url] == nil, last.checksRead == .settled,
            now - last.received < lifetime { return }
 
+        if retry, let last, !changed, self.failures[url] == nil, last.checksRead == .failed {
+            self.entries[url]?.checksRead = .loading
+            let sameHead = await self.loadChecks(
+                url, sessionKey: sessionKey, transport: transport, generation: generation, refresh: true)
+            guard !sameHead, !Task.isCancelled, generation == self.generation else { return }
+        }
+
         self.failures[url] = nil
         self.readCount += 1
         let read = self.readCount
@@ -190,8 +197,8 @@ final class ChatPRReader {
         let needsImage = entry.image == nil && entry.overview.author != nil
         async let image: Void = needsImage
             ? self.loadImage(url, sessionKey: sessionKey, transport: transport, generation: generation) : ()
-        async let checks: Void = needsChecks
-            ? self.loadChecks(url, sessionKey: sessionKey, transport: transport, generation: generation) : ()
+        async let checks = needsChecks
+            ? self.loadChecks(url, sessionKey: sessionKey, transport: transport, generation: generation) : true
         _ = await (image, checks)
     }
 
@@ -207,19 +214,24 @@ final class ChatPRReader {
     }
 
     private func loadChecks(
-        _ url: String, sessionKey: String, transport: any ChatPRReaderTransport, generation: Int) async
+        _ url: String,
+        sessionKey: String,
+        transport: any ChatPRReaderTransport,
+        generation: Int,
+        refresh: Bool = false) async -> Bool
     {
-        let data = try? await transport.pullRequestChecks(url: url, sessionKey: sessionKey)
-        guard !Task.isCancelled, generation == self.generation, let entry = self.entries[url] else { return }
-        guard let data, let section = ChatPRReaderOverview.decode(data, for: url),
-              section.revision == nil || section.revision == entry.overview.revision,
-              section.checks?.isUnavailable == false, var merged = entry.merging(checks: data)
+        let data = try? await transport.pullRequestChecks(url: url, sessionKey: sessionKey, refresh: refresh)
+        guard !Task.isCancelled, generation == self.generation, let entry = self.entries[url] else { return true }
+        let section = data.flatMap { ChatPRReaderOverview.decode($0, for: url) }
+        let sameHead = section?.revision == nil || section?.revision == entry.overview.revision
+        guard sameHead, let data, section?.checks?.isUnavailable == false, var merged = entry.merging(checks: data)
         else {
             self.entries[url]?.checksRead = .failed
-            return
+            return sameHead
         }
         merged.checksRead = .settled
         self.entries[url] = merged
+        return true
     }
 
     private func store(_ entry: Entry, for url: String) {

@@ -655,26 +655,6 @@ describe("progressive GitHub documents", () => {
     },
   );
 
-  it("loads the author's picture during the final visibility check", async () => {
-    vi.useFakeTimers();
-    try {
-      const author = { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/9" };
-      const { read } = fixture("pull", { ...fullPull(), user: author }, async (path) => {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 100);
-        });
-        return path === "/u/9" ? pngResponse() : undefined;
-      });
-      const started = Date.now();
-      const pending = read("overview");
-      await vi.runAllTimersAsync();
-      expect((await pending).imageUrl).toBe("data:image/png;base64,iVBORw==");
-      expect(Date.now() - started).toBe(300);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it.each([200, 503])("overlaps comment reads (HTTP %s)", async (status) => {
     vi.useFakeTimers();
     try {

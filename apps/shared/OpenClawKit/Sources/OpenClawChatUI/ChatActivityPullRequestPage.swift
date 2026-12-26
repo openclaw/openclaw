@@ -72,7 +72,7 @@ struct ChatActivityPullRequestPage: View {
                         loading: failure == nil && !unreadable)
                     if failure != nil || unreadable {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Couldn’t load this pull request.")
+                            Text(verbatim: Self.loadMessage(failure))
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
                             // An overview without a PR state is cached; retrying it would do nothing.
                             if let failure, failure != .refused {
@@ -120,10 +120,18 @@ struct ChatActivityPullRequestPage: View {
         }
     }
 
+    private static func loadMessage(_ failure: ChatPRReader.Failure?) -> String {
+        switch failure {
+        case .rateLimited: String(localized: "GitHub limited requests for now. Wait a moment, then try again.")
+        case .refused: String(localized: "GitHub refused access. Open the pull request on GitHub to check your access.")
+        case .unreachable, nil: String(localized: "Couldn’t load this pull request.")
+        }
+    }
+
     private static func staleMessage(_ status: String) -> String {
         switch status {
         case "rate-limited": String(localized: "GitHub limited updates for now. These are the last details received.")
-        case "refused": String(localized: "Couldn’t update this pull request. These are the last details received.")
+        case "refused": String(localized: "GitHub refused access. These are the last details received.")
         default: String(localized: "Couldn’t reach GitHub. These are the last details received.")
         }
     }

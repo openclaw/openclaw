@@ -91,15 +91,19 @@ struct ChatPullRequestLink: Equatable {
         let number = "#\(item.number)"
         let target = NSRegularExpression.escapedPattern(for: url.absoluteString)
         let label = #"\[(?:[A-Za-z0-9_./-]+)?\#(number)[\s:–—-]+([^\[\]\n]*[^\[\]\n\s])\]\(\#(target)\)"#
+        var titles: Set<String> = []
         for message in messages where message.contains(url.absoluteString) {
-            guard let range = message.range(of: label, options: .regularExpression) else { continue }
-            let link = message[range]
-            guard let start = link.range(of: number)?.upperBound, let end = link.range(of: "](")?.lowerBound,
-                  start < end else { continue }
-            return link[start..<end].trimmingCharacters(
-                in: .whitespaces.union(CharacterSet(charactersIn: ":–—-")))
+            var rest = message[...]
+            while let range = rest.range(of: label, options: .regularExpression) {
+                let link = rest[range]
+                rest = rest[range.upperBound...]
+                guard let start = link.range(of: number)?.upperBound, let end = link.range(of: "](")?.lowerBound,
+                      start < end else { continue }
+                titles.insert(link[start..<end].trimmingCharacters(
+                    in: .whitespaces.union(CharacterSet(charactersIn: ":–—-"))))
+            }
         }
-        return nil
+        return titles.count == 1 ? titles.first : nil
     }
 }
 
@@ -306,7 +310,7 @@ struct ChatPullRequestLinkSheet: ViewModifier {
             return true
         }
         cache.linkTitles[address] = ChatPullRequestLink.title(
-            of: url, in: self.viewModel.messages.lazy.reversed().map { message in
+            of: url, in: self.viewModel.messages.lazy.map { message in
                 message.content.compactMap(\.text).joined(separator: "\n")
             })
         // A Gateway without a GitHub reader can't describe a PR the chat doesn't link; the link opens as usual.
