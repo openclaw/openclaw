@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { model as makeCatalogModel } from "../agents/model-catalog-fixtures.test-support.js";
+import { parseRegistryRuntimeModels } from "../agents/sessions/model-registry-runtime-model.js";
+import { validateModelsConfig } from "../agents/sessions/model-registry-schema.js";
 import { buildOpenAICompatibleLiveModels } from "./provider-catalog-live-normalize.internal.js";
 import type { ModelProviderConfig } from "./provider-model-shared.js";
 
@@ -9,10 +12,13 @@ const fallback = {
   models: [],
 } as unknown as ModelProviderConfig;
 
-function firstModel(row: Record<string, unknown>) {
+function firstModel(row: Record<string, unknown>, metadataPolicy?: "account" | "configured") {
   const [model] = buildOpenAICompatibleLiveModels(
     [{ object: "model", capabilities: { chat: true }, ...row }],
     fallback,
+    undefined,
+    undefined,
+    metadataPolicy,
   );
   return model;
 }
@@ -116,11 +122,42 @@ describe("live discovery vendor token-limit fields", () => {
     expect(model?.maxTokens).toBe(32_000);
   });
 
-  it("uses the shared output default when a row advertises no limits", () => {
-    const model = firstModel({ id: "bare-model" });
-    expect(model?.contextWindow).toBe(128_000);
-    expect(model?.maxTokens).toBe(32_768);
-  });
+  it.each([undefined, 65_536])(
+    "preserves account output limits through catalog serialization (%s)",
+    (limit) => {
+      const model = firstModel(
+        {
+          id: "bare-model",
+          reasoning: true,
+          ...(limit === undefined ? {} : { max_tokens: limit }),
+        },
+        "account",
+      );
+      expect(model?.contextWindow).toBe(128_000);
+      expect(model?.maxTokens).toBe(limit ?? 32_768);
+      const stored: unknown = JSON.parse(
+        JSON.stringify({
+          providers: {
+            compatible: { api: "anthropic-messages", baseUrl: fallback.baseUrl, models: [model] },
+          },
+        }),
+      );
+      if (!validateModelsConfig.Check(stored)) {
+        throw new Error("Expected a valid serialized catalog");
+      }
+      const [runtime] = parseRegistryRuntimeModels(stored.providers, new Map());
+      if (!runtime) {
+        throw new Error("Expected a catalog runtime model");
+      }
+      const anthropic = { ...runtime, api: "anthropic-messages" as const };
+      expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
+        limit ?? 32_000,
+      );
+      expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
+        limit ?? 32_768,
+      );
+    },
+  );
 
   it("keeps half of a small advertised window for input", () => {
     const model = firstModel({ id: "small-model", context_length: 32_768 });

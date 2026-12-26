@@ -217,7 +217,13 @@ export function mergeProviderModelRows<T extends { id: string }>(existing: T, in
       (defaulted && !hasDefaultedInput(incoming)));
   const merged = { ...incoming, ...existing, ...(useIncoming ? { input: incomingInput } : {}) };
   copyDefaultedInput(useIncoming ? incoming : existing, merged);
-  copyDefaultedMaxTokens(Object.hasOwn(existing, "maxTokens") ? existing : incoming, merged);
+  const maxTokensSource = Object.hasOwn(existing, "maxTokens") ? existing : incoming;
+  copyDefaultedMaxTokens(maxTokensSource, merged);
+  if (asOptionalRecord(maxTokensSource)?.maxTokensDefaulted === true) {
+    Object.assign(merged, { maxTokensDefaulted: true });
+  } else {
+    Reflect.deleteProperty(merged, "maxTokensDefaulted");
+  }
   return merged;
 }
 

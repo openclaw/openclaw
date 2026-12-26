@@ -11,7 +11,8 @@ export type ProviderRuntimeModel = Omit<Model, "compat"> & {
   contextWindowDefault?: string;
   contextTokens?: number;
   contextWindowSource?: "synthetic";
-  maxTokensSource?: "configured" | "discovered" | "configured-default" | "discovered-default";
+  maxTokensSource?: "configured" | "discovered";
+  maxTokensDefaulted?: boolean;
   params?: Record<string, unknown>;
   requestTimeoutMs?: number;
   toolSearchMode?: "tools" | false;

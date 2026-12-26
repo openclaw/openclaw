@@ -48,13 +48,21 @@ it.each([undefined, 65_536])(
     const captured = captureProviderSource(
       {
         ...transport,
-        models: [{ ...model, api: "anthropic-messages" }],
+        models: [
+          {
+            id: model.id,
+            maxTokens: model.maxTokens,
+            ...("maxTokensDefaulted" in model && model.maxTokensDefaulted === true
+              ? { maxTokensDefaulted: true }
+              : {}),
+          },
+        ],
       },
       "static",
     );
     const projected = {
       ...model,
-      maxTokensSource: captured.models?.[0]?.maxTokensSource,
+      maxTokensDefaulted: captured.models?.[0]?.maxTokensDefaulted,
       api: "anthropic-messages" as const,
     };
     expect(resolveAnthropicTransportOptions(projected, { reasoning: "off" }).maxTokens).toBe(
@@ -65,6 +73,26 @@ it.each([undefined, 65_536])(
     );
   },
 );
+
+it.each([65_536, 200_000])("honors a declared limit replacing a template default (%s)", (limit) => {
+  const original = template("default-template", {
+    ...transport,
+    maxTokens: 200_000,
+    maxTokensDefaulted: true,
+  });
+  const model = cloneFirstTemplateModel({
+    ...input([original]),
+    templateIds: [original.id],
+    patch: { maxTokens: limit },
+  });
+  if (!model) {
+    throw new Error("Expected a cloned model");
+  }
+  expect(
+    resolveAnthropicTransportOptions({ ...model, api: "anthropic-messages" }, { reasoning: "off" })
+      .maxTokens,
+  ).toBe(limit);
+});
 
 it.each([false, true])("clones and normalizes the first available template (found=%s)", (found) => {
   const original = template("template-a", { name: "Template A" });

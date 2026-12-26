@@ -733,11 +733,18 @@ function buildOpenAICompatibleLiveModel(
     readLiveModelContextWindow(record) ??
     template?.contextWindow ??
     128_000;
+  const listedMaxTokens = readLiveModelMaxTokens(record);
   const maxTokens =
-    readLiveModelMaxTokens(record) ??
+    listedMaxTokens ??
     fallback.maxTokens ??
     template?.maxTokens ??
     resolveDefaultModelMaxTokens(contextWindow);
+  const maxTokensDefaulted =
+    configured?.maxTokens !== undefined
+      ? configured.maxTokensDefaulted === true
+      : listedMaxTokens === undefined &&
+        fallback.maxTokens === undefined &&
+        (template?.maxTokens === undefined || template.maxTokensDefaulted === true);
   const explicitReasoning = readLiveModelCatalogBooleanField(record, [
     "reasoning",
     "supports_reasoning",
@@ -806,12 +813,18 @@ function buildOpenAICompatibleLiveModel(
       configured?.maxTokens ??
       (configured ? asPositiveSafeInteger(fallback.maxTokens) : undefined) ??
       (metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens),
+    ...(maxTokensDefaulted ? { maxTokensDefaulted: true } : {}),
   };
   if (configured) {
-    return { ...configured, ...discovered };
+    const { maxTokensDefaulted: _defaultedMaxTokens, ...configuredMetadata } = configured;
+    return { ...configuredMetadata, ...discovered };
   }
 
-  const { inference: _exactInference, ...exactWithoutInference } = exact ?? {};
+  const {
+    inference: _exactInference,
+    maxTokensDefaulted: _defaultedMaxTokens,
+    ...exactWithoutInference
+  } = exact ?? {};
   return {
     ...exactWithoutInference,
     ...(reasoning && defaults

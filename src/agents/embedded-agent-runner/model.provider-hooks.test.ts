@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
+import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import { normalizeGeminiToolSchemas } from "../../plugin-sdk/provider-tools.js";
@@ -45,6 +46,25 @@ function resolve(
     runtimeHooks: { ...resolveRuntimeHooks(), ...hooks },
   });
 }
+
+it("honors a provider-declared limit replacing a synthesized limit", () => {
+  const overrides = {
+    api: "anthropic-messages" as const,
+    maxTokens: 200_000,
+    maxTokensSource: "configured",
+    maxTokensDefaulted: true,
+  };
+  const model = resolve(overrides, undefined, {
+    normalizeProviderResolvedModelWithPlugin: ({ context }) => ({
+      ...context.model,
+      maxTokens: 65_536,
+    }),
+  });
+  expect(model).toMatchObject({ api: "anthropic-messages", maxTokensSource: "configured" });
+  expect(
+    resolveAnthropicTransportOptions({ ...model, api: "anthropic-messages" }, {}).maxTokens,
+  ).toBe(65_536);
+});
 
 it.each([true, false])("takes required thinking from the final transport (%s)", (required) => {
   const resolved = resolve({ reasoning: false }, undefined, {

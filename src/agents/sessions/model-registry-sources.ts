@@ -44,19 +44,12 @@ export function captureProviderSource(
       : { api: provider.api, baseUrl: provider.baseUrl, compat: provider.compat }),
     models: provider.models?.map((model) => {
       const { headers: _headers, ...inventory } = model;
-      const defaulted =
-        model.maxTokensSource === "configured-default" ||
-        model.maxTokensSource === "discovered-default";
       const maxTokensSource: typeof model.maxTokensSource =
         source === "composed"
           ? model.maxTokensSource
           : source === "static"
-            ? defaulted
-              ? "discovered-default"
-              : "discovered"
-            : defaulted
-              ? "configured-default"
-              : "configured";
+            ? "discovered"
+            : "configured";
       return Object.assign(source === "authored" ? model : inventory, {
         api: model.api ?? provider.api,
         baseUrl: model.baseUrl ?? provider.baseUrl,
