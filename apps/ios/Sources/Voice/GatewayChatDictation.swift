@@ -25,6 +25,7 @@ final class GatewayChatDictation {
     private let capture = IOSRealtimeTalkAudioCapture(voiceProcessing: false)
     private let frames = AsyncThrowingStream<RealtimeTalkAudioFrame, Error>.makeStream()
     private let results = AsyncThrowingStream<String, Error>.makeStream()
+    private let readiness = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
     private var relay: ChatDictationRelay?
     private var cancelled = false
     private var failure: Failure?
@@ -88,9 +89,10 @@ final class GatewayChatDictation {
         self.stopAudio()
     }
 
-    private func armFinalEventDeadline() {
+    private func armEventDeadline(after seconds: Int) {
+        self.deadline?.cancel()
         self.deadline = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(25)) } catch { return }
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard !Task.isCancelled else { return }
             self?.fail(.timeout)
         }
@@ -98,6 +100,7 @@ final class GatewayChatDictation {
 
     private func stopAudio() {
         self.meter.stop()
+        self.capture.stopObservingInputLoss()
         if self.activated {
             self.capture.stop()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -108,6 +111,7 @@ final class GatewayChatDictation {
 
     func cancel() {
         self.cancelled = true
+        self.readiness.continuation.finish()
         self.deadline?.cancel()
         self.pendingClose?.cancel()
         self.relay?.cancel()
@@ -116,8 +120,10 @@ final class GatewayChatDictation {
     }
 
     private func fail(_ error: Failure) {
-        guard self.failure == nil else { return }
+        guard !self.cancelled, self.failure == nil else { return }
         self.failure = error
+        self.phase = .processing
+        self.readiness.continuation.finish()
         self.pendingClose?.cancel()
         self.stopAudio()
         self.results.continuation.finish(throwing: error)
@@ -169,8 +175,11 @@ final class GatewayChatDictation {
                     "brain": AnyCodable("none"),
                 ],
                 15000)
-        } catch is GatewayResponseError {
+        } catch let error as GatewayResponseError {
+            if Failure.requestError(error) as? Failure == .timeout { throw Failure.timeout }
             throw Failure.refused
+        } catch {
+            throw Failure.requestError(error)
         }
         let created = try JSONDecoder().decode(ChatDictationRelay.Created.self, from: data)
         let session = AnyCodable(created.sessionId)
@@ -198,6 +207,11 @@ final class GatewayChatDictation {
                 guard frame.event == "talk.event", let payload = frame.payload,
                       let event = try? GatewayPayloadDecoding.decode(payload, as: ChatDictationRelay.Event.self)
                 else { continue }
+                if event.type == "ready", event.transcriptionSessionId == self.relay?.id {
+                    self.readiness.continuation.yield(())
+                    self.readiness.continuation.finish()
+                    continue
+                }
                 do {
                     if let text = try self.relay?.receive(event) {
                         self.results.continuation.yield(text)
@@ -212,7 +226,21 @@ final class GatewayChatDictation {
             if !Task.isCancelled { self.fail(.unavailable) }
         }
         defer { events.cancel() }
+        if created.transcriptionSessionId != nil {
+            self.armEventDeadline(after: 15)
+            var signal = self.readiness.stream.makeAsyncIterator()
+            let received: Void? = await signal.next()
+            self.deadline?.cancel()
+            try self.check()
+            guard received != nil, await transport.isCurrent() else { throw Failure.unavailable }
+            try self.check()
+        }
         try startAudio()
+        try self.check()
+        self.capture.observeInputLoss { [weak self] in
+            guard let self, self.phase == .listening else { return }
+            self.fail(.unavailable)
+        }
         self.phase = .listening
         let limit = Task {
             try await Task.sleep(for: .seconds(Self.recordingLimitSeconds))
@@ -232,16 +260,12 @@ final class GatewayChatDictation {
             connection.cancel()
         }
         try await self.uploadAudio(from: self.frames.stream) { chunk in
-            do {
-                _ = try await transport.request(
-                    "talk.session.appendAudio",
-                    [
-                        "sessionId": session, "audioBase64": AnyCodable(chunk.base64EncodedString()),
-                    ],
-                    5000)
-            } catch let error as GatewayResponseError {
-                throw self.failure ?? Failure.relayError(error.message)
-            }
+            _ = try await transport.request(
+                "talk.session.appendAudio",
+                [
+                    "sessionId": session, "audioBase64": AnyCodable(chunk.base64EncodedString()),
+                ],
+                5000)
         }
         try self.check()
         try await self.close(transport: transport, session: session)
@@ -271,17 +295,25 @@ final class GatewayChatDictation {
             }
         } catch {
             try self.check()
-            throw error
+            throw Failure.requestError(error)
         }
         try self.check()
         // Bound the final event wait only after the Gateway has acknowledged close.
-        self.armFinalEventDeadline()
+        self.armEventDeadline(after: 25)
     }
 
     func uploadAudio(
         from frames: AsyncThrowingStream<RealtimeTalkAudioFrame, Error>,
         send: (Data) async throws -> Void) async throws
     {
+        func append(_ chunk: Data) async throws {
+            do {
+                try await send(chunk)
+            } catch {
+                try self.check()
+                throw Failure.requestError(error)
+            }
+        }
         // One second of 8 kHz µ-law keeps sequential requests ahead of slow acknowledgements.
         let batchBytes = 8000
         var encoder = ChatDictationRelay.AudioEncoder()
@@ -290,12 +322,29 @@ final class GatewayChatDictation {
             try self.check()
             pending.append(encoder.append(frame.data))
             while pending.count >= batchBytes {
-                try await send(pending.prefix(batchBytes))
+                try await append(pending.prefix(batchBytes))
                 try self.check()
                 pending.removeFirst(batchBytes)
             }
         }
         try self.check()
-        if !pending.isEmpty { try await send(pending) }
+        if !pending.isEmpty { try await append(pending) }
+    }
+}
+
+extension ChatDictationRelay.Failure {
+    fileprivate static func requestError(_ error: Error) -> Error {
+        if error is CancellationError || error is Self { return error }
+        if let response = error as? GatewayResponseError {
+            if response.code == "TIMEOUT" || response.code == "DEADLINE_EXCEEDED" { return timeout }
+            return self.relayError(response.message)
+        }
+        let cause = error as NSError
+        if (cause.domain == "Gateway" && cause.code == 5) ||
+            (cause.domain == NSURLErrorDomain && cause.code == NSURLErrorTimedOut)
+        {
+            return Self.timeout
+        }
+        return Self.unavailable
     }
 }

@@ -45,8 +45,8 @@ struct ChatDictationRelay {
         case microphone, unavailable, refused, tooLong, empty, timeout
 
         static func relayError(_ message: String?) -> Self {
-            if let message, message.hasPrefix("Transcription provider "),
-               message.hasSuffix(" timed out while finalizing dictation.")
+            if let message = message?.lowercased(),
+               message.contains("timed out") || message.hasSuffix(" timeout") || message.contains("deadline exceeded")
             {
                 return .timeout
             }
