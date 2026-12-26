@@ -309,4 +309,26 @@ describe.skipIf(process.platform === "win32")("resolveFilesystemPath", () => {
     expect(() => resolveFilesystemPath(`${root}/missing/../plugin-link`)).toThrow("ENOENT");
     expect(() => resolveFilesystemPath(`${root}/file-link/../plugin-link`)).toThrow("ENOTDIR");
   });
+
+  it("enforces POSIX directory suffixes without breaking directories or missing targets", () => {
+    const root = fs.realpathSync(tempDirs.make("filesystem-path-suffix-"));
+    const dir = path.join(root, "sub");
+    const file = path.join(root, "test.zip");
+    const fileLink = path.join(root, "file-link");
+    const dirLink = path.join(root, "dir-link");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(file, "original");
+    fs.symlinkSync(file, fileLink);
+    fs.symlinkSync(dir, dirLink);
+
+    for (const bad of [`${file}/`, `${file}/.`, `${file}///`, `${fileLink}/`, `${file}/child/`]) {
+      expect(() => resolveFilesystemPath(bad)).toThrow("ENOTDIR");
+    }
+    expect(resolveFilesystemPath(file)).toBe(file);
+    expect(resolveFilesystemPath(`${dir}/`)).toBe(dir);
+    expect(resolveFilesystemPath(`${dir}/.`)).toBe(dir);
+    expect(resolveFilesystemPath(`${dirLink}/`)).toBe(dirLink);
+    expect(resolveFilesystemPath(`${root}/missing/`)).toBe(path.join(root, "missing"));
+    expect(resolveFilesystemPath(`${root}/missing/.`)).toBe(path.join(root, "missing"));
+  });
 });
