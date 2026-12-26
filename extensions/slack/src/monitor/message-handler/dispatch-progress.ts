@@ -549,7 +549,8 @@ export function createSlackProgressRuntime(runtimeParams: {
     const streamReady = await nativeTransport.waitForStart();
     await delivery.rotateInterruptedStream();
     const finalThreadTs = delivery.nativeFinalThreadTs();
-    const canFinishInStream = delivery.canFinishNativeFinal(payload, streamReady);
+    const canFinishInStream =
+      !delivery.ownMessageBelowStream && delivery.canFinishNativeFinal(payload, streamReady);
     if (payload.isError) {
       nativeProgressTerminalStatus = "error";
     } else if (nativeProgressTerminalStatus === "silent") {

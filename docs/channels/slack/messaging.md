@@ -125,6 +125,7 @@ Cards show **Open in OpenClaw** when `gateway.publicOrigin` is set and `gateway.
 
 - Native text streaming and Slack session status need a reply thread.
 - If someone replies while a native card is visible, the next update or final answer appears in a new message below their reply.
+- If the agent posts its own message below the card, such as a note or a question with buttons, the card finishes without the answer and the final answer appears in a new message below that post. A file sent on its own does not move the final answer.
 - With a custom username or icon, the preview stays app-authored and the customized final is sent separately.
 - Media, oversized text, and failed edits or streams use normal delivery. If OpenClaw cannot tell whether Slack accepted streamed text, it reports a failure instead of resending.
 
