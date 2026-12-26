@@ -225,7 +225,7 @@ export class TranscriptReadingPosition {
       (command ? automaticEnd : this.host.followsEnd);
     let resized = false;
     let streaming = false;
-    let previousTail: ReturnType<typeof runTail>;
+    const appeared = new Set<Element>();
     for (const entry of entries) {
       const row = entry.target;
       const box = entry.borderBoxSize?.[0];
@@ -236,8 +236,12 @@ export class TranscriptReadingPosition {
       const previous = layout.rowHeights.get(row);
       layout.rowHeights.set(row, height);
       if (row.dataset.streamingRow === "true") {
-        previousTail = this.tail;
-        this.tail = runTail(row);
+        const tail = runTail(row);
+        const previousTail = this.tails.get(row);
+        this.tails.set(row, tail);
+        if (tail && previousTail?.element.isConnected && previousTail.element !== tail.element) {
+          appeared.add(tail.element);
+        }
       }
       if (
         !following ||
@@ -267,7 +271,7 @@ export class TranscriptReadingPosition {
         const before = element.scrollTop;
         this.scrollTo("end");
         if (streaming) {
-          this.easeGrowth(element.scrollTop - before, previousTail);
+          this.easeGrowth(element.scrollTop - before, appeared);
         }
       }
     }
@@ -275,10 +279,10 @@ export class TranscriptReadingPosition {
   };
 
   private growth?: Animation;
-  private reveal?: Animation;
-  private tail?: ReturnType<typeof runTail>;
+  private reveals: Animation[] = [];
+  private readonly tails = new Map<HTMLElement, ReturnType<typeof runTail>>();
 
-  private easeGrowth(delta: number, previousTail: ReturnType<typeof runTail>): void {
+  private easeGrowth(delta: number, appeared: ReadonlySet<Element>): void {
     const column = this.host.renderer.columnElement;
     if (
       !column ||
@@ -295,28 +299,34 @@ export class TranscriptReadingPosition {
     this.cancelGrowth();
     let offset = Math.min(120, remaining + delta * 0.85);
     const timing = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
-    const { tail } = this;
-    if (tail?.indicator) {
-      // The indicator stays put. New content slides out from under it; anything already visible
-      // moves only within the free space above it.
-      const appeared =
-        previousTail?.element.isConnected === true && tail.element !== previousTail.element;
-      const { top, bottom } = tail.element.getBoundingClientRect();
-      const limit = tail.indicator.getBoundingClientRect().top;
-      offset = Math.min(offset, Math.max(0, limit - (appeared ? top : bottom)));
-      if (appeared) {
-        this.reveal = tail.element.animate(
-          { clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] },
-          timing,
-        );
+    const revealed: HTMLElement[] = [];
+    for (const [row, tail] of this.tails) {
+      if (!row.isConnected || row.dataset.streamingRow !== "true") {
+        this.tails.delete(row);
+      } else if (tail?.indicator?.isConnected && tail.element.isConnected) {
+        // Indicators stay put. New content slides out from under them; anything already visible
+        // moves only within the free space above its indicator.
+        const { top, bottom } = tail.element.getBoundingClientRect();
+        const limit = tail.indicator.getBoundingClientRect().top;
+        const added = appeared.has(tail.element);
+        offset = Math.min(offset, Math.max(0, limit - (added ? top : bottom)));
+        if (added) {
+          revealed.push(tail.element);
+        }
       }
     }
+    this.reveals = revealed.map((element) =>
+      element.animate({ clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] }, timing),
+    );
     this.growth = column.animate({ "--chat-follow-offset": [`${offset}px`, "0px"] }, timing);
   }
 
   private cancelGrowth(): void {
     this.growth?.cancel();
-    this.reveal?.cancel();
+    for (const reveal of this.reveals) {
+      reveal.cancel();
+    }
+    this.reveals = [];
   }
 
   private overscrolled(): boolean {
@@ -693,7 +703,7 @@ export class TranscriptReadingPosition {
   reset(): void {
     this.cancelGrowth();
     this.growth = undefined;
-    this.tail = undefined;
+    this.tails.clear();
     this.settle(true);
     this.shiftVirtual(-this.host.layout.rowShift);
     if (this.settleFrame !== null) {

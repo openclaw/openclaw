@@ -646,18 +646,18 @@ async function mountWorkingRun() {
   body.replaceChildren(messages);
   await settleFrames();
   await expect.poll(distance).toBe(0);
-  const resized = <T>(read: () => T) =>
+  const resized = <T>(read: () => T, target: Element = row) =>
     new Promise<T>((resolve) => {
       const observer = new ResizeObserver(() => {
         observer.disconnect();
         resolve(read());
       });
-      observer.observe(row);
+      observer.observe(target);
       onTestFinished(() => observer.disconnect());
     });
   const clip = (element: Element) => getComputedStyle(element).clipPath;
   const top = (element: Element) => element.getBoundingClientRect().top;
-  return { thread, row, distance, text, indicator, resized, clip, top };
+  return { host, thread, row, distance, text, indicator, resized, clip, top };
 }
 
 it("keeps the working indicator steady while a tool row appears above it", async () => {
@@ -686,6 +686,38 @@ it("keeps the working indicator steady while a tool row appears above it", async
   expect(reveal.activityClip).toMatch(/^inset\(0px 0px [1-9]/);
   expect(reveal.textClip).toBe("none");
   expect(row.offsetHeight).toBeGreaterThan(height);
+  expect(distance()).toBe(0);
+});
+
+it("keeps the working row intact while another active row grows", async () => {
+  const { host, distance, text, indicator, resized, clip } = await mountWorkingRun();
+  const other = document.createElement("div");
+  other.innerHTML =
+    '<div class="chat-agent-run-body"><div style="height: 24px">Other run</div></div>';
+  const otherText = other.querySelector<HTMLElement>(".chat-agent-run-body > div")!;
+  host.terminalRows = [{ kind: "content", key: "other-run", content: other, streaming: true }];
+  host.requestRender();
+  await host.updateComplete;
+  await expect.poll(distance).toBe(0);
+  await settleFrames();
+  const otherRow = other.closest(".chat-virtual-row")!;
+  const read = () => ({
+    clip: clip(text),
+    free: indicator.getBoundingClientRect().top - text.getBoundingClientRect().bottom,
+  });
+
+  const otherGrowth = resized(read, otherRow);
+  otherText.style.height = "120px";
+  const afterOther = await otherGrowth;
+  expect(afterOther.clip).toBe("none");
+  expect(afterOther.free).toBeGreaterThanOrEqual(0);
+
+  await settleFrames();
+  const workingGrowth = resized(read);
+  text.style.paddingTop = "80px";
+  const afterWorking = await workingGrowth;
+  expect(afterWorking.clip).toBe("none");
+  expect(afterWorking.free).toBeGreaterThanOrEqual(0);
   expect(distance()).toBe(0);
 });
 
