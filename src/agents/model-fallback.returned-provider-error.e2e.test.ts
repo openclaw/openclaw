@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import type {
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
@@ -49,6 +50,7 @@ const { mockPrimaryFailureThenFallbackSuccess, mockPrimaryErrorThenFallbackSucce
 async function runCommand(
   name: string,
   options: {
+    trigger?: "cron";
     delivered?: boolean;
     fallbacksOverride?: string[];
     runId?: string;
@@ -57,11 +59,16 @@ async function runCommand(
   } = {},
 ) {
   const steps: ModelFallbackStepFields[] = [];
+  let modelWorkState: RunModelWorkState | undefined;
   const run = await withModelFallbackWorkspace(async (workspace) => {
     const work = new AsyncWorkScope();
     try {
       return await work.run(() =>
         runEmbeddedEntryFallback(workspace, name, {
+          trigger: options.trigger,
+          onCandidate: (candidate) => {
+            modelWorkState = candidate.modelWorkState;
+          },
           behavior: {
             kind: "command-rpc",
             hasCommittedSideEffect: () => options.delivered === true,
@@ -77,7 +84,7 @@ async function runCommand(
       await work.drain();
     }
   });
-  return { run, steps };
+  return { run, steps, modelWorkState };
 }
 
 const PARTIAL_TEXT = "Working on it";
@@ -311,3 +318,113 @@ it("does not keep a fallback that a hook blocked", async () => {
   await runCommand("blocked-fallback", { ...session, runId: "run:blocked-2" });
   expect(providedBy()[0]).toBe("openai");
 });
+
+it.each([
+  { retry: true, next: "text", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
+  { retry: true, next: "provider-error", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
+  { retry: false, next: "read", cron: true, code: "INVALID_REQUEST", denied: true },
+  { retry: false, next: "exec", cron: true, code: "SYSTEM_RUN_DENIED", denied: false },
+  { retry: true, next: "running", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
+  { retry: true, next: "nonzero", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
+  {
+    retry: true,
+    next: "approval-unavailable",
+    cron: true,
+    code: "SYSTEM_RUN_DENIED",
+    denied: true,
+  },
+  { retry: true, next: "approval-pending", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
+  { retry: true, next: "text", cron: false, code: "SYSTEM_RUN_DENIED", denied: false },
+  { retry: true, next: "text", cron: true, code: "OTHER", denied: false },
+])(
+  "settles $code after 503 (cron=$cron, retry=$retry, next=$next)",
+  async ({ retry, next, cron, code, denied }) => {
+    runEmbeddedAttemptMock.mockImplementationOnce(
+      async ({ provider, modelId, observeToolTerminal }) => {
+        const failure = observeToolTerminal?.({
+          toolName: "exec",
+          outcome: "failure",
+          executionStarted: false,
+          failure: { errorCode: code, error: "allowlist miss" },
+        });
+        return makeEmbeddedRunnerAttempt({
+          lastToolError: failure?.lastToolError,
+          toolMetas: [{ toolName: "exec", isError: true, replaySafe: true }],
+          providerRetryMaxRetries: retry ? 1 : 0,
+          lastAssistant: buildEmbeddedRunnerAssistant({
+            provider,
+            model: modelId,
+            stopReason: "error",
+            errorMessage: "503 service unavailable",
+          }),
+        });
+      },
+    );
+    if (next === "provider-error") {
+      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => ({
+        ...partialThenUnclassifiedError(params),
+        agentTerminal: {
+          version: 1,
+          agentSuccess: "false",
+          lastMessageRole: "assistant",
+          finalTextState: "visible",
+          errorSource: "final_assistant",
+          lastAssistantStopReason: "error",
+          mediaObserved: "false",
+        } as const,
+      }));
+    }
+    runEmbeddedAttemptMock.mockImplementation(
+      async ({ provider, modelId, observeToolTerminal }) => {
+        if (next !== "text" && next !== "provider-error") {
+          observeToolTerminal?.({
+            toolName: next === "read" ? next : "exec",
+            outcome: "success",
+            executionStarted: true,
+            result: {
+              details:
+                next === "exec" || next === "nonzero"
+                  ? { status: "completed", exitCode: next === "exec" ? 0 : 1 }
+                  : { status: next },
+            },
+          });
+        }
+        return makeEmbeddedRunnerAttempt({
+          assistantTexts: ["done"],
+          lastAssistant: buildEmbeddedRunnerAssistant({
+            provider,
+            model: modelId,
+            stopReason: "stop",
+            content: [{ type: "text", text: "done" }],
+          }),
+        });
+      },
+    );
+    const { run, modelWorkState } = await runCommand("cron-denial", {
+      trigger: cron ? "cron" : undefined,
+      fallbacksOverride: next === "provider-error" ? [] : undefined,
+    });
+    expect(providedBy()).toEqual(["openai", retry ? "openai" : "groq"]);
+    if (next === "provider-error") {
+      expect(run.result.meta.error).toBeDefined();
+      expect(run.result.meta.agentTerminal?.lastAssistantStopReason).toBe("error");
+    } else {
+      expect(payloadTexts(run)).toEqual(["done"]);
+    }
+    expect(run.result.meta.failureSignal).toBeUndefined();
+    expect(modelWorkState?.pendingCronExecDenial).toEqual(
+      denied
+        ? expect.objectContaining({
+            kind: "execution_denied",
+            code,
+            message: "allowlist miss",
+            fatalForCron: true,
+          })
+        : undefined,
+    );
+    if (denied) {
+      const fresh = await runCommand("cron-denial", { trigger: "cron" });
+      expect(fresh.modelWorkState?.pendingCronExecDenial).toBeUndefined();
+    }
+  },
+);
