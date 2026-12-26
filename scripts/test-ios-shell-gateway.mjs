@@ -394,9 +394,18 @@ const server = createServer((req, res) => {
     req.url?.split("?")[0] === "/focus/dashboard/main/~key/navigation-2"
   ) {
     res.setHeader("content-type", "text/html; charset=utf-8");
-    res.end(
-      '<meta name="viewport" content="width=device-width, initial-scale=1"><h1>Cobalt B panel</h1><p>Synthetic session dashboard</p>',
-    );
+    res.end(`<meta name="viewport" content="width=device-width, initial-scale=1">
+      <h1>Cobalt B panel</h1>
+      <button onclick="downloadFile()">Download</button>
+      <script>
+        function downloadFile() {
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(new Blob(["report"], { type: "application/octet-stream" }));
+          link.download = "Report.txt";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 0);
+        }
+      </script>`);
     return;
   }
   res.setHeader("content-type", "application/json");

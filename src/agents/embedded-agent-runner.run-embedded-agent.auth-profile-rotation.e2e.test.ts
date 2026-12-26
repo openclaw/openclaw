@@ -64,6 +64,10 @@ const installRunEmbeddedMocks = () => {
       };
     },
   });
+  // mock-isolation: the fetch stub fails every request, which the outage check reads as offline.
+  vi.doMock("../infra/net/network-offline.js", () => ({
+    isNetworkOffline: vi.fn(async () => false),
+  }));
   vi.doMock("./embedded-agent-runner/compact.js", () => ({
     compactEmbeddedAgentSessionDirect: vi.fn(async () => {
       throw new Error("compact should not run in auth profile rotation tests");
@@ -148,6 +152,10 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   try {
+    const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
+      typeof import("../state/openclaw-agent-db-lifecycle.js")
+    >("../state/openclaw-agent-db-lifecycle.js");
+    await closeOpenClawAgentDatabasesAsync();
     await fs.rm(agentDir, { recursive: true, force: true });
     await fs.rm(workspaceDir, { recursive: true, force: true });
   } finally {

@@ -216,24 +216,37 @@ async function expectUncommittedInput(
   return scope;
 }
 
-test("queues a create message on an active key without replacing its writer", async () => {
-  const fixture = await inputFixture("agent:main:dashboard:active-create");
-  const runId = "original-writer";
-  try {
-    const { sessionId } = await fixture.create();
-    await accepted(fixture.send("First message", runId), { status: "started" });
-    expect(fixture.read().activeWriterRunId).toBe(runId);
-    registerAgentRunContext(runId, { ...fixture.target, sessionId, projectSessionActive: true });
-    await fixture.create({ message: "Follow up" }, true);
-    expect(fixture.read().activeWriterRunId).toBe(runId);
-    expect(await listSessionPendingInputs({ ...fixture.target, sessionId })).toMatchObject({
-      items: [{ state: "queued", message: { content: "Follow up" } }],
-    });
-  } finally {
-    await fixture.drain();
-    fixture.ws.close();
-  }
-});
+test.for(["running", "preparing"] as const)(
+  "queues a later message while the first is %s",
+  async (state) => {
+    const fixture = await inputFixture(`agent:main:dashboard:active-create-${state}`);
+    const runId = `original-writer-${state}`;
+    try {
+      const { sessionId } = await fixture.create();
+      await accepted(fixture.send("First message", runId), { status: "started" });
+      expect(fixture.read().activeWriterRunId).toBe(runId);
+      if (state === "running") {
+        registerAgentRunContext(runId, {
+          ...fixture.target,
+          sessionId,
+          projectSessionActive: true,
+        });
+        await fixture.create({ message: "Follow up" }, true);
+      } else {
+        await accepted(fixture.send("Follow up", "follow-up"), { status: "started" });
+      }
+      expect(fixture.read().activeWriterRunId).toBe(runId);
+      const scope = { ...fixture.target, sessionId };
+      expect(await listSessionPendingInputs(scope)).toMatchObject({
+        items: [{ state: "queued", message: { content: "Follow up" } }],
+      });
+      expect(await matchingTranscript(scope, "Follow up")).toEqual([]);
+    } finally {
+      await fixture.drain();
+      fixture.ws.close();
+    }
+  },
+);
 
 test("persists and dispatches concurrent Gateway inputs while participant writes queue", async () => {
   dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});

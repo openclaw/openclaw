@@ -124,6 +124,24 @@ it.each(["edit", "fs-write"] as const)(
     await expect(readWorkspaceFile(sentinel.path)).rejects.toThrow();
   },
 );
+it("reads a native rejection from raw output when Codex reports an unknown outcome", async () => {
+  const { env, run } = await nativeFixture();
+  const behavior = getQaNativeWorkspaceBehavior("fs-read");
+  const details = await run("fs-read", async (_env, params) => {
+    const phase = params.sessionKey.endsWith(":happy") ? "happy" : "failure";
+    const [call, result] = nativeReceipt(behavior, phase);
+    await fixture.writeQaSessionTranscript(env, params.sessionKey, [
+      expectDefined(call, "native call"),
+      {
+        ...expectDefined(result, "native result"),
+        isError: false,
+        __openclaw: { toolOutput: { source: "provider-response", outcome: "unknown" } },
+      },
+    ]);
+    return {};
+  });
+  expect(details).toContain("codex-native fs-read behavior passed");
+});
 it("uses stable labels and fresh sessions across native fixtures", async () => {
   const { sessions, run } = await nativeFixture();
   for (const behaviorId of ["bash", "exec", "grep", "bash"] as const) {

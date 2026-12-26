@@ -1,7 +1,7 @@
 import { carryLinkExtraction } from "./markdown-links.js";
 import type { Envelope, LoadedRecord } from "./model.js";
 
-const MAX_MERGE_HOPS = 8;
+export const MAX_MERGE_HOPS = 8;
 export const IDENTITY_KEY = /^[a-z][a-z0-9_-]*:\S+$/i;
 const normalize = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();

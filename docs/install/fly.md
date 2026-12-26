@@ -22,7 +22,7 @@ Run the OpenClaw Gateway on a [Fly.io](https://fly.io) machine with persistent s
 <Steps>
   <Step title="Create the Fly app">
     ```bash
-    git clone https://github.com/openclaw/openclaw.git
+    git clone --single-branch --filter=blob:none https://github.com/openclaw/openclaw.git
     cd openclaw
 
     # pick your own name

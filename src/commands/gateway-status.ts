@@ -80,7 +80,7 @@ export async function gatewayStatusCommand(
     urlOverride: opts.url?.trim(),
     urlOverrideSource: "cli",
     explicitAuth: resolveExplicitGatewayAuth(opts),
-    errorHint: "Fix: pass --token or --password with --url.",
+    errorHint: "Fix: with --url, also pass --token or --password.",
   });
   const startedAt = monotonicNow();
   const cfg = await readBestEffortConfig();
