@@ -244,7 +244,7 @@ async function ensureControlledPage(page: Page, pageErrors: string[], expectedBu
     // the URL here and could interleave with the router's own redirect.)
     await page.reload();
   }
-  await page.waitForFunction(() => navigator.serviceWorker?.controller?.state === "activated");
+  await waitForActiveWorkerBuild(page, expectedBuildId);
   // Finish startup's update check before a later build replaces the served files.
   // Concurrent native update calls can otherwise share the old build's response.
   await page.evaluate(async () => {
@@ -255,17 +255,26 @@ async function ensureControlledPage(page: Page, pageErrors: string[], expectedBu
 async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Promise<void> {
   // Offline storage is optional. Read activation identity through the same native
   // protocol as foreground recovery, without delivering the missed page events.
-  const isActive = async (buildId: string) => {
+  const readActiveBuild = async () => {
     const registration = await navigator.serviceWorker.getRegistration();
     const worker = registration?.active;
+    const state = () => ({
+      active: registration?.active?.state ?? null,
+      installing: registration?.installing?.state ?? null,
+      waiting: registration?.waiting?.state ?? null,
+      controlsPage: Boolean(
+        worker && registration?.active === worker && navigator.serviceWorker.controller === worker,
+      ),
+    });
+    const current = state();
     if (
-      !registration ||
       !worker ||
-      worker.state !== "activated" ||
-      registration.installing ||
-      navigator.serviceWorker.controller !== worker
+      !current.controlsPage ||
+      current.active !== "activated" ||
+      current.installing ||
+      current.waiting
     ) {
-      return false;
+      return current;
     }
     const channel = new MessageChannel();
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -277,21 +286,22 @@ async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Pr
         channel.port1.start();
         worker.postMessage({ type: "sw-version-probe" }, [channel.port2]);
       });
-      return (
-        registration.active === worker &&
-        navigator.serviceWorker.controller === worker &&
-        worker.state === "activated" &&
-        !registration.installing &&
-        message?.type === "sw-updated" &&
-        message.version === buildId
-      );
+      return { ...state(), reply: message };
     } finally {
       clearTimeout(timeout);
       channel.port1.close();
       channel.port2.close();
     }
   };
-  await expect.poll(() => page.evaluate(isActive, expectedBuildId)).toBe(true);
+  await expect
+    .poll(() => page.evaluate(readActiveBuild))
+    .toMatchObject({
+      active: "activated",
+      installing: null,
+      waiting: null,
+      controlsPage: true,
+      reply: { type: "sw-updated", version: expectedBuildId },
+    });
 }
 
 async function fetchControlledAsset(
