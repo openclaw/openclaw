@@ -727,7 +727,7 @@ class MainViewModel internal constructor(
   val chatPendingSessionSettingsKeys: StateFlow<Set<String>> =
     runtimeState(initial = emptySet()) { it.chat.pendingSessionSettingsKeys }
   internal val chatStreamingAssistant: StateFlow<ChatController.StreamingAssistant?> = runtimeState(initial = null) { it.chat.streamingAssistant }
-  internal val chatRefreshingReply: StateFlow<ChatController.ChatRunOwner?> = runtimeState(initial = null) { it.chat.refreshingReply }
+  internal val chatRefreshingReplies: StateFlow<List<ChatController.ReplyRefresh>> = runtimeState(initial = emptyList()) { it.chat.refreshingReplies }
   val chatPendingToolCalls: StateFlow<List<ChatPendingToolCall>> = runtimeState(initial = emptyList()) { it.chat.pendingToolCalls }
   val chatToolActivities: StateFlow<List<ChatPendingToolCall>> = runtimeState(initial = emptyList()) { it.chat.toolActivities }
   val chatQuestions: StateFlow<List<ChatQuestionPrompt>> = runtimeState(initial = emptyList()) { it.chat.questions }

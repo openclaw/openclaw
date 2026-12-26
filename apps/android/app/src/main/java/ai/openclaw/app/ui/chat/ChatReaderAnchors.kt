@@ -65,6 +65,7 @@ internal class ChatReaderAnchors(
     val occurrence: Int,
     val character: Int,
     val targetY: Float,
+    val truncated: Boolean,
   )
 
   private var pendingReply: ReplyPosition? = null
@@ -80,7 +81,7 @@ internal class ChatReaderAnchors(
     owner: ChatComposerOwner,
     stream: ChatController.StreamingAssistant?,
     history: PreparedChatHistory,
-    refreshingReply: ChatController.ChatRunOwner?,
+    refreshingReplies: List<ChatController.ReplyRefresh>,
   ): ChatController.StreamingAssistant? {
     var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
     if (stream != null && stream.text.isNotBlank()) {
@@ -88,12 +89,13 @@ internal class ChatReaderAnchors(
       return stream
     }
     val last = held ?: return stream
-    val run = checkNotNull(last.owner)
     val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
-    if (paused == null || (stream != null && stream.owner != run)) {
+    if (paused == null || (stream != null && (stream.owner?.owner != owner || stream.readerKey != last.readerKey))) {
       SideEffect { held = null }
       return stream
     }
+    val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
+    val run = refresh?.run ?: stream?.owner ?: checkNotNull(last.owner)
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
@@ -110,13 +112,16 @@ internal class ChatReaderAnchors(
       }
       return stream
     }
-    if (refreshingReply != run) {
-      LaunchedEffect(last) {
+    if (refresh == null) {
+      LaunchedEffect(last.readerKey) {
         delay(REPLY_HANDOFF_TIMEOUT_MS)
         held = null
       }
     }
-    return last
+    if (last.owner == run) return last
+    val acknowledged = last.copy(owner = run)
+    SideEffect { held = acknowledged }
+    return acknowledged
   }
 
   private fun Row.matchingText(prefix: String) =
@@ -128,9 +133,17 @@ internal class ChatReaderAnchors(
   private fun Reading.bookmark(saved: ChatTimelineItem.Message): ReplyPosition? {
     val paragraph = text ?: return null
     val offset = character ?: return null
-    val prefix = if (saved.message.truncated) paragraph.take(offset + 1) else paragraph
-    val occurrence = point.row.matchingText(prefix).indexOf(point)
-    return ReplyPosition(chatTimelineItemKey(saved), prefix, occurrence, offset, targetY)
+    val occurrence = point.row.matchingText(paragraph).indexOf(point)
+    return ReplyPosition(chatTimelineItemKey(saved), paragraph, occurrence, offset, targetY, saved.message.truncated)
+  }
+
+  private fun ReplyPosition.findPoint(row: Row): ChatReaderAnchor? {
+    val exact = row.matchingText(text).elementAtOrNull(occurrence)
+    if (exact != null || !truncated) return exact
+    return row.matchingText(text.take(character + 1)).maxByOrNull { point ->
+      val rendered = checkNotNull(point.textLayout).layoutInput.text.text
+      rendered.commonPrefixWith(text).length
+    }
   }
 
   private fun ReplyPosition.restore(
@@ -139,8 +152,9 @@ internal class ChatReaderAnchors(
   ): Reading? {
     if (point.measurement !== layoutInfo) return null
     val coordinates = point.coordinates?.takeIf { it.isAttached } ?: return null
-    val glyph = point.textLayout?.getBoundingBox(character) ?: return null
-    return Reading(point, coordinates, glyph.topLeft, text, character, targetY, view.size, glyph.height)
+    val layout = point.textLayout ?: return null
+    val glyph = layout.getBoundingBox(character)
+    return Reading(point, coordinates, glyph.topLeft, layout.layoutInput.text.text, character, targetY, view.size, glyph.height)
   }
 
   fun offscreenReplyIndex(timeline: ChatTimeline): Int? {
@@ -262,7 +276,7 @@ internal class ChatReaderAnchors(
       pendingReply?.let { reply ->
         if (visible.none { it.key == reply.rowKey }) return@let null
         val row = rows[reply.rowKey] ?: return
-        val point = row.matchingText(reply.text).elementAtOrNull(reply.occurrence) ?: return@let null
+        val point = reply.findPoint(row) ?: return@let null
         reply.restore(point, view) ?: return
       }
     for ((index, item) in visible.withIndex()) {

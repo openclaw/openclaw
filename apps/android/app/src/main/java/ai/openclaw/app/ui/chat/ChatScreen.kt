@@ -435,7 +435,7 @@ internal fun ChatScreen(
   val thinkingLevel by viewModel.chatThinkingLevel.collectAsState()
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
-  val refreshingReply by viewModel.chatRefreshingReply.collectAsState()
+  val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
@@ -1153,7 +1153,7 @@ internal fun ChatScreen(
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
-    refreshingReply = refreshingReply,
+    refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
     outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
@@ -1928,7 +1928,7 @@ private fun ChatMessageList(
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
   streamingAssistant: ChatController.StreamingAssistant?,
-  refreshingReply: ChatController.ChatRunOwner?,
+  refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
   gatewayOffline: Boolean,
   outboxItems: List<ChatOutboxItem>,
@@ -1966,7 +1966,7 @@ private fun ChatMessageList(
   val anchors = rememberChatReaderAnchors(readerKey)
   val reply =
     key(fullMessageOwner, selectionGeneration) {
-      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReply)
+      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
     }
   val streamingAssistantText = reply?.text
   val indicatorVisible = activeRunCount > 0

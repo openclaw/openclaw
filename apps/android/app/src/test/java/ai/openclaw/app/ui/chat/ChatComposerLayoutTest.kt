@@ -188,6 +188,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowInfoTrackerDecorator
@@ -195,6 +196,7 @@ import androidx.window.layout.WindowLayoutInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -1015,13 +1017,19 @@ class ChatComposerLayoutTest {
   fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
 
   @Test
-  fun savedPreviewKeepsThePlaceYouReadInALongerReply() = checkFinishedReply(truncated = true)
+  fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
 
   @Test
   fun savedPreviewKeepsYourPlaceWhenItCutsOffTheSameParagraph() = checkFinishedReply(truncated = true, singleParagraph = true)
 
   @Test
   fun finishedReplyKeepsYourPlaceWhileAnotherRunContinues() = checkFinishedReply(otherRun = "other-device")
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyAlsoFinishes() = checkFinishedReply(overlap = true)
+
+  @Test
+  fun blankReplyKeepsYourPlaceWhenTheSendAcknowledgementChangesItsRunId() = checkFinishedReply(rekey = true)
 
   @Test
   fun finishedReplyKeepsYourPlaceWhenANewerMessageArrivesWithIt() = checkFinishedReply(newerParagraphs = 10)
@@ -1034,15 +1042,21 @@ class ChatComposerLayoutTest {
     singleParagraph: Boolean = false,
     otherRun: String? = null,
     newerParagraphs: Int = 0,
+    overlap: Boolean = false,
+    rekey: Boolean = false,
   ) {
     selectReaderGateway()
     val run = "reader-run"
+    val liveId = if (rekey) "local-reader" else run
+    val secondRun = "second-local"
+    val acknowledgement = CompletableDeferred<String>()
     val sentences = List(if (singleParagraph) 80 else 40) { "Reader sentence ${it + 1}." }
     val separator = if (singleParagraph) " " else "\n\n"
     val reply = sentences.joinToString(separator)
     val tail = if (truncated) separator + "More detail about the backup. ".repeat(285) else ""
     val live = reply + tail
-    val answer = "$live\n\nThe final paragraph."
+    val introduction = if (truncated && !singleParagraph) "Read this overview first.\n\n" else ""
+    val answer = "$introduction$live\n\nThe final paragraph."
     val preview = if (truncated) answer.take(8_000) + "\n...(truncated)..." else answer
     val newerReply = List(newerParagraphs) { "Follow-up paragraph ${it + 1}." }
     val finished = AtomicBoolean()
@@ -1065,7 +1079,8 @@ class ChatComposerLayoutTest {
     }
     withReaderHistory(
       assistantCount = 12,
-      inFlightRunId = run,
+      inFlightRunId = run.takeUnless { rekey },
+      sendReply = acknowledgement,
       historyReply = { history ->
         if (!finished.get()) {
           history
@@ -1082,7 +1097,23 @@ class ChatComposerLayoutTest {
       },
     ) { model ->
       val session = model.chatSessionKey.value
-      composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 1, reply, reply)) }
+      if (overlap || rekey) {
+        val local = if (overlap) secondRun else liveId
+        val owner = model.captureChatShareOwner()
+        assertTrue("The send targets the selected chat", controller.isCurrentComposerOwner(owner))
+        if (overlap) acknowledgement.complete("""{"runId":"$secondRun","status":"started"}""")
+        val sent =
+          model.viewModelScope.async(Dispatchers.IO) {
+            controller.sendMessageAwaitAcceptance("Follow up", "off", emptyList(), owner, idempotencyKey = local)
+          }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+          composeRule.runOnIdle {
+            if (sent.isCompleted) assertTrue("Send admitted", runBlocking { sent.await() })
+            model.pendingRunCount.value == (if (overlap) 2 else 1) && (!overlap || sent.isCompleted)
+          }
+        }
+      }
+      composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, 1, reply, reply)) }
       composeRule.onNodeWithText(sentences.last(), substring = singleParagraph, useUnmergedTree = true).assertIsDisplayed()
       readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
       composeRule.waitForIdle()
@@ -1108,12 +1139,22 @@ class ChatComposerLayoutTest {
           composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, tail, live)) }
           assertEquals("Keep the passage as the live reply grows", reading, passage())
         }
-        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, blankSequence, "", "")) }
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, blankSequence, "", "")) }
         composeRule.waitForIdle()
         assertEquals("A blank snapshot must not displace the reader", reading, passage())
+        if (rekey) {
+          acknowledgement.complete("""{"runId":"$run","status":"started"}""")
+          composeRule.waitUntil(timeoutMillis = 5_000) {
+            val owner = composeRule.runOnIdle { model.chatStreamingAssistant.value?.owner }
+            owner?.runId == run
+          }
+          composeRule.waitForIdle()
+          assertEquals("The acknowledged run still owns the same reply", reading, passage())
+        }
         composeRule.runOnIdle {
           finished.set(true)
           controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, blankSequence + 1, assistantText = answer))
+          if (overlap) controller.handleGatewayEvent("chat", chatTerminalPayload(session, secondRun, 1, assistantText = "Another reply."))
         }
         composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == 0 } }
         assertEquals(otherRun, model.chatSelectedActiveRunPresentation.value.runId)
@@ -1122,7 +1163,7 @@ class ChatComposerLayoutTest {
       } finally {
         releaseHistory.complete(Unit)
       }
-      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.runId == run } } }
+      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.role == "assistant" && it.runId == run } } }
       composeRule.waitForIdle()
       assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
       readerHeaderControl("Jump to latest").performClick()
@@ -6453,6 +6494,7 @@ class ChatComposerLayoutTest {
     additionalAssistantMessages: () -> List<String> = { emptyList() },
     onRequest: (String) -> Unit = {},
     historyReply: suspend (JsonObject) -> JsonObject = { it },
+    sendReply: CompletableDeferred<String>? = null,
     userText: String = "Reader prompt",
     inFlightRunId: String? = null,
     assertions: (MainViewModel) -> Unit,
@@ -6486,6 +6528,7 @@ class ChatComposerLayoutTest {
       onRequest(method)
       when (method) {
         "chat.history" -> historyReply(history()).toString()
+        "chat.send" -> sendReply?.await() ?: originalRequest(gatewayId, method, params)
         "question.list" -> """{"questions":[]}"""
         "progressCard.get" -> """{"card":null}"""
         else -> originalRequest(gatewayId, method, params)
@@ -6525,6 +6568,7 @@ class ChatComposerLayoutTest {
       composeRule.waitForIdle()
       assertions(model)
     } finally {
+      sendReply?.cancel()
       requestField.set(controller, originalRequest)
     }
   }
