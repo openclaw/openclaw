@@ -47,6 +47,7 @@ import {
   resetReasoningStepState,
 } from "./bot-message-dispatch-reply.js";
 import type { TelegramDispatchTurn as Turn } from "./bot-message-dispatch.types.js";
+import { buildTypingThreadParams } from "./bot/helpers.js";
 import { TELEGRAM_CHAT_ACTION_INTERVAL_MS } from "./chat-action-timing.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
 
@@ -80,6 +81,12 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       typing: {
         start: context.sendTyping,
         keepaliveIntervalMs: TELEGRAM_CHAT_ACTION_INTERVAL_MS,
+        resolveNextKeepaliveDelayMs: () =>
+          context.sendChatActionHandler.getNextAllowedDelayMs?.(
+            context.chatId,
+            "typing",
+            buildTypingThreadParams(context.replyThreadId),
+          ),
         maxDurationMs: 0,
         maxConsecutiveFailures: TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES,
         onStartError: (err) => {

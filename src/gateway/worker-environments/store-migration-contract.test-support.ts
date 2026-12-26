@@ -123,6 +123,12 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
       const { options, pathname, before } = legacyDatabase();
       await withStateMigrationBackupForTest(options, async () => {
         using scope = new DatabaseSync(pathname);
+        const meetingSchema = scope.prepare(
+          "SELECT name, sql FROM sqlite_schema WHERE tbl_name = 'meeting_transcript_sessions' ORDER BY name",
+        );
+        const original = meetingSchema.all();
+        const retired = "idx_meeting_transcript_sessions_id";
+        expect(original.some((row) => row.name === retired)).toBe(true);
         await assertSqliteMigrationScopePreserved(
           scope,
           [
@@ -130,6 +136,7 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
             "operator_approvals",
             ...stateContinuationLineageMigration.tables,
             "worker_session_placements",
+            "meeting_transcript_sessions",
             "schema_meta",
             "config_machine_state",
             ...(version === 36
@@ -143,6 +150,7 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
             openOpenClawStateDatabase(options);
           },
         );
+        expect(meetingSchema.all()).toEqual(original.filter((row) => row.name !== retired));
         const database = openOpenClawStateDatabase(options);
         expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
           user_version: OPENCLAW_STATE_SCHEMA_VERSION,

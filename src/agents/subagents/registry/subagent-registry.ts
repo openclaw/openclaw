@@ -667,6 +667,11 @@ export async function activateSubagentRegistry(
     activeGatewayContextResolver = resolveGatewayContext()?.resolveGatewayContext;
     bindGatewayContextResolver(subagentRuns, activeGatewayContextResolver);
     await subagentRestorer.activate();
+    for (const entry of subagentRuns.values()) {
+      if (entry.requesterSettleWake) {
+        subagentLifecycleController.markRequesterSettleWakeRestored(entry);
+      }
+    }
     // Continuation custody settles first, so the crash-left sweep below sees its rows terminal.
     await settleContinuationRestartCustody(startSubagentAnnounceCleanupFlow, subagentSweeper.start);
     continuationCustodyReady = true;

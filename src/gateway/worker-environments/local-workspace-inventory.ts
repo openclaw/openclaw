@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { splitNullBuffer } from "../../agents/worktrees/git-path-inventory.js";
-import { requireGitBuffer } from "../../agents/worktrees/git.js";
+import { requireGitBuffer, runGit } from "../../agents/worktrees/git.js";
 import { startWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
 import type { LocalWorkspaceSyncTarget } from "./local-workspace-checkpoint.js";
@@ -25,8 +25,10 @@ import {
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
+  BUN_CACHE_ROOT,
   buildCacheInputPaths,
   IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
+  isBunCacheFile,
 } from "./workspace-path-exclusions.js";
 
 export function createLocalWorkspaceManifestReader(params: {
@@ -165,6 +167,24 @@ export async function readLocalWorkspaceGitExclusions(
       : ["--", `:(literal)${selectedPath}`]),
   ]);
   return { paths: new Set(decodeLocalWorkspaceGitPaths(listed)), retainedPaths };
+}
+
+export function createRetiredBunCacheFilter(
+  repoRoot: string,
+  projection: string,
+  isSaved: (entryPath: string) => boolean,
+) {
+  let ignored: Promise<boolean> | undefined;
+  return (entryPath: string) =>
+    isBunCacheFile(entryPath) &&
+    !isSaved(entryPath) &&
+    (ignored ??= runGit(repoRoot, [
+      `--work-tree=${projection}`,
+      "check-ignore",
+      "--no-index",
+      "--quiet",
+      BUN_CACHE_ROOT,
+    ]).then((result) => result.termination === "exit" && result.code === 0));
 }
 
 export async function admitLocalWorkspaceSourcePaths(params: {

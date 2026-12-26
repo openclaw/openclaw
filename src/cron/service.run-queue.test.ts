@@ -24,6 +24,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
@@ -307,6 +308,7 @@ it.for(["manual", "scheduled"] as const)(
         cron.stop();
         await Promise.all([cron.waitForIdle(), lifetime.stop()]);
         recordAgentDatabaseAdmissions([], { source: "startup" });
+        await cleanupSessionStateForTest({ stateDir: env.OPENCLAW_STATE_DIR });
       }
     });
   },

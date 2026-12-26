@@ -13,6 +13,12 @@ import {
   AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION,
   withoutAgentPostgresActiveEventFacts,
 } from "../../state/openclaw-agent-active-event-facts-schema.js";
+import {
+  backfillOpenVoiceSql,
+  openVoiceColumns,
+  openVoiceTrigger,
+  withLegacyAgentCacheIndexes,
+} from "../../state/openclaw-agent-cache-projection.js";
 import { withoutAgentPostgresColdArchiveChunks } from "../../state/openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentPostgresColdNavigation } from "../../state/openclaw-agent-cold-navigation-schema.js";
 import {
@@ -80,6 +86,7 @@ import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
+  AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -280,6 +287,7 @@ export async function loadAgentPortDescriptor(
         46,
         47,
         AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+        AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
         AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
       ].includes(sourceVersion)
     ) {
@@ -300,14 +308,16 @@ export async function loadAgentPortDescriptor(
   const legacyMemberAccess = sourceVersion < AGENT_MEMBER_ACCESS_SCHEMA_VERSION;
   const legacyPendingEndings = sourceVersion < AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION;
   const legacyTrajectory = sourceVersion < 30;
+  const legacyCache = sourceVersion < AGENT_CACHE_PROJECTION_SCHEMA_VERSION;
+  const cacheColumn = (table: string, name: string) =>
+    table === "cache_entries" && openVoiceColumns.some((c) => c.name === name);
+  const legacyArchive = sourceVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION;
   const hasRecipientAuthority = sourceVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;
-  const legacyTrajectoryArchive = sourceVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION;
   const legacyLineage = sourceVersion < AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;
   const laterLineageTable = (name: string) =>
     legacyLineage && AGENT_CONTINUATION_LINEAGE_TABLES.some((table) => table === name);
   const laterArchiveTable = (name: string) =>
-    legacyTrajectoryArchive &&
-    (name === "trajectory_archive_runs" || name === "trajectory_archive_state");
+    legacyArchive && (name === "trajectory_archive_runs" || name === "trajectory_archive_state");
   const catalog = agentPostgresRuntime.expectedCatalog
     .map((fact) => ({ ...fact }))
     .filter(
@@ -315,6 +325,7 @@ export async function loadAgentPortDescriptor(
         (hasRecipientAuthority || fact.table !== RECIPIENT_AUTHORITY_TABLE) &&
         !laterLineageTable(fact.table) &&
         !(legacyLineage && isColumn(fact) && fact.value.name === "owner_lineage_id") &&
+        !(legacyCache && isColumn(fact) && cacheColumn(fact.table, fact.value.name)) &&
         !laterArchiveTable(fact.table) &&
         !(
           legacyArchiveUndo &&
@@ -351,7 +362,11 @@ export async function loadAgentPortDescriptor(
       checks.value = 0;
     }
   }
-  const columns = catalog.filter(isColumn);
+  const columns = catalog
+    .filter(isColumn)
+    .filter((fact) => !cacheColumn(fact.table, fact.value.name));
+  const portSql = (sql: string) =>
+    legacyCache ? withLegacyAgentCacheIndexes(sql, agentPostgresRuntime.v48CacheIndexes) : sql;
   const keys = catalog.filter(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
   );
@@ -389,7 +404,8 @@ export async function loadAgentPortDescriptor(
         .replace("IF NOT EXISTS ", "")
         .replace(/;$/, ""),
     })),
-    preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
+    preData:
+      portSql(agentPostgresRuntime.sql.slice(...metadata.preData)) + agentSearchPostgresRuntime.sql,
     sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
     readMinReader: readAgentPortMinReader,
     writeSqliteMinReader: writeAgentSqliteMinReader,
@@ -408,7 +424,10 @@ export async function loadAgentPortDescriptor(
       IF FOUND THEN RAISE EXCEPTION 'Agent port refused duplicate-key voice JSON; cache key SHA-256 %',
         encode(sha256(convert_to(cache_key, 'UTF8')), 'hex')
         USING HINT = 'Repair through the voice store owner.'; END IF;
-    END $voice$;\n` + agentPostgresRuntime.sql.slice(...metadata.postData),
+    END $voice$;\n` +
+      portSql(agentPostgresRuntime.sql.slice(...metadata.postData)) +
+      (legacyCache ? "" : "\n" + backfillOpenVoiceSql(agentPostgresRuntime.v48CacheIndexes)),
+    postgresOnlyTriggers: legacyCache ? [] : [{ name: openVoiceTrigger, table: "cache_entries" }],
     postgresPostData: (namespace) =>
       postgresSearchSql(
         agentTranscriptSearchSchema,
@@ -621,7 +640,7 @@ export async function loadAgentPortDescriptor(
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
-    const archive = legacyTrajectoryArchive ? withoutAgentPostgresTrajectoryArchive(sql) : sql;
+    const archive = legacyArchive ? withoutAgentPostgresTrajectoryArchive(sql) : sql;
     const nodes = legacyArchiveUndo ? withoutAgentPostgresArchiveUndo(archive) : archive;
     const members = legacyMemberAccess ? withoutAgentPostgresMemberAccess(nodes) : nodes;
     const pendingInputs = legacyPendingEndings
@@ -687,25 +706,27 @@ export async function loadAgentPortDescriptor(
     ),
     postData: withoutLaterSchema(withoutLegacyColdArchive(postData)),
     expectedCatalog: catalog.map((fact) =>
-      legacyCreation &&
-      fact.kind === "indexes" &&
-      ["session_input_completions", "conversation_deliveries"].includes(fact.table)
-        ? { table: fact.table, kind: fact.kind, value: Number(fact.value) - 1 }
-        : sourceVersion < 36 && fact.kind === "indexes" && fact.table === "memory_index_sources"
-          ? {
-              table: fact.table,
-              kind: fact.kind,
-              value: Number(fact.value) - MEMORY_PATH_POSTGRES_INDEXES.length,
-            }
-          : sourceVersion < 29 &&
-              fact.kind === "indexes" &&
-              (fact.table === "session_nodes" || fact.table === "session_reactions")
-            ? { table: fact.table, kind: fact.kind, value: Number(fact.value) + 1 }
-            : sourceVersion < 28 &&
-                fact.table === "transcript_event_identities" &&
-                fact.kind === "indexes"
-              ? { table: fact.table, kind: fact.kind, value: 5 }
-              : fact,
+      legacyCache && fact.table === "cache_entries" && fact.kind === "indexes"
+        ? { table: fact.table, kind: fact.kind, value: Number(fact.value) + 1 }
+        : legacyCreation &&
+            fact.kind === "indexes" &&
+            ["session_input_completions", "conversation_deliveries"].includes(fact.table)
+          ? { table: fact.table, kind: fact.kind, value: Number(fact.value) - 1 }
+          : sourceVersion < 36 && fact.kind === "indexes" && fact.table === "memory_index_sources"
+            ? {
+                table: fact.table,
+                kind: fact.kind,
+                value: Number(fact.value) - MEMORY_PATH_POSTGRES_INDEXES.length,
+              }
+            : sourceVersion < 29 &&
+                fact.kind === "indexes" &&
+                (fact.table === "session_nodes" || fact.table === "session_reactions")
+              ? { table: fact.table, kind: fact.kind, value: Number(fact.value) + 1 }
+              : sourceVersion < 28 &&
+                  fact.table === "transcript_event_identities" &&
+                  fact.kind === "indexes"
+                ? { table: fact.table, kind: fact.kind, value: 5 }
+                : fact,
     ),
     inspectSqliteSource: undefined,
     migrateSqliteSource: undefined,

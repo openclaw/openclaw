@@ -2,6 +2,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 import * as modelsConfig from "../../agents/models-config-state.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  retireSessionControllerInput,
+  submitSessionControllerInput,
+} from "../../sessions/session-controller.mailbox.js";
 import type { AgentTurnCompaction } from "./agent-runner-execution.types.js";
 import {
   createDefaults,
@@ -11,7 +15,7 @@ import {
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 
-const mocks = vi.hoisted(() => ({ refreshQueuedFollowupSession: vi.fn() }));
+const storePath = "/synthetic/accounting/sessions.sqlite";
 const state = vi.hoisted(() => ({
   dispatchPostCompactionDelegates: vi.fn(),
   emitContinuationCompactionReleasedSpan: vi.fn(),
@@ -64,10 +68,6 @@ vi.mock("../../infra/continuation-tracer.js", () => ({
   formatCurrentSpanContinuationTraceparent: () => state.formatCurrentSpanContinuationTraceparent(),
   resolveContinuationTraceparent: (value: string | undefined) =>
     state.resolveContinuationTraceparent(value),
-}));
-
-vi.mock("./queue.js", () => ({
-  refreshQueuedFollowupSession: (...args: unknown[]) => mocks.refreshQueuedFollowupSession(...args),
 }));
 
 vi.mock("./reply-usage-state.js", () => ({
@@ -206,25 +206,23 @@ beforeEach(() => {
   state.resolveContinuationTraceparent.mockReturnValue(undefined);
 });
 
-function createParams(
-  authProfileOverrideCompactionCount?: number,
-): Parameters<typeof accountFollowupTurn>[0] {
+function createParams(compacted: boolean): Parameters<typeof accountFollowupTurn>[0] {
   const entry: SessionEntry = {
-    sessionId: "session",
+    sessionId: compacted ? "next-session" : "session",
     updatedAt: 1,
     authProfileOverride: "openai:work",
-    authProfileOverrideCompactionCount,
   };
   const turn = createTurn({
     session: {
       kind: "session",
       key: "main",
-      storePath: "/synthetic/accounting/sessions.sqlite",
+      storePath,
       current: () => entry,
       publish: () => {},
     },
   });
   const execution = createSettledExecution();
+  execution.outcome.autoCompactionCount = compacted ? 1 : 0;
   execution.outcome.resolved = { provider: "openai", model: "gpt-4o" };
   return {
     turn,
@@ -311,30 +309,35 @@ it("prefers a delegate token retained only in raw terminal text over typed conti
   );
 });
 
-it.each([
-  [undefined, "user"],
-  [0, "auto"],
-] as const)(
-  "forwards a source-less pin with compaction count %s as %s during fallback queue refresh",
-  async (authProfileOverrideCompactionCount, expectedSource) => {
+it.each([false, true])(
+  "keeps queued model and account choices when a backup answers (compacted: %s)",
+  async (compacted) => {
     using preparation = vi.spyOn(modelsConfig, "captureModelsJsonCostSource");
-    await accountFollowupTurn(createParams(authProfileOverrideCompactionCount));
-    expect(preparation).not.toHaveBeenCalled();
-
-    expect(mocks.refreshQueuedFollowupSession).toHaveBeenCalledOnce();
-    expect(mocks.refreshQueuedFollowupSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        target: expect.objectContaining({
-          sessionKey: "main",
-          storeScope: "/synthetic/accounting/sessions.sqlite",
-          agentId: "agent",
-        }),
-        nextProvider: "openai",
-        nextModel: "gpt-4o",
-        nextAuthProfileId: "openai:work",
-        nextAuthProfileIdSource: expectedSource,
-      }),
-    );
+    const params = createParams(compacted);
+    const queued = createTurn().queued;
+    const selection = {
+      provider: "anthropic",
+      model: compacted ? "new-selection" : "claude",
+      modelOverrideSource: "user" as const,
+      authProfileId: "anthropic:chosen",
+      authProfileIdSource: "user" as const,
+      requestedRouteResolution: "resolved" as const,
+    };
+    Object.assign(queued.run, selection);
+    const input = submitSessionControllerInput("main", queued, { mode: "followup" }, { storePath });
+    try {
+      input.payload = "ready";
+      input.phase = "waiting";
+      const result = await accountFollowupTurn(params);
+      expect(result?.fallbackTransition.stateChanged).toBe(true);
+      expect(queued.run).toMatchObject({
+        ...selection,
+        sessionId: compacted ? "next-session" : "session",
+      });
+      expect(preparation).not.toHaveBeenCalled();
+    } finally {
+      retireSessionControllerInput(input);
+    }
   },
 );
 

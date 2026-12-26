@@ -1080,6 +1080,7 @@ describe("descendant cascade ownership", () => {
         expect(start).not.toHaveBeenCalled();
       } else {
         expect(child?.execution.endedAt).toBeUndefined();
+        await withinTest(dispatched.promise, signal);
         expect(start).toHaveBeenCalledOnce();
       }
       if (mine.input.abortSignal.aborted) {

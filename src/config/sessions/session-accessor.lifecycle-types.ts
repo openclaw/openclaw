@@ -87,6 +87,7 @@ export type DeleteSessionEntryLifecycleResult = {
   expectedEntryMismatch?: true;
   deletedEntry?: SessionEntry;
   deletedSessionId?: string;
+  historyPending?: true;
 };
 
 export type DeleteSessionEntryLifecycleParams = {
@@ -97,6 +98,7 @@ export type DeleteSessionEntryLifecycleParams = {
   deleteTranscriptWithoutArchive?: boolean;
   reclaimColdWithoutArchive?: true;
   deleteDeliveryArtifacts?: boolean;
+  finishHistoryInBackground?: boolean;
   expectedEntry?: SessionEntry;
   expectedDatabaseIdentity?: OpenClawAgentDatabaseIdentity;
   expectedGenerations?: readonly SqliteSessionGenerationClaim[];

@@ -1178,6 +1178,9 @@ async function processQueuedRecovery(
       to: entry.to,
       accountId: entry.accountId,
       phase: "recovery",
+      ...(entry.lastError && !needsUnknownSendReconciliation(entry)
+        ? { priorFailure: { message: entry.lastError, preparedMessageId: entry.preparedMessageId } }
+        : {}),
     },
     {
       agentId: entry.session?.agentId,

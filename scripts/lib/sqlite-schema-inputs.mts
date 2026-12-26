@@ -74,17 +74,17 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     inputs.push({ id, store, sql });
   };
   add("state", "state", OPENCLAW_STATE_SCHEMA_SQL);
+  const withoutMaintenance = withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+  add("state-without-maintenance-protected", "state", withoutMaintenance);
   for (const version of [43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
-  // Continuation (karmaterminal): upstream's in-place v42 Web Push grant table and maintenance_protected
-  // column land in the fork's current v43, so the fork's earlier v43 builds hash the current layout
-  // without one or both of them.
-  const beforeWebPushOpenClawIdGrants =
-    withLegacyWebPushOpenClawIdGrants(OPENCLAW_STATE_SCHEMA_SQL);
+  const beforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(
+    getOpenClawStatePredecessorSchema(42),
+  );
   add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
   const beforeSubagentMaintenanceProtectedWithWebPushGrants =
-    withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+    withLegacySubagentMaintenanceProtected(getOpenClawStatePredecessorSchema(42));
   add(
     "state-before-subagent-maintenance-protected-with-web-push-grants",
     "state",
@@ -94,9 +94,10 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     beforeWebPushOpenClawIdGrants,
   );
   add("state-before-subagent-maintenance-protected", "state", beforeSubagentMaintenanceProtected);
-  // Continuation (karmaterminal): earlier fork v42 builds shipped without fold-cohort targets or fold-cohort tables.
+  // Continuation (karmaterminal): earlier fork v42 builds shipped without fold-cohort targets or
+  // fold-cohort tables, and before upstream's in-place Web Push grants and maintenance_protected.
   const beforeFoldCohortTargets = withLegacyContinuationFoldCohortTargets(
-    getOpenClawStatePredecessorSchema(42),
+    beforeSubagentMaintenanceProtected,
   );
   add("state-before-continuation-fold-cohort-targets", "state", beforeFoldCohortTargets);
   const beforeFoldCohorts = withLegacyContinuationFoldCohorts(beforeFoldCohortTargets);
@@ -214,6 +215,8 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
+        ["without-maintenance-protected", withoutMaintenance],
+        ["before-v43", getOpenClawStatePredecessorSchema(42)],
         ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
         [
           "before-subagent-maintenance-protected-with-web-push-grants",

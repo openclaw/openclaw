@@ -17,8 +17,10 @@ import {
   composeSessionSourceAssertion,
   releaseSessionSourceAuthorities,
 } from "../config/sessions/session-source-authority.js";
+import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import { SessionAccessRefusedError } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
@@ -55,6 +57,7 @@ import {
   prepareSessionParticipantSystemTurnAuthority,
 } from "./session-delegated-operator-source.js";
 import {
+  isBrowserSessionStop,
   isDirectSessionReadMethod,
   isSessionTargetMethod,
   sessionMethodDatabaseAdmission,
@@ -275,7 +278,7 @@ export async function prepareSessionPrincipalRunAuthority(
             target.storePath !== params.storePath &&
             !sameSessionTranscriptStorePath(params.storePath, target.readSource?.path))
         ) {
-          throw new Error("Session is unavailable for this principal.");
+          throw new SessionAccessRefusedError("Session is unavailable for this principal.");
         }
         storePath = target.readSource?.path ?? target.storePath;
       },
@@ -288,7 +291,7 @@ export async function prepareSessionPrincipalRunAuthority(
       !sharing ||
       !captureSessionEntryView(params, ["sessionId"]).matches(sharing.admittedTarget)
     ) {
-      throw new Error("Session is unavailable for this principal.");
+      throw new SessionAccessRefusedError("Session is unavailable for this principal.");
     }
     const sharingSource = sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent;
     bindSynchronousSessionSource(sharingSource);
@@ -299,7 +302,7 @@ export async function prepareSessionPrincipalRunAuthority(
     );
     assertAccessCurrent();
     if (!storePath) {
-      throw new Error("Session is unavailable for this principal.");
+      throw new SessionAccessRefusedError("Session is unavailable for this principal.");
     }
     if (recap) {
       admitted = retainGatewayOperatorInvocation(admitted, sharing.retainForRun?.());
@@ -544,6 +547,9 @@ export async function resolveSessionMutationAuthorizationAsync({
         sessionKey: target.sessionKey,
         agentId: input.agentId,
         allowMissing: true,
+        reuseAdmittedStore:
+          isBrowserSessionStop(params.method, params.requestParams, params.client) &&
+          isConfiguredSessionStoreAgentId(cfg, input.agentId),
         followLifecycle: params.method === "chat.send",
         followTranscript: params.method === "chat.send",
         sessionAccessOnly,

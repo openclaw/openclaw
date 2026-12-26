@@ -35,17 +35,22 @@ export type BackupScratchReport = {
 };
 
 export async function createBackupScratchDirectory(root: string): Promise<BackupScratch> {
-  try {
-    return await claimBackupScratchDirectory(root);
-  } catch (error) {
-    if (!isSqliteLockError(error) && !(error instanceof SqliteStagingRetiredError)) {
-      throw error;
-    }
-    return await claimBackupScratchDirectory(root);
+  let claim = await claimBackupScratchDirectory(root);
+  if ("lost" in claim) {
+    claim = await claimBackupScratchDirectory(root);
   }
+  if ("lost" in claim) {
+    throw new Error(
+      "Couldn't create a temporary folder for the backup because another backup or Doctor was cleaning up. Wait for it to finish, then try again.",
+      { cause: claim.lost },
+    );
+  }
+  return claim;
 }
 
-async function claimBackupScratchDirectory(root: string): Promise<BackupScratch> {
+async function claimBackupScratchDirectory(
+  root: string,
+): Promise<BackupScratch | { lost: unknown }> {
   const directory = await createPrivateSqliteTempDirectory(root, ownedPrefix);
   let boundary: Root | undefined;
   try {
@@ -65,8 +70,12 @@ async function claimBackupScratchDirectory(root: string): Promise<BackupScratch>
       release: acquireSqliteStagingToken(directory, "create", { exclusiveCreate: true }),
     };
   } catch (error) {
-    if (isSqliteLockError(error) || error instanceof SqliteStagingRetiredError) {
-      throw error;
+    if (
+      isSqliteLockError(error) ||
+      error instanceof SqliteStagingRetiredError ||
+      (await wasScratchReclaimed(directory))
+    ) {
+      return { lost: error };
     }
     await cleanupBackupScratchDirectory(directory, boundary);
     throw error;

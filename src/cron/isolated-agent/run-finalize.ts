@@ -91,9 +91,16 @@ export async function finalizeCronRun(params: {
   const replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
   const pendingContinuation = hasPendingAutomationContinuation(finalRunResult.meta);
   const includeReasoning = prepared.agentPayload?.includeReasoning === true;
-  const payloads = (finalRunResult.payloads ?? []).filter(
+  const visiblePayloads = (finalRunResult.payloads ?? []).filter(
     (payload) => !shouldSuppressReasoningPayload(payload),
   );
+  const conflictNotice = finalRunResult.meta?.workspaceConflictNotice;
+  const notices = visiblePayloads.filter(
+    (payload) => conflictNotice !== undefined && payload.text === conflictNotice,
+  );
+  const payloads = visiblePayloads.filter((payload) => !notices.includes(payload));
+  const finishRun: typeof prepared.withRunSession = (outcome) =>
+    prepared.withRunSession(conflictNotice ? { ...outcome, conflictNotice } : outcome);
   const cleanupRunSession = async (reason: string) => {
     await cleanupCronRunSessionAfterRun({
       job: prepared.input.job,
@@ -219,7 +226,7 @@ export async function finalizeCronRun(params: {
   };
 
   if (params.isAborted()) {
-    return prepared.withRunSession({
+    return finishRun({
       status: "error",
       error: params.abortReason(),
       replyDisposition,
@@ -233,6 +240,7 @@ export async function finalizeCronRun(params: {
   }
   const cronPayloadOutcome = resolveCronPayloadOutcome({
     payloads,
+    notices,
     terminalReplyDisposition: replyDisposition,
     runLevelError: finalRunResult.meta?.error,
     failureSignal: finalRunResult.meta?.failureSignal,
@@ -252,7 +260,7 @@ export async function finalizeCronRun(params: {
         ? (recoveryError ?? recoveryClassification)
         : "cron isolated agent run aborted");
     await cleanupRunSession("cron-delete-after-run-aborted");
-    return prepared.withRunSession({
+    return finishRun({
       status: "error",
       error,
       failureNotificationDetail: resolveCronRecoveryFailureDetail(recoveryClassification),
@@ -323,7 +331,7 @@ export async function finalizeCronRun(params: {
       : disposition && !useRunFailure
         ? { summary: result?.summary, outputText: result?.outputText }
         : { summary, outputText };
-    return prepared.withRunSession({
+    return finishRun({
       status: failure || hasFatalErrorPayload ? "error" : "ok",
       ...(useRunFailure &&
       !hasTerminalToolFailure &&
@@ -395,7 +403,17 @@ export async function finalizeCronRun(params: {
     summary = undefined;
     outputText = undefined;
   }
-  const skipQuietDelivery = prepared.deliveryRequested && quietResponse && !spawnOnlyHandoff;
+  const announcesNoticeOnly =
+    prepared.deliveryRequested &&
+    quietResponse &&
+    replyDisposition !== "silent" &&
+    !spawnOnlyHandoff &&
+    notices.length > 0;
+  if (announcesNoticeOnly) {
+    deliveryPayloads = notices;
+  }
+  const skipQuietDelivery =
+    prepared.deliveryRequested && quietResponse && !spawnOnlyHandoff && !announcesNoticeOnly;
   const noChange =
     params.automationResult?.outcome === "no_change" &&
     !hasFatalErrorPayload &&

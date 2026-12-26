@@ -78,6 +78,7 @@ import { stateWorkerProvisionSourceMigration } from "./openclaw-state-db-schema-
 import { stateApprovalProfileMigration } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { stateWorkerLossRecoveryMigration } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
+import { stateIndexRetirementMigration } from "./openclaw-state-db-schema-v43-indexes.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
@@ -522,6 +523,7 @@ export const versionedStateMigrations = [
   stateWorkerProvisionSourceMigration,
   stateApprovalProfileMigration,
   stateWorkerLossRecoveryMigration,
+  stateIndexRetirementMigration,
   stateContinuationLineageMigration,
 ] as const;
 
@@ -551,6 +553,7 @@ export function migrateBoundedStateSchema(
     stateWorkerProvisionSourceMigration,
     stateApprovalProfileMigration,
     stateWorkerLossRecoveryMigration,
+    stateIndexRetirementMigration,
     stateContinuationLineageMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
@@ -581,6 +584,7 @@ export function migrateBoundedStateSchema(
           ...indexes.map((index) => index.name),
           "idx_acp_replay_events_session_seq",
           "idx_skill_usage_key",
+          "idx_meeting_transcript_sessions_id",
         ],
         excludedIndexes: [
           ...(STATE_RUNTIME_SCHEMA_COMPATIBILITY.excludedIndexes ?? []),

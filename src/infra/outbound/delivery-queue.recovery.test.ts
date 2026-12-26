@@ -549,6 +549,21 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
+  it("lets the channel stop a previous failure before replaying a queued send", async () => {
+    const id = await enqueue();
+    setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastError: "held for review" });
+    resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+      durableFinal: {
+        admitDeferredDelivery: ({ priorFailure }: { priorFailure?: { message: string } }) =>
+          priorFailure?.message === "held for review"
+            ? { status: "permanent_rejection", reason: "already held" }
+            : { status: "allowed" },
+      },
+    });
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+  });
   it("rejects blocked rows before backoff or reconciliation", async () => {
     const { auditEvents } = captureAuditEvents();
     const id = await enqueue({

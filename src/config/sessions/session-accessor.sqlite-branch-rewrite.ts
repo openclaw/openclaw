@@ -116,6 +116,7 @@ export function prepareTranscriptRewriteSync(
           preparePriorWorkspaceRewriteInTransaction(current, resolved);
         const copies: { sourceId: string; copyId: string }[] = [];
         const userCopies = new Map<string, SessionMessageEntry>();
+        const appendOptions = { ...preparation, pathSelection: {} };
         for (const entry of entries) {
           assertActive();
           assertOwnedTranscriptWriteCommit(fencedScope);
@@ -141,7 +142,7 @@ export function prepareTranscriptRewriteSync(
                     idempotencyLookup: "caller-checked",
                   },
                   undefined,
-                  preparation,
+                  appendOptions,
                 )?.result,
             );
             if (!result?.appended || result.messageId !== entry.id) {
@@ -153,7 +154,7 @@ export function prepareTranscriptRewriteSync(
             if (entry.message.role === "user" && readMessageIdempotencyKey(entry.message)) {
               userCopies.set(source.id, entry);
             }
-          } else if (!appendTranscriptEventInTransaction(current, resolved, entry, preparation)) {
+          } else if (!appendTranscriptEventInTransaction(current, resolved, entry, appendOptions)) {
             throw new Error("Transcript rewrite entry was not appended");
           }
         }

@@ -44,6 +44,7 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     46: [],
     47: [],
     48: ["trajectory_archive_runs", "trajectory_archive_state"],
+    49: [],
     // Continuation: recipient authority is a strict reader-floor step.
     [AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION]: ["session_recipient_authority"],
   },
@@ -101,6 +102,13 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     40: ["worker_environments"],
     41: ["operator_approvals"],
     42: ["worker_session_placements"],
+    43: [
+      "meeting_transcript_sessions",
+      "meeting_transcript_utterances",
+      "meeting_transcript_summaries",
+      "sqlite_stat1",
+      "sqlite_stat4",
+    ],
     [stateContinuationLineageMigration.version]: stateContinuationLineageMigration.tables,
   },
 };

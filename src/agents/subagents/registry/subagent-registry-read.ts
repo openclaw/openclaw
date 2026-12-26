@@ -62,6 +62,7 @@ import {
 import {
   hasSubagentRunEnded,
   isRetainedUnendedSubagentRun,
+  isSubagentRunAwaitingStart,
   isSubagentRunLive,
   isSubagentRunQueued,
   isYieldedSubagentRun,
@@ -168,9 +169,8 @@ export async function resolveRootSubagentRequester(
 export function* listLiveSubagentSessions(): Generator<
   SubagentRootRequester & { sessionId?: string; operatorSource?: QueuedOperatorRecoverySource }
 > {
-  for (const runId of listLiveAgentRunIds()) {
-    const entry = subagentRuns.get(runId);
-    if (entry && isSubagentRunLive(entry)) {
+  for (const entry of subagentRuns.values()) {
+    if (isSubagentRunLive(entry) || isSubagentRunAwaitingStart(entry)) {
       yield {
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,

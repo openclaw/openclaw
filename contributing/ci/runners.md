@@ -696,12 +696,10 @@ route. Rerunning all jobs creates a new GitHub-hosted plan.
 
 ### Scheduled Android CodeQL routing
 
-Android Critical Security uses `boat-xlarge` for scheduled runs on canonical
-`openclaw/openclaw` main when `OPENCLAW_CI_RUNNER_BACKEND=boat`, including retries.
-Manual dispatches use GitHub-hosted `ubuntu-24.04`, including retries and branch
-runs. Other scheduled refs and backend modes retain `blacksmith-8vcpu-ubuntu-2404`.
-The CodeQL configuration, security permissions,
-build commands, and 45-minute deadline stay unchanged.
+Android Critical Security uses GitHub-hosted `ubuntu-24.04` for scheduled and
+manual runs. Schedules run only in `openclaw/openclaw`. The job completed in
+9 minutes 29 seconds against its 45-minute deadline in the
+[December 25 hosted run](https://github.com/openclaw/openclaw/actions/runs/51716627851).
 
 ### RunsOn qualification
 

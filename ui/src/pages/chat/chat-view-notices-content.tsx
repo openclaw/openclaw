@@ -4,12 +4,9 @@ import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
-import { hasTerminalControl } from "../../../../packages/terminal-core/src/safe-text.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
-import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
-import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -29,7 +26,10 @@ import type {
 } from "./chat-view-notices.tsx";
 import { ChatComposerDisabledBanner } from "./components/chat-composer-disabled-banner.tsx";
 import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
-import { RemainingConflictPaths } from "./components/chat-workspace-conflict.tsx";
+import {
+  WorkspaceConflictPathActions,
+  workspaceConflictGitCommands,
+} from "./components/chat-workspace-conflict-actions.tsx";
 import { isProviderPolicyError, type ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   visibleWorkspaceConflictPaths,
@@ -51,51 +51,13 @@ const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-contr
   export: "ChatProviderReviewNotice",
 });
 
-function workspaceConflictGitCommands(
-  conflict: WorkspaceResultConflict,
-  requestedPath?: string,
-):
-  | {
-      inspect: string;
-      takeCloud: string;
-    }
-  | undefined {
-  const entryPath =
-    requestedPath === undefined
-      ? conflict.paths.find((candidate) => !hasTerminalControl(candidate))
-      : conflict.paths.includes(requestedPath) && !hasTerminalControl(requestedPath)
-        ? requestedPath
-        : undefined;
-  if (!entryPath) {
-    return undefined;
-  }
-  const stagedPath = shellQuote(`${conflict.stagedResultRef}:${entryPath}`);
-  const stagedRef = shellQuote(conflict.stagedResultRef);
-  const literalPathspec = shellQuote(`:(top,literal)${entryPath}`);
-  return {
-    inspect: `git show ${stagedPath}`,
-    takeCloud: `git checkout ${stagedRef} -- ${literalPathspec}`,
-  };
-}
-
-function ConflictCopyAction(props: { text: string; label: string }) {
+function RemainingConflictPaths(props: { count: number }) {
   return (
-    <For each={[props.text]}>
-      {(text) => {
-        let label!: HTMLSpanElement;
-        return (
-          <button
-            class="btn btn--sm chat-copy-btn"
-            type="button"
-            onClick={(event) => void handleCopyButton(event, text, props.label, { label })}
-          >
-            <span ref={(element) => (label = element)} data-copy-label>
-              {props.label}
-            </span>
-          </button>
-        );
-      }}
-    </For>
+    <Show when={props.count > 0}>
+      <div class="chat-workspace-conflict-more">
+        {t("chat.workspaceConflict.morePaths", { count: String(props.count) })}
+      </div>
+    </Show>
   );
 }
 
@@ -153,20 +115,7 @@ function WorkspaceConflictNotice(props: {
                   {(entryPath) => (
                     <li>
                       <code>{workspaceConflictPathForDisplay(entryPath)}</code>
-                      <Show when={workspaceConflictGitCommands(conflict(), entryPath)}>
-                        {(entryCommands) => (
-                          <span class="chat-workspace-conflict-path-actions">
-                            <ConflictCopyAction
-                              text={entryCommands().inspect}
-                              label={t("chat.workspaceConflict.inspectCloud")}
-                            />
-                            <ConflictCopyAction
-                              text={entryCommands().takeCloud}
-                              label={t("chat.workspaceConflict.takeCloud")}
-                            />
-                          </span>
-                        )}
-                      </Show>
+                      <WorkspaceConflictPathActions conflict={conflict()} path={entryPath} />
                     </li>
                   )}
                 </For>
@@ -197,7 +146,7 @@ function WorkspaceConflictNotice(props: {
                           each={
                             [
                               [command().inspect, "inspectCloud", "copyInspectCommand"],
-                              [command().takeCloud, "takeCloud", "copyTakeCommand"],
+                              [command().saveCopy, "saveCopy", "copySaveCommand"],
                             ] as const
                           }
                           keyed={(entry) => entry[1]}

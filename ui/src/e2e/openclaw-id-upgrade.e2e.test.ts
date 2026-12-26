@@ -212,6 +212,11 @@ suite.define(() => {
         gatewayKeyId: await gatewayKeyId(gatewayKey),
       };
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page, context }) => {
+        if (first) {
+          await page.addInitScript(() => {
+            Reflect.deleteProperty(SubtleCrypto.prototype, "getPublicKey");
+          });
+        }
         const scenario = {
           featureMethods: [
             ...defaultControlUiFeatureMethods,
@@ -494,6 +499,7 @@ suite.define(() => {
             nativeMlDsa87,
           ),
         ).toBe(true);
+        expect(page.workers().some((worker) => worker.url().includes("ml-dsa"))).toBe(first);
         const sent = JSON.stringify(await gateway.getRequests(authority));
         expect(sent.includes(code) || sent.includes(code.replaceAll("-", "").slice(4))).toBe(false);
         await gateway.setMethodResponse("openclawId.status", {

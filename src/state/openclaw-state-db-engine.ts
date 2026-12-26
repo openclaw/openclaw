@@ -57,6 +57,10 @@ import {
   withLegacyContinuationLineage,
 } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
 import {
+  stateIndexRetirementMigration,
+  withLegacyStateIndexesV42,
+} from "./openclaw-state-db-schema-v43-indexes.js";
+import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
   parseStateSchemaContentVersion,
@@ -180,13 +184,17 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV42 = {
+  const statePostgresSchemaV43 = {
     ...statePostgresSchema,
     postgres: withLegacyContinuationLineage(statePostgresSchema.postgres),
     postgresFragments: statePostgresSchema.postgresFragments.map((fragment) => ({
       ...fragment,
       sql: withLegacyContinuationLineage(fragment.sql),
     })),
+  };
+  const statePostgresSchemaV42 = {
+    ...statePostgresSchemaV43,
+    postgres: withLegacyStateIndexesV42(statePostgresSchemaV43.postgres),
   };
   const statePostgresSchemaV41 = {
     ...statePostgresSchemaV42,
@@ -450,6 +458,12 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 43,
       fromSchema: statePostgresSchemaV42,
+      schema: statePostgresSchemaV43,
+      sql: `${stateIndexRetirementMigration.postgres} ${statePostgresVersionSql(43)}`,
+    },
+    {
+      version: 43,
+      fromSchema: statePostgresSchemaV43,
       schema: statePostgresSchema,
       sql: `ALTER TABLE delivery_queue_entries ADD COLUMN owner_lineage_id text COLLATE "C";
         ALTER TABLE subagent_runs ADD COLUMN owner_lineage_id text COLLATE "C";

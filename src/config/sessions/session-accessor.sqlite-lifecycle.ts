@@ -59,7 +59,10 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import { emitArchivedTranscriptUpdates } from "./session-accessor.sqlite-events.js";
 import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
-import { withCommittedHistoryMaintenance } from "./session-accessor.sqlite-lifecycle-maintenance.js";
+import {
+  type DetachedSessionStates,
+  withCommittedHistoryMaintenance,
+} from "./session-accessor.sqlite-lifecycle-maintenance.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
 import {
   runSessionDeletionPlanning,
@@ -83,6 +86,8 @@ import {
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
+import { finishDeletedSessionState } from "./session-deleted-state.js";
+import { exceedsInlineSessionStateDeletion } from "./session-deleted-state.kernel.js";
 import { deleteSessionEntryInWorker } from "./session-entry-deletion.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
@@ -259,9 +264,14 @@ async function deleteSqliteSessionEntryLifecycleInternal(
 ): Promise<DeleteSessionEntryLifecycleResult> {
   const agentId = params.agentId ?? parseAgentSessionKey(params.target.canonicalKey)?.agentId;
   const target = { agentId, env: params.env, sessionKey: "", storePath: params.storePath };
-  return withPreparedSqliteScope(target, (prepared) => {
+  return withPreparedSqliteScope(target, async (prepared) => {
     const resolved = captureLifecycleDatabaseScope(prepared);
-    return withCommittedHistoryMaintenance(
+    const detached: DetachedSessionStates = {
+      databaseOptions: toDatabaseOptions(resolved),
+      sessionIds: new Set(),
+      background: params.finishHistoryInBackground,
+    };
+    const result = await withCommittedHistoryMaintenance(
       { ...params, env: resolved.env },
       (recordCommit, markCommitted) => {
         const remove = () =>
@@ -272,6 +282,7 @@ async function deleteSqliteSessionEntryLifecycleInternal(
             expectedPluginOwnerId,
             recordCommit,
             markCommitted,
+            detached.sessionIds,
           );
         if (!params.archiveTranscript) {
           return remove();
@@ -279,7 +290,9 @@ async function deleteSqliteSessionEntryLifecycleInternal(
         const source = getSqliteDatabaseAdmissionSourceForPath(resolved.path);
         return trajectoryLogQueue.enqueue(source?.canonicalPath ?? resolved.path, remove);
       },
+      { detached },
     );
+    return detached.failed ? { ...result, historyPending: true as const } : result;
   });
 }
 
@@ -292,6 +305,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   expectedPluginOwnerId: string | undefined,
   recordCommit: (database: OpenClawAgentDatabase) => void,
   markCommitted: () => void,
+  detachedSessionIds: Set<string>,
 ): Promise<DeleteSessionEntryLifecycleResult> {
   // Lookup, reference checks and removal must agree on the exact key. Qualify
   // a lone request only after choosing the store. Explicit aliases stay distinct.
@@ -498,6 +512,9 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             }
             if (archivedGeneration.deleted) {
               markCommitted();
+              if (exceedsInlineSessionStateDeletion(plan.snapshot)) {
+                detachedSessionIds.add(sessionId);
+              }
             }
             const publishedGeneration = await publishSessionStateArchives(
               resolved,
@@ -555,6 +572,11 @@ async function deleteSqliteSessionEntryLifecycleLocked(
           });
           if (result.deleted) {
             markCommitted();
+            for (const plan of prepared.entryPlans) {
+              if (exceedsInlineSessionStateDeletion(plan.snapshot)) {
+                detachedSessionIds.add(plan.sessionId);
+              }
+            }
             if (committedDatabaseIdentity === undefined) {
               throw new Error("Committed session deletion omitted its database identity");
             }
@@ -591,6 +613,17 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   } finally {
     await execution?.release();
   }
+}
+
+export async function finishInterruptedSessionPurges(
+  target: { agentId: string; storePath: string },
+  assertCurrent: () => void,
+): Promise<void> {
+  await withPreparedSqliteScope({ ...target, sessionKey: "" }, (prepared) =>
+    finishDeletedSessionState(toDatabaseOptions(captureLifecycleDatabaseScope(prepared)), {
+      assertCurrent,
+    }),
+  );
 }
 
 export async function recoverSessionDeletionArchives(
@@ -646,22 +679,28 @@ export async function deleteDiskBudgetSessionEntryLifecycle(
       storeShared: resolved.databaseAgentId !== undefined,
     }),
   });
-  return await removeDeletedSessionSpillFiles(
+  const detached: DetachedSessionStates = {
+    databaseOptions: toDatabaseOptions(targetScope),
+    sessionIds: new Set(),
+  };
+  const result = await removeDeletedSessionSpillFiles(
     params,
     await withCommittedHistoryMaintenance(
       { ...params, env: targetScope.env },
-      async (recordCommit, markCommitted) =>
-        await deleteSqliteSessionEntryLifecycleLocked(
+      (recordCommit, markCommitted) =>
+        deleteSqliteSessionEntryLifecycleLocked(
           targetScope,
           params,
           false,
           undefined,
           recordCommit,
           markCommitted,
+          detached.sessionIds,
         ),
-      { scheduleNext: false },
+      { scheduleNext: false, detached },
     ),
   );
+  return detached.failed ? { ...result, historyPending: true } : result;
 }
 
 export async function rollbackAgentHarnessSessionEntryLifecycle(

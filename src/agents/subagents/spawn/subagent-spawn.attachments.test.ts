@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import {
   cleanupMaterializedSubagentAttachments,
@@ -51,12 +52,16 @@ beforeEach(async () => {
   setupAcceptedSubagentGatewayMock(callGatewayMock);
 });
 
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  try {
+    await closeOpenClawStateDatabaseAsync();
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    workspaceDirOverride = stateDirOverride = "";
+  } finally {
+    vi.unstubAllEnvs();
   }
-  workspaceDirOverride = stateDirOverride = "";
-  vi.unstubAllEnvs();
 });
 
 const ctx = {

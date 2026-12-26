@@ -2,7 +2,6 @@ import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
-  isChannelPartialDeliveryError,
   logInboundDrop,
   matchesMentionPatterns,
   implicitMentionKindWhen,
@@ -67,6 +66,7 @@ import {
   resolveLineQuestionPostback,
 } from "./question-postback.js";
 import { getLineRuntime } from "./runtime.js";
+import { lineReplyFailureAction } from "./send-retry.js";
 import { getLineGroupName, getUserDisplayName, pushMessageLine, replyMessageLine } from "./send.js";
 import type { ResolvedLineAccount } from "./types.js";
 import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
@@ -133,7 +133,7 @@ async function sendLineHandlerText(params: {
       return;
     } catch (err) {
       logVerbose(`${logLabel}: ${String(err)}`);
-      if (isChannelPartialDeliveryError(err)) {
+      if (lineReplyFailureAction(err) !== "push") {
         return;
       }
     }

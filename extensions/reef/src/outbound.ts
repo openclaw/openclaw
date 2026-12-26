@@ -129,6 +129,7 @@ async function send({
       throw new PlatformMessageNotDispatchedError(cause.message, {
         cause,
         retryable: preparedMessageId ? "after_review" : false,
+        pendingReview: cause instanceof PipelineError ? cause.approvalDigest : undefined,
       });
     }
     const permanent = isPermanentReefOutboundRejection(cause);
@@ -169,7 +170,15 @@ export const reefOutboundAdapter: ChannelOutboundAdapter = {
 
 export const reefMessageAdapter = defineChannelMessageAdapter({
   id: "reef",
-  durableFinal: { capabilities: { text: true, replyTo: true, thread: true } },
+  durableFinal: {
+    capabilities: { text: true, replyTo: true, thread: true },
+    admitDeferredDelivery: ({ priorFailure }) =>
+      priorFailure &&
+      !priorFailure.preparedMessageId &&
+      priorFailure.message.split(" | ", 1)[0] === "review approval pending"
+        ? { status: "permanent_rejection", reason: "Reef already held this message for review." }
+        : { status: "allowed" },
+  },
   send: {
     text: async (ctx) => {
       const result = await send(ctx);

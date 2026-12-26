@@ -18,15 +18,12 @@ import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../infra/sql-connection.js";
 import { publishSqliteDatabaseSchemaChange } from "../infra/sqlite-database-admission.js";
-import { withoutAgentContinuationLineagePostgresSchema } from "./openclaw-agent-continuation-lineage-schema.js";
 import {
   agentEngineSchema,
   admitAgentEngineSearchExtensions,
   openAgentEngineStore,
 } from "./openclaw-agent-db-engine.js";
 import { withoutAgentPostgresMemberAccess } from "./openclaw-agent-member-access-schema.js";
-import { withoutSessionRecipientAuthorityPostgresSchema } from "./openclaw-agent-recipient-authority-schema.js";
-import { withoutAgentPostgresTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -622,18 +619,15 @@ it.skipIf(!connection)(
   "refuses the sealed preview v44 without changing its PostgreSQL rows or seal",
   () => {
     withEngineStoreAdmission(() => {
+      // The preview shipped archive undo before member access. Start from that released
+      // layout, not the moving current schema, and verify the historical bytes below.
+      const archiveUndo = agentEngineSchema.postgresMigrations!.find(
+        (step) => step.version === 45,
+      )!;
       const preview = {
         ...agentEngineSchema,
         version: 44,
-        // Continuation (karmaterminal): upstream's preview never had recipient authority (49) or
-        // continuation lineage (50).
-        postgres: withoutAgentPostgresMemberAccess(
-          withoutAgentPostgresTrajectoryArchive(
-            withoutSessionRecipientAuthorityPostgresSchema(
-              withoutAgentContinuationLineagePostgresSchema(agentEngineSchema.postgres),
-            ),
-          ),
-        ),
+        postgres: withoutAgentPostgresMemberAccess(archiveUndo.schema.postgres),
         postgresMigrations: [],
       };
       expect(sha256Hex(preview.postgres)).toBe(

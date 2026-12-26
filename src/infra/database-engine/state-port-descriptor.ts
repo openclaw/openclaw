@@ -30,6 +30,7 @@ import { withLegacyWorkspaceBootstrapDeferred } from "../../state/openclaw-state
 import { withLegacyWorkerProvisionSource } from "../../state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "../../state/openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "../../state/openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { withLegacyStateIndexesV42 } from "../../state/openclaw-state-db-schema-v43-indexes.js";
 import {
   STATE_CONTINUATION_LINEAGE_TABLES,
   withLegacyContinuationLineage,
@@ -113,11 +114,18 @@ function createStatePortDescriptor(
   const legacyProvisionSource = sourceVersion < 40;
   const legacyApprovalProfile = sourceVersion < 41;
   const legacyWorkerLoss = sourceVersion < 42;
+  const legacyIndexesV42 = sourceVersion < 43;
   const legacyLineage = sourceVersion < 43;
   const laterLineageTable = (name: string) =>
     legacyLineage && STATE_CONTINUATION_LINEAGE_TABLES.some((table) => table === name);
   const currentCatalog: PostgresCatalogFact[] = [
-    ...statePostgresRuntime.expectedCatalog,
+    ...statePostgresRuntime.expectedCatalog.map((fact) =>
+      legacyIndexesV42 &&
+      fact.kind === "indexes" &&
+      (fact.table === "state_leases" || fact.table === "meeting_transcript_sessions")
+        ? { ...fact, value: Number(fact.value) + 1 }
+        : fact,
+    ),
     ...(source?.expectedCatalog ?? []),
   ].filter(
     (fact) =>
@@ -189,7 +197,8 @@ function createStatePortDescriptor(
   );
   const sourceSql = (sql: string, schemaSql = sql) => {
     const lineage = legacyLineage ? withLegacyContinuationLineage(sql) : sql;
-    const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(lineage) : lineage;
+    const indexed = legacyIndexesV42 ? withLegacyStateIndexesV42(lineage) : lineage;
+    const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(indexed) : indexed;
     const approval = legacyApprovalProfile ? withLegacyApprovalProfile(loss) : loss;
     const bootstrap = hasBootstrapDeferred
       ? approval

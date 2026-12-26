@@ -44,6 +44,7 @@ import {
 import { supportsModelTools } from "../../model-tool-support.js";
 import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "../../prepared-model-runtime-auth.js";
+import { createReadAudioReceiver } from "../../read-audio.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { prepareRunSessionPermissionPolicy } from "../../session-permission-policy.js";
 import { resolveSessionPlacementComputer } from "../../session-placement-computer.js";
@@ -107,6 +108,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   skillUsagePaths: SkillUsagePaths;
   skillReadResources?: Parameters<typeof createOpenClawCodingToolsInternalAsync>[1];
   skillsSnapshot: EmbeddedRunAttemptParams["skillsSnapshot"];
+  skillEnv: OpenClawCodingToolsOptions["skillEnv"];
   codeModeSkills: readonly CodeModeSkill[];
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
   getCurrentUserMessages?: OpenClawCodingToolsOptions["getCurrentUserMessages"];
@@ -284,6 +286,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
+  const audioEnabled = attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
+  const onReadAudio = createReadAudioReceiver(
+    params.runAbortController.signal,
+    audioEnabled,
+    "pending",
+  );
   const buildConversationContext = () => ({
     ...toolRunContext,
     requireExplicitMessageTarget,
@@ -441,6 +449,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           : {}),
         sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         ...buildConversationContext(),
+        onReadAudio,
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
@@ -457,6 +466,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           config: attempt.config,
           elevated: attempt.bashElevated,
         },
+        skillEnv: params.skillEnv,
         sandbox: params.setup.sandbox,
         stagedMediaPaths: resolveStagedInputMediaPaths(attempt.media),
         sessionPermissionPolicy,
@@ -621,8 +631,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           params.runAbortController.signal,
           toolAbortController.signal,
         ]);
-        attempt.permissionMode = mode ?? undefined;
-        attempt.execOverrides = { ...baseExecOverrides };
+        const ownerReadOnly = attempt.admittedRunContext?.executionGrant?.scheduledOwnerReadOnly;
+        attempt.permissionMode = ownerReadOnly ? "read-only" : (mode ?? undefined);
+        attempt.execOverrides = ownerReadOnly
+          ? { ...baseExecOverrides, mode: "deny" }
+          : { ...baseExecOverrides };
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
           mode: attempt.permissionMode,
