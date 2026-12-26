@@ -939,14 +939,27 @@ export class GatewayBrowserClient {
     },
   ): Promise<T> {
     const longOperation = isLongOperationRequest(method, params);
+    const presenceReport =
+      method === "presence.activity" ||
+      method === "sessions.observer.visibility" ||
+      method === "sessions.viewers.set";
+    const timeoutMs = options?.timeoutMs;
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
-      timeoutMs:
-        options?.detachedCommand && this.#supportsReceipts
+      timeoutMs: presenceReport
+        ? typeof timeoutMs === "number" && timeoutMs >= 0 && timeoutMs < FIRST_REPLY_TIMEOUT_MS
+          ? timeoutMs
+          : FIRST_REPLY_TIMEOUT_MS
+        : options?.detachedCommand && this.#supportsReceipts
           ? FIRST_REPLY_TIMEOUT_MS
-          : options?.timeoutMs,
+          : timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
+        if (presenceReport) {
+          this.#silentSendAt ??= watchTime();
+          options?.onSent?.(requestId);
+          return;
+        }
         const now = watchTime();
         this.#silentSendAt ??= now;
         if (

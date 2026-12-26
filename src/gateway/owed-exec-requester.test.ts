@@ -1102,6 +1102,7 @@ describe("a running command's result", () => {
         : withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, finished);
     };
     return {
+      context: exec.context,
       target: exec.target,
       requester,
       notify,
@@ -1156,9 +1157,9 @@ describe("a running command's result", () => {
     const firstRow = async (target: RecoveryFixture["target"]) =>
       (await pendingInputs.listSessionPendingInputs(target)).items[0];
 
-    /** The command finished in the run's own chat. Its turns are counted, not run. */
+    /** The command finished, in the run's own chat by default. Its turns are counted, not run. */
     async function withFinishedCommand(
-      options: { saved?: boolean; scopes?: Role["scopes"] },
+      options: { saved?: boolean; scopes?: Role["scopes"]; job?: "own chat" | "main chat" },
       run: (command: {
         exec: Awaited<ReturnType<typeof runningExec>>;
         authorize: ReturnType<typeof vi.fn<PluginGatewayAccessPolicy["authorize"]>>;
@@ -1170,11 +1171,11 @@ describe("a running command's result", () => {
           granted(randomUUID()),
         );
         await withAccessPolicy(authorize, async (accessRole) => {
-          const { saved = true, scopes } = options;
+          const { saved = true, scopes, job = "own chat" } = options;
           const exec = await runningExec(stateDir, {
             requester: true,
             reset: false,
-            job: "own chat",
+            job,
             role: accessRole,
             scopes,
           });
@@ -1266,6 +1267,21 @@ describe("a running command's result", () => {
           await nextAttempt();
           expect(turns()).toBe(1);
           expect(authorize).toHaveBeenCalledTimes(2);
+        }),
+    );
+
+    it.each([{ job: "own chat" }, { job: "main chat" }] as const)(
+      "arrives once when no Gateway was ready as the command ended ($job)",
+      (options) =>
+        withFinishedCommand(options, async ({ exec, turns }) => {
+          let ready = false;
+          exec.context.resolveGatewayContext = () => (ready ? exec.context : undefined);
+          await exec.notify();
+          expect(turns()).toBe(0);
+          ready = true;
+          await vi.waitFor(() => expect(turns()).toBe(1), { timeout: 10_000 });
+          await nextAttempt();
+          expect(turns()).toBe(1);
         }),
     );
 
