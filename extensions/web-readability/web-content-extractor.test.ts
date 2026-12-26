@@ -12,6 +12,53 @@ const MINIFIED_BLOCKS_HTML =
   "<p>Para 2. Quarterly results were published today with figures for each region and the year over year change, and the summary below explains what moved and why it matters for the next planning cycle.</p></article></body></html>";
 const literalParagraph = "\nPara 1. Use [report](draft) and ![alt](image.png) literally.";
 
+const FILMS = [
+  "Harbor Lights",
+  "The Quiet Orchard",
+  "Nine Small Rivers",
+  "Paper Lanterns",
+  "Salt and Cedar",
+];
+const SHOWTIMES = "Fri 7:00 pm, Sat 2:00 pm";
+const LISTING_PREFIX =
+  '<!doctype html><html><head><title>Now showing</title></head><body><nav><a href="/">Home</a> <a href="/films">Films</a></nav><main><article><h1>Now showing</h1>' +
+  "<p>Our cinema shows independent and classic films every week, with a new programme each Friday. Tickets can be bought at the box office or online, and members get a discount on every screening, including previews and festival nights.</p>" +
+  "<p>Doors open thirty minutes before each show, and the cafe stays open until the last film starts. Screen one has step-free access, and assisted listening headsets are free at the desk. Please arrive early for sold-out shows, since unclaimed seats are released to the waiting list five minutes before the start.</p>" +
+  '<div class="listing">';
+const LISTING_SUFFIX = "</div></article></main></body></html>";
+const PROMO_TITLE = "Subscribe for weekend updates";
+const PROMO_HTML = `<div><a href="/weekend"><img src="/promo.jpg" alt=""></a><h4><a href="/weekend">${PROMO_TITLE}</a></h4></div>`;
+
+function filmRows(badge = ""): string {
+  return FILMS.map(
+    (film, i) =>
+      `<div class="film"><div class="film__head"><a href="/films/${i}"><img src="/posters/${i}.jpg" alt=""></a><h4><a href="/films/${i}"><strong>${film}</strong></a></h4>${badge}</div><div class="film__times"><p>${SHOWTIMES}</p></div></div>`,
+  ).join("");
+}
+
+const LISTING_HTML = LISTING_PREFIX + filmRows() + LISTING_SUFFIX;
+const LISTING_WITH_BADGES_HTML = LISTING_PREFIX + filmRows("<span>New</span>") + LISTING_SUFFIX;
+const LISTING_WITH_PROMO_HTML =
+  LISTING_PREFIX.replace('<div class="listing">', PROMO_HTML + '<div class="listing">') +
+  filmRows() +
+  LISTING_SUFFIX;
+const UNWRAPPED_LISTING_WITH_PROMO_HTML =
+  LISTING_PREFIX.replace('<div class="listing">', PROMO_HTML) +
+  filmRows() +
+  LISTING_SUFFIX.replace("</div></article>", "</article>");
+
+const PROSE = [
+  "The survey crew walked the ridge at first light and logged every marker they passed, noting the condition of each post and the state of the trail beneath it before moving on to the next stretch.",
+  "By mid morning the group had reached the lower meadow, where the grass was still wet and the streams ran high, and they paused to compare their observations with the notes left by the previous group.",
+  "At noon the wind shifted and the clouds swept inland, so the team shortened the afternoon route and turned back along the river, recording the water level at each of the three crossings.",
+  "They reached the trailhead before dusk, copied the daily readings into the shared log, and agreed to repeat the same loop next month so that the two sets of figures can be compared directly.",
+];
+const ARTICLE_WITH_PROMO_HTML =
+  '<!doctype html><html><head><title>Ridge survey</title></head><body><nav><a href="/">Home</a></nav><main><article><h1>Ridge survey</h1>' +
+  `<p>${PROSE[0]}</p><p>${PROSE[1]}</p>` +
+  PROMO_HTML +
+  `<p>${PROSE[2]}</p><p>${PROSE[3]}</p></article></main></body></html>`;
+
 async function extractArticle(html: string, extractMode: "text" | "markdown" = "text") {
   const result = await createReadabilityWebContentExtractor().extract({
     html,
@@ -88,6 +135,71 @@ describe("web readability extractor", () => {
 </article></body></html>`);
     expect(extracted.text).toContain("Visible sibling");
     expect(extracted.title).toBe("Cloud Spending Review");
+  });
+
+  it("keeps the linked titles of a listing page", async () => {
+    const extracted = await extractArticle(LISTING_HTML, "markdown");
+    for (const film of FILMS) {
+      expect(extracted.text).toContain(film);
+    }
+    expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
+    expect(extracted.text).toContain("independent and classic films");
+  });
+
+  it("keeps the linked titles of a flat listing page", async () => {
+    const html = LISTING_HTML.replace(
+      /<div class="film"><div class="film__head">.*?<h4>(.*?)<\/h4><\/div><div class="film__times">(.*?)<\/div><\/div>/g,
+      '<div class="film"><h4>$1</h4>$2</div>',
+    );
+    expect(html).not.toBe(LISTING_HTML);
+    const extracted = await extractArticle(html, "markdown");
+    for (const film of FILMS) {
+      expect(extracted.text).toContain(film);
+    }
+  });
+
+  it("still drops a linked promo card from an ordinary article", async () => {
+    for (const mode of ["text", "markdown"] as const) {
+      const extracted = await extractArticle(ARTICLE_WITH_PROMO_HTML, mode);
+      for (const paragraph of PROSE) {
+        expect(extracted.text).toContain(paragraph);
+      }
+      expect(extracted.text).not.toContain(PROMO_TITLE);
+      expect(extracted.text).not.toContain("/weekend");
+    }
+  });
+
+  it("keeps the linked titles when each title wrapper carries a badge", async () => {
+    const extracted = await extractArticle(LISTING_WITH_BADGES_HTML, "markdown");
+    for (const film of FILMS) {
+      expect(extracted.text).toContain(film);
+    }
+    expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
+  });
+
+  it("keeps a listing but drops an unrelated promo card on the same page", async () => {
+    for (const mode of ["text", "markdown"] as const) {
+      const extracted = await extractArticle(LISTING_WITH_PROMO_HTML, mode);
+      for (const film of FILMS) {
+        expect(extracted.text).toContain(film);
+      }
+      expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
+      expect(extracted.text).not.toContain(PROMO_TITLE);
+      expect(extracted.text).not.toContain("/weekend");
+    }
+  });
+
+  it("drops a promo card that shares a parent with the listing rows", async () => {
+    expect(UNWRAPPED_LISTING_WITH_PROMO_HTML).not.toContain('class="listing"');
+    for (const mode of ["text", "markdown"] as const) {
+      const extracted = await extractArticle(UNWRAPPED_LISTING_WITH_PROMO_HTML, mode);
+      for (const film of FILMS) {
+        expect(extracted.text).toContain(film);
+      }
+      expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
+      expect(extracted.text).not.toContain(PROMO_TITLE);
+      expect(extracted.text).not.toContain("/weekend");
+    }
   });
 
   it("does not count void tags toward the nesting limit", async () => {
