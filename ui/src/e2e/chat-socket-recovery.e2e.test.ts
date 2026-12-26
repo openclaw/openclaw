@@ -23,7 +23,7 @@ suite.define(() => {
         sessionKey,
         historyMessages: [{ role: "assistant", content: "Ready to check the schedule." }],
         deferredMethods: ["chat.send"],
-        heldRequests: [{ method: "health", match: { probe: false } }],
+        heldRequests: [{ method: "health.ping" }],
       });
       const sockets = () =>
         page.evaluate(() =>
@@ -49,7 +49,7 @@ suite.define(() => {
         await page.clock.runFor(sentAt + elapsedMs - now);
       };
       await advanceTo(20_503);
-      expect(await gateway.getRequests("health", { probe: false })).toHaveLength(2);
+      expect(await gateway.getRequests("health.ping")).toHaveLength(2);
       await gateway.emitGatewayEvent("tick", {});
       await advanceTo(21_000);
       expect(await sockets()).toEqual(["open"]);
