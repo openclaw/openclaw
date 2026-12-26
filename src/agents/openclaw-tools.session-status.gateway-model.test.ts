@@ -241,7 +241,7 @@ async function fixture(
   };
 }
 
-async function pendingModelSwitch() {
+async function pendingModelSwitch(initialModel = "fixture/b") {
   cfg = modelConfig(false, "session");
   configRuntime.setRuntimeConfigSnapshot(cfg);
   const target = await fixture();
@@ -271,7 +271,7 @@ async function pendingModelSwitch() {
       },
     });
   await target.select("fixture/a", true);
-  await patch("fixture/b");
+  await patch(initialModel);
   const { sessionId, modelFallback } = target.read();
   expect(modelFallback).toMatchObject({ source: "agent-patch", prevModel: "a" });
   const transcript = () => loadTranscriptEvents({ ...target.scope, sessionId });
@@ -297,6 +297,22 @@ it.each([
   expect(selected.modelOverride).toBe(model === "default" ? undefined : "c");
   const events = await target.transcript();
   await target.b.fail(new Error("missing B"), "model_not_found");
+  expect(target.read()).toEqual(selected);
+  expect(await target.transcript()).toEqual(events);
+  expect(selected.modelFallback).toBeUndefined();
+});
+
+it("keeps a new profile for B when the original profile fails", async () => {
+  const target = await pendingModelSwitch("fixture/b@fixture:first");
+  const pending = target.read();
+  expect(pending.authProfileOverride).toBe("fixture:first");
+  await target.select("fixture/b@fixture:first", false);
+  expect(target.read()).toEqual(pending);
+  await target.select("fixture/b@fixture:second", true);
+  const selected = target.read();
+  expect(selected).toMatchObject({ modelOverride: "b", authProfileOverride: "fixture:second" });
+  const events = await target.transcript();
+  await target.b.fail(new Error("first profile failed"), "auth");
   expect(target.read()).toEqual(selected);
   expect(await target.transcript()).toEqual(events);
   expect(selected.modelFallback).toBeUndefined();
