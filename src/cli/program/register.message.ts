@@ -8,7 +8,10 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
+import {
+  CHANNEL_MESSAGE_ACTION_NAMES,
+  type ChannelMessageActionName,
+} from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
 import type { messageCommand, MessageSendOwner } from "../../commands/message.js";
@@ -116,21 +119,44 @@ async function runPluginStopHooks(
   }
 }
 
-function isGatewayOwnedMessageAction(
+function resolveMessageActionOwnership(
   action: string,
   scopedChannel: string | undefined,
   args: Record<string, unknown>,
-): boolean {
+): "gateway" | "local" | { channel: string; action: ChannelMessageActionName } {
   const messageAction = CHANNEL_MESSAGE_ACTION_NAMES.find((name) => name === action);
   if (!messageAction || !scopedChannel) {
-    return false;
+    return "local";
   }
   const plugin = getChannelPlugin(scopedChannel);
-  const executionMode = plugin?.actions?.resolveExecutionMode?.({
-    action: messageAction,
-    args,
+  if (!plugin) {
+    return { channel: scopedChannel, action: messageAction };
+  }
+  return plugin.actions?.resolveExecutionMode?.({ action: messageAction, args }) === "gateway"
+    ? "gateway"
+    : "local";
+}
+
+async function resolveGatewayDelegatedRegistry(params: {
+  channel: string;
+  action: ChannelMessageActionName;
+}): Promise<PluginRegistry | undefined> {
+  const config = await captureRuntimeConfigAsyncReader()();
+  const { resolveGatewayDelegatedChannelPlugin } =
+    await import("../../channels/plugins/gateway-delegated-channel-plugin.js");
+  const plugin = resolveGatewayDelegatedChannelPlugin({
+    channelId: params.channel,
+    action: params.action,
+    config,
+    env: process.env,
   });
-  return executionMode === "gateway";
+  if (!plugin) {
+    return undefined;
+  }
+  const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+  const registry = createEmptyPluginRegistry();
+  registry.channels.push({ pluginId: plugin.id, source: "manifest", plugin });
+  return registry;
 }
 
 function resolveThreadCreateRequest(opts: Record<string, unknown>) {
@@ -326,13 +352,22 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             }
           }
           const run = async (offlineOwner?: OfflineSendOwner, requestOwner?: OwnerRequest) => {
-            const preloadPlugins =
-              !requestOwner &&
-              (opts.dryRun === true ||
-                action === "broadcast" ||
-                !isGatewayOwnedMessageAction(action, scopedChannel, commandOptions));
+            const ownership = requestOwner
+              ? "gateway"
+              : opts.dryRun === true || action === "broadcast"
+                ? "local"
+                : resolveMessageActionOwnership(action, scopedChannel, commandOptions);
+            let preloadPlugins = ownership === "local";
             if (!explicitGateway) {
               await ensureReady(!preloadPlugins);
+            }
+            let delegatedRegistry: PluginRegistry | undefined;
+            if (typeof ownership === "object") {
+              delegatedRegistry = await resolveGatewayDelegatedRegistry(ownership);
+              if (!delegatedRegistry) {
+                preloadPlugins = true;
+                await ensureReady(false);
+              }
             }
             const owner = requestOwner
               ? {
@@ -352,12 +387,15 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                 import("../../commands/message.js"),
                 import("../deps.js"),
               ]);
-              return await withPluginRuntimeRegistryScope(pluginRegistry, async () => {
-                const deps = createDefaultDeps();
-                return owner
-                  ? await messageCommand(commandOptions, deps, defaultRuntime, owner)
-                  : await messageCommand(commandOptions, deps, defaultRuntime);
-              });
+              return await withPluginRuntimeRegistryScope(
+                pluginRegistry ?? delegatedRegistry,
+                async () => {
+                  const deps = createDefaultDeps();
+                  return owner
+                    ? await messageCommand(commandOptions, deps, defaultRuntime, owner)
+                    : await messageCommand(commandOptions, deps, defaultRuntime);
+                },
+              );
             } finally {
               if (pluginRegistry && action !== "read") {
                 await runPluginStopHooks(pluginRegistry, offlineOwner !== undefined);
