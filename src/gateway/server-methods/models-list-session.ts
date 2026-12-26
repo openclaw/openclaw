@@ -53,7 +53,9 @@ export async function prepareSessionModelsList({
         })
       : undefined;
   const modelRef = runtimeOwnership?.modelRef ?? (composer ? readScope?.turnModel : undefined);
-  const pinnedRuntime = modelRef && resolveSessionCatalogRuntime(readScope?.sessionEntry);
+  const changed = readScope?.turnModel?.replacedOverride ? modelRef : undefined;
+  const route = changed && { cfg: context.getRuntimeConfig(), provider: changed.provider };
+  const pinnedRuntime = modelRef && resolveSessionCatalogRuntime(readScope?.sessionEntry, route);
   const scope: ChatMetadataReadParams | undefined =
     readScope && modelRef ? { ...readScope, turnModel: { ...modelRef, pinnedRuntime } } : readScope;
   const request = scope === readScope ? input : { ...input, readScope: scope };

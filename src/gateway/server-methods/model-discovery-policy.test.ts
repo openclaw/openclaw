@@ -1,10 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
-import type {
-  ModelChoice,
-  ModelsListResult,
-} from "../../../packages/gateway-protocol/src/index.js";
+import type { ModelsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import * as sessionRuntime from "../../agents/harness/session-runtime-ownership.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
@@ -152,9 +149,8 @@ describe("operator model discovery at registered reads", () => {
     async (unsupportedChat) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
         const f = createFixture();
-        f.context.readPreparedModelsList = async () => ({
-          models: [{ provider: "example", id: "primary", name: "Default" }],
-        });
+        const primary = { provider: "example", id: "primary", name: "Default" };
+        f.context.readPreparedModelsList = async () => ({ models: [primary] });
         const model = unsupportedChat ? "primary" : "fallback";
         const turnModel = { provider: "example", model, unsupportedChat };
         const scope = { agentId: "main", sessionKey: "agent:main:selection", turnModel };
@@ -206,7 +202,8 @@ describe("operator model discovery at registered reads", () => {
           modelOverrideFallbackOriginProvider: source === "auto" ? "example" : undefined,
           modelOverrideFallbackOriginModel: source === "auto" ? "restricted-model" : undefined,
         });
-        const voice: ModelChoice = { provider: "example", id: "custom", name: "Voice" };
+        type Choice = ModelsListResult["models"][number];
+        const voice: Choice = { provider: "example", id: "custom", name: "Voice" };
         if (source === "alternate") {
           voice.available = false;
           voice.agentRuntime = { id: "other", source: "model" };
@@ -234,11 +231,8 @@ describe("operator model discovery at registered reads", () => {
         expect(full.models).toContainEqual(expect.objectContaining({ id: "custom" }));
         const composer = response(await f.request("chat.metadata", { ...scope, mode: "composer" }));
         expect(composer.modelSelectionPolicy).toMatchObject({ defaultModel: "example/primary" });
-        expect(composer.currentModel).toMatchObject({
-          provider: "example",
-          id: "custom",
-          input: ["text", "audio"],
-        });
+        const expected = { provider: "example", id: "custom", input: ["text", "audio"] };
+        expect(composer.currentModel).toMatchObject(expected);
         expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
         expect(composer.hasChoices).toBe(!native);
         expect(composer.recording).toEqual(full.recording);

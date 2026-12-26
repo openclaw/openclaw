@@ -136,18 +136,25 @@ export function retainPublishedModelsList(
     get pendingProviders() {
       const pending = pendingProviders?.filter(keep);
       const { config, agentId, authStore } = current;
-      if (retained.length === models.length || !isDeepStrictEqual(config, previous.config)) {
+      const scope = (cfg: OpenClawConfig) => [cfg.agents, cfg.plugins, cfg.models?.mode];
+      if (
+        retained.length === models.length ||
+        !isDeepStrictEqual(scope(config), scope(previous.config))
+      ) {
         return pending;
       }
       const agentDir = resolveEffectiveAgentDir(config, agentId);
       const replacement = getPendingPreparedModelRuntimeReplacement({ config, agentId, agentDir });
-      void replacement?.catch(() => undefined);
-      const rotating =
-        replacement &&
-        Object.values(authStore.profiles)
-          .map(({ provider }) => normalizeProviderId(provider))
-          .filter((id) => kept.get(id) === false);
-      return rotating?.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
+      if (!replacement) {
+        return pending;
+      }
+      void replacement.catch(() => undefined);
+      const configured = config.models?.providers ?? {};
+      const keys = Object.keys(configured).filter((id) => configured[id]?.apiKey);
+      const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
+      const providers = keys.concat(profiles).map(normalizeProviderId);
+      const rotating = providers.filter((id) => kept.get(id) === false);
+      return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
   };
 }
