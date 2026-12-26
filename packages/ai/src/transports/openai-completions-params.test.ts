@@ -1204,6 +1204,43 @@ describe("OpenAI completions compatibility and tools", () => {
       });
     });
 
+    it("keeps required alternatives visible under schema-valued additionalProperties", () => {
+      const parameters = project({
+        type: "object",
+        additionalProperties: { type: "string", minLength: 3 },
+        anyOf: ["Paris", "Oslo"].map((value) => place({ city: { const: value } })),
+      });
+      expect(parameters).toMatchObject({
+        properties: { city: { type: "string", minLength: 3, enum: ["Paris", "Oslo"] } },
+        required: ["city"],
+        additionalProperties: { type: "string", minLength: 3 },
+      });
+    });
+
+    it("keeps limits and narrows properties already evaluated by the reference", () => {
+      const location = objectSchema(
+        { city, unit: { type: "string" } },
+        { minProperties: 2, unevaluatedProperties: false, allOf: [{ maxProperties: 2 }] },
+      );
+      const weather = { $ref: "#/$defs/location", properties: { unit } };
+      const parameters = project(place({ weather }, { $defs: { location } }));
+      expect(parameters).toMatchObject({
+        properties: {
+          weather: { minProperties: 2, unevaluatedProperties: false, properties: { city, unit } },
+        },
+      });
+    });
+
+    it("keeps independent limits visible when an added field needs a separate scope", () => {
+      const location = objectSchema(
+        { city },
+        { minProperties: 2, unevaluatedProperties: false, allOf: [{ properties: { unit } }] },
+      );
+      const weather = { $ref: "#/$defs/location", properties: { unit } };
+      const parameters = project(place({ weather }, { $defs: { location } }));
+      expect(parameters).toHaveProperty("properties.weather.minProperties", 2);
+    });
+
     it("intersects a boolean property with the required fields of the union", () => {
       const parameters = project(
         objectSchema(

@@ -241,6 +241,23 @@ it("keeps the root requirements when a union has an empty alternative", () => {
   expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
 });
 
+it.each(["anyOf", "oneOf"])(
+  "keeps later %s alternatives callable on a declared field",
+  (keyword) => {
+    const parameters = normalize({
+      ...object({ city: { type: "string", minLength: 3 } }),
+      [keyword]: ["^P", "^O"].map((pattern) => required({ city: { type: "string", pattern } })),
+    });
+    for (const city of ["Paris", "Oslo"]) {
+      expect(validate(parameters, { city })).toEqual({ city });
+    }
+    for (const city of ["Os", "Berlin"]) {
+      expect(() => validate(parameters, { city })).toThrow(/city/);
+    }
+    expect(() => validate(parameters, {})).toThrow(/city/);
+  },
+);
+
 it("does not expand a referenced enum with the alternatives of a root union", () => {
   const parameters = normalize({
     ...reference("place"),
@@ -585,6 +602,28 @@ describe("schema depth", () => {
     expectLeaf(normalized.properties.long, MAX_TOOL_SCHEMA_DEPTH, {}, true);
   });
 
+  it("keeps a compact, callable schema when the expansion budget runs out", () => {
+    const group = { ...reference("pair"), properties: { right: reference("data") } };
+    const schema = {
+      ...object(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, group]))),
+      $defs: { pair: required({ left: reference("data") }), data: detail },
+    };
+    const parameters = normalize(schema, {
+      toolName: "grouped",
+      modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] },
+    });
+    expect(parameters).toHaveProperty("properties.99", group);
+    expect(parameters).toHaveProperty("$defs.data", detail);
+    const record = { field_0: "ok" };
+    const args = { 99: { left: record, right: record } };
+    expect(validate(parameters, args)).toEqual(args);
+    for (const side of ["left", "right"]) {
+      expect(() => validate(parameters, { 99: { ...args[99], [side]: {} } })).toThrow(/field_0/);
+    }
+    expect(schemaDepth.wasToolSchemaTruncated(parameters)).toBe(false);
+    expect(logWarn).not.toHaveBeenCalled();
+  });
+
   it("shares the expansion limit across references in targets and siblings", () => {
     const group = { ...reference("pair"), properties: { right: reference("data") } };
     const groups = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, group]));
@@ -600,7 +639,10 @@ describe("schema depth", () => {
       ...object({ ...groups, label: { type: "string" } }),
       $defs: { pair: object({ left: reference("data") }), data },
     };
-    const options = { toolName: "grouped" };
+    const options = {
+      toolName: "grouped",
+      modelCompat: { unsupportedToolSchemaKeywords: ["$ref"] },
+    };
     const parameters = normalize(schema, options);
     expect(parameters).toHaveProperty("properties.0.properties.left", detail);
     expect(parameters).toHaveProperty("properties.0.properties.right", detail);

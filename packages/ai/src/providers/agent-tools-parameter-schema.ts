@@ -260,16 +260,17 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
         normalizedProvider.includes("gemini") ||
         /(?:^|[/:])gemini(?:$|[-/:.])/.test(normalizedModelId) ||
         normalizedToolSchemaProfile === "gemini"));
+  const acceptsRefs =
+    !cleanForGemini &&
+    normalizedToolSchemaProfile !== "llamacpp" &&
+    !["$ref", "$defs", "definitions"].some((key) => unsupportedToolSchemaKeywords.has(key));
   const policy = {
     cacheKey,
     geminiToolSchema,
     cleanForGemini,
     cleanForLlamacpp: normalizedToolSchemaProfile === "llamacpp",
-    preserveRefs:
-      normalizedProvider === "openai" &&
-      !cleanForGemini &&
-      normalizedToolSchemaProfile !== "llamacpp" &&
-      !["$ref", "$defs", "definitions"].some((key) => unsupportedToolSchemaKeywords.has(key)),
+    preserveRefs: normalizedProvider === "openai" && acceptsRefs,
+    acceptsRefs,
     unsupportedToolSchemaKeywords,
     omitEmptyArrayItems,
   };
@@ -298,6 +299,7 @@ function normalizeToolParameterSchemaForPolicy(
     cleanForGemini: boolean;
     cleanForLlamacpp: boolean;
     preserveRefs: boolean;
+    acceptsRefs: boolean;
     unsupportedToolSchemaKeywords: ReadonlySet<string>;
     omitEmptyArrayItems: boolean;
   },
@@ -322,7 +324,7 @@ function normalizeToolParameterSchemaForPolicy(
   const inlinedSchema = normalizeToolSchema(
     policy.preserveRefs && canPreserveRootSchemaRefs(boundedSchema)
       ? boundedSchema
-      : inlineLocalToolSchemaRefs(boundedSchema, toolName),
+      : inlineLocalToolSchemaRefs(boundedSchema, toolName, policy.acceptsRefs),
     "openapi",
   );
   const rememberResult = (normalized: TSchema): TSchema => {
@@ -394,7 +396,7 @@ function normalizeToolParameterSchemaForPolicy(
     return applyProviderCleaning(schemaRecord);
   }
   const { [flattenableVariantKey]: _, ...base } = schemaRecord;
-  const rootProperties = isSchemaRecord(base.properties) ? base.properties : {};
+  const rootProperties = isSchemaRecord(base.properties) ? { ...base.properties } : {};
   const root = { additionalProperties: true, ...base, type: "object", properties: rootProperties };
   const mergedProperties: Record<string, unknown> = {};
   const propertyAlternatives = new Map<string, unknown[]>();
@@ -425,7 +427,17 @@ function normalizeToolParameterSchemaForPolicy(
   }
 
   for (const [key, alternatives] of propertyAlternatives) {
-    if (Object.hasOwn(rootProperties, key) && alternatives.length !== variants.length) {
+    // Naming a new field exempts it from additionalProperties. Carry its original
+    // rule onto the field unless a pattern may already evaluate the name.
+    if (
+      !Object.hasOwn(rootProperties, key) &&
+      isSchemaRecord(base.additionalProperties) &&
+      !base.patternProperties
+    ) {
+      setOwnSchemaProperty(rootProperties, key, base.additionalProperties);
+    }
+    const declared = Object.hasOwn(rootProperties, key);
+    if (declared && alternatives.length !== variants.length) {
       continue;
     }
     const allowUnconstrainedString = alternatives.every(
@@ -433,6 +445,17 @@ function normalizeToolParameterSchemaForPolicy(
         isUnconstrainedStringSchema(alternative) ||
         isStringArray(extractEnumValues(alternative, true)),
     );
+    // A first-branch approximation can narrow a declared field. Project the
+    // disjunction on that field when it cannot be represented by one enum.
+    if (
+      declared &&
+      alternatives.length > 1 &&
+      !allowUnconstrainedString &&
+      !alternatives.every((item) => extractEnumValues(item, true) !== undefined)
+    ) {
+      setOwnSchemaProperty(mergedProperties, key, { anyOf: alternatives });
+      continue;
+    }
     let merged: unknown;
     for (const alternative of alternatives) {
       merged = mergePropertySchemas(merged, alternative, allowUnconstrainedString);
