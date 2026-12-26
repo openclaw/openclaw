@@ -85,6 +85,8 @@ read_when:
     - `"open"`: allow all inbound DMs when `allowFrom` includes `"*"`; otherwise that list decides who can DM
     - `"disabled"`: ignore all DMs
 
+    See [DM policies](/channels/pairing#dm-policies) for the QQBot exception to `"open"`.
+
     For groups, use `groupPolicy` (`"allowlist" | "open" | "disabled"`) plus `groupAllowFrom` or channel-specific allowlists.
 
     See the [full reference](/gateway/config-channels#dm-and-group-access) for per-channel details.

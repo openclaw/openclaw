@@ -213,7 +213,7 @@
   user-select: none;
 }
 
-.oc-menu > :is(h1, h2, h3, h4, h5, h6) {
+.oc-menu > * > :is(h1, h2, h3, h4, h5, h6) {
   margin: 0.25em 0;
   padding: 0.25em 0.75em;
   color: var(--muted);
@@ -400,6 +400,7 @@ a.oc-menu-item[href] {
   white-space: nowrap;
 }
 
+.oc-menu__list,
 .oc-menu-item--submenu > .oc-menu-item__label {
   display: contents;
 }
@@ -475,10 +476,10 @@ a.oc-menu-item[href] {
 }
 
 .oc-menu:has(
-  > .oc-menu-item > .oc-menu-item__check,
-  > :not(.oc-overlay) > .oc-menu-item > .oc-menu-item__check,
-  > .oc-menu-item--submenu .shortcut-kbd,
-  > :not(.oc-overlay) > .oc-menu-item--submenu .shortcut-kbd
+  > * > .oc-menu-item > .oc-menu-item__check,
+  > * > :not(.oc-overlay) > .oc-menu-item > .oc-menu-item__check,
+  > * > .oc-menu-item--submenu .shortcut-kbd,
+  > * > :not(.oc-overlay) > .oc-menu-item--submenu .shortcut-kbd
 ) {
   --oc-menu-shortcut-rail: 22px;
 }
@@ -504,14 +505,12 @@ a.oc-menu-item[href] {
   transform: scaleX(-1);
 }
 
-:is(.oc-menu[data-phase="opening"]),
-:is(.oc-popover[data-phase="opening"]) {
+:is(.oc-menu, .oc-popover)[data-phase="opening"] {
   animation: oc-overlay-enter var(--oc-overlay-show-duration, var(--menu-enter-duration))
     var(--overlay-ease-enter);
 }
 
-:is(.oc-menu[data-phase="closing"]),
-:is(.oc-popover[data-phase="closing"]) {
+:is(.oc-menu, .oc-popover)[data-phase="closing"] {
   animation: oc-overlay-exit var(--oc-overlay-hide-duration, var(--menu-exit-duration))
     var(--overlay-ease-exit) forwards;
 }
