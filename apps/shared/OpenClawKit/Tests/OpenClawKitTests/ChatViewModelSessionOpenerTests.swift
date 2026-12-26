@@ -300,12 +300,14 @@ struct ChatViewModelSessionOpenerTests {
             turns.append(turn)
             return OpenClawChatSendResponse(runId: "server-run", status: "started")
         }
+        let routeRead = vm.sessionPresence.task
         vm.setComposerPresentationActive(true)
-        await waitForObservedState { vm.gatewayHasMultiplePeople }
+        await routeRead?.value
+        #expect(vm.gatewayHasMultiplePeople)
 
         vm.input = "ask @An"
         vm.loadMentionCandidates()
-        await waitForObservedState { !vm.sessionPresence.mentionCandidates.isEmpty }
+        await vm.sessionPresence.mentionTask?.value
         let ana = try #require(vm.sessionPresence.mentionCandidates.first)
         vm.pickMention(ana)
         vm.input += "about it"
