@@ -29,7 +29,7 @@ import { resolveConfiguredAgentId } from "../agents/agent-scope-config.js";
 import { readBestEffortConfig, type OpenClawConfig } from "../config/config.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/method-scopes.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import {
   collectExecPolicyScopeSnapshots,
@@ -108,7 +108,12 @@ const APPROVAL_TERMINAL_UNSAFE_CHAR =
   /^[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u115F\u1160\u3164\uFFA0]$/u;
 
 async function readApprovalsFile(filePath: string): Promise<string> {
-  const handle = await fs.open(filePath, "r");
+  const handle = await fs.open(filePath, "r").catch((err: unknown) => {
+    if (hasErrnoCode(err, "ENOENT")) {
+      throw new Error(`Exec approvals file not found: ${filePath}`);
+    }
+    throw err;
+  });
   try {
     const bytes = await readFileDescriptorBounded(handle.fd, EXEC_APPROVALS_STDIN_MAX_BYTES);
     return decodeUtf8Input(bytes, "Exec approvals file");

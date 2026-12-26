@@ -722,6 +722,18 @@ describe("exec approvals CLI", () => {
     expect(updateExecApprovals).not.toHaveBeenCalled();
   });
 
+  it("names the missing file when approvals set cannot find it", async () => {
+    const filePath = path.join(path.dirname(policyFile({ version: 1 })), "missing.json");
+    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+
+    await expect(runApprovalsCommand(["approvals", "set", "--file", filePath])).rejects.toThrow(
+      "__exit__:1",
+    );
+
+    expect(runtimeErrors.join("\n")).toContain(`Exec approvals file not found: ${filePath}`);
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+  });
+
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
     const retainedGrant = createMcpToolGrant("read_page");
     localSnapshot.file = {
