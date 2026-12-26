@@ -20,7 +20,7 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
   ...buildProviderToolCompatFamilyHooks("gemini"),
   resolveThinkingProfile: resolveGoogleThinkingProfile,
   wrapStreamFn: (ctx: ProviderWrapStreamFnContext) => {
-    return createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload, model }) => {
+    return createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload, model, options }) => {
       if (
         model.api !== "google-generative-ai" &&
         model.api !== "google-vertex" &&
@@ -33,7 +33,10 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         sanitizeGoogleThinkingPayload({
           payload,
           modelId,
-          thinkingLevel: ctx.thinkingLevel,
+          thinkingLevel:
+            ctx.thinkingLevel === "adaptive" && options?.reasoning === "high"
+              ? "adaptive"
+              : (options?.reasoning ?? ctx.thinkingLevel),
           thinkingLevelMap:
             model.thinkingLevelMap ??
             GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(normalizeGoogleModelId(modelId))?.thinkingLevelMap,
