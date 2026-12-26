@@ -1,6 +1,7 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { formatFencedCodeBlock } from "../../../../src/shared/markdown-code.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
@@ -113,8 +114,22 @@ function skippedFileNames(text: string) {
   return files.map(({ path, name }) => (byName.get(name)?.length === 1 ? name : path)).join("\n");
 }
 
+function recoveredCommandOutput(text: string): Notice {
+  const intro = "Command output recovered after restart.";
+  const output = text.startsWith(intro) ? text.slice(text.indexOf("\n\n") + 2) : text;
+  return {
+    icon: "terminal",
+    label: t("chat.systemNotice.recoveredOutput"),
+    text: `${t("chat.systemNotice.recoveredOutputUnseen")}\n\n${formatFencedCodeBlock(output, "text")}`,
+    collapsedBody: true,
+  };
+}
+
 export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {
   const details = asRecord(raw.details);
+  if (typeof raw.customType === "string" && raw.customType.startsWith("legacy-owed-exec-result:")) {
+    return recoveredCommandOutput(text);
+  }
   switch (raw.customType) {
     case "session-snooze-failed":
       return details?.outcome === "failed" || text.startsWith("The requested snooze time")

@@ -463,6 +463,30 @@ it("routes helper progress through activity while failures stay visible with too
   ]);
 });
 
+it("collapses command output recovered after a restart and keeps it literal", () => {
+  const output = "Exec completed (amber-at, code 0, 4m):\n# step 1\n* __init__ ok\n```done```";
+  const items = render(
+    [
+      {
+        role: "custom",
+        customType: "legacy-owed-exec-result:input-1",
+        content: `Command output recovered after restart. The original requester could not be restored, so this output was saved without starting another turn.\n\n${output}`,
+        display: true,
+        timestamp: 3000,
+      },
+    ],
+    [],
+  );
+  expect(items).toMatchObject([
+    {
+      kind: "notice",
+      label: "Command output recovered after restart",
+      collapsedBody: true,
+      text: `The agent didn’t see this output, and no reply was started.\n\n\`\`\`\`text\n${output}\n\`\`\`\``,
+    },
+  ]);
+});
+
 describe("server notices without a dedicated renderer", () => {
   const custom = (customType: string, fields: Record<string, unknown> = {}) => ({
     kind: "message" as const,
