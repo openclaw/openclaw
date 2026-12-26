@@ -36,6 +36,8 @@ import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
+import ai.openclaw.app.chat.chatDeltaPayload
+import ai.openclaw.app.chat.chatTerminalPayload
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
@@ -971,6 +973,100 @@ class ChatComposerLayoutTest {
       assertTailVisible()
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
       assertEquals("Reading and Jump keep the same transcript viewport", viewport, transcript.getUnclippedBoundsInRoot())
+    }
+  }
+
+  private fun selectReaderGateway() {
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"))
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+  }
+
+  @Test
+  fun blankReplyClearsWhileFollowingAndExpiresWhileReading() {
+    selectReaderGateway()
+    val run = "reader-run"
+    val tail = "End of the preview."
+    val reply = List(24) { "Paragraph $it." }.plus(tail).joinToString("\n\n")
+    withReaderHistory(assistantCount = 1, inFlightRunId = run) { model ->
+      fun snapshot(
+        seq: Int,
+        text: String,
+      ) {
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(model.chatSessionKey.value, run, seq, text, text)) }
+      }
+      val preview = composeRule.onNodeWithText(tail, useUnmergedTree = true)
+      snapshot(1, reply)
+      preview.assertIsDisplayed()
+      snapshot(2, "")
+      preview.assertDoesNotExist()
+      snapshot(3, reply)
+      preview.assertIsDisplayed()
+      readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
+      assertReaderHeaderControl("Jump to latest")
+      snapshot(4, "")
+      preview.assertExists()
+      composeRule.mainClock.advanceTimeBy(2_100)
+      preview.assertDoesNotExist()
+    }
+  }
+
+  @Test
+  fun finishedReplyKeepsThePlaceYouRead() {
+    selectReaderGateway()
+    val run = "reader-run"
+    val paragraphs = List(40) { "Reader paragraph ${it + 1}." }
+    val reply = paragraphs.joinToString("\n\n")
+    val answer = "$reply\n\nThe final paragraph."
+    val finished = AtomicBoolean()
+    val releaseHistory = CompletableDeferred<Unit>()
+    withReaderHistory(
+      assistantCount = 2,
+      inFlightRunId = run,
+      historyReply = { history ->
+        if (!finished.get()) {
+          history
+        } else {
+          releaseHistory.await()
+          val saved =
+            buildJsonObject {
+              put("role", JsonPrimitive("assistant"))
+              put("runId", JsonPrimitive(run))
+              put("timestamp", JsonPrimitive(1_783_555_320_000L))
+              put("content", JsonPrimitive(answer))
+            }
+          JsonObject(history - "inFlightRun" + ("messages" to JsonArray(history.getValue("messages").jsonArray + saved)))
+        }
+      },
+    ) { model ->
+      val session = model.chatSessionKey.value
+      composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 1, reply, reply)) }
+      composeRule.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertIsDisplayed()
+      readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
+      composeRule.waitForIdle()
+      val marker = paragraphs[27]
+      composeRule.onNodeWithText(marker, useUnmergedTree = true).assertIsDisplayed()
+      val reading = readerMarkerBounds(marker)
+      assertReaderHeaderControl("Jump to latest")
+      try {
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, "", "")) }
+        composeRule.waitForIdle()
+        assertEquals("A blank snapshot must not displace the reader", reading, readerMarkerBounds(marker))
+        composeRule.runOnIdle {
+          finished.set(true)
+          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, 3, assistantText = answer))
+        }
+        composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == 0 } }
+        composeRule.mainClock.advanceTimeBy(300)
+        assertEquals("Keep the selected passage while waiting for history", reading, readerMarkerBounds(marker))
+      } finally {
+        releaseHistory.complete(Unit)
+      }
+      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.runId == run } } }
+      composeRule.waitForIdle()
+      assertEquals("Keep the same passage in the saved answer", reading.top.value, readerMarkerBounds(marker).top.value, 1f / composeRule.density.density)
+      readerHeaderControl("Jump to latest").performClick()
+      composeRule.onNodeWithText("The final paragraph.", useUnmergedTree = true).assertIsDisplayed()
+      readerHeaderControl("Jump to latest").assertDoesNotExist()
     }
   }
 

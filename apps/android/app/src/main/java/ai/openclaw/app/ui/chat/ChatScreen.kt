@@ -1958,8 +1958,14 @@ private fun ChatMessageList(
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
-  val streamingAssistantText = streamingAssistant?.text
+  val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
+  val anchors = rememberChatReaderAnchors(readerKey)
+  val reply =
+    key(fullMessageOwner, selectionGeneration) {
+      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, activeRunId)
+    }
+  val streamingAssistantText = reply?.text
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
   val workingRun =
@@ -1999,7 +2005,8 @@ private fun ChatMessageList(
     }
   val readerScroll =
     rememberChatReaderScrollController(
-      sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
+      sessionKey = readerKey,
+      anchors = anchors,
       timeline = timeline,
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
@@ -2043,7 +2050,7 @@ private fun ChatMessageList(
         ) { visibleContent, disclosure ->
           val codeReaderFor =
             key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, streamingAssistant, fullMessageOwner, activeRunCount, visibleContent)
+              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(

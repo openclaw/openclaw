@@ -10,10 +10,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -26,10 +28,13 @@ import androidx.compose.ui.layout.PinnableContainer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
+private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
+
 internal class ChatReaderAnchors(
-  private val listState: LazyListState?,
+  val listState: LazyListState?,
 ) {
   internal class Row(
     val owner: ChatReaderAnchors,
@@ -54,12 +59,87 @@ internal class ChatReaderAnchors(
     var pins: List<PinnableContainer.PinnedHandle> = emptyList()
   }
 
+  private data class ReplyPosition(
+    val rowKey: String,
+    val text: String,
+    val occurrence: Int,
+    val character: Int,
+    val targetY: Float,
+  )
+
+  private var pendingReply: ReplyPosition? = null
   private val rows = mutableMapOf<Any, Row>()
   private var viewport: LayoutCoordinates? = null
   private var reading: Reading? = null
   var revision by mutableIntStateOf(0)
     private set
   val layoutInfo: LazyListLayoutInfo? get() = listState?.layoutInfo
+
+  @Composable
+  fun rememberReaderReply(
+    owner: ChatComposerOwner,
+    stream: ChatController.StreamingAssistant?,
+    history: PreparedChatHistory,
+    activeRunId: String?,
+  ): ChatController.StreamingAssistant? {
+    var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
+    if (stream != null && stream.text.isNotBlank()) {
+      SideEffect { held = stream.takeIf { it.owner?.owner == owner } }
+      return stream
+    }
+    val last = held ?: return stream
+    val run = checkNotNull(last.owner)
+    val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
+    if (paused == null || (stream != null && stream.owner != run) || (activeRunId != null && activeRunId != run.runId)) {
+      SideEffect { held = null }
+      return stream
+    }
+    val saved =
+      history.rows.asReversed().firstNotNullOfOrNull { item ->
+        val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
+        item.takeIf { message.role == "assistant" && message.runId == run.runId && !message.isSyntheticDisplay && message.phase != "commentary" }
+      }
+    if (saved != null) {
+      SideEffect {
+        held = null
+        if (reading === paused && saved.message.content.any { it.text?.startsWith(last.text.trim()) == true }) {
+          val position = paused.bookmark(chatTimelineItemKey(saved))
+          clearReading()
+          pendingReply = position
+        }
+      }
+      return stream
+    }
+    LaunchedEffect(last) {
+      delay(REPLY_HANDOFF_TIMEOUT_MS)
+      held = null
+    }
+    return last
+  }
+
+  private fun Row.matchingText(prefix: String) =
+    points.asSequence().filter { point ->
+      val text = point.textLayout?.layoutInput?.text ?: return@filter false
+      text.text.startsWith(prefix)
+    }
+
+  private fun Reading.bookmark(key: String): ReplyPosition? {
+    val paragraph = text ?: return null
+    val occurrence = point.row.matchingText(paragraph).indexOf(point)
+    return ReplyPosition(key, paragraph, occurrence, character ?: return null, targetY)
+  }
+
+  private fun ReplyPosition.restore(
+    row: Row,
+    view: LayoutCoordinates,
+  ): Reading? {
+    if (row.key != rowKey) return null
+    val point = row.matchingText(text).elementAtOrNull(occurrence) ?: return null
+    if (point.measurement !== layoutInfo) return null
+    val coordinates = point.coordinates?.takeIf { it.isAttached } ?: return null
+    val glyph = point.textLayout?.getBoundingBox(character) ?: return null
+    return Reading(point, coordinates, glyph.topLeft, text, character, targetY, view.size, glyph.height)
+  }
 
   fun invalidate() {
     clearReading()
@@ -69,6 +149,7 @@ internal class ChatReaderAnchors(
   }
 
   fun clearReading() {
+    pendingReply = null
     val previous = reading
     reading = null
     previous?.pins?.forEach { it.release() }
@@ -167,15 +248,18 @@ internal class ChatReaderAnchors(
       }.minByOrNull { it.targetY }
 
   private fun acquire(view: LayoutCoordinates) {
-    clearReading()
+    if (reading != null) clearReading()
     val visible = layoutInfo?.visibleItemsInfo.orEmpty().sortedBy { it.index }
     for ((index, item) in visible.withIndex()) {
       val row = rows[item.key] ?: continue
-      val selected = select(row, view) ?: continue
+      val restored = pendingReply?.restore(row, view)
+      val selected = restored ?: select(row, view) ?: continue
+      pendingReply = null
       // LazyList positions pinned extras consecutively. Keep the intervening rows
       // measured too, so a caption/Thinking gap cannot shorten the reading distance.
       selected.pins = visible.take(index + 1).mapNotNull { rows[it.key]?.container?.pin() }
       reading = selected
+      if (restored != null) revision++
       return
     }
   }
