@@ -282,7 +282,7 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                   })),
                 );
                 return (
-                  <div class="sessions-transcript-search__match">
+                  <div>
                     <a
                       class="sessions-transcript-search__result"
                       href={target().href}
@@ -306,17 +306,18 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                       </Show>
                     </a>
                     <Show when={forks().length > 0}>
-                      <details class="sessions-transcript-search__forks">
-                        <summary>
+                      <details>
+                        <summary class="muted">
                           {t("sessionsView.transcriptSearchOtherForks", {
                             count: String(forks().length),
                           })}
                         </summary>
-                        <ul>
+                        <div role="list">
                           <For each={forks()}>
                             {(fork) => (
-                              <li>
+                              <div role="listitem">
                                 <a
+                                  class="sessions-transcript-search__result"
                                   href={fork.target.href}
                                   onClick={(event: MouseEvent) =>
                                     handleNavigationClick(event, () =>
@@ -324,12 +325,14 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                                     )
                                   }
                                 >
-                                  {fork.label}
+                                  <span class="sessions-transcript-search__snippet">
+                                    {fork.label}
+                                  </span>
                                 </a>
-                              </li>
+                              </div>
                             )}
                           </For>
-                        </ul>
+                        </div>
                       </details>
                     </Show>
                   </div>
