@@ -71,10 +71,12 @@ async function resolveMcpBearerToken(params: {
   ]);
   return await resolveMcpOAuthAccessToken({
     identity: operatorMcpOAuthIdentity(params.serverName, resolved.url),
-    config:
+    config: resolved.oauth,
+    resolveExchangeConfig:
       params.sessionEnabled === true
-        ? (await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, resolved)).oauth
-        : resolved.oauth,
+        ? async () =>
+            (await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, resolved)).oauth
+        : undefined,
     fetchFn: buildMcpOAuthAuthorizationFetch(resolved),
     signal: params.signal,
   });

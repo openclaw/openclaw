@@ -33,6 +33,7 @@ export function withMcpOAuthBearer(params: {
   authFetchFn: FetchLike;
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
+  resolveExchangeConfig?: () => Promise<McpOAuthConfig | undefined>;
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
   return async (input, init) => {
@@ -48,6 +49,7 @@ export function withMcpOAuthBearer(params: {
     const accessToken = await resolveMcpOAuthAccessToken({
       identity: params.identity,
       config: params.config,
+      resolveExchangeConfig: params.resolveExchangeConfig,
       fetchFn: params.authFetchFn,
       acceptUnknownExpiry: true,
       allowMissingToken: true,
@@ -67,6 +69,7 @@ export function withMcpOAuthBearer(params: {
     const nextAccessToken = await resolveMcpOAuthAccessToken({
       identity: params.identity,
       config: params.config,
+      resolveExchangeConfig: params.resolveExchangeConfig,
       fetchFn: params.authFetchFn,
       acceptUnknownExpiry: true,
       authorizationChallenge: true,

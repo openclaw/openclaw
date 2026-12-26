@@ -169,6 +169,12 @@ export function resolveMcpTransport(
           }),
           identity: oauthIdentity,
           config: resolved.oauth,
+          resolveExchangeConfig: async () => {
+            const { resolveSessionMcpOAuthTransport } =
+              await import("./mcp-oauth-client-secret.js");
+            return (await resolveSessionMcpOAuthTransport(options?.cfg, serverName, resolved))
+              .oauth;
+          },
         })
       : baseFetch;
   if (resolved.transportType === "streamable-http") {

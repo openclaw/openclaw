@@ -7,14 +7,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveMcpConnectSurface } from "../agents/agent-bundle-mcp-operator-connect.js";
 import { createSessionMcpRuntime } from "../agents/agent-bundle-mcp-runtime.js";
+import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "../agents/cli-runner/bundle-mcp-codex.js";
 import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthIdentity,
 } from "../agents/mcp-oauth-identity.js";
-import { readMcpOAuthPendingAuthorization } from "../agents/mcp-oauth-store.js";
+import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { readMcpOAuthCredentialsStatus } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { resetMcpStartupBackoff } from "../agents/mcp-startup-backoff.js";
 import { withTempHome } from "../config/home-env.test-harness.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as gatewayCall from "../gateway/call.js";
@@ -448,6 +450,162 @@ it("signs in and refreshes a protected MCP tool only in the session that enabled
       await fixture.close();
     }
   });
+});
+
+const missingSecret = `Set the missing environment variable ${secretRef.id}`;
+
+async function withSavedRegisteredSignIn(
+  run: (saved: {
+    sessionParams: { cfg: OpenClawConfig; toolOverrides: { mcpServers: { fixture: true } } };
+    workspaceDir: string;
+    save: (expiresInMs: number, accessToken?: string) => void;
+    readGrant: () => ReturnType<typeof readMcpOAuthStore>;
+  }) => Promise<void>,
+  enabled = false,
+) {
+  await withTempHome("openclaw-mcp-saved-sign-in-", async (workspaceDir) => {
+    const fixture = await startOAuthFixture({ registered: true });
+    const { issuer } = fixture;
+    const url = `${issuer}/mcp`;
+    const server = {
+      enabled,
+      url,
+      transport: "streamable-http",
+      auth: "oauth",
+      oauth: { issuer, clientId, clientSecret: secretRef },
+    } as const;
+    const { storeKey } = operatorMcpOAuthIdentity("fixture", url);
+    vi.stubEnv(secretRef.id, undefined);
+    try {
+      await run({
+        sessionParams: {
+          cfg: { mcp: { servers: { fixture: server } } },
+          toolOverrides: { mcpServers: { fixture: true } },
+        },
+        workspaceDir,
+        save: (expiresInMs, accessToken = "fixture-refreshed-access-token") =>
+          seedMcpOAuthStoreForTest(storeKey, {
+            preRegisteredClient: true,
+            clientInformation: { client_id: clientId, issuer },
+            tokens: { ...oauthTokens(accessToken, "fixture-refresh-token"), issuer },
+            tokensAuthorizationServerUrl: issuer,
+            tokenExpiresAt: Date.now() + expiresInMs,
+          }),
+        readGrant: () => readMcpOAuthStore(storeKey),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      resetMcpStartupBackoff();
+      await fixture.close();
+    }
+  });
+}
+
+it("projects a session's valid bearer to Codex and needs the app secret only to refresh", async () => {
+  await withSavedRegisteredSignIn(async ({ sessionParams, save, readGrant }) => {
+    const project = async () => {
+      const { cfg, toolOverrides } = sessionParams;
+      const unavailable: unknown[] = [];
+      const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(cfg, {
+        toolOverrides,
+        onServerUnavailable: (_name, error) => unavailable.push(error),
+      });
+      return { servers: patch?.mcp_servers, unavailable };
+    };
+    const available = {
+      servers: {
+        fixture: { http_headers: { Authorization: "Bearer fixture-refreshed-access-token" } },
+      },
+      unavailable: [],
+    };
+    save(3_600_000);
+    await expect(project()).resolves.toMatchObject(available);
+
+    save(-1_000, "fixture-expired-access-token");
+    const expired = await readGrant();
+    await expect(project()).resolves.toEqual({
+      servers: undefined,
+      unavailable: [
+        expect.objectContaining({
+          name: "McpOAuthClientConfigError",
+          message: expect.stringContaining(missingSecret),
+        }),
+      ],
+    });
+    await expect(readGrant()).resolves.toEqual(expired);
+
+    vi.stubEnv(secretRef.id, clientSecret);
+    await expect(project()).resolves.toMatchObject(available);
+  });
+});
+
+it("keeps an embedded session on its valid bearer and resolves the app secret for later refreshes", async () => {
+  await withSavedRegisteredSignIn(async ({ sessionParams, workspaceDir, save, readGrant }) => {
+    const create = () =>
+      createSessionMcpRuntime({ ...sessionParams, workspaceDir, sessionId: randomUUID() });
+    const runtime = create();
+    const later = create();
+    const call = () => runtime.callTool("fixture", "read_page", {});
+    const page = { content: [{ type: "text", text: "Private page" }] };
+    try {
+      save(3_600_000);
+      const catalog = await runtime.getCatalog();
+      expect(catalog.diagnostics ?? []).toEqual([]);
+      expect(catalog.tools).toMatchObject([{ serverName: "fixture", toolName: "read_page" }]);
+      await expect(call()).resolves.toMatchObject(page);
+
+      save(-1_000, "fixture-expired-access-token");
+      const expired = await readGrant();
+      await expect(call()).rejects.toThrow(missingSecret);
+      expect((await later.getCatalog()).diagnostics).toMatchObject([
+        { serverName: "fixture", message: expect.stringContaining(missingSecret) },
+      ]);
+      await expect(readGrant()).resolves.toEqual(expired);
+
+      vi.stubEnv(secretRef.id, clientSecret);
+      await expect(call()).resolves.toMatchObject(page);
+
+      save(3_600_000, "fixture-revoked-access-token");
+      const { tokens } = await readGrant();
+      vi.stubEnv(secretRef.id, undefined);
+      await expect(call()).rejects.toThrow(missingSecret);
+      const rejected = await readGrant();
+      expect(rejected.tokens).toEqual(tokens);
+      expect(rejected.refreshClaim).toBeUndefined();
+
+      vi.stubEnv(secretRef.id, clientSecret);
+      await expect(call()).resolves.toMatchObject(page);
+      expect((await readGrant()).tokens?.access_token).toBe("fixture-refreshed-access-token");
+    } finally {
+      await Promise.all([runtime.dispose(), later.dispose()]);
+    }
+  });
+});
+
+it("probes with a valid bearer and reports the missing app secret once a refresh needs it", async () => {
+  await withSavedRegisteredSignIn(async ({ sessionParams, save, readGrant }) => {
+    const { run, set } = createCli();
+    await set(sessionParams.cfg.mcp?.servers?.fixture ?? expect.fail("Missing fixture server"));
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    save(3_600_000);
+    await run("probe", "fixture");
+    expect(log).toHaveBeenCalledWith("- fixture: 1 tools, Codex approval auto");
+    expect(error).not.toHaveBeenCalled();
+
+    save(-1_000, "fixture-expired-access-token");
+    const { tokens } = await readGrant();
+    await run("probe", "fixture");
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(missingSecret));
+    const failed = await readGrant();
+    expect(failed.tokens).toEqual(tokens);
+    expect(failed.refreshClaim).toBeUndefined();
+
+    vi.stubEnv(secretRef.id, clientSecret);
+    resetMcpStartupBackoff();
+    await run("probe", "fixture");
+    expect((await readGrant()).tokens?.access_token).toBe("fixture-refreshed-access-token");
+  }, true);
 });
 
 it.each([false, true])("logs in and probes (pre-registered client: %s)", async (registered) => {

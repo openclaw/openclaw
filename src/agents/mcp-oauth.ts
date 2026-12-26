@@ -94,6 +94,7 @@ async function withMcpOAuthLease<T>(
 type ResolveMcpOAuthAccessTokenParams = {
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
+  resolveExchangeConfig?: () => Promise<McpOAuthConfig | undefined>;
   fetchFn?: FetchLike;
   acceptUnknownExpiry?: boolean;
   rejectedAccessToken?: string;
@@ -196,6 +197,9 @@ export async function resolveMcpOAuthAccessToken(
         throw new McpOAuthDiagnosticError(params.identity, "has expired OAuth credentials.");
       }
 
+      const config = params.resolveExchangeConfig
+        ? await racePromiseWithAbortSignal(params.resolveExchangeConfig, lease.signal)
+        : params.config;
       const { auth } = await import("@modelcontextprotocol/client");
       await lease.assertOwned();
       const pendingChallenge = store.pendingAuthorizationChallenge;
@@ -203,7 +207,7 @@ export async function resolveMcpOAuthAccessToken(
       const boundary = createMcpOAuthRefreshBoundary({ storeKey, lease, context });
       const provider = await createMcpOAuthClientProvider({
         identity: params.identity,
-        config: params.config,
+        config,
         lease,
         storeContext: context,
         refreshBoundary: boundary,
@@ -222,7 +226,7 @@ export async function resolveMcpOAuthAccessToken(
           scope:
             params.scope ??
             normalizeOptionalString(pendingChallenge?.scope) ??
-            normalizeOptionalString(params.config?.scope),
+            normalizeOptionalString(config?.scope),
           fetchFn: boundary.wrap(withMcpOAuthLeaseSignal(fetchFn, lease.signal)),
         });
       } finally {

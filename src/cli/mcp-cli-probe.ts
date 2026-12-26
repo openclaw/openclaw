@@ -78,12 +78,14 @@ export async function probeMcpServers(
 ) {
   const { recoverMcpDockerServers } = await import("../agents/mcp-docker-recovery.js");
   await recoverMcpDockerServers(Object.values(servers));
-  const resolvedServers: Record<string, Record<string, unknown>> = {};
+  const resolvedServers = { ...servers };
   const secretDiagnostics: McpToolCatalogDiagnostic[] = [];
   for (const [name, server] of Object.entries(servers)) {
+    if (server.enabled === false) {
+      continue;
+    }
     try {
-      resolvedServers[name] =
-        server.enabled === false ? server : await resolveMcpOAuthClientSecret(config, name, server);
+      resolvedServers[name] = await resolveMcpOAuthClientSecret(config, name, server);
     } catch (err) {
       secretDiagnostics.push({
         serverName: name,
@@ -113,7 +115,10 @@ export async function probeMcpServers(
   }
   return {
     ...result,
-    diagnostics: [...secretDiagnostics, ...result.diagnostics],
+    diagnostics: [
+      ...secretDiagnostics.filter(({ serverName }) => !result.servers[serverName]),
+      ...result.diagnostics,
+    ],
     ...(cleanupError ? { cleanupError } : {}),
   };
 }
