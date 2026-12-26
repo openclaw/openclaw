@@ -129,6 +129,13 @@ export function limitCliForkReplayTurns<T extends CliReplayTurn>(
   const kept = new Set(
     [opener, openerNotice, trailing].filter((turn): turn is T => turn !== undefined),
   );
+  const inputKeys = new Set(
+    turns.flatMap(({ entry }) =>
+      entry !== opener?.entry && entry.message.role === "user" && !steeredPromptKey(entry.message)
+        ? [asOptionalRecord(entry.message)?.idempotencyKey]
+        : [],
+    ),
+  );
   const exchanges = new Map<string | SessionMessageEntry, T[]>();
   for (const turn of turns.toReversed()) {
     if (turn === opener || notices.has(turn)) {
@@ -139,7 +146,7 @@ export function limitCliForkReplayTurns<T extends CliReplayTurn>(
     const inputKey =
       message.role === "assistant"
         ? stoppedPromptKey(message)
-        : steeringKey && exchanges.has(steeringKey)
+        : steeringKey && (exchanges.has(steeringKey) || inputKeys.has(steeringKey))
           ? steeringKey
           : asOptionalRecord(message)?.idempotencyKey;
     const key = typeof inputKey === "string" ? inputKey : turn.entry;
@@ -175,7 +182,7 @@ export function selectCliResumeEntries(
   eligible: ReadonlySet<SessionEntry>,
   isRequesterInput: (entry: SessionMessageEntry) => boolean,
   modelRow: (entry: SessionEntry) => TranscriptModelRow | undefined,
-  currentUserEntryId?: string,
+  currentTurn?: { entryId?: string },
 ): SessionEntry[] {
   const windowStart = resolveResetWindowStart(entries);
   const start =
@@ -211,8 +218,8 @@ export function selectCliResumeEntries(
   let followingInputSelected = false;
   let followingReply = false;
   let nextInputStarted =
-    currentUserEntryId !== undefined &&
-    !entries.some((entry) => entry.id === currentUserEntryId && eligible.has(entry));
+    currentTurn !== undefined &&
+    !entries.some((entry) => entry.id === currentTurn.entryId && eligible.has(entry));
   for (let i = entries.length - 1; i >= start; i--) {
     const entry = entries[i]!;
     if (entry.type !== "message" || !eligible.has(entry)) {
@@ -254,7 +261,7 @@ export function selectCliResumeEntries(
         steeredInputs.set(steeringKey, [...(steeredInputs.get(steeringKey) ?? []), entry]);
       }
       if (!steeringKey) {
-        nextInputStarted = answered || followingInputSelected || entry.id === currentUserEntryId;
+        nextInputStarted = answered || followingInputSelected || entry.id === currentTurn?.entryId;
         followingReply = false;
       }
     } else if (message.role === "toolResult") {

@@ -31,6 +31,15 @@ function turn(id: string, role: "user" | "assistant", rendered: "user" | "assist
 
 const ids = (turns: Turn[]) => turns.map(({ entry }) => entry.id);
 
+function input(id: string, steerTargetRunId?: string) {
+  const { entry } = turn(id, "user");
+  Object.assign(entry.message, {
+    idempotencyKey: `${id}:user`,
+    ...(steerTargetRunId && { __openclaw: { steerTargetRunId } }),
+  });
+  return entry;
+}
+
 describe("limitCliForkReplayTurns", () => {
   it("keeps a quoted scheduler notice with the opener without costing a steering input", () => {
     const steering = Array.from({ length: 7 }, (_, index) => turn(`steer-${index}`, "user"));
@@ -40,6 +49,16 @@ describe("limitCliForkReplayTurns", () => {
       "fix-it",
       ...ids(steering),
     ]);
+  });
+
+  it("keeps or drops a correction together with the unanswered input it corrects", () => {
+    const replay = [
+      input("stopped"),
+      input("correction", "stopped"),
+      ...Array.from({ length: 7 }, (_, index) => input(`newer-${index}`)),
+    ].map((entry) => ({ entry, message: { role: "user", content: entry.id } }));
+    expect(ids(limitCliForkReplayTurns(replay, undefined, 8))).toEqual(ids(replay.slice(2)));
+    expect(ids(limitCliForkReplayTurns(replay, undefined, 9))).toEqual(ids(replay));
   });
 
   it("keeps or drops a notice together with the later input it precedes", () => {
@@ -95,14 +114,6 @@ describe("trailing scheduler notice", () => {
 
 describe("selectCliResumeEntries", () => {
   it("keeps inputs no reply answered before a started turn, not later corrections", () => {
-    const input = (id: string, steerTargetRunId?: string) => {
-      const { entry } = turn(id, "user");
-      Object.assign(entry.message, {
-        idempotencyKey: `${id}:user`,
-        ...(steerTargetRunId && { __openclaw: { steerTargetRunId } }),
-      });
-      return entry;
-    };
     const reply = turn("reply", "assistant").entry;
     Object.assign(reply.message, { __openclaw: { runId: "answered" } });
     const entries = [
@@ -114,17 +125,29 @@ describe("selectCliResumeEntries", () => {
       input("spawn"),
       input("other-correction", "other-run"),
     ];
-    const selected = selectCliResumeEntries(
-      entries,
-      undefined,
-      true,
-      undefined,
-      undefined,
-      new Set(entries),
-      (entry) => entry.id === "spawn",
-      () => undefined,
-      "child-opening",
-    );
-    expect(selected.map(({ id }) => id)).toEqual(["stopped", "correction", "spawn"]);
+    const select = (
+      selected: typeof entries,
+      requester?: string,
+      currentTurn?: { entryId?: string },
+    ) =>
+      selectCliResumeEntries(
+        selected,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        new Set(selected),
+        (entry) => entry.id === requester,
+        () => undefined,
+        currentTurn,
+      ).map(({ id }) => id);
+    expect(select(entries, "spawn", { entryId: "child-opening" })).toEqual([
+      "stopped",
+      "correction",
+      "spawn",
+    ]);
+    const direct = entries.slice(0, 2);
+    expect(select(direct, undefined, {})).toEqual(["stopped", "correction"]);
+    expect(select(direct)).toEqual([]);
   });
 });
