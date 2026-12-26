@@ -110,6 +110,7 @@ type PrepareHostedSmsMediaParams = {
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   captionByteLength?: number;
+  onAccepted?: () => void;
 };
 
 function normalizeBasePath(path: string): string {
@@ -236,6 +237,7 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
             "Twilio MMS attachment and caption must total less than 5,000,000 bytes.",
           );
         }
+        params.onAccepted?.();
       },
     }),
   );
@@ -310,7 +312,7 @@ function nestedSmsMediaErrorCandidates(candidate: Record<string, unknown>): unkn
   return nested;
 }
 
-function isRetryableSmsInboundMediaError(error: unknown): boolean {
+export function isRetryableSmsMediaError(error: unknown): boolean {
   if (!(error instanceof MediaFetchError)) {
     return false;
   }
@@ -413,7 +415,7 @@ export async function materializeSmsInboundMedia(params: {
         });
       } catch (error) {
         abortSignal.throwIfAborted();
-        if (isRetryableSmsInboundMediaError(error)) {
+        if (isRetryableSmsMediaError(error)) {
           throw error;
         }
         unavailableCount += 1;

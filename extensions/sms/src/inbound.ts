@@ -1,10 +1,11 @@
 import type { ChannelIngressContextBinding } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { looksLikeSmsPhoneNumber, normalizeSmsPhoneNumber } from "./phone.js";
-import { sendSmsTextChunks } from "./send.js";
+import { sendSmsTextChunks, SMS_REPLY_MEDIA_FAILED_DEP } from "./send.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
 
 const CHANNEL_ID = "sms";
@@ -273,6 +274,12 @@ export async function dispatchSmsInboundEvent(params: {
               durable: () => ({
                 to: from,
                 replyToId: null,
+                deps: {
+                  [SMS_REPLY_MEDIA_FAILED_DEP]: (error: unknown) =>
+                    params.log?.warn?.(
+                      `SMS reply to ${from} sent without its attachment: ${formatErrorMessage(error)}`,
+                    ),
+                },
               }),
               deliver: async (payload) => {
                 const text = payload.text;
