@@ -47,6 +47,7 @@ import {
   cacheChatSessionSnapshot,
   observeChatCache,
   resolveChatSnapshotKey,
+  type ChatMessageCache,
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
@@ -662,6 +663,15 @@ it.each([
         sessionInfo: row,
       };
     });
+    const writerCache: ChatMessageCache = new Map();
+    const store = new SessionSnapshotStore(writerCache);
+    store.connect();
+    observeChatCache(writerCache, store);
+    onTestFinished(async () => {
+      store.disconnect();
+      await store.whenIdle();
+      await clearStoredChatSnapshots();
+    });
     const mounted = createMountedPanes(rows, "main", undefined, {
       "chat.history": readHistory,
       "chat.startup": readHistory,
@@ -675,15 +685,7 @@ it.each([
     await follower.loadOlderMessages();
     expect(follower.state.chatMessages).toHaveLength(6);
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
-    writer.state.chatMessagesBySession = new Map();
-    const store = new SessionSnapshotStore(writer.state.chatMessagesBySession);
-    store.connect();
-    observeChatCache(writer.state.chatMessagesBySession, store);
-    onTestFinished(async () => {
-      store.disconnect();
-      await store.whenIdle();
-      await clearStoredChatSnapshots();
-    });
+    writer.state.chatMessagesBySession = writerCache;
     const broadcast = vi.spyOn(localStorage, "setItem");
     const emitChange = async () => {
       // Canonical list admission establishes the replacement physical session.
