@@ -8,8 +8,8 @@ import {
   watchCliRespawnParent,
 } from "../node-runtime-recovery.mjs";
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
-import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
-import { hasFlag, isRootHelpInvocation, isSimpleCommandHelpInvocation } from "./cli/argv.js";
+import { normalizeRootHelpTargetArgv, resolveCliArgvInvocation } from "./cli/argv-invocation.js";
+import { hasFlag, isRootHelpInvocation, normalizeRootNoColorArgv } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
@@ -279,6 +279,14 @@ async function runEntryMain(): Promise<void> {
   }
 }
 
+async function normalizeHelpArgv(argv: string[]): Promise<string[]> {
+  const { shouldUseRootHelpFastPath } = await import("./cli/run-main-policy.js");
+  const normalized = normalizeRootHelpTargetArgv(normalizeRootNoColorArgv(argv));
+  return !resolveCliContainerTarget(argv) && shouldUseRootHelpFastPath(normalized)
+    ? [...argv.slice(0, 2), "--help"]
+    : normalized;
+}
+
 export async function tryHandleRootHelpFastPath(argv: string[]): Promise<boolean> {
   const env = process.env;
   if (
@@ -287,10 +295,7 @@ export async function tryHandleRootHelpFastPath(argv: string[]): Promise<boolean
   ) {
     return false;
   }
-  if (
-    !isRootHelpInvocation(argv) &&
-    !isSimpleCommandHelpInvocation([...argv, "--help"], new Set(["help"]))
-  ) {
+  if (!isRootHelpInvocation(argv)) {
     return false;
   }
   try {
@@ -396,15 +401,17 @@ export async function runMainOrRootHelp(
         return;
       }
       const profileEnvError = resolveCliProfileEnvError();
+      let helpArgv = argv;
       if (profileEnvError) {
         dropInvalidCliProfileEnv();
+        helpArgv = await normalizeHelpArgv(argv);
       }
-      if (await tryHandleRootHelpFastPath(argv)) {
+      if (await tryHandleRootHelpFastPath(helpArgv)) {
         await flushEntryStartupTraceForEarlyReturn(argv);
         requestExitAfterOneShotOutput(defaultRuntime);
         return;
       }
-      if (await tryHandlePrecomputedCommandHelpFastPath(argv)) {
+      if (await tryHandlePrecomputedCommandHelpFastPath(helpArgv)) {
         await flushEntryStartupTraceForEarlyReturn(argv);
         requestExitAfterOneShotOutput(defaultRuntime);
         return;
