@@ -6,7 +6,6 @@ import { publishSessionEntryCacheInvalidation } from "../config/sessions/session
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isTruthyEnvValue } from "../infra/env.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -89,11 +88,9 @@ export async function repairReservedIncognitoSessionKeys(params: {
 }): Promise<ReservedIncognitoKeyRepairReport> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
-  const isUpdate = isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS);
-  const former = listFormerAgentDatabaseTargets(params.cfg, params.env);
   const targets = [
     ...(params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env)),
-    ...(isUpdate ? [] : former),
+    ...listFormerAgentDatabaseTargets(params.cfg, params.env),
   ].map((target) => ({
     target,
     databaseOptions: resolveTargetSqliteOptions(target, params.env),
@@ -154,15 +151,10 @@ export async function repairReservedIncognitoSessionKeys(params: {
     return { found: 0, repaired: 0 };
   }
 
-  const unconfirmed = listUnconfirmedFormerDatabaseTargets(params.cfg, params.env);
-  if (isUpdate && former.length + unconfirmed.length > 0) {
-    note(
-      "Did not rename reserved session keys during the update because a former agent database exists. Nothing was changed. Run openclaw doctor --fix.",
-      "Doctor warnings",
-    );
-    return { found: pendingKeys.size, repaired: 0 };
-  }
-  for (const { agentId, sqlitePath } of unconfirmed) {
+  for (const { agentId, sqlitePath } of listUnconfirmedFormerDatabaseTargets(
+    params.cfg,
+    params.env,
+  )) {
     try {
       const read = withOpenClawAgentDatabaseReadOnly(
         (database) => collectOccupiedSessionKeys(database.db),
