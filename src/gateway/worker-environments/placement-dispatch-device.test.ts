@@ -15,6 +15,7 @@ import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js"
 import { resolveDevicePlacementEligibility } from "./device-placement-eligibility.js";
 import { bindDeviceWorkerAvailability } from "./device-provider.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import * as startupModule from "./placement-dispatch-startup.js";
 import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
@@ -406,6 +407,7 @@ describe("device worker placement dispatch", () => {
     { outcome: "refuses a device no longer paired", state: "failed", copies: 1, waits: 0 },
     { outcome: "stops waiting when cancelled", state: "failed", copies: 1, waits: 1 },
     { outcome: "stops waiting when the turn is stopped", state: "failed", copies: 1, waits: 1 },
+    { outcome: "fails a move at once", state: "failed", copies: 1, waits: 0 },
   ] as const)("$outcome after an interrupted workspace copy", async (scenario) => {
     let node: NodeWorkerSupervisorNodeProof | undefined = deviceProof();
     const controller = new AbortController();
@@ -468,7 +470,14 @@ describe("device worker placement dispatch", () => {
     });
 
     const [result] = await Promise.allSettled([
-      harness.service.dispatch(request, undefined, undefined, controller.signal),
+      harness.service.dispatch(
+        request,
+        undefined,
+        undefined,
+        controller.signal,
+        undefined,
+        scenario.outcome !== "fails a move at once",
+      ),
     ]);
 
     expect(harness.placements.current()).toMatchObject({ state: scenario.state });
@@ -493,38 +502,36 @@ describe("device worker placement dispatch", () => {
     expect(harness.environments.attachSession).toHaveBeenCalledOnce();
   });
 
-  it("fails a move to a device whose copy is interrupted without waiting for it", async () => {
-    let node: NodeWorkerSupervisorNodeProof | undefined = deviceProof();
-    const waitForDevice = vi.fn(async () => {});
+  it("tells a move's setup not to wait for its device", async () => {
+    const createStartup = startupModule.createWorkerPlacementDispatchStartup;
+    const waits = vi.fn();
+    using _ = vi
+      .spyOn(startupModule, "createWorkerPlacementDispatchStartup")
+      .mockImplementation((options) => {
+        const startup = createStartup(options);
+        return {
+          ...startup,
+          continueProvisionedDispatch: async (params) => {
+            waits(params.waitForLostDevice);
+            return await startup.continueProvisionedDispatch(params);
+          },
+        };
+      });
     const harness = await createHarness(database, placementStore, {
       reconcileChanged: false,
       reconcileCommitsManifest: false,
-      isCurrentNodePlacement: (proof) => proof.connId === node?.connId,
-      waitForDevice,
     });
-    bindDeviceWorkerAvailability(harness.environments, async () =>
-      node ? { available: true, node } : { available: false, unavailableReason: "disconnected" },
-    );
     const active = await harness.service.dispatch(REQUEST);
-    preparePairedDeviceDispatch(harness);
-    const startTunnel = vi.mocked(harness.environments.startTunnel).getMockImplementation()!;
-    vi.mocked(harness.environments.startTunnel).mockImplementation(async (tunnelRequest) =>
-      Object.assign(await startTunnel(tunnelRequest), {
-        syncWorkspace: async () => {
-          node = undefined;
-          throw new Error("copy interrupted");
-        },
-      }),
-    );
 
-    await expect(
-      harness.service.move({
+    await harness.service
+      .move({
         ...REQUEST,
         source: placementSource(active),
-        target: { kind: "device", deviceId: "device-1" },
-      }),
-    ).rejects.toThrow("copy interrupted");
-    expect(waitForDevice).not.toHaveBeenCalled();
+        target: { kind: "profile", profileId: "destination-profile" },
+      })
+      .catch(() => undefined);
+
+    expect(waits.mock.calls).toEqual([[true], [false]]);
   });
 
   it("activates non-device node remote-exec without a worker slot or worker child", async () => {
