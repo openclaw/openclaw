@@ -516,6 +516,187 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     }
   });
 
+  async function discardInRegistry(
+    runIds: readonly string[],
+    runs: Map<string, SubagentRunRecord>,
+  ) {
+    await mutateSubagentRuns(
+      runIds,
+      (rows) => {
+        const postimages = new Map<string, SubagentRunRecord | null>();
+        for (const runId of runIds) {
+          const current = rows.get(runId);
+          if (current) {
+            const next = structuredClone(current);
+            next.delivery = {
+              ...next.delivery,
+              status: "discarded",
+              discardReason: "expired",
+              discardedAt: Date.now(),
+            };
+            postimages.set(runId, next);
+          }
+        }
+        return { value: undefined, postimages };
+      },
+      { runs },
+    );
+  }
+
+  function terminalPendingRun(runId: string): SubagentRunRecord {
+    return {
+      ...makeRun(runId, false),
+      requesterTurnRunId: REQUESTER_TURN,
+      delivery: { status: "pending" },
+    };
+  }
+
+  it.each(["after selection before transfer write", "during transfer prepare window"] as const)(
+    "does not mark a turn when its only child is discarded %s",
+    async (stage) => {
+      clearAgentRunContext(REQUESTER_TURN);
+      registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+      try {
+        const child = terminalPendingRun(`discard-only-${stage.includes("during") ? "in" : "pre"}`);
+        const runs = runMap(child);
+        const schedule = vi.fn();
+        const commit = createRequesterInitialTransferFixture(runs);
+        let discarded = false;
+        const discardNow = async () => {
+          discarded = true;
+          await discardInRegistry([child.runId], runs);
+        };
+        const settled = await settleRuns([child], {
+          runs,
+          schedule,
+          requesterYielded: false,
+          transfer:
+            stage === "during transfer prepare window"
+              ? (p) =>
+                  commit({
+                    ...p,
+                    prepare: async () => {
+                      await p.prepare?.();
+                      await discardNow();
+                    },
+                  })
+              : async (p) => {
+                  await discardNow();
+                  await commit(p);
+                },
+        });
+        expect(discarded).toBe(true);
+        expect(settled).toBe(true);
+        expect(loadSubagentRegistryFromSqlite().get(child.runId)?.delivery?.status).toBe(
+          "discarded",
+        );
+        expect(schedule).not.toHaveBeenCalled();
+        expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+      } finally {
+        clearAgentRunContext(REQUESTER_TURN);
+      }
+    },
+  );
+
+  it("derives taskContinues from surviving children when only the owing child is discarded in transfer", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const owing = terminalPendingRun("discard-owing");
+      const parentOnly = {
+        ...terminalPendingRun("surviving-parent-only"),
+        completionTarget: "parent" as const,
+      };
+      const runs = runMap(owing, parentOnly);
+      const commit = createRequesterInitialTransferFixture(runs);
+      const settled = await settleRuns([owing, parentOnly], {
+        runs,
+        requesterYielded: false,
+        transfer: (p) =>
+          commit({
+            ...p,
+            prepare: async () => {
+              await discardInRegistry([owing.runId], runs);
+            },
+          }),
+      });
+      expect(settled).toBe(true);
+      expect(runs.get(owing.runId)?.delivery?.status).toBe("discarded");
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("still marks taskContinues when a non-owing child is discarded but a running helper survives", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const discarded = {
+        ...terminalPendingRun("discard-non-owing"),
+        completionTarget: "parent" as const,
+      };
+      const surviving = runningRun("surviving-running-helper", {
+        requesterTurnRunId: REQUESTER_TURN,
+      });
+      const runs = runMap(discarded, surviving);
+      const commit = createRequesterInitialTransferFixture(runs);
+      const settled = await settleRuns([discarded, surviving], {
+        runs,
+        requesterYielded: false,
+        transfer: (p) =>
+          commit({
+            ...p,
+            prepare: async () => {
+              await discardInRegistry([discarded.runId], runs);
+            },
+          }),
+      });
+      expect(settled).toBe(true);
+      expect(runs.get(discarded.runId)?.delivery?.status).toBe("discarded");
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBe(true);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("does not write taskContinues into a replacement lifecycle context after transfer", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, {
+      sessionKey: REQUESTER,
+      lifecycleGeneration: "lifecycle-before",
+    });
+    const staleContext = getAgentRunContext(REQUESTER_TURN)!;
+    try {
+      const child = runningRun("helper-generation-change", {
+        requesterTurnRunId: REQUESTER_TURN,
+      });
+      const runs = runMap(child);
+      const commit = createRequesterInitialTransferFixture(runs);
+      const settled = await settleRuns([child], {
+        runs,
+        requesterYielded: false,
+        transfer: (p) =>
+          commit({
+            ...p,
+            prepare: async () => {
+              clearAgentRunContext(REQUESTER_TURN);
+              registerAgentRunContext(REQUESTER_TURN, {
+                sessionKey: REQUESTER,
+                lifecycleGeneration: "lifecycle-after",
+              });
+            },
+          }),
+      });
+      expect(settled).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.lifecycleGeneration).toBe("lifecycle-after");
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+      expect(staleContext.taskContinues).toBeUndefined();
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
   it.each(["discarded", "delivered"] as const)(
     "transfers a reused-session cohort after committed %s children are cleaned",
     async (status) => {

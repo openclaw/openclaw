@@ -7,6 +7,7 @@ import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import type { NotificationIntent } from "./notification-intent.js";
 import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
@@ -330,6 +331,32 @@ it("waits for final completion after a parent yields to its children", async () 
     tag: "openclaw-agent-finished-run-1",
     url: "chat/research",
   });
+});
+
+it("skips task-continuing completions before loading subscriptions or preparing a sender", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const destination = createWebPushNotificationDestination(() => ({}) as OpenClawConfig);
+  const intent: NotificationIntent = {
+    category: "agent-finished",
+    title: "Agent finished",
+    body: "Finished its response.",
+    identifiedBody: "Finished its response.",
+    tag: "openclaw-agent-finished-run-p3-filter",
+    agentId: "research",
+    sessionKeys: ["agent:research:main"],
+    requiredScopes: ["operator.read"],
+    urgency: "normal",
+    canReceive: () => true,
+  };
+
+  expect(await destination.deliver({ ...intent, taskContinues: true })).toBe(false);
+  expect(mocks.subscriptions).not.toHaveBeenCalled();
+  expect(mocks.send).not.toHaveBeenCalled();
+
+  mocks.send.mockResolvedValueOnce([{ ok: true }]);
+  expect(await destination.deliver(intent)).toBe(true);
+  expect(mocks.subscriptions).toHaveBeenCalledTimes(1);
+  expect(mocks.send).toHaveBeenCalledTimes(1);
 });
 
 it("waits for the final answer when the agent ends its turn without yielding", async () => {

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
@@ -24,8 +24,11 @@ import {
 } from "./agent-command.test-helpers.js";
 import { openTrackedWs, pairDeviceIdentity } from "./device-authz.test-helpers.js";
 import { captureNotificationRunFacts } from "./notification-run-facts.js";
+import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { setRegistry } from "./server.agent.gateway-server-agent.mocks.js";
+import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { createRegistry } from "./server.e2e-registry-helpers.js";
+import { startGatewayServerHarness } from "./server.e2e-ws-harness.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { readSessionMessagesAsync } from "./session-transcript-readers.js";
 import { installConnectedSessionStoreGatewaySuite } from "./test-helpers.connected-session-store.js";
@@ -174,9 +177,14 @@ describe("gateway server agent", () => {
 
   test.each([
     {
-      name: "internal helper on subagent lane",
+      name: "ordinary main-session RPC on subagent lane without deliver",
       fields: { lane: "subagent" },
-      taskContinues: true,
+      taskContinues: undefined,
+    },
+    {
+      name: "ordinary main-session RPC on subagent lane with deliver false",
+      fields: { lane: "subagent", deliver: false },
+      taskContinues: undefined,
     },
     {
       name: "ordinary agent without lane",
@@ -184,15 +192,17 @@ describe("gateway server agent", () => {
       taskContinues: undefined,
     },
     {
-      name: "direct-delivery helper in its own thread",
+      name: "direct-delivery run on subagent lane",
       fields: { lane: "subagent", deliver: true, bestEffortDeliver: true },
       taskContinues: undefined,
     },
-  ])("agent admission run context for $name", async ({ fields, taskContinues }) => {
-    const runId = `idem-admission-${fields.lane ? (fields.deliver ? "direct" : "helper") : "main"}`;
+  ])("agent admission run context for $name", async ({ name, fields, taskContinues }) => {
+    const runId = `idem-admission-rpc-${name.replace(/[^a-z]+/g, "-")}`;
+    let captured = false;
     let admittedFactsTaskContinues: boolean | undefined;
     let observedTaskContinues: boolean | undefined;
     agentCommandMock.mockImplementationOnce(async () => {
+      captured = true;
       const context = getAgentRunContext(runId);
       observedTaskContinues = context?.taskContinues;
       admittedFactsTaskContinues = captureNotificationRunFacts(runId)?.taskContinues;
@@ -200,11 +210,88 @@ describe("gateway server agent", () => {
     });
     try {
       await acceptedAgent(runId, { sessionKey: `agent:main:${runId}`, ...fields });
+      expect(captured).toBe(true);
       expect(observedTaskContinues).toBe(taskContinues);
       expect(admittedFactsTaskContinues).toBe(taskContinues);
     } finally {
       clearAgentRunContext(runId);
     }
+  });
+
+  describe("native subagent admission run context", () => {
+    let kernel: Awaited<ReturnType<(typeof import("./server-kernel.js"))["createGatewayKernel"]>>;
+    let harness: Awaited<ReturnType<typeof startGatewayServerHarness>> | undefined;
+    let acquisition: Promise<Awaited<ReturnType<typeof startGatewayServerHarness>>> | undefined;
+
+    beforeAll(async () => {
+      kernel = await captureGatewayKernel(async () => {
+        acquisition = startGatewayServerHarness();
+        harness = await acquisition;
+      });
+    });
+
+    beforeEach(async () => {
+      await prepareGatewayReplyRuntimeForTest();
+      await setTestSessionStore({});
+    });
+
+    afterAll(async () => {
+      await acquisition?.catch(() => undefined);
+      await harness?.close();
+    });
+
+    test.each([
+      {
+        name: "worker-originated native helper without lane and deliver false",
+        fields: { deliver: false },
+        taskContinues: true,
+      },
+      {
+        name: "native helper on subagent lane with deliver false",
+        fields: { lane: "subagent", deliver: false },
+        taskContinues: true,
+      },
+      {
+        name: "native direct-delivery helper in its bound thread",
+        fields: { deliver: true, bestEffortDeliver: true },
+        taskContinues: undefined,
+      },
+    ])("$name", async ({ name, fields, taskContinues }) => {
+      const runId = `idem-native-admission-${name.replace(/[^a-z]+/g, "-")}`;
+      let captured = false;
+      let admittedFactsTaskContinues: boolean | undefined;
+      let observedTaskContinues: boolean | undefined;
+      agentCommandMock.mockImplementationOnce(async () => {
+        captured = true;
+        observedTaskContinues = getAgentRunContext(runId)?.taskContinues;
+        admittedFactsTaskContinues = captureNotificationRunFacts(runId)?.taskContinues;
+        return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+      });
+      try {
+        const dispatched = await kernel.connectionWork.track(() =>
+          dispatchGatewayMethodInProcess(
+            "agent",
+            {
+              sessionKey: `agent:main:subagent:${runId}`,
+              message: "native subagent task",
+              idempotencyKey: runId,
+              ...fields,
+            },
+            {
+              agentRunTracking: "native_subagent",
+              resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext,
+            },
+          ),
+        );
+        expect(dispatched).toMatchObject({ status: "accepted" });
+        await waitForAgentCommandCall(runId);
+        expect(captured).toBe(true);
+        expect(observedTaskContinues).toBe(taskContinues);
+        expect(admittedFactsTaskContinues).toBe(taskContinues);
+      } finally {
+        clearAgentRunContext(runId);
+      }
+    });
   });
 
   test("agent rejects an ownerless bare key before session preparation", async () => {

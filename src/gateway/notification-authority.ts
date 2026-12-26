@@ -157,9 +157,6 @@ export function isNotificationSessionInScope(params: {
   readProjection: () => Pick<SessionRowProjection, "readCapabilityEntry"> | undefined;
 }): boolean {
   const { intent, snapshot, profileId } = params;
-  if (intent.taskContinues) {
-    return false;
-  }
   if (!intent.sessionScoped || params.scope === "all") {
     return true;
   }

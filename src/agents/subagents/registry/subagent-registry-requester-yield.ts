@@ -487,18 +487,12 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return true;
   }
 
-  const resultOnItsWay = selectedEntries.some(
-    ({ completionTarget, execution, delivery }) =>
-      completionTarget !== "parent" &&
-      (execution.status !== "terminal" ||
-        delivery?.status === "pending" ||
-        delivery?.status === "in_progress"),
-  );
   const lifecycleGenerationAtSettlement =
     getAgentRunContext(requesterTurnRunId)?.lifecycleGeneration;
   const childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
   let batchRunIds: string[];
   let rearmGeneration: number | undefined;
+  let settledResultOnItsWay = false;
   const getRequesterGenerations = () =>
     runs === subagentRuns
       ? getSubagentChildSessionCandidates(requesterSessionKey)
@@ -657,6 +651,13 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     },
     finish: (members) => {
       const entries = children(members);
+      settledResultOnItsWay = entries.some(
+        ({ completionTarget, execution, delivery }) =>
+          completionTarget !== "parent" &&
+          (execution.status !== "terminal" ||
+            delivery?.status === "pending" ||
+            delivery?.status === "in_progress"),
+      );
       trackSubagentProgressYield(requesterTurnRunId, entries);
       promoteFollowupYield({ requesterTurnRunId, entries, rearmGeneration });
       promoteRequesterCronAuthority({ requesterTurnRunId, batch: entries, rearmGeneration });
@@ -699,7 +700,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       }
     },
   });
-  if (resultOnItsWay) {
+  if (settledResultOnItsWay) {
     const run = getAgentRunContext(requesterTurnRunId);
     if (run && run.lifecycleGeneration === lifecycleGenerationAtSettlement) {
       run.taskContinues = true;
