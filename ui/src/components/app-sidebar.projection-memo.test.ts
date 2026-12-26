@@ -6,6 +6,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
 import * as sessionRename from "../lib/session-rename.ts";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
@@ -1090,7 +1091,7 @@ describe("sidebar projection memo", () => {
     const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
       selected: 0,
     });
-    const visibleRows = () => owner.selectedAgentSessionRows(sidebar.getSessionNavigationState());
+    const visibleRows = () => owner.zonedVisibleSections([]).visibleRows;
     expect(shown()).toEqual(keys.slice(0, 15));
     const firstPage = visibleRows();
 
@@ -1223,6 +1224,52 @@ describe("sidebar projection memo", () => {
     await update(sidebar, { activeRouteId: "chat", sessionKey: key("main") });
     await update(sidebar, { sessionKey: a[19]! });
     expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+  });
+
+  it("does not call the archived view empty while its cached groups are closed", async () => {
+    const { sidebar, owner } = await restoreGroups();
+    owner.sessionsStatusFilter = "archived";
+    for (const id of ["category:A", "category:B", "category:C"]) {
+      owner.sessionOrganizer.toggleSection(id);
+    }
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(owner.visibleSessionRowsInOrder()).toEqual([]);
+    expect(sidebar.querySelector(".sidebar-session-empty-hint")).toBeNull();
+  });
+
+  it("leaves a closed subgroup of a cached project out of the selectable order after a grouping change", async () => {
+    const rows = ["", "Closed", "Open"].map((category, index) =>
+      session(`project-${index}`, category ? { category } : {}),
+    );
+    const { sidebar, sessions } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const navigation = sidebar.getSessionNavigationState();
+    owner.sessionsNestProjectGroups = true;
+    owner.sessionOrganizer.toggleSection(projectSessionGroupId("/repo", "Closed"));
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "project",
+      sections: [
+        {
+          id: "project:/repo",
+          project: { path: "/repo", name: "repo" },
+          rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
+          totalRowCount: 3,
+          visibleRowCount: 3,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 3,
+          renderHeader: true,
+        },
+      ],
+    });
+    expect(owner.effectiveSessionsGrouping()).not.toBe("project");
+    expect(owner.visibleSessionRowsInOrder().map((row) => row.key)).toEqual([
+      rows[0]!.key,
+      rows[2]!.key,
+    ]);
   });
 
   it("leaves the rows of a closed cached group out of the selectable order", async () => {

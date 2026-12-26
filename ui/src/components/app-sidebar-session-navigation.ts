@@ -571,11 +571,15 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   /** Open cached sections drawn since the route was known. */
   protected snapshotShownSections: ReadonlySet<string> = new Set();
 
-  private readSnapshotNavigation(model: SidebarSnapshotModel) {
-    const saved = this.snapshotNavigation.read(
+  private restoredSnapshot(model: SidebarSnapshotModel) {
+    return this.snapshotNavigation.read(
       () => [model],
       () => restoreSnapshotNavigation(model),
     );
+  }
+
+  private readSnapshotNavigation(model: SidebarSnapshotModel) {
+    const saved = this.restoredSnapshot(model);
     const collapsed = this.collapsedSessionSections;
     const limits =
       model.mode === "roster"
@@ -583,7 +587,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         : this.sessionData.visibleSessionLimits;
     const currentLimit = (id: string) =>
       limits.get(sidebarSessionPagination(this.effectiveSessionsGrouping(), id).key);
-    const nested = this.effectiveSessionsGrouping() === "project" && this.sessionsNestProjectGroups;
+    const nested = this.sessionsNestProjectGroups;
     const open = saved.sections.filter((section) => !isSidebarSectionCollapsed(section, collapsed));
     if ([...this.snapshotWindows.keys()].some((id) => !open.some((section) => section.id === id))) {
       this.snapshotWindows = new Map(
@@ -791,7 +795,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   selectedAgentSessionRows(navigationState: SidebarSessionNavigationState): SidebarRecentSession[] {
     if (this.sidebarSnapshot) {
-      return this.readSnapshotNavigation(this.sidebarSnapshot).visibleRows;
+      // Every saved row, also in closed groups; zonedVisibleSections has the ones on screen.
+      return this.restoredSnapshot(this.sidebarSnapshot).visibleRows;
     }
     // Rows hold for a route whose current row is a member, one loading its destination (from
     // a listed session), or one with no current session at all.
