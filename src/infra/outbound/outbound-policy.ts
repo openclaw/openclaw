@@ -10,7 +10,10 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
-import type { MessagePresentation } from "../../interactive/payload.js";
+import {
+  normalizeMessagePresentation,
+  type MessagePresentation,
+} from "../../interactive/payload.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -286,12 +289,15 @@ export function applyCrossContextDecoration(params: {
 }): {
   message: string;
   presentation?: MessagePresentation;
+  /** The presentation's blocks that name the origin, without the message text. */
+  originBlocks?: MessagePresentation["blocks"];
 } {
   const buildPresentation = params.decoration.presentationBuilder;
   if (params.preferPresentation && buildPresentation) {
     return {
       message: params.message,
       presentation: buildPresentation(params.message),
+      originBlocks: normalizeMessagePresentation(buildPresentation(""))?.blocks,
     };
   }
   return { message: `${params.decoration.prefix}${params.message}${params.decoration.suffix}` };

@@ -141,7 +141,11 @@ export type PluginHookMessageReceivedEvent = PluginHookInboundMessageFacts & {
 export type PluginHookMessageSendingEvent = {
   to: string;
   content: string;
-  /** Structured presentation (title, blocks, buttons) of this recipient's copy, when it has one. */
+  /**
+   * This recipient's card (title, blocks, buttons), when it has one. Each handler gets its own copy.
+   * Set only for delivery through shared outbound preparation; a channel that sends a reply itself
+   * can omit it even when the message has buttons. Host-added "From ..." origin blocks are left out.
+   */
   presentation?: MessagePresentation;
   replyToId?: string | number;
   threadId?: string | number;
@@ -150,7 +154,7 @@ export type PluginHookMessageSendingEvent = {
 
 type PluginHookMessageSendingResult = {
   content?: string;
-  /** Replaces this recipient's presentation. Only applied when the payload already had one. */
+  /** Replaces `event.presentation` for this recipient. Ignored when the event had none. */
   presentation?: MessagePresentation;
   cancel?: boolean;
   cancelReason?: string;

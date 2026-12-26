@@ -13,6 +13,11 @@ import {
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
@@ -62,6 +67,7 @@ const receipt = (channel: string, messageId: string, chatId: string) => ({
 
 describe("runMessageAction core send routing", () => {
   afterEach(() => {
+    resetGlobalHookRunner();
     setActivePluginRegistry(createTestRegistry([]));
     ttsMocks.maybeApplyTtsToPayload
       .mockReset()
@@ -106,6 +112,54 @@ describe("runMessageAction core send routing", () => {
       expect(sendText).toHaveBeenCalledOnce();
     },
   );
+
+  it("keeps the cross-context origin when a message_sending hook replaces the card", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "sent-1", "abc"));
+    const plugin = {
+      ...createOutboundTestPlugin({
+        id: "testchat",
+        outbound: { deliveryMode: "direct", sendText },
+      }),
+      messaging: {
+        buildCrossContextPresentation: ({
+          originLabel,
+          message,
+        }: {
+          originLabel: string;
+          message: string;
+        }) => ({
+          blocks: [
+            ...(message.trim() ? [{ type: "text" as const, text: message }] : []),
+            { type: "context" as const, text: `From ${originLabel}` },
+          ],
+        }),
+      },
+    } satisfies ChannelPlugin;
+    const registry = createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]);
+    const seen: unknown[] = [];
+    addTestHook({
+      registry,
+      pluginId: plugin.id,
+      hookName: "message_sending",
+      handler: ((event: { presentation?: unknown }) => {
+        seen.push(event.presentation);
+        return { content: "", presentation: { blocks: [{ type: "text", text: "rewritten" }] } };
+      }) as never,
+    });
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+
+    await runMessageAction({
+      params: { message: "hello" },
+      toolContext: { currentChannelId: "origin-room", currentChannelProvider: "testchat" },
+    });
+
+    expect(seen).toEqual([{ blocks: [{ type: "text", text: "hello" }] }]);
+    const text = sendText.mock.calls[0]?.[0].text;
+    expect(text).toContain("rewritten");
+    expect(text).toContain("From ");
+    expect(text).toContain("origin-room");
+  });
 
   it("keeps throwing core delivery failures for non-CLI callers", async () => {
     const sendText = vi.fn().mockRejectedValue(new Error("provider rejected the message"));

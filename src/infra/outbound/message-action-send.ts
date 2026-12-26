@@ -262,9 +262,10 @@ export async function buildMessagePayload(params: {
   }
   applySendLocationToActionParams(actionParams, location);
 
+  let crossContextOriginBlocks: SendPayloadParts["crossContextOriginBlocks"];
   if (params.channel && params.target) {
     const { channel, target } = params;
-    message = await withChannelReadAuthority(
+    const marked = await withChannelReadAuthority(
       input.messageActionAuthorization?.scheduled ? input.assertDirectAdapterHandoff : undefined,
       () =>
         applyMessageCrossContextMarker({
@@ -280,6 +281,8 @@ export async function buildMessagePayload(params: {
           preferPresentation: true,
         }),
     );
+    message = marked.message;
+    crossContextOriginBlocks = marked.originBlocks;
   }
 
   const mediaUrl = readToolStringParam(actionParams, "media", { trim: false });
@@ -365,6 +368,7 @@ export async function buildMessagePayload(params: {
     ...(bestEffort !== undefined ? { bestEffort } : {}),
     ...(silent !== undefined ? { silent } : {}),
     ...(normalization ? { normalization } : {}),
+    ...(crossContextOriginBlocks ? { crossContextOriginBlocks } : {}),
   };
 }
 
@@ -655,6 +659,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     to,
     message: sendPayload.message,
     payload: sendPayload.payload,
+    crossContextOriginBlocks: sendPayload.crossContextOriginBlocks,
     mediaUrl: sendPayload.mediaUrl,
     mediaUrls: sendPayload.mediaUrls,
     buffer: readToolStringParam(params, "buffer", { trim: false }) ?? undefined,

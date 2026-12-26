@@ -186,5 +186,6 @@ describe("outbound policy helpers", () => {
 
     expect(applied.presentation?.blocks.length).toBeGreaterThan(0);
     expect(applied.message).toBe("hello");
+    expect(applied.originBlocks).toEqual([{ type: "context", text: expect.any(String) }]);
   });
 });

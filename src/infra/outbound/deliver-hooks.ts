@@ -1,5 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
-import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
@@ -14,7 +18,7 @@ import {
   resolveInboundReplyHookTarget,
   toPluginMessageContext,
 } from "../../hooks/message-hook-mappers.js";
-import { normalizeMessagePresentation } from "../../interactive/payload.js";
+import type { MessagePresentation } from "../../interactive/payload.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
@@ -131,6 +135,37 @@ export function buildProjectedInboundMessageSendingBeforeDeliver(
   });
 }
 
+/** Splits off the host's "From ..." blocks so a hook sees and replaces only the rest of the card. */
+function splitCrossContextOrigin(payload: ReplyPayload): {
+  editable?: MessagePresentation;
+  originBlocks: MessagePresentation["blocks"];
+  originIndex: number;
+} {
+  const { presentation } = payload;
+  const originBlocks: MessagePresentation["blocks"] = [];
+  const pending = [...(getReplyPayloadMetadata(payload)?.crossContextOriginBlocks ?? [])];
+  if (!presentation || pending.length === 0) {
+    return { editable: presentation, originBlocks, originIndex: 0 };
+  }
+  let originIndex = 0;
+  const blocks = presentation.blocks.filter((block, blockIndex) => {
+    const index = pending.findIndex((origin) => isDeepStrictEqual(origin, block));
+    if (index === -1) {
+      return true;
+    }
+    if (originBlocks.length === 0) {
+      originIndex = blockIndex;
+    }
+    originBlocks.push(...pending.splice(index, 1));
+    return false;
+  });
+  return {
+    editable: presentation.title || blocks.length > 0 ? { ...presentation, blocks } : undefined,
+    originBlocks,
+    originIndex,
+  };
+}
+
 export async function applyMessageSendingHook(params: {
   hookRunner: ReturnType<typeof getGlobalHookRunner>;
   enabled: boolean;
@@ -153,13 +188,12 @@ export async function applyMessageSendingHook(params: {
   }
   try {
     const group = getGroupThreadDispatchContext();
+    const { editable, originBlocks, originIndex } = splitCrossContextOrigin(params.payload);
     const sendingResult = await params.hookRunner!.runMessageSending(
       {
         to: params.to,
         content: params.payloadSummary.hookContent ?? params.payloadSummary.text,
-        ...(params.payload.presentation
-          ? { presentation: structuredClone(params.payload.presentation) }
-          : {}),
+        ...(editable ? { presentation: editable } : {}),
         replyToId: params.replyToId ?? undefined,
         threadId: params.threadId ?? undefined,
         metadata: {
@@ -190,10 +224,11 @@ export async function applyMessageSendingHook(params: {
             : undefined,
       };
     }
-    const presentation =
-      params.payload.presentation && sendingResult?.presentation
-        ? normalizeMessagePresentation(sendingResult.presentation)
-        : undefined;
+    const replacement = editable && sendingResult?.presentation;
+    const presentation = replacement && {
+      ...replacement,
+      blocks: replacement.blocks.toSpliced(originIndex, 0, ...originBlocks),
+    };
     if (sendingResult?.content == null && !presentation) {
       return unchanged();
     }

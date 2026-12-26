@@ -14,6 +14,7 @@ import { recordRuntimeActionDecision } from "../audit/runtime-action-decision.js
 import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context.js";
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { normalizeMessagePresentation } from "../interactive/payload.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
 import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
@@ -1080,9 +1081,15 @@ export function createHookRunner(
       ctx: HookContext<"message_sending">,
     ) => {
       const result = await runModifyingHook("message_sending", event, ctx, {
+        eventForHandler: (original) =>
+          original.presentation
+            ? { ...original, presentation: structuredClone(original.presentation) }
+            : original,
         mergeResults: (acc, next) => ({
           content: next.content ?? acc?.content,
-          presentation: next.presentation ?? acc?.presentation,
+          // Snapshot it: the handler may keep a reference and change the card later.
+          presentation:
+            structuredClone(normalizeMessagePresentation(next.presentation)) ?? acc?.presentation,
           cancel: stickyTrue(acc?.cancel, next.cancel),
           cancelReason: next.cancelReason ?? acc?.cancelReason,
           metadata: next.metadata ?? acc?.metadata,

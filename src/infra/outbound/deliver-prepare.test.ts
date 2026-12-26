@@ -4,6 +4,7 @@ import {
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import type { MessagePresentation } from "../../interactive/payload.js";
 import { createHookRunner } from "../../plugins/hooks.js";
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -31,7 +32,14 @@ describe("message_sending presentation", () => {
   const rewritten = (value: string) =>
     value.replaceAll("https://tracker.example/issue/42", "https://console.example/42");
 
-  async function prepareFor(to: string, handler: Parameters<typeof addTestHook>[0]["handler"]) {
+  type HookHandler = Parameters<typeof addTestHook>[0]["handler"];
+  type CardEvent = { presentation?: MessagePresentation };
+
+  async function prepareFor(
+    to: string,
+    handlers: HookHandler | HookHandler[],
+    input: ReplyPayload = structuredClone(original),
+  ) {
     const send = vi.fn(async () => {
       throw new Error("Preparation must not send to the transport");
     });
@@ -40,15 +48,17 @@ describe("message_sending presentation", () => {
       outbound: { deliveryMode: "direct", sendText: send, sendMedia: send },
     });
     const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
-    addTestHook({ registry, pluginId: plugin.id, hookName: "message_sending", handler });
-    const input = structuredClone(original);
+    for (const handler of [handlers].flat()) {
+      addTestHook({ registry, pluginId: plugin.id, hookName: "message_sending", handler });
+    }
+    const before = structuredClone(input);
     const batch = await withPluginRuntimeRegistryScope(registry, () =>
       prepareOutboundPayloadBatch(
         { cfg: {}, channel: plugin.id, to, payloads: [input] },
         { hookRunner: createHookRunner(registry) },
       ),
     );
-    expect(input).toEqual(original);
+    expect(input).toEqual(before);
     expect(send).not.toHaveBeenCalled();
     const entry = batch.entries[0];
     assert(entry?.status === "accepted", "Expected one accepted payload");
@@ -88,6 +98,100 @@ describe("message_sending presentation", () => {
     }) as never);
     expect(entry.messageHookChanged).toBe(false);
     expect(entry.payload.presentation).toEqual(original.presentation);
+  });
+
+  it("gives each handler its own card and keeps an earlier handler's returned card", async () => {
+    let seenBySecond: unknown;
+    const entry = await prepareFor("anyone", [
+      ((event: CardEvent) => {
+        event.presentation!.title = "from the first handler";
+        return { presentation: event.presentation };
+      }) as never,
+      ((event: CardEvent) => {
+        seenBySecond = structuredClone(event.presentation);
+        event.presentation!.title = "mutated by the second handler";
+        event.presentation!.blocks.length = 0;
+        return undefined;
+      }) as never,
+    ]);
+    expect(seenBySecond).toEqual(original.presentation);
+    expect(entry.payload.presentation).toEqual({
+      ...original.presentation,
+      title: "from the first handler",
+    });
+  });
+
+  it("ignores changes a handler makes to its card after returning it", async () => {
+    const returned: MessagePresentation = {
+      title: "accepted",
+      blocks: [{ type: "text", text: "accepted" }],
+    };
+    const entry = await prepareFor("anyone", [
+      (() => ({ presentation: returned })) as never,
+      (() => {
+        returned.title = "changed later";
+        returned.blocks.push({ type: "divider" });
+        return undefined;
+      }) as never,
+    ]);
+    expect(entry.payload.presentation).toEqual({
+      title: "accepted",
+      blocks: [{ type: "text", text: "accepted" }],
+    });
+  });
+
+  describe("with a host origin marker", () => {
+    const origin = { type: "context" as const, text: "From #general" };
+    const mark = (presentation: MessagePresentation): ReplyPayload =>
+      setReplyPayloadMetadata(
+        { text: "Status update", presentation },
+        { crossContextOriginBlocks: [structuredClone(origin)] },
+      );
+    const [body, buttons] = original.presentation!.blocks;
+
+    it("hides the marker from hooks and keeps it in place on a replaced card", async () => {
+      const seen: unknown[] = [];
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => {
+          seen.push(event.presentation);
+          return { presentation: JSON.parse(rewritten(JSON.stringify(event.presentation))) };
+        }) as never,
+        mark({ blocks: [body!, origin, buttons!] }),
+      );
+      expect(seen).toEqual([{ blocks: [body, buttons] }]);
+      expect(entry.payload.presentation).toEqual({
+        blocks: [
+          JSON.parse(rewritten(JSON.stringify(body))),
+          origin,
+          JSON.parse(rewritten(JSON.stringify(buttons))),
+        ],
+      });
+    });
+
+    it("keeps the marker when a hook returns a shorter card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        (() => ({ presentation: { title: "short", blocks: [] } })) as never,
+        mark({ blocks: [body!, origin, buttons!] }),
+      );
+      expect(entry.payload.presentation).toEqual({ title: "short", blocks: [origin] });
+    });
+
+    it("does not offer a card that holds only the marker", async () => {
+      const seen: unknown[] = [];
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => {
+          seen.push(event.presentation);
+          return { presentation: { title: "injected", blocks: [] } };
+        }) as never,
+        mark({ blocks: [origin] }),
+      );
+      expect(seen).toEqual([undefined]);
+      expect(entry.messageHookChanged).toBe(false);
+      expect(entry.payload.presentation).toEqual({ blocks: [origin] });
+    });
   });
 
   it("ignores a returned presentation when the payload had none", async () => {
