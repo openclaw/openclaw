@@ -209,6 +209,20 @@ it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`", "*raw* _text_ &amp; <ta
   },
 );
 
+it("keeps literal percent escapes distinct in generated native links", () => {
+  const sourceRelativeTo = "entities/guide.md";
+  for (const name of ["plan%20notes.md", "plan notes.md", "a%2Fb.md", "100% (draft).md"]) {
+    const relativePath = `sources/${name}`;
+    const link = formatWikiLink({
+      renderMode: "native",
+      relativePath,
+      sourceRelativeTo,
+      title: "Note",
+    });
+    expect(extractWikiLinks(link, sourceRelativeTo)).toEqual([relativePath]);
+  }
+});
+
 it("keeps external Markdown links and images out of vault targets", () => {
   const markdown = [
     "![Logo](//cdn.example.org/logo.svg)",
