@@ -1,3 +1,4 @@
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -83,7 +84,7 @@ async function prepareOptionsSession(
   const cancel = () => {
     if (++selected.cancelled === selected.readers && flights.get(key) === selected) {
       flights.delete(key);
-      selected.controller.abort();
+      selected.controller.abort(new WorkerTaskQueueAbortError("No publication readers remain"));
     }
   };
   caller.addEventListener("abort", cancel, { once: true });

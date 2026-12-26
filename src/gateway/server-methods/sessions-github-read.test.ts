@@ -254,6 +254,45 @@ it.for(["token", "native"] as const)(
   },
 );
 
+it("lets dispatched discovery settle without retiring the worker at the options deadline", async () => {
+  await withReadFixture(async (fixture) => {
+    const settled = createDeferredCore<boolean>();
+    const pool = sessionStoreLane.pool;
+    const run = pool.run.bind(pool);
+    const worker = vi.spyOn(pool, "run");
+    const load = publicationAvailability.prepareGitHubPublicationSession;
+    vi.spyOn(publicationAvailability, "prepareGitHubPublicationSession").mockImplementationOnce(
+      (...args) => {
+        worker.mockImplementationOnce((input, options) =>
+          run(input, {
+            ...options,
+            transferList: () => {
+              queueMicrotask(() => vi.advanceTimersByTime(5_000));
+              return [];
+            },
+            onExecutionSettled: ({ retired }) => settled.resolve(retired),
+          }),
+        );
+        return load(...args);
+      },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const response = await fixture.options();
+      expect(await settled.promise).toBe(false);
+      expect(response).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        expect.objectContaining({ githubOptionsPending: "session" }),
+      );
+      expect(fixture.latestShared).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 it("dispatches only the fresh GitHub options read after all queued callers time out", async () => {
   await withReadFixture(async (fixture) => {
     const held = createEnteredGate();
