@@ -113,8 +113,8 @@ it.each([
   ["live sibling threads", "EPERM", procStatus("X", "2"), true, false],
 ] as const)("Linux liveness: %s", async (_name, probe, status, alive, dead) => {
   mockKill(probe);
-  vi.spyOn(fsSync, "readlinkSync").mockReturnValue(String(process.pid));
   mockProcReads({
+    "/proc/self/status": `NSpid:\t${process.pid}\n`,
     "/proc/42/status":
       status ??
       (() => {
@@ -127,10 +127,16 @@ it.each([
   });
 });
 
-it("ignores procfs from another PID namespace when the signal probe is denied", async () => {
+it.each([
+  ["another PID namespace", `NSpid:\t${process.pid + 1}\t${process.pid}\n`],
+  ["another PID namespace with the same number", `NSpid:\t${process.pid}\t${process.pid}\n`],
+  ["an unknown PID namespace", "Name:\tnode\n"],
+])("ignores procfs from %s when the signal probe is denied", async (_name, self) => {
   mockKill("EPERM");
-  vi.spyOn(fsSync, "readlinkSync").mockReturnValue(String(process.pid + 1));
-  mockProcReads({ "/proc/42/status": procStatus("S", "2", 41) });
+  mockProcReads({
+    "/proc/self/status": self,
+    "/proc/42/status": procStatus("S", "2", 41),
+  });
   await withMockedPlatform("linux", async () => {
     expect(isPidDefinitelyDead(42)).toBe(false);
     expect(await isPidDefinitelyDeadAsync(42)).toBe(false);

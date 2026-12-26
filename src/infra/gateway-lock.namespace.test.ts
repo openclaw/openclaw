@@ -608,12 +608,11 @@ describe("gateway lock namespaces", () => {
       }
       return kill(pid, signal);
     });
-    const readlink = fsSync.readlinkSync.bind(fsSync);
-    vi.spyOn(fsSync, "readlinkSync").mockImplementation((file, options) =>
-      file === "/proc/self" ? String(process.pid) : readlink(file, options),
-    );
     const readFile = fsSync.readFileSync.bind(fsSync);
     vi.spyOn(fsSync, "readFileSync").mockImplementation((file, options) => {
+      if (file === "/proc/self/status") {
+        return `NSpid:\t${process.pid}\n`;
+      }
       if (typeof file !== "string" || !file.startsWith("/proc/42/")) {
         return readFile(file, options);
       }

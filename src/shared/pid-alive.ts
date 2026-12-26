@@ -86,7 +86,8 @@ function hasOwnNamespaceProcfs(): boolean {
     return false;
   }
   try {
-    return fsSync.readlinkSync("/proc/self") === String(process.pid);
+    const status = fsSync.readFileSync("/proc/self/status", "utf8");
+    return status.match(/^NSpid:[ \t]+(\d+)[ \t]*$/m)?.[1] === String(process.pid);
   } catch {
     return false;
   }
