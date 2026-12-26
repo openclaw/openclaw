@@ -118,7 +118,13 @@ function setup() {
           : { ...catalog, groups: [{ ...group, tools }] },
       );
     },
-    icon: (name: string) => untrack(() => icons.get(name)),
+    peek: (name: string) => untrack(() => icons.get(name)),
+    activate: () => icons.activate(),
+    icon: (name: string) => {
+      icons.activate();
+      flush();
+      return untrack(() => icons.get(name));
+    },
     update,
     dispose,
     context,
@@ -134,6 +140,40 @@ function setup() {
 useMockCleanup({ unstubGlobals: true });
 
 describe("chat tool icon ownership", () => {
+  it("requires fresh intent after reconnect and retires a queued lookup on generation change", async () => {
+    const { peek, activate, context, request, update, fetch } = setup();
+    const gateway = context.gateway;
+    const methods = ["plugins.list", "tools.effective"];
+    const show = () => {
+      activate();
+      flush();
+      peek("meeting_status");
+    };
+    show();
+    gateway.snapshot.pluginCapabilities = { ok: true, descriptors: [], methods, generation: 2 };
+    update();
+    expect(peek("meeting_status")).toBeUndefined();
+    await Promise.resolve();
+    expect(request).not.toHaveBeenCalled();
+    show();
+    await vi.waitFor(() => expect(peek("meeting_status")).toBeDefined());
+    gateway.snapshot.hello = gatewayHelloForMethods(methods);
+    update();
+    expect(peek("meeting_status")).toBeUndefined();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(2);
+    gateway.snapshot.hello = gatewayHelloForMethods(["plugins.list"]);
+    update();
+    show();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(2);
+    gateway.snapshot.hello = gatewayHelloForMethods(methods);
+    update();
+    show();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
   it("keeps fallback icons without broad read access and retires artwork when access changes", async () => {
     const { icon, context, update, request, fetch } = setup();
     const setScopes = (scopes: string[]) => {
@@ -256,6 +296,41 @@ describe("chat tool icon ownership", () => {
     setSession("agent:main:main");
     update();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+  });
+
+  it("retries a failed tool lookup only on renewed intent", async () => {
+    const { icon, peek, activate, request } = setup();
+    request.mockRejectedValueOnce(new Error("temporarily unavailable"));
+    expect(icon("meeting_status")).toBeUndefined();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(peek("meeting_status")).toBeUndefined();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(2);
+    activate();
+    await vi.waitFor(() => expect(peek("meeting_status")).toBeDefined());
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "tools.effective",
+      "plugins.list",
+      "tools.effective",
+    ]);
+  });
+
+  it("shares an unfinished tools read when retrying a failed plugin inventory", async () => {
+    const { icon, peek, activate, request } = setup();
+    const pending = createDeferred<ToolsEffectiveResult>();
+    request
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error("temporary failure"));
+    icon("meeting_status");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    activate();
+    pending.resolve(catalog);
+    await vi.waitFor(() => expect(peek("meeting_status")).toBeDefined());
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "tools.effective",
+      "plugins.list",
+      "plugins.list",
+    ]);
   });
 
   it("recovers a failed plugin-list read when another tool needs ownership", async () => {

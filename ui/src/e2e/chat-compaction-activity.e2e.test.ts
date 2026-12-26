@@ -20,6 +20,57 @@ const session = {
 const sessionUrl = () => controlUiSessionUrl(suite.server.baseUrl, sessionKey);
 
 suite.define(() => {
+  it("loads tool artwork on tool interaction, not on a saved compaction disclosure", async () => {
+    await suite.withPage({ viewport, hasTouch: true }, async ({ page }) => {
+      const now = Date.now();
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [{ ...session, updatedAt: now }],
+        featureMethods: ["chat.metadata", "chat.startup", "tools.effective", "plugins.list"],
+        historyMessages: [
+          {
+            role: "assistant",
+            timestamp: now - 3000,
+            content: [{ type: "toolCall", id: "meeting", name: "example_tool", arguments: {} }],
+          },
+          {
+            role: "assistant",
+            content: "Meeting checked.",
+            timestamp: now - 2000,
+            stopReason: "stop",
+          },
+          {
+            role: "system",
+            timestamp: now - 1000,
+            __openclaw: {
+              id: "compact",
+              seq: 3,
+              kind: "compaction",
+              tokensBefore: 80000,
+              tokensAfter: 20000,
+            },
+          },
+        ],
+      });
+      await page.goto(sessionUrl());
+      const thread = page.locator(".chat-thread");
+      const tool = thread
+        .locator("button.chat-tool-msg-summary, button.chat-activity-group__summary")
+        .first();
+      await tool.waitFor();
+      const compact = thread.locator(".chat-compaction-activity > summary");
+      await compact.press("Enter");
+      await thread.getByText("saved 60k tokens (75%)", { exact: true }).waitFor();
+      const calls = async () =>
+        (await gateway.getRequests())
+          .map(({ method }) => method)
+          .filter((method) => method === "plugins.list" || method === "tools.effective");
+      expect(await calls()).toEqual([]);
+      await tool.tap();
+      await expect.poll(calls).toEqual(["tools.effective", "plugins.list"]);
+    });
+  });
+
   it.each([
     {
       openAI: false,

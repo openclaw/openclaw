@@ -22,6 +22,7 @@ export {
 
 export const GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT =
   "The agent run failed before producing a reply.";
+export const NO_AUTHENTICATED_USER_ERROR_CODE = "NO_AUTHENTICATED_USER";
 
 const CRON_JOB_NOT_FOUND = "CRON_JOB_NOT_FOUND";
 const MCP_APP_VIEW_EXPIRED = "MCP_APP_VIEW_EXPIRED";
@@ -34,6 +35,7 @@ export const GatewayErrorDetailCodes = {
   MISSING_SCOPE: MISSING_SCOPE_ERROR_CODE,
   MCP_APP_VIEW_EXPIRED,
   OUTBOUND_DELIVERY_QUEUED: "OUTBOUND_DELIVERY_QUEUED",
+  NO_AUTHENTICATED_USER: NO_AUTHENTICATED_USER_ERROR_CODE,
   USER_PREFS_LIMIT_EXCEEDED: "USER_PREFS_LIMIT_EXCEEDED",
   ARCHIVED_SESSION_LABEL_IN_USE: "ARCHIVED_SESSION_LABEL_IN_USE",
   SESSION_COMPANION_BUSY: "SESSION_COMPANION_BUSY",
@@ -128,6 +130,7 @@ export type GatewayErrorDetails =
   | ClawHubRiskAcknowledgementRequiredErrorDetails
   | TemplateReviewRequiredErrorDetails
   | PendingInputNotRetiredErrorDetails
+  | { code: typeof GatewayErrorDetailCodes.NO_AUTHENTICATED_USER }
   | { code: typeof GatewayErrorDetailCodes.TASK_HISTORY_PREVIEW_CAPACITY }
   | { code: typeof GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY };
 

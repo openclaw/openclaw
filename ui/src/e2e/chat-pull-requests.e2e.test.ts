@@ -6,6 +6,7 @@ import {
   type ControlUiSessionPullRequest,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
+import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import {
   controlUiBundledSettingsStorageKey,
@@ -24,6 +25,8 @@ import {
 } from "./chat-details.test-support.ts";
 import { selectPublicationAccount } from "./chat-github-publication-accounts.test-support.ts";
 import {
+  reviewHome,
+  focusSessionForPullRequests,
   publicationOptions,
   sharedPublisher,
   waitForWatchedSessionKey,
@@ -96,6 +99,7 @@ async function openPublicationChat(
   const context = await newBrowserContext(options);
   const page = await context.newPage();
   const gateway = await installMockGateway(page, {
+    ...(methodResponses["sessions.list"] ? {} : { sessions: [reviewHome] }),
     featureMethods: [...subscriptionMethods, "sessions.github.publish", "sessions.github.options"],
     ...scenario,
     methodResponses: { ...subscriptionResponses, ...methodResponses },
@@ -105,6 +109,7 @@ async function openPublicationChat(
       ? controlUiSessionUrl(suite.server.baseUrl, scenario.sessionKey)
       : `${suite.server.baseUrl}chat`,
   );
+  await openChatDetails(page);
   const watchedKey = await waitForWatchedSessionKey(gateway, scenario.sessionKey);
   return { page, gateway, watchedKey };
 }
@@ -153,6 +158,7 @@ suite.define(() => {
     await pollCount(pill).toBe(0);
 
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/ready"));
+    await closeChatDetails(page);
     await pill.click();
     await page.getByRole("button", { name: "Publish PR", exact: true }).click();
     await pollCount(page.locator('.chat-pr__publication-outcome[data-state="failed"]')).toBe(1);
@@ -183,6 +189,7 @@ suite.define(() => {
 
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/lifecycle"));
     await pollText(publication).toContain("Publish PR");
+    await closeChatDetails(page);
     await publication.click();
     await page.getByRole("button", { name: "Publish PR", exact: true }).click();
     await closeChatDetails(page);
@@ -252,6 +259,7 @@ suite.define(() => {
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/hide"));
+    await closeChatDetails(page);
     await publication.click();
     await page.getByRole("button", { name: "Publish PR", exact: true }).click();
     await closeChatDetails(page);
@@ -273,15 +281,382 @@ suite.define(() => {
     await pollCount(pills).toBe(0);
   });
 
-  it("shows detected PRs in Details with rate-limit staleness", async () => {
+  it("discovers a saved PR when People already makes closed Details available", async () => {
     const context = await newBrowserContext();
     const page = await context.newPage();
+    const parent = createControlUiSessionRow("agent:main:planning", "Release planning", 3, {
+      participants: [
+        { identity: { type: "profile", id: "alex" }, label: "Alex" },
+        { identity: { type: "profile", id: "sam" }, label: "Sam" },
+      ],
+      participantCount: 2,
+    });
     const gateway = await installMockGateway(page, {
+      sessionKey: parent.key,
+      sessions: [parent, createControlUiSessionRow("agent:main:notes", "Notes", 1)],
+      workspaceGit: false,
       featureMethods: subscriptionMethods,
       methodResponses: subscriptionResponses,
     });
-    await page.goto(`${suite.server.baseUrl}chat`);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
+    const trigger = page.locator(".chat-details-toggle");
+    await trigger.waitFor({ state: "visible" });
+    expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+    await expect
+      .poll(async () =>
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (request) => request.params,
+        ),
+      )
+      .toEqual([{ sessionKeys: [], passiveSessionKeys: [parent.key] }]);
+    expect(await gateway.getRequests("cron.list")).toHaveLength(0);
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(0);
+    expect(await gateway.getRequests("tools.effective")).toHaveLength(0);
+    const pr = pullRequest(17, { title: "Fix release notes" });
+    await emitPullRequests(gateway, parent.key, {
+      branchRead: false,
+      pullRequests: [],
+      taskPullRequestCount: 1,
+      taskPullRequests: [{ ...pr, sourceSessionKey: parent.key, sourceAgentId: "main" }],
+      rateLimited: false,
+      status: "ready",
+    });
+    const row = page.locator(`.sidebar-recent-session[data-session-key="${parent.key}"]`);
+    await row.locator(".session-row-badge--pull-request").waitFor();
+    expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+    const group = await openDetailsPullRequests(page);
+    await group.locator(`a.chat-pr__link[href="${pr.url}"]`).waitFor();
+  });
+
+  it.each(["categorized child", "selected session"] as const)(
+    "reveals a saved PR from the %s without a checkout or sidebar focus",
+    async (source) => {
+      const context = await newBrowserContext();
+      const page = await context.newPage();
+      const parent = createControlUiSessionRow("agent:main:planning", "Release planning", 3);
+      const child = createControlUiSessionRow("agent:main:review", "Review the patch", 2, {
+        category: "Engineering",
+        parentSessionKey: parent.key,
+      });
+      const delegated = source === "categorized child";
+      const gateway = await installMockGateway(page, {
+        sessionKey: parent.key,
+        sessions: [
+          parent,
+          ...(delegated ? [child] : []),
+          createControlUiSessionRow("agent:main:notes", "Notes", 1),
+        ],
+        workspaceGit: false,
+        featureMethods: subscriptionMethods,
+        methodResponses: subscriptionResponses,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
+      const row = page.locator(`.sidebar-recent-session[data-session-key="${parent.key}"]`);
+      await row.waitFor();
+      if (delegated) {
+        await page
+          .locator(
+            `[data-session-section="category:Engineering"] [data-session-key="${child.key}"]`,
+          )
+          .waitFor();
+      }
+      const trigger = page.locator(".chat-details-toggle");
+      await trigger.waitFor({ state: "attached" });
+      expect(await trigger.isVisible()).toBe(false);
+      await expect
+        .poll(async () =>
+          (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+            (request) => request.params,
+          ),
+        )
+        .toEqual([{ sessionKeys: [], passiveSessionKeys: [parent.key] }]);
+      const pr = pullRequest(17, { title: "Fix release notes" });
+      await emitPullRequests(gateway, parent.key, {
+        branchRead: false,
+        pullRequests: [],
+        taskPullRequestCount: 1,
+        taskPullRequests: [
+          {
+            owner: pr.owner,
+            repo: pr.repo,
+            number: pr.number,
+            url: pr.url,
+            branch: pr.branch,
+            title: pr.title,
+            sourceSessionKey: delegated ? child.key : parent.key,
+            sourceAgentId: "main",
+          },
+        ],
+        rateLimited: false,
+        status: "ready",
+      });
+      await row.locator(".session-row-badge--pull-request").waitFor();
+      await trigger.waitFor({ state: "visible" });
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+      const group = await openDetailsPullRequests(page);
+      await group.locator(`a.chat-pr__link[href="${pr.url}"]`).waitFor();
+      await closeChatDetails(page);
+      await trigger.waitFor({ state: "visible" });
+    },
+  );
+
+  it.each(["direct", "delegated"] as const)(
+    "reveals Details for a %s workspace PR below docking width without sidebar focus",
+    async (source) => {
+      const context = await newBrowserContext();
+      const page = await context.newPage();
+      const sessionKey = "agent:main:checkout";
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        workspace: "/example/project",
+        workspaceGit: true,
+        featureMethods: subscriptionMethods,
+        methodResponses: subscriptionResponses,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const watched = await waitForWatchedSessionKey(gateway);
+      expect(watched).toBe(sessionKey);
+      const trigger = page.locator(".chat-details-toggle");
+      await trigger.waitFor({ state: "attached" });
+      expect(await trigger.isVisible()).toBe(false);
+      const pr = pullRequest(17, { state: "open" });
+      await emitPullRequests(gateway, watched, {
+        pullRequests: source === "direct" ? [pr] : [],
+        taskPullRequests:
+          source === "delegated"
+            ? [{ ...pr, sourceSessionKey: "agent:main:child", sourceAgentId: "main" }]
+            : [],
+        rateLimited: false,
+        status: "ready",
+      });
+      await trigger.waitFor({ state: "visible" });
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+      await openDetailsPullRequests(page);
+      await pollCount(page.locator(".chat-pr")).toBe(1);
+      await page.locator(`a.chat-pr__link[href="${pr.url}"]`).waitFor();
+      await closeChatDetails(page);
+      await trigger.waitFor({ state: "visible" });
+      expect(
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (item) => item.params,
+        ),
+      ).toEqual([{ sessionKeys: [sessionKey] }]);
+    },
+  );
+
+  it("keeps the replacement PR refresh when a branch changes with People still available", async () => {
+    const context = await newBrowserContext();
+    const page = await context.newPage();
+    await page.clock.install();
+    const sessionKey = reviewHome.key;
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessions: [reviewHome],
+      workspace: "/example/project",
+      workspaceGit: true,
+      featureMethods: subscriptionMethods,
+      methodResponses: subscriptionResponses,
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    await openChatDetails(page);
+    const watched = await waitForWatchedSessionKey(gateway, sessionKey);
+    const publish = (number: number) =>
+      emitPullRequests(gateway, watched, {
+        pullRequests: [pullRequest(number, { state: "open" })],
+        rateLimited: false,
+        status: "ready",
+      });
+    await publish(17);
+    await openDetailsPullRequests(page);
+    await page.locator('a.chat-pr__link[href$="/pull/17"]').waitFor();
+    await closeChatDetails(page);
+    await gateway.emitGatewayEvent("sessions.changed", {
+      sessionKey,
+      agentId: "main",
+      reason: "branch-switch",
+    });
+    await page.clock.fastForward(5_001);
+    const trigger = page.locator(".chat-details-toggle");
+    expect(await trigger.isVisible()).toBe(true);
+    expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+    await expect
+      .poll(async () =>
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (item) => item.params,
+        ),
+      )
+      .toEqual([
+        { sessionKeys: [sessionKey] },
+        { sessionKeys: [sessionKey], refreshSessionKeys: [sessionKey] },
+      ]);
+    await publish(18);
+    await openDetailsPullRequests(page);
+    await page.locator('a.chat-pr__link[href$="/pull/18"]').waitFor();
+    await pollCount(page.locator(".chat-pr")).toBe(1);
+  });
+
+  it.each(["prepared guest", "Git checkout operator"] as const)(
+    "loads only the selected conversation's PR pill on mobile for a %s",
+    async (viewer) => {
+      const context = await newBrowserContext({ viewport: { width: 393, height: 852 } });
+      const page = await context.newPage();
+      const sessionKey = "agent:main:prepared";
+      const prepared = (key: string) =>
+        createControlUiSessionRow(key, "Prepared task", 1, {
+          createdActor: reviewHome.createdActor,
+          worktree: { id: key, branch: "review", repoRoot: "/example/project" },
+        });
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        ...(viewer === "prepared guest"
+          ? {
+              sessions: [prepared(sessionKey), prepared("agent:main:other")],
+              operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
+            }
+          : {
+              workspace: "/example/project",
+              workspaceGit: true,
+              operatorScopes: ["operator.read"],
+            }),
+        presenceUsers: [
+          {
+            self: true,
+            id: "reviewer",
+            name: "Reviewer",
+            identity: { type: "profile", id: "reviewer" },
+          },
+        ],
+        featureMethods: subscriptionMethods,
+        methodResponses: subscriptionResponses,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const watched = await waitForWatchedSessionKey(gateway, sessionKey);
+      await emitPullRequests(gateway, watched, {
+        pullRequests: [pullRequest(17, { state: "open" })],
+        rateLimited: false,
+        status: "ready",
+      });
+      const pill = page.locator('.activity-pill[data-family="pull-request"]');
+      await pollText(pill).toContain("#17");
+      expect(
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (item) => item.params,
+        ),
+      ).toEqual([{ sessionKeys: [sessionKey] }]);
+      await emitPullRequests(gateway, watched, {
+        pullRequests: [],
+        rateLimited: false,
+        status: "unavailable",
+        discardPrevious: true,
+      });
+      await pollCount(pill).toBe(0);
+      await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+    },
+  );
+
+  it("discovers the selected session checkout on mobile when the agent workspace is not Git", async () => {
+    const context = await newBrowserContext({ viewport: { width: 393, height: 852 } });
+    const page = await context.newPage();
+    const sessionKey = "agent:main:session-checkout";
+    const session = (key: string) =>
+      createControlUiSessionRow(key, "Checkout task", 1, {
+        createdActor: reviewHome.createdActor,
+        spawnedCwd: "/example/project",
+      });
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessions: [session(sessionKey), session("agent:main:other-checkout")],
+      workspace: "/example/not-git",
+      workspaceGit: false,
+      operatorScopes: ["operator.read"],
+      featureMethods: subscriptionMethods,
+      methodResponses: subscriptionResponses,
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    const watched = await waitForWatchedSessionKey(gateway, sessionKey);
+    await emitPullRequests(gateway, watched, {
+      pullRequests: [pullRequest(17, { state: "open" })],
+      rateLimited: false,
+      status: "ready",
+    });
+    await pollText(page.locator('.activity-pill[data-family="pull-request"]')).toContain("#17");
+    expect(
+      (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+        (item) => item.params,
+      ),
+    ).toEqual([{ sessionKeys: [sessionKey] }]);
+  });
+
+  it.each([
+    { source: "saved checkout", folder: { spawnedCwd: "/example/project" }, watch: true },
+    { source: "saved workspace", folder: { spawnedWorkspaceDir: "/example/project" }, watch: true },
+    { source: "node only", folder: {}, watch: false },
+    {
+      source: "device folder",
+      folder: {
+        spawnedCwd: "/example/project",
+        deviceFolder: { deviceId: "paired-runner", path: "/device/project" },
+      },
+      watch: false,
+    },
+  ])(
+    "uses the Gateway checkout for mobile PR discovery with an execution node: $source",
+    async ({ folder, watch }) => {
+      const context = await newBrowserContext({ viewport: { width: 393, height: 852 } });
+      const page = await context.newPage();
+      const sessionKey = "agent:main:node-checkout";
+      const session = (key: string) =>
+        createControlUiSessionRow(key, "Checkout task", 1, {
+          execNode: "paired-runner",
+          execCwd: "/node/project",
+          ...folder,
+        });
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [session(sessionKey), session("agent:main:other-checkout")],
+        historyMessages: [
+          { role: "assistant", content: "Checkout context is ready.", timestamp: 1 },
+        ],
+        workspace: "/example/not-git",
+        workspaceGit: false,
+        operatorScopes: ["operator.read"],
+        featureMethods: subscriptionMethods,
+        methodResponses: subscriptionResponses,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+      await page.getByText("Checkout context is ready.", { exact: true }).waitFor();
+      await waitForLayoutSettled(page, ".chat-mobile-host");
+      if (watch) {
+        const watched = await waitForWatchedSessionKey(gateway, sessionKey);
+        await emitPullRequests(gateway, watched, {
+          pullRequests: [pullRequest(17, { state: "open" })],
+          rateLimited: false,
+          status: "ready",
+        });
+        await pollText(page.locator('.activity-pill[data-family="pull-request"]')).toContain("#17");
+      }
+      expect(
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (item) => item.params,
+        ),
+      ).toEqual(watch ? [{ sessionKeys: [sessionKey] }] : []);
+    },
+  );
+
+  it("shows detected PRs in Details with rate-limit staleness", async () => {
+    const context = await newBrowserContext();
+    const page = await context.newPage();
+    const sessionKey = "agent:main:review";
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      featureMethods: subscriptionMethods,
+      methodResponses: subscriptionResponses,
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    await focusSessionForPullRequests(page, sessionKey);
     const watchedKey = await waitForWatchedSessionKey(gateway);
+    expect(watchedKey).toBe(sessionKey);
     await emitPullRequests(gateway, watchedKey, {
       pullRequests: [
         pullRequest(103469, {
@@ -305,6 +680,8 @@ suite.define(() => {
     });
 
     const chips = page.locator(".chat-pr");
+    await page.keyboard.press("Escape");
+    await page.locator(".session-progress-hovercard").waitFor({ state: "hidden" });
     expect(await page.locator(".chat-details-toggle").getAttribute("aria-expanded")).toBe("false");
     expect(await chips.count()).toBe(0);
     await openDetailsPullRequests(page);
@@ -416,11 +793,13 @@ suite.define(() => {
         { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), mode: theme },
       );
       const gateway = await installMockGateway(page, {
+        sessions: [reviewHome],
         featureMethods: subscriptionMethods,
         historyMessages: [{ role: "assistant", content: "The changes are ready to inspect." }],
         methodResponses: subscriptionResponses,
       });
       await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatDetails(page);
       const watchedKey = await waitForWatchedSessionKey(gateway);
       await expect
         .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
@@ -651,6 +1030,7 @@ suite.define(() => {
           {
             contextTokens: null,
             hasActiveRun: false,
+            createdActor: reviewHome.createdActor,
             key: "main",
             kind: "direct",
             placement: { state: "active" },
@@ -787,8 +1167,20 @@ suite.define(() => {
           defaults: { contextTokens: null, model: "gpt-5.5", modelProvider: "openai" },
           path: "",
           sessions: [
-            { key: sessionA, kind: "direct", label: "Publication A", updatedAt: 2 },
-            { key: sessionB, kind: "direct", label: "Publication B", updatedAt: 1 },
+            {
+              createdActor: reviewHome.createdActor,
+              key: sessionA,
+              kind: "direct",
+              label: "Publication A",
+              updatedAt: 2,
+            },
+            {
+              createdActor: reviewHome.createdActor,
+              key: sessionB,
+              kind: "direct",
+              label: "Publication B",
+              updatedAt: 1,
+            },
           ],
           ts: 1,
         },
@@ -807,6 +1199,7 @@ suite.define(() => {
     expect(requestA.params).toMatchObject({ sessionKey: sessionA });
 
     await navigateToControlUiSession(page, sessionB);
+    await openChatDetails(page);
     await expect
       .poll(async () => {
         const requests = await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD);

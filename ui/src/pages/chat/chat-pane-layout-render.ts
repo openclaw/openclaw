@@ -1,7 +1,9 @@
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
 import { merge } from "solid-js";
+import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import "./components/chat-details.tsx";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
@@ -92,13 +94,24 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   private toolIcons?: PluginToolIcons;
 
   mountToolIcons(readGateway: () => unknown): void {
-    this.toolIcons = createChatToolIcons(() => {
-      readGateway();
-      return {
-        context: this.context,
-        session: this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
-      };
-    });
+    this.toolIcons = createChatToolIcons(
+      () => {
+        readGateway();
+        return {
+          context: this.context,
+          session:
+            this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
+        };
+      },
+      (name) => {
+        for (const call of this.state?.toolStreamById.values() ?? []) {
+          if (unwrapToolCallForDisplay(call).name === name) {
+            return true;
+          }
+        }
+        return false;
+      },
+    );
   }
   desktopFocus: {
     key: string;
@@ -127,6 +140,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
 
     const sidebarLayout = this.presentSidebarLayout(savedLayout);
     const conversationVisible = isSidebarSlotVisible(sidebarLayout, "conversation");
+    const sessionCheckout = selectedSession?.deviceFolder
+      ? undefined
+      : selectedSession?.spawnedCwd?.trim() || selectedSession?.spawnedWorkspaceDir?.trim();
     const workspace = resolveSessionWorkspace({
       session: selectedSession,
       agentWorkspace,
@@ -230,18 +246,21 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         return canShowNewMessages && chatProps.showNewMessages;
       },
       mobileActivities:
-        mobileHost ||
-        (this.inputRegion === "dock" &&
-          !this.subagentReader &&
-          this.context.assistantDock?.homeOpen)
-          ? this.mobileChatActivities(chatProps)
-          : undefined,
+        mobileHost || this.showingHomeActivities ? this.mobileChatActivities(chatProps) : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,
       error: conversationVisible ? chatProps.error : null,
       detailsEnabled: !catalog && !this.compact,
       detailsWorkspace: {
         ...workspace,
+        git: selectedSession?.worktree
+          ? (selectedSession.worktreeState ?? "ready") === "ready"
+          : Boolean(
+              workspaceGit ||
+              selectedSession?.repository ||
+              selectedSession?.repositoryWorkspaceId ||
+              (sessionCheckout && sessionCheckout !== agentWorkspace?.trim()),
+            ) && hasOperatorReadAccess(this.context.gateway.snapshot.hello?.auth ?? null),
         branch:
           selectedSession?.repository?.branch ??
           selectedSession?.worktree?.branch ??

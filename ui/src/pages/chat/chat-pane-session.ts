@@ -9,6 +9,7 @@ import {
   pendingReconnectReply,
   pendingReconnectReplyScope,
 } from "../../app/connection-bootstrap.ts";
+import { ignoreOptionalImportFailure, retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { collectUnreadHiddenRunRows } from "../../components/app-sidebar-session-parent.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
@@ -17,9 +18,12 @@ import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { displaySessionPullRequests } from "../../lib/session-pull-request-presentation.ts";
 import {
   summarizeSessionPullRequests,
-  sessionPullRequestsForGateway,
+  availablePullRequests,
+  existingPullRequests,
+  observePullRequests,
+  type SessionPullRequestSnapshotStore,
   sessionGitHubRepository,
-} from "../../lib/session-pull-requests.ts";
+} from "../../lib/session-pull-request-source.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey, scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { parseAgentSessionKey, scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
@@ -41,9 +45,10 @@ const NO_PULL_REQUESTS: ControlUiSessionPullRequest[] = [];
 
 export abstract class ChatPaneSession extends ChatPaneCatalog {
   readonly repository: {
-    target: { store: ReturnType<typeof sessionPullRequestsForGateway>; key: string } | null;
+    target: { store: SessionPullRequestSnapshotStore; key: string } | null;
     dismissedIds: ReadonlySet<string>;
   } = { target: null, dismissedIds: new Set() };
+  private watchedPullRequestSession?: string;
   private previousRepository: ReturnType<typeof sessionGitHubRepository> = null;
 
   private readPullRequestSnapshot(): ControlUiSessionPullRequestSnapshot | undefined {
@@ -94,13 +99,16 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
   }
 
   protected subscribeSessionRepositoryContext(): void {
-    const sessionPullRequests = sessionPullRequestsForGateway(this.context.gateway);
+    const { gateway } = this.context;
     this.chatState.addCleanup(
-      sessionPullRequests.subscribe(() => {
-        void this.refreshSessionPullRequests();
+      observePullRequests(gateway, () => {
+        void this.refreshSessionPullRequests({ automatic: true });
       }),
     );
-    this.chatState.addCleanup(() => sessionPullRequests.unwatch(this));
+    this.chatState.addCleanup(() => {
+      this.watchedPullRequestSession = undefined;
+      existingPullRequests(gateway)?.unwatch(this);
+    });
   }
 
   protected get visibleSessionPullRequests(): ControlUiSessionPullRequest[] {
@@ -120,11 +128,25 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     return branch !== undefined && this.repository.dismissedIds.has(chatBranchId(branch));
   }
 
+  protected get showingHomeActivities() {
+    return (
+      this.inputRegion === "dock" && !this.subagentReader && this.context.assistantDock?.homeOpen
+    );
+  }
+
+  protected readonly presentPullRequests = (open: boolean) => {
+    if (open) {
+      void this.refreshSessionPullRequests();
+    } else if (this.watchedPullRequestSession) {
+      this.stopWatchingPullRequests();
+    }
+  };
+
   protected refreshSessionPullRequests(
     options: { refresh?: boolean; automatic?: boolean } = {},
-  ): boolean {
+  ): boolean | Promise<boolean> {
     if (!this.presented) {
-      sessionPullRequestsForGateway(this.context.gateway).unwatch(this);
+      existingPullRequests(this.context.gateway)?.unwatch(this);
       return false;
     }
     const scope = this.captureConnectionScope();
@@ -137,7 +159,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       )
     ) {
       if (scope) {
-        sessionPullRequestsForGateway(scope.context.gateway).unwatch(this);
+        existingPullRequests(scope.context.gateway)?.unwatch(this);
       }
       this.repository.target = null;
       this.previousRepository = null;
@@ -145,18 +167,44 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     }
     const sessionKey = scope.state.sessionKey;
     if (!sessionKey.trim() || parseCatalogSessionKey(sessionKey)) {
-      sessionPullRequestsForGateway(scope.context.gateway).unwatch(this);
+      existingPullRequests(scope.context.gateway)?.unwatch(this);
       this.repository.target = null;
       this.previousRepository = null;
       return false;
     }
-    const pullRequestEpoch = scope.context.sessions.capturePullRequestEpoch(sessionKey);
-    const store = sessionPullRequestsForGateway(scope.context.gateway);
     const pullRequestKey = scopedSessionArtifactKey(
       sessionKey,
       scopedAgentParamsForSession(scope.state, sessionKey).agentId ??
         resolveChatAgentId(scope.state),
     );
+    if (
+      options.automatic &&
+      !options.refresh &&
+      this.watchedPullRequestSession !== pullRequestKey &&
+      !this.showingHomeActivities
+    ) {
+      const known = existingPullRequests(scope.context.gateway)?.get(pullRequestKey);
+      if (!known?.branch && !known?.pullRequests.length && !known?.taskPullRequests?.length) {
+        return false;
+      }
+    }
+    this.watchedPullRequestSession = pullRequestKey;
+    const store = availablePullRequests(scope.context.gateway);
+    if (!store) {
+      return retryControlUiImport(() => import("../../lib/session-pull-requests.ts")).then(
+        () =>
+          this.watchedPullRequestSession === pullRequestKey &&
+          this.isConnectionScopeCurrent(scope) &&
+          sessionKey === scope.state.sessionKey &&
+          this.presented &&
+          this.refreshSessionPullRequests(options),
+        (error: unknown) => {
+          ignoreOptionalImportFailure(error);
+          return false;
+        },
+      );
+    }
+    const pullRequestEpoch = scope.context.sessions.capturePullRequestEpoch(sessionKey);
     store.watch(this, [pullRequestKey], { foreground: true, automatic: true });
     const refreshAdmitted = options.refresh === true && store.refresh(pullRequestKey, options);
     const result = store.get(pullRequestKey);
@@ -222,13 +270,18 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     return refreshAdmitted;
   }
 
-  protected resetSessionPullRequests(): void {
+  private stopWatchingPullRequests(): void {
+    this.watchedPullRequestSession = undefined;
     if (this.state) {
       retirePullRequestRefreshes(this.state);
     }
-    sessionPullRequestsForGateway(this.context.gateway).unwatch(this);
+    existingPullRequests(this.context.gateway)?.unwatch(this);
     this.repository.target = null;
     this.previousRepository = null;
+  }
+
+  protected resetSessionPullRequests(): void {
+    this.stopWatchingPullRequests();
     this.publication.binding?.detach();
     this.publication.binding = null;
     this.repository.dismissedIds = new Set();
@@ -307,7 +360,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
               hydration = { detailsOnly: true };
               this.sessionHydration = hydration;
             }
-            this.refreshSessionPullRequests();
+            void this.refreshSessionPullRequests({ automatic: true });
             void reply.then((resume) => {
               if (resume) {
                 scheduleHydration(historyCommitted);
@@ -327,7 +380,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
           }
           void refreshChatBranches(state, { ifStale: true });
           void this.probeSessionDiscussion(sessionKey);
-          void this.refreshSessionPullRequests();
+          void this.refreshSessionPullRequests({ automatic: true });
         } else if (isCurrent()) {
           hydration.resume = () => scheduleHydration(historyCommitted);
         } else {

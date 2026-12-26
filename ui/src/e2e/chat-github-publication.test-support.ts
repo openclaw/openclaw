@@ -1,9 +1,18 @@
+import type { Page } from "playwright";
 import { expect } from "vitest";
 import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
 import type { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+
+export const reviewHome = {
+  key: "agent:main:main",
+  kind: "direct",
+  label: "Main",
+  updatedAt: 1,
+  createdActor: { type: "human", id: "reviewer", label: "Reviewer" },
+};
 
 export const sharedPublisher = { source: "system-configured", accountId: 1, login: "system-bot" };
 export const personalAccount = { accountId: 2, login: "alice-tools" };
@@ -47,6 +56,15 @@ export async function showPublicationBranch(
       },
     },
   });
+}
+
+export async function focusSessionForPullRequests(page: Page, sessionKey: string) {
+  await page
+    .locator(
+      `.sidebar-recent-session[data-session-key="${sessionKey}"] .sidebar-recent-session__link`,
+    )
+    .focus();
+  await page.locator(".session-progress-hovercard").waitFor();
 }
 
 export async function waitForWatchedSessionKey(

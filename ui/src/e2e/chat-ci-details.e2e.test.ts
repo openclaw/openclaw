@@ -12,10 +12,14 @@ import { ciAutomationJobSpec, type CiAutomationOption } from "../lib/session-pr-
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import {
+  openChatDetails,
   openDetailsPullRequests,
   openDesktopPullRequestPage,
 } from "./chat-details.test-support.ts";
-import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import {
+  focusSessionForPullRequests,
+  waitForWatchedSessionKey,
+} from "./chat-github-publication.test-support.ts";
 import { polledCount, polledVisible } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -216,7 +220,27 @@ async function setup(
   if (options.defer) {
     await gateway.deferNext(DETAILS_METHOD);
   }
+  await page.getByText("The implementation is ready for CI review.", { exact: true }).waitFor();
+  const watches = () => gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD);
+  const mobile = await page.locator(".mobile-header__title").isVisible();
+  const discovery = mobile ? [] : [{ sessionKeys: [], passiveSessionKeys: [automationSessionKey] }];
+  if (mobile) {
+    expect(await watches()).toHaveLength(0);
+    await openChatDetails(page);
+  } else {
+    await expect
+      .poll(async () => (await watches()).map((request) => request.params))
+      .toEqual(discovery);
+    await focusSessionForPullRequests(page, automationSessionKey);
+  }
   const sessionKey = await waitForWatchedSessionKey(gateway, automationSessionKey);
+  const expectSelectedWatch = async () => {
+    expect((await watches()).map((request) => request.params)).toEqual([
+      ...discovery,
+      { sessionKeys: [automationSessionKey] },
+    ]);
+  };
+  await expectSelectedWatch();
   async function publish(next: ControlUiSessionPullRequest = pullRequest) {
     await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
       sessions: { [sessionKey]: { pullRequests: [next], rateLimited: false, status: "ready" } },
@@ -230,7 +254,13 @@ async function setup(
         }
       : pullRequest,
   );
+  if (!mobile) {
+    await page.locator(".chat-details-toggle").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".session-progress-hovercard").waitFor({ state: "hidden" });
+  }
   await openDetailsPullRequests(page);
+  await expectSelectedWatch();
   await page.locator(".chat-pr__actions-trigger, .chat-pr-mobile__row").first().waitFor();
   expect(await gateway.getRequests(DETAILS_METHOD)).toHaveLength(0);
   return { page, gateway, sessionKey, publish };

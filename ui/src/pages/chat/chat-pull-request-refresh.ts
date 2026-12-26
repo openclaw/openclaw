@@ -16,14 +16,17 @@ export type PullRequestRefreshHost = UiSessionDefaultsHost & {
   client: GatewayBrowserClient | null;
   connectionEpoch: number;
   sessionKey: string;
-  refreshSessionPullRequests?: (options?: { refresh?: boolean; automatic?: boolean }) => boolean;
+  refreshSessionPullRequests?: (options?: {
+    refresh?: boolean;
+    automatic?: boolean;
+  }) => boolean | Promise<boolean>;
 };
 
 type RefreshOwner = {
   client: PullRequestRefreshHost["client"];
   connectionEpoch: number;
   conversation: string;
-  receipts: Set<string>;
+  refreshes: Map<string, true | Promise<boolean>>;
   tail?: { runId: string; text: string };
 };
 
@@ -56,7 +59,7 @@ function refreshOwner(state: PullRequestRefreshHost): RefreshOwner {
       client: state.client,
       connectionEpoch: state.connectionEpoch,
       conversation,
-      receipts: new Set(),
+      refreshes: new Map(),
     };
     refreshOwners.set(state, owner);
   }
@@ -69,21 +72,33 @@ function requestRefresh(
   key: string | null,
 ): void {
   const remember = key !== null && key.length <= PR_REFRESH_RECEIPT_MAX_CHARS;
-  if (remember && owner.receipts.has(key)) {
+  if (remember && owner.refreshes.has(key)) {
     return;
   }
-  if (state.refreshSessionPullRequests?.({ refresh: true, automatic: true }) !== true) {
+  const admission = state.refreshSessionPullRequests?.({ refresh: true, automatic: true });
+  if (!remember || !admission) {
     return;
   }
-  if (!remember) {
-    return;
-  }
-  owner.receipts.add(key);
-  if (owner.receipts.size > PR_REFRESH_RECEIPT_LIMIT) {
-    const oldest = owner.receipts.values().next().value;
+  const { refreshes } = owner;
+  refreshes.set(key, admission);
+  if (refreshes.size > PR_REFRESH_RECEIPT_LIMIT) {
+    const oldest = refreshes.keys().next().value;
     if (oldest !== undefined) {
-      owner.receipts.delete(oldest);
+      refreshes.delete(oldest);
     }
+  }
+  if (admission !== true) {
+    const settle = (admitted: boolean) => {
+      if (refreshes.get(key) !== admission) {
+        return;
+      }
+      if (admitted && refreshOwners.get(state) === owner) {
+        refreshes.set(key, true);
+      } else {
+        refreshes.delete(key);
+      }
+    };
+    void admission.then(settle, () => settle(false));
   }
 }
 
@@ -99,7 +114,7 @@ export function refreshPullRequestsForStreamedLinks(
   const owner = refreshOwner(state);
   const runKey = runId ?? "";
   const key = JSON.stringify(["stream", runKey]);
-  if (owner.receipts.has(key)) {
+  if (owner.refreshes.has(key)) {
     return;
   }
   const joined = (owner.tail?.runId === runKey ? owner.tail.text : "") + deltaText;

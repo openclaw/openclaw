@@ -23,6 +23,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { MAX_CACHED_CHAT_SESSIONS } from "../session-cache.ts";
 import { ChatDetailsDesktopComposition } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
+import { ChatDetails } from "./chat-details.tsx";
 
 function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
   vi.useFakeTimers();
@@ -76,6 +77,100 @@ function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
     group: (name: string) => view.container.querySelector(`[data-details-group="${name}"]`),
   };
 }
+
+it.each([
+  [870, false, false, false],
+  [870, false, true, false],
+  [1190, false, false, true],
+  [870, true, false, true],
+] as const)("requests active PRs at %ipx (git=%s, people=%s)", (width, git, people, expected) => {
+  const pane = document.body.appendChild(document.createElement("div"));
+  const frame = pane.appendChild(document.createElement("div"));
+  pane.style.width = String(width) + "px";
+  pane.style.setProperty("--desktop-side-reserve", "0px");
+  pane.style.setProperty("--desktop-divider-reserve", "0px");
+  const [deferred, setDeferred] = createSignal(true);
+  const [presented, setPresented] = createSignal(true);
+  const demand = vi.fn();
+  const [owner, setOwner] = createSignal({ demand });
+  const [receipts, setReceipts] = createSignal<ChatDetailsProps["displayPullRequests"]>([]);
+  const view = mountSolid(
+    () => (
+      <ChatDetails
+        chat={{
+          sessionKey: "agent:main:dock",
+          currentAgentId: "main",
+          selectedSession: {
+            key: "agent:main:dock",
+            kind: "direct",
+            ...(people
+              ? {
+                  participants: [
+                    { identity: { type: "profile", id: "alex" }, label: "Alex" },
+                    { identity: { type: "profile", id: "sam" }, label: "Sam" },
+                  ],
+                }
+              : {}),
+          },
+          detailsWorkspace: { root: "/example", label: null, git },
+          messages: [],
+          displayPullRequests: receipts(),
+        }}
+        elements={{ pane, frame }}
+        mobile={false}
+        nativePresentation="desktop"
+        presentation={presented()}
+        setRef={() => {}}
+        deferDiscovery={deferred()}
+        onPresentPullRequests={owner().demand}
+      />
+    ),
+    { container: frame },
+  );
+  onTestFinished(() => {
+    view.unmount();
+    pane.remove();
+  });
+  flush();
+  expect(demand).toHaveBeenLastCalledWith(false);
+  setDeferred(false);
+  flush();
+  expect(demand).toHaveBeenLastCalledWith(expected);
+  expect(frame.querySelector(".chat-details-toggle")).toHaveProperty("hidden", !people);
+  setPresented(false);
+  flush();
+  expect(demand).toHaveBeenLastCalledWith(false);
+  setPresented(true);
+  flush();
+  expect(demand).toHaveBeenLastCalledWith(expected);
+  const replacement = vi.fn();
+  setOwner({ demand: replacement });
+  flush();
+  expect(demand).toHaveBeenLastCalledWith(false);
+  expect(replacement).toHaveBeenLastCalledWith(expected);
+  setReceipts([
+    {
+      owner: "example",
+      repo: "review",
+      number: 7,
+      title: "Task receipt",
+      url: "https://example.test/example/review/pull/7",
+      branch: "review",
+      taskOnly: true,
+    },
+  ]);
+  flush();
+  const toggle = frame.querySelector<HTMLButtonElement>(".chat-details-toggle")!;
+  expect(toggle.hidden).toBe(false);
+  if (width === 1190) {
+    toggle.click();
+    flush();
+  }
+  expect(replacement).toHaveBeenLastCalledWith(true);
+  setPresented(false);
+  flush();
+  expect(replacement).toHaveBeenLastCalledWith(false);
+});
 
 it("keeps a compact loading row only until the first session facts settle", () => {
   const view = mountDetails({ sessionFactsReady: false });

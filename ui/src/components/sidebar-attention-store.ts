@@ -10,6 +10,7 @@ import {
   hasOperatorPairingAccess,
 } from "../app/operator-access.ts";
 import type {
+  AutomationObserver,
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
@@ -63,8 +64,17 @@ import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
 registerSidebarAttentionEnglish();
 
 type SidebarAttentionOwner = {
+  failedInbox?: object;
   connectionRevision: number;
   dismissalKey: string | null;
+};
+
+type ProfilelessInbox = {
+  client: GatewayBrowserClient;
+  hello: NonNullable<SidebarAttentionStoreSources["gateway"]["snapshot"]["hello"]>;
+  scope: ReturnType<typeof gatewayPresentationScope>;
+  sessionKey: string;
+  agentScopeId: string | null;
 };
 
 type CronJobReview = NonNullable<CronJob["state"]["review"]>;
@@ -124,7 +134,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
   #healthRefreshTimer?: ReturnType<typeof globalThis.setTimeout>;
-  #loadedOwner: SidebarAttentionOwner | null = null;
+  #activeOwner: SidebarAttentionOwner | null = null;
   private loadedClient = this.sources.gateway.snapshot.client;
   private presentationClient = this.sources.gateway.snapshot.client;
   private presentationScope = gatewayPresentationScope(this.sources.gateway);
@@ -134,8 +144,13 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #cronDismissalImport: { key: string; client: GatewayBrowserClient } | null = null;
   readonly #reviewedOutbox = new Set<string>();
   #loadGeneration = 0;
-  #cronRefresh: { generation: number; requested: boolean } | null = null;
+  #cronRefresh: { generation: number; requested: boolean; controller: AbortController } | null =
+    null;
   #cronRefreshNeeded = false;
+  #cronInventoryRequested = false;
+  readonly #automationObservers = { route: 0, inbox: 0 };
+  #initialInbox?: { resolution: object; sessionKey: string; agentScopeId: string | null };
+  #profilelessInbox?: ProfilelessInbox;
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
@@ -151,13 +166,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
     private readonly onChange: () => void,
+    observeAutomations = true,
   ) {
+    this.#automationObservers.route = Number(observeAutomations);
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
     });
     this.loadedClient = null;
     this.#stopSubscriptions = [
-      sources.gateway.subscribe(() => this.#synchronizeGateway()),
       sources.config.subscribe(() => {
         this.refreshOpenClawId();
         this.#requestAutomationRecovery();
@@ -185,6 +201,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             this.#cronRefreshNeeded = true;
           }
         } else if (isCronInventoryInvalidation(event)) {
+          if (this.#initialInbox) {
+            this.#synchronizeGateway();
+          }
           this.#load(false);
         } else if (
           modelAuthEventInvalidates(event, sources.agentSelection.state.selectedId ?? undefined)
@@ -254,8 +273,73 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return this.#channels?.state.reefReviews;
   }
 
+  #trackInitialInbox() {
+    const { gateway } = this.sources;
+    const { client, hello, selfUser, sessionKey } = gateway.snapshot;
+    if (
+      !this.#disposed &&
+      this.#dismissalKey === null &&
+      !selfUser &&
+      client &&
+      !client.offlineRecoveryRetired &&
+      hello &&
+      hasOperatorReadAccess(hello.auth)
+    ) {
+      if (selfUser === null) {
+        if (gateway.snapshot.phase === "connected") {
+          this.#profilelessInbox ??= {
+            client,
+            hello,
+            scope: gatewayPresentationScope(gateway),
+            sessionKey,
+            agentScopeId: this.sources.agentSelection.state.scopeId,
+          };
+        }
+        return;
+      }
+      const resolution = gateway.selfProfileResolution?.()?.owner;
+      if (resolution && this.#initialInbox?.resolution !== resolution) {
+        this.#initialInbox = {
+          resolution,
+          sessionKey,
+          agentScopeId: this.sources.agentSelection.state.scopeId,
+        };
+      }
+    }
+  }
+
+  observeAutomations(source: AutomationObserver = "inbox") {
+    if (source === "inbox") {
+      this.#trackInitialInbox();
+    }
+    const first = !this.#observesAutomations();
+    this.#automationObservers[source] += 1;
+    if (first && this.#cronRefresh?.generation !== this.#loadGeneration) {
+      this.#load(false);
+    }
+    return () => {
+      if (source === "inbox") {
+        this.#trackInitialInbox();
+      }
+      this.#automationObservers[source] -= 1;
+    };
+  }
+
+  #observesAutomations(): boolean {
+    return this.#automationObservers.route > 0 || this.#automationObservers.inbox > 0;
+  }
+
+  #needsAutomationInventory(): boolean {
+    return (
+      this.#observesAutomations() || this.#cronInventoryRequested || this.#profilelessInboxCurrent()
+    );
+  }
+
   get hasFailedAutomation(): boolean {
-    return this.#failedCronJobIds.size > 0;
+    return (
+      (!this.#profilelessInbox || this.#profilelessInboxCurrent()) &&
+      this.#failedCronJobIds.size > 0
+    );
   }
 
   isAutomationResultRead(jobId: string, atMs: number): boolean {
@@ -274,7 +358,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   #owner(): SidebarAttentionOwner {
+    const profile = this.#initialInbox && this.sources.gateway.selfProfileResolution?.();
     return {
+      failedInbox:
+        profile?.failed && profile.owner === this.#initialInbox?.resolution
+          ? this.#initialInbox
+          : undefined,
       connectionRevision: this.sources.gateway.connectionRevision,
       dismissalKey: resolveSidebarAttentionKey(this.sources.gateway),
     };
@@ -282,9 +371,48 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   #ownerEquals(left: SidebarAttentionOwner, right: SidebarAttentionOwner): boolean {
     return (
+      left.failedInbox === right.failedInbox &&
       left.connectionRevision === right.connectionRevision &&
       left.dismissalKey === right.dismissalKey
     );
+  }
+
+  #profilelessInboxCurrent(): boolean {
+    const inbox = this.#profilelessInbox;
+    if (!inbox) {
+      return false;
+    }
+    const { gateway, agentSelection } = this.sources;
+    const snapshot = gateway.snapshot;
+    return (
+      snapshot.phase === "connected" &&
+      snapshot.client === inbox.client &&
+      !inbox.client.offlineRecoveryRetired &&
+      snapshot.hello === inbox.hello &&
+      snapshot.selfUser === null &&
+      snapshot.sessionKey === inbox.sessionKey &&
+      gatewayPresentationScope(gateway) === inbox.scope &&
+      agentSelection.state.scopeId === inbox.agentScopeId &&
+      hasOperatorReadAccess(snapshot.hello.auth ?? null)
+    );
+  }
+
+  #retireLoads(): void {
+    this.#loadGeneration += 1;
+    this.#cronRefresh?.controller.abort();
+  }
+
+  #retireProfilelessInbox(): void {
+    if (!this.#profilelessInbox) {
+      return;
+    }
+    this.#profilelessInbox = undefined;
+    this.#retireLoads();
+    this.loadedClient = null;
+    this.#cronRefreshNeeded = false;
+    this.#cronRetryAt = undefined;
+    this.#clearCronJobs();
+    this.onChange();
   }
 
   #clearCronJobs(): void {
@@ -296,6 +424,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearHealth(): void {
     this.#openClawIdReadGeneration += 1;
     this.#healthAttention = null;
+    this.#cronInventoryRequested = false;
+    this.#cronRefreshNeeded = false;
     this.#clearCronJobs();
     this.#cronRetryAt = undefined;
     this.#modelAuthStatus = null;
@@ -550,27 +680,54 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.onChange();
   }
 
-  #load(refreshModelAuth = true, refreshCron = true): void {
+  #load(refreshModelAuth = true, requestCron = true): void {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
+    const profilelessInbox = this.#profilelessInbox;
+    const owner = this.#owner();
+    const requestInventory = requestCron && this.#needsAutomationInventory();
+    const refreshCron =
+      (requestCron && owner.failedInbox !== undefined) ||
+      (requestInventory && (gateway.selfUser !== undefined || this.#automationObservers.route > 0));
     if (
-      !isGatewayAvailable(gateway) ||
+      requestInventory &&
+      client &&
+      !client.offlineRecoveryRetired &&
+      gateway.selfUser === undefined &&
+      this.#activeOwner?.dismissalKey &&
+      this.#activeOwner.dismissalKey === this.#dismissalKey &&
+      this.#activeOwner.connectionRevision === this.sources.gateway.connectionRevision &&
+      this.presentationClient === client &&
+      this.presentationScope === gatewayPresentationScope(this.sources.gateway) &&
+      (gateway.phase === "reconnecting" ||
+        (gateway.phase === "connected" && hasOperatorReadAccess(gateway.hello?.auth ?? null)))
+    ) {
+      this.#cronInventoryRequested = true;
+    }
+    if (
+      gateway.phase !== "connected" ||
       !client ||
       (gateway.selfUser === undefined && this.#dismissalKey !== null) ||
       !hasOperatorReadAccess(gateway.hello?.auth ?? null)
     ) {
       return;
     }
-    const owner = this.#owner();
+    if (refreshCron && !profilelessInbox) {
+      this.#cronInventoryRequested = true;
+    }
+    if (!isGatewayAvailable(gateway)) {
+      return;
+    }
     const agentScope = { ...this.sources.agentSelection.state };
     const generation = this.#loadGeneration;
-    this.#loadedOwner = owner;
+    this.#activeOwner = owner;
     this.loadedClient = client;
     this.loadedAgentScope = agentScope;
     const current = () =>
       generation === this.#loadGeneration &&
       isGatewayAvailable(this.sources.gateway.snapshot) &&
       this.sources.gateway.snapshot.client === client &&
+      (!profilelessInbox || this.#profilelessInboxCurrent()) &&
       this.#ownerEquals(owner, this.#owner()) &&
       this.sources.agentSelection.state.scopeId === agentScope.scopeId;
     if (refreshCron && this.#cronRefresh?.generation === generation) {
@@ -581,9 +738,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#cronRefreshNeeded = document.visibilityState === "hidden";
     }
     if (refreshCron && !this.#cronRefreshNeeded && this.#cronRefresh?.generation !== generation) {
-      const refresh = { generation, requested: true };
+      const refresh = { generation, requested: true, controller: new AbortController() };
       this.#cronRefresh = refresh;
-      const canRefreshCron = () => current() && document.visibilityState !== "hidden";
+      const canRefreshCron = () =>
+        this.#needsAutomationInventory() && current() && document.visibilityState !== "hidden";
       const run = async () => {
         try {
           while (refresh.requested && current()) {
@@ -595,7 +753,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             const inventory = await readCompactCronInventory(
               client,
               { agentId: agentScope.scopeId ?? undefined },
-              { canRead: canRefreshCron },
+              { canRead: canRefreshCron, signal: refresh.controller.signal },
             ).catch(() => null);
             if (current()) {
               this.#cronRefreshNeeded = !inventory || !canRefreshCron();
@@ -792,6 +950,19 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.presentationClient !== snapshot.client || this.presentationScope !== scope;
     this.presentationClient = snapshot.client;
     this.presentationScope = scope;
+    if (this.#profilelessInbox && !this.#profilelessInboxCurrent()) {
+      this.#retireProfilelessInbox();
+    }
+    if (
+      this.#initialInbox &&
+      (identityChanged ||
+        snapshot.client?.offlineRecoveryRetired ||
+        snapshot.sessionKey !== this.#initialInbox.sessionKey ||
+        this.sources.agentSelection.state.scopeId !== this.#initialInbox.agentScopeId ||
+        this.sources.gateway.selfProfileResolution?.()?.owner !== this.#initialInbox.resolution)
+    ) {
+      this.#initialInbox = undefined;
+    }
     const identityPending =
       snapshot.phase === "connected" &&
       snapshot.selfUser === undefined &&
@@ -827,9 +998,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (
       (snapshot.phase !== "connected" || identityPending) &&
       snapshot.client &&
+      !snapshot.client.offlineRecoveryRetired &&
       !identityChanged
     ) {
-      this.#loadGeneration += 1;
+      this.#retireLoads();
       this.loadedClient = null;
       this.#openClawIdReadGeneration += 1;
       this.#healthAttention = null;
@@ -842,15 +1014,43 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       !snapshot.client ||
       !hasOperatorReadAccess(snapshot.hello?.auth ?? null)
     ) {
-      this.#loadGeneration += 1;
-      this.#loadedOwner = null;
+      this.#retireLoads();
+      this.#activeOwner = null;
       this.loadedClient = null;
       this.#clearHealth();
       this.onChange();
       return;
     }
+    const previousProfilelessInbox = this.#profilelessInbox;
+    if (this.#automationObservers.inbox > 0 && !this.#initialInbox) {
+      this.#trackInitialInbox();
+    }
+    const owner = this.#owner();
+    const ownerChanged =
+      identityChanged ||
+      (this.#activeOwner !== null && !this.#ownerEquals(owner, this.#activeOwner));
+    if (ownerChanged) {
+      this.#clearHealth();
+      this.onChange();
+    }
+    this.#activeOwner = owner;
+    if (this.#initialInbox && snapshot.selfUser !== undefined) {
+      const profile = this.sources.gateway.selfProfileResolution?.();
+      if (
+        snapshot.selfUser === null &&
+        (this.#automationObservers.inbox > 0 ||
+          (profile?.noAuthenticatedUser && profile.owner === this.#initialInbox.resolution))
+      ) {
+        this.#trackInitialInbox();
+      }
+      this.#initialInbox = undefined;
+      if (snapshot.selfUser) {
+        this.#cronInventoryRequested = true;
+      }
+    }
+    const promotedProfilelessInbox = !previousProfilelessInbox && Boolean(this.#profilelessInbox);
     if (!isGatewayAvailable(snapshot)) {
-      this.#loadGeneration += 1;
+      this.#retireLoads();
       this.loadedClient = null;
       this.#scheduleHealthRefresh();
       return;
@@ -858,21 +1058,22 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (dismissalKeyChanged || snapshot.client !== this.loadedClient) {
       void this.#importCronDismissals();
     }
-    const owner = this.#owner();
     const agentScope = this.sources.agentSelection.state;
-    const ownerChanged =
-      identityChanged ||
-      (this.#loadedOwner !== null && !this.#ownerEquals(owner, this.#loadedOwner));
-    if (ownerChanged) {
-      this.#clearHealth();
-      this.onChange();
-    }
     if (
       !ownerChanged &&
       snapshot.client === this.loadedClient &&
       agentScope.selectedId === this.loadedAgentScope.selectedId &&
       agentScope.scopeId === this.loadedAgentScope.scopeId
     ) {
+      if (
+        promotedProfilelessInbox ||
+        (snapshot.selfUser !== undefined &&
+          this.#observesAutomations() &&
+          !this.#cronInventoryRequested &&
+          !this.#profilelessInbox)
+      ) {
+        this.#load(false);
+      }
       return;
     }
     if (
@@ -899,7 +1100,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (scopeChanged) {
       this.onChange();
     }
-    this.#loadGeneration += 1;
+    this.#retireLoads();
     this.#modelAuthRefreshAt = undefined;
     this.#cronRetryAt = undefined;
     this.#scheduleHealthRefresh();
@@ -960,8 +1161,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   dispose(): void {
     this.#disposed = true;
+    this.#profilelessInbox = undefined;
     this.#gatewayHealth?.retireRead();
-    this.#loadGeneration += 1;
+    this.#retireLoads();
     this.#modelAuthRefreshAt = undefined;
     this.#scheduleHealthRefresh();
     for (const stop of this.#stopSubscriptions) {

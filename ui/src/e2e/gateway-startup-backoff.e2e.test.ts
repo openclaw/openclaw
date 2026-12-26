@@ -6,8 +6,9 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { revealChatModelOption } from "../test-helpers/select-picker-e2e.ts";
-import { openChatPublication } from "./chat-details.test-support.ts";
+import { openChatDetails, openChatPublication } from "./chat-details.test-support.ts";
 import {
+  reviewHome,
   publicationMethods,
   publicationOptions,
   showPublicationBranch,
@@ -23,7 +24,9 @@ const methods = ["mentions.list", "sessions.github.options", "models.list", "too
 suite.define(() => {
   it("bounds startup retries and loads chat data after admission opens", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const row = createControlUiSessionRow("agent:main:main", "Startup recovery", Date.now());
+      const row = createControlUiSessionRow("agent:main:main", "Startup recovery", Date.now(), {
+        createdActor: reviewHome.createdActor,
+      });
       const model = { id: "startup-model", name: "Recovered model", provider: "openai" };
       const config = { mcp: { servers: { fixture: { url: "https://mcp.example.test" } } } };
       const ready: Record<string, unknown> = {
@@ -100,6 +103,7 @@ suite.define(() => {
       });
       await page.clock.install();
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, row.key));
+      await openChatDetails(page);
       await showPublicationBranch(gateway);
       await openChatPublication(page);
       const composer = page.locator(".agent-chat__input");

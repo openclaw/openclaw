@@ -214,6 +214,43 @@ describe("Gateway self-profile ownership", () => {
     },
   );
 
+  it("retains an established profile when an automatic refresh fails without a retry", async () => {
+    gateway.start();
+    const client = current();
+    client.request.mockResolvedValueOnce({ profile });
+    client.testOptions.onHello?.(hello(["operator.read"]));
+    await gateway.loadSelfProfile();
+    const verified = gateway.snapshot.selfUser;
+    expect(verified?.id).toBe(profile.id);
+    client.request.mockRejectedValueOnce(gatewayRequestError("UNAVAILABLE", "Profile failed"));
+    client.testOptions.onEvent?.(
+      createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(gateway.snapshot.selfUser).toBe(verified);
+    expect(gateway.snapshot.lastError).toContain("Profile failed");
+    expect(client.request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(2);
+  });
+
+  it("marks a profileless identity pending while a replacement is resolved", async () => {
+    gateway.start();
+    const client = current();
+    client.request.mockRejectedValueOnce(gatewayRequestError("FORBIDDEN", "No profile"));
+    client.testOptions.onHello?.(hello(["operator.read"]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gateway.snapshot.selfUser).toBeNull();
+
+    const replacement = createDeferred<{ profile: UserProfile }>();
+    client.request.mockReturnValueOnce(replacement.promise);
+    client.testOptions.onEvent?.(
+      createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+    );
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    replacement.resolve({ profile });
+    await gateway.loadSelfProfile();
+    expect(gateway.snapshot.selfUser?.id).toBe(profile.id);
+  });
+
   it("retries a timed-out profile read in the same connection without a user action", async () => {
     gateway.start();
     current()

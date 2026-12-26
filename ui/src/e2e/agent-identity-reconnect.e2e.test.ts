@@ -28,9 +28,13 @@ suite.define(() => {
       await Promise.all([
         gateway.waitForRequest("agent.identity.get"),
         gateway.waitForRequest("models.list"),
-        gateway.waitForRequest("cron.list", { match: { agentId: "main" } }),
         gateway.waitForRequest("cron.list", { match: { sessionKey: "agent:main:main" } }),
       ]);
+      expect(await gateway.getRequests("cron.list")).toHaveLength(1);
+      await page.locator(".sidebar-issues-button").click();
+      await gateway.waitForRequest("cron.list", { match: { agentId: "main" } });
+      await page.keyboard.press("Escape");
+      await page.locator("#sidebar-issues-panel").waitFor({ state: "detached" });
       await pauseVirtualClock(page);
       const counts = async () =>
         Object.fromEntries(

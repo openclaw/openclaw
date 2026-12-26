@@ -399,7 +399,9 @@ export const usersHandlers: GatewayRequestHandlers = {
       return;
     }
     if (!client?.authenticatedUserId && !client?.authenticatedUserProfile) {
-      respondError(respond, ErrorCodes.FORBIDDEN, "users.self requires an authenticated user");
+      respondError(respond, ErrorCodes.FORBIDDEN, "users.self requires an authenticated user", {
+        details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER },
+      });
       return;
     }
     try {

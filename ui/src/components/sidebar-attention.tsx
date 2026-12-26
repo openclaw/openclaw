@@ -37,7 +37,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
   const attention = projectSidebarAttention(context.sidebarAttention);
-  context.sidebarAttention.activate(SidebarAttentionStoreOwner);
+  context.sidebarAttention.activate(SidebarAttentionStoreOwner, false);
   const routeId = createMemo(() => props.activeRouteId);
   const routeScope = createMemo(() => ({ routeId: routeId() }));
   const [panelOpen, setPanelOpen] = createSignal(() => {
@@ -204,6 +204,12 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
           </span>
         </Show>
       </button>
+      <Show when={routeId() !== "chat" ? "route" : panelOpen() && "inbox"} keyed>
+        {(source) => {
+          onSettled(() => context.sidebarAttention.observeAutomations(source));
+          return null;
+        }}
+      </Show>
       <Show when={panelOpen()}>
         <Loading>
           <Panel

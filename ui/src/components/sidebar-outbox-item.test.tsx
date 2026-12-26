@@ -58,6 +58,7 @@ it.each([
     sidebarAttention: {
       reefReviews: undefined,
       hasFailedAutomation: false,
+      observeAutomations: () => () => undefined,
       isAutomationResultRead: () => true,
       markAutomationResultRead: vi.fn(),
       get entries() {

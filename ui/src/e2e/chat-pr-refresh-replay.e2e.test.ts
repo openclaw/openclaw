@@ -4,9 +4,9 @@ import {
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { openDetailsPullRequests } from "./chat-details.test-support.ts";
+import { openChatDetails, openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { newChatPage } from "./chat-flow.test-support.ts";
-import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import { reviewHome, waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import { createLightDesktopControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -18,6 +18,7 @@ suite.define(() => {
   it("refreshes the first stream and distinct finals without replaying a completed refresh", async () => {
     const page = await newChatPage(suite, createLightDesktopControlUiContextOptions());
     const gateway = await installMockGateway(page, {
+      sessions: [reviewHome],
       assistantName: "Review fixture",
       agentModel: "openai/gpt-5.6-sol",
       models: [{ id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai" }],
@@ -33,6 +34,7 @@ suite.define(() => {
           }),
       );
     await page.goto(`${suite.server.baseUrl}chat`);
+    await openChatDetails(page);
     const key = await waitForWatchedSessionKey(gateway);
     const pullRequest = {
       number: 111532,

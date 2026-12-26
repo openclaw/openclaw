@@ -49,7 +49,7 @@ function inventory(jobs: CronJob[], revision = "inventory-1") {
   ]);
 }
 
-async function fixture(page: Page) {
+async function fixture(page: Page, job = held) {
   await page.clock.install({ time: now });
   const gateway = await installMockGateway(page, {
     sessionKey,
@@ -59,7 +59,7 @@ async function fixture(page: Page) {
     methodResponses: {
       "progressCard.get": { card: null },
       "cron.status": { enabled: true, jobs: 2 },
-      "cron.list": inventory([held]),
+      "cron.list": inventory([job]),
       "sessions.list": chatSessionListResponse([
         { key: sessionKey, kind: "direct", label: "Synthetic inventory proof", updatedAt: 1 },
       ]),
@@ -95,6 +95,15 @@ function runtime(job: CronJob, action: "started" | "finished", revision: number)
 }
 
 suite.define(() => {
+  it("discovers a paused job as the only desktop detail without loading the whole inventory", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const { row, gateway } = await fixture(page, { ...held, enabled: false });
+      await row(held.name).getByText("Paused", { exact: true }).waitFor();
+      const reads = await gateway.getRequests("cron.list");
+      expect(reads.map(({ params }) => params)).toEqual([expect.objectContaining({ sessionKey })]);
+    });
+  });
+
   it("shows the scheduler's next run when hovering an automation row", async () => {
     await suite.withPage({ locale: "en-US", timezoneId: "UTC" }, async ({ page }) => {
       const { row } = await fixture(page);

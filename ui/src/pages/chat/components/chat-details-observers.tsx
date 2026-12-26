@@ -1,7 +1,14 @@
 import { Show, createMemo, onSettled } from "solid-js";
+import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../../../src/gateway/control-ui-contract.js";
+import {
+  ignoreOptionalImportFailure,
+  retryControlUiImport,
+} from "../../../app/stale-chunk-reload.ts";
+import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { projectMutableSource } from "../../../lib/reactive/projection.ts";
+import { parseCatalogSessionKey } from "../../../lib/sessions/catalog-key.ts";
 import { scopedSessionArtifactKey } from "../../../lib/sessions/session-key.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
 import { hasListedDetailsSubagents } from "../chat-subagent-wait.ts";
@@ -31,6 +38,7 @@ export function ChatDetailsObservers(props: {
   chat?: ChatDetailsProps;
   host: () => HTMLElement;
   observing: boolean;
+  observingReceipts: boolean;
   visible: boolean;
   onReady: (observers: DesktopDetailsObservers) => void;
 }) {
@@ -73,16 +81,53 @@ export function ChatDetailsObservers(props: {
     }
     return undefined;
   };
+  const artifactKey = () => {
+    const chat = props.chat;
+    return chat ? scopedSessionArtifactKey(chat.sessionKey, chat.currentAgentId ?? undefined) : "";
+  };
+  const receiptTarget = createMemo(
+    () => {
+      const source = props.chat?.pullRequestsGateway;
+      const key = artifactKey();
+      return props.observingReceipts &&
+        source &&
+        key &&
+        !props.chat?.detailsWorkspace?.git &&
+        !parseCatalogSessionKey(key) &&
+        canCallGatewayMethod(
+          gateway?.read().snapshot ?? source.snapshot,
+          SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+          "operator.read",
+        )
+        ? { gateway: source, key }
+        : undefined;
+    },
+    { equals: (a, b) => a?.gateway === b?.gateway && a?.key === b?.key },
+  );
+  const receipts = createMemo(
+    () => {
+      const target = receiptTarget();
+      return target
+        ? retryControlUiImport(() => import("../../../lib/session-pull-requests.ts"))
+            .then(({ sessionPullRequestsForGateway }) => ({
+              store: sessionPullRequestsForGateway(target.gateway),
+              key: target.key,
+            }))
+            .catch((error: unknown) => {
+              ignoreOptionalImportFailure(error);
+              return undefined;
+            })
+        : undefined;
+    },
+    { loadingValue: undefined },
+  );
   const automationInventory = createSessionAutomationInventory(
     {
       get gateway() {
         return props.chat?.pullRequestsGateway;
       },
       get sessionKey() {
-        const chat = props.chat;
-        return chat
-          ? scopedSessionArtifactKey(chat.sessionKey, chat.currentAgentId ?? undefined)
-          : "";
+        return artifactKey();
       },
       get presented() {
         return props.observing;
@@ -145,6 +190,15 @@ export function ChatDetailsObservers(props: {
   return (
     <>
       {automationInventory.lifecycle}
+      <Show when={receipts()} keyed>
+        {(target) => {
+          onSettled(() => {
+            target.store.watch(target, [target.key], { passive: true });
+            return () => target.store.unwatch(target);
+          });
+          return null;
+        }}
+      </Show>
       <Show when={peopleUpdate()} keyed>
         {(update) => {
           onSettled(() => {

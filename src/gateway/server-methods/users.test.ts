@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  GatewayErrorDetailCodes,
   validateUsersSelfResult,
   validateUsersSetAvatarResult,
   validateUsersSetDisplayNameResult,
@@ -363,7 +364,11 @@ it.each([
   ],
   [
     { connect: { scopes: ["operator.write"] } },
-    { code: "FORBIDDEN", message: "users.self requires an authenticated user" },
+    {
+      code: "FORBIDDEN",
+      message: "users.self requires an authenticated user",
+      details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER },
+    },
   ],
 ])("rejects unresolved users.self for %j without creating an alias", async (client, error) => {
   expectError(await runUsersHandler("users.self", {}, client), error);

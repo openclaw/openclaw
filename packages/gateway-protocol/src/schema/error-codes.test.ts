@@ -27,6 +27,14 @@ import {
 import { ErrorShapeSchema } from "./frames.js";
 
 describe("gateway error details", () => {
+  it("accepts the explicit absence of an authenticated user", () => {
+    const details = { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER };
+    expect(Value.Check(GatewayErrorDetailsSchema, details)).toBe(true);
+    expect(
+      Value.Check(ErrorShapeSchema, { code: ErrorCodes.FORBIDDEN, message: "No user", details }),
+    ).toBe(true);
+  });
+
   it("reads only structured ClawHub release consent warnings", () => {
     const details = {
       code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,

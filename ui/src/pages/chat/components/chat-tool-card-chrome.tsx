@@ -90,6 +90,7 @@ export function LoadingToolRow(props: {
         "chat-inline-disclosure chat-tool-msg-summary",
         { "chat-tool-row": props.running !== undefined, "chat-tool-row--running": props.running },
       ]}
+      data-tool-artwork-intent=""
       type="button"
       disabled
       aria-busy="true"

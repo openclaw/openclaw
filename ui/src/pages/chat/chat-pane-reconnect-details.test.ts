@@ -92,7 +92,29 @@ it("reconciles a held reply when the selected roster row mutates in place", () =
   expect(setPane).toHaveBeenCalled();
 });
 
-async function reconnect() {
+it("keeps a plain conversation off PR updates until Details opens", async () => {
+  const { key, pane, requests, subscriptions } = connectDetails();
+  await refreshPane(pane);
+  await waitForSolid(() => {
+    expect(requests).toContain("session.reactions.list");
+    expect(pane.transcriptReady).toBe(true);
+    expect(pane.deferredSessionHydration).toBeNull();
+  });
+  pane.presented = false;
+  pane.presented = true;
+  await Promise.resolve();
+  expect(subscriptions).toEqual([]);
+  const header = pane.render().layout?.header?.header.header;
+  header?.onOpenDetails?.(pane.element);
+  await waitForSolid(() => expect(subscriptions).toEqual([{ sessionKeys: [key] }]));
+  header?.onOpenDetails?.(pane.element);
+  pane.presented = false;
+  await waitForSolid(() =>
+    expect(subscriptions).toEqual([{ sessionKeys: [key] }, { sessionKeys: [] }]),
+  );
+});
+
+function connectDetails() {
   const style = document.documentElement.style.cssText;
   onTestFinished(() => {
     document.documentElement.style.cssText = style;
@@ -111,9 +133,13 @@ async function reconnect() {
   const { gateway, connectionBootstrap: bootstrap } = context;
   const original = gateway.snapshot.client!;
   const requests: string[] = [];
+  const subscriptions: unknown[] = [];
   const client = createTestGatewayClient((method, params, options) => {
     requests.push(method);
     switch (method) {
+      case SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD:
+        subscriptions.push(params);
+        return { subscribed: true };
       case "session.members.listEvidence":
         return { sessionKey: key, members: [], identities: [] };
       case "board.get":
@@ -138,6 +164,11 @@ async function reconnect() {
   };
   Object.assign(gateway.snapshot, connected);
   const pane = mount(key);
+  return { pane, key, gateway, requests, subscriptions, client, connected, bootstrap, row };
+}
+
+async function reconnect() {
+  const { pane, key, gateway, requests, client, connected, bootstrap, row } = connectDetails();
   const store = sessionPullRequestsForGateway(gateway);
   const sidebar = {};
   store.watch(sidebar, [key], { passive: true });

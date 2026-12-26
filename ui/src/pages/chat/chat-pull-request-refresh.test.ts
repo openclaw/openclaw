@@ -37,6 +37,45 @@ describe("PR refresh emission receipts", () => {
     expect(refresh).toHaveBeenLastCalledWith({ refresh: true, automatic: true });
   });
 
+  it.each(["stream", "final"] as const)(
+    "coalesces a deferred %s without consuming a refusal",
+    async (phase) => {
+      const { state } = createHost();
+      const denied = Promise.withResolvers<boolean>();
+      const accepted = Promise.withResolvers<boolean>();
+      const refresh = vi.fn(() => accepted.promise).mockReturnValueOnce(denied.promise);
+      state.refreshSessionPullRequests = refresh;
+      const emit = () =>
+        phase === "stream"
+          ? refreshPullRequestsForStreamedLinks(state, "run-1", text)
+          : refreshPullRequestsForFinalReply(state, "run-1", message);
+      emit();
+      emit();
+      expect(refresh).toHaveBeenCalledOnce();
+      denied.resolve(false);
+      await denied.promise;
+      emit();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      accepted.resolve(true);
+      await accepted.promise;
+      emit();
+      expect(refresh).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("does not record a deferred admission for a replacement owner", async () => {
+    const { state, refresh } = createHost();
+    const pending = Promise.withResolvers<boolean>();
+    state.refreshSessionPullRequests = () => pending.promise;
+    refreshPullRequestsForFinalReply(state, "run-1", message);
+    retirePullRequestRefreshes(state);
+    state.refreshSessionPullRequests = refresh;
+    pending.resolve(true);
+    await pending.promise;
+    refreshPullRequestsForFinalReply(state, "run-1", message);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it("does not consume a final before its refresh callback is installed", () => {
     const { state, refresh } = createHost();
     state.refreshSessionPullRequests = undefined;

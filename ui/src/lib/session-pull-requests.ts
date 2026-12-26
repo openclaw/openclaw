@@ -1,8 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionCatalogPullRequestSummary } from "../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import type {
-  ControlUiSessionPullRequest,
-  ControlUiSessionPullRequests,
   ControlUiSessionPullRequestSnapshot,
   ControlUiSessionPullRequestsChanged,
 } from "../../../src/gateway/control-ui-contract.js";
@@ -17,32 +14,16 @@ import type { ApplicationGateway } from "../app/gateway.ts";
 import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
 import { createGatewaySetSyncLifecycle } from "./gateway-set-sync-lifecycle.ts";
-import { primarySessionPullRequest } from "./session-pull-request-presentation.ts";
+import {
+  sessionGitHubRepository,
+  defineSessionPullRequests,
+  type SessionPullRequestSnapshotStore,
+} from "./session-pull-request-source.ts";
 import { readSessionChangedEvent } from "./sessions/reconcile.ts";
 import { uiSessionEventMatches } from "./sessions/session-key.ts";
 
-export function sessionGitHubRepository(
-  snapshot: ControlUiSessionPullRequests | undefined,
-): { owner: string; repo: string } | null {
-  const repository = snapshot?.repository ?? snapshot?.branch ?? snapshot?.pullRequests[0];
-  return repository ? { owner: repository.owner, repo: repository.repo } : null;
-}
-
-export function summarizeSessionPullRequests(
-  pullRequests: readonly ControlUiSessionPullRequest[],
-  previous?: SessionCatalogPullRequestSummary,
-): SessionCatalogPullRequestSummary | undefined {
-  const current = primarySessionPullRequest(pullRequests);
-  if (!current) {
-    return undefined;
-  }
-  const numbers = [...new Set(pullRequests.map((pullRequest) => pullRequest.number))]
-    .slice(0, 20)
-    .toSorted((left, right) => left - right);
-  return previous?.state === current.state && previous.numbers.join(",") === numbers.join(",")
-    ? previous
-    : { numbers, state: current.state };
-}
+export { sessionGitHubRepository, type SessionPullRequestSnapshotStore };
+export { summarizeSessionPullRequests } from "./session-pull-request-source.ts";
 
 const STRUCTURAL_SESSION_REASONS = new Set<unknown>([
   "new",
@@ -51,24 +32,6 @@ const STRUCTURAL_SESSION_REASONS = new Set<unknown>([
   "fork",
   "rewind",
 ]);
-
-export type SessionPullRequestSnapshotStore = {
-  watch: (
-    owner: object,
-    sessionKeys: readonly string[],
-    options?: { foreground?: boolean; passive?: boolean; automatic?: boolean },
-  ) => void;
-  unwatch: (owner: object) => void;
-  load: (
-    owner: object,
-    sessionKey: string,
-  ) => Promise<ControlUiSessionPullRequestSnapshot | undefined>;
-  refresh: (sessionKey: string, options?: { automatic?: boolean }) => boolean;
-  get: (sessionKey: string) => ControlUiSessionPullRequestSnapshot | undefined;
-  subscribe: (listener: () => void) => () => void;
-};
-
-const stores = new WeakMap<ApplicationGateway, SessionPullRequestSnapshotStore>();
 
 function readChangedSessions(
   payload: unknown,
@@ -80,13 +43,9 @@ function readChangedSessions(
   return asNullableRecord(sessions) as ControlUiSessionPullRequestsChanged["sessions"] | null;
 }
 
-export function sessionPullRequestsForGateway(
-  gateway: ApplicationGateway,
-): SessionPullRequestSnapshotStore {
-  const existing = stores.get(gateway);
-  if (existing) {
-    return existing;
-  }
+export const sessionPullRequestsForGateway = defineSessionPullRequests(createPullRequestStore);
+
+function createPullRequestStore(gateway: ApplicationGateway): SessionPullRequestSnapshotStore {
   const watchedByOwner = new Map<
     object,
     { keys: Set<string>; foreground: boolean; passive: boolean; explicit: boolean }
@@ -630,6 +589,5 @@ export function sessionPullRequestsForGateway(
       };
     },
   };
-  stores.set(gateway, store);
   return store;
 }

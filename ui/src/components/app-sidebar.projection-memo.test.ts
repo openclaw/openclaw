@@ -528,6 +528,98 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
+  it("keeps authorized worktree summaries before the first live badge binding", async () => {
+    const { sidebar, gateway } = await mount([session("plain")]);
+    const method = "controlUi.sessionPullRequests.subscribe";
+    const badges = getAppSidebarOwner(sidebar.hostElement)!.sessionPullRequests;
+    const initial = { numbers: [7], state: "open" as const };
+    const read = () => badges.summary(key("plain"), "work", initial);
+    await update(sidebar, () =>
+      gateway.publish({ hello: gatewayHelloForMethods([method], ["operator.read"]) }),
+    );
+    expect(read()).toEqual(initial);
+    await update(sidebar, () =>
+      gateway.publish({ hello: gatewayHelloForMethods([method], ["operator.sessions.read"]) }),
+    );
+    expect(read()).toBeUndefined();
+    await update(sidebar, () =>
+      gateway.publish({ hello: gatewayHelloForMethods([], ["operator.read"]) }),
+    );
+    expect(read()).toBeUndefined();
+  });
+
+  it("only watches rows with a PR summary, repository or delegated work for badges", async () => {
+    const rows = Array.from({ length: 42 }, (_, index) =>
+      session("plain-" + index, { updatedAt: 100 - index }),
+    );
+    const { sidebar, gateway, publish, row, sessions } = await mount(rows);
+    const method = "controlUi.sessionPullRequests.subscribe";
+    const request = vi.spyOn(gateway.gateway.snapshot.client!, "request");
+    const subscriptions = () =>
+      request.mock.calls.filter(([name]) => name === method).map(([, params]) => params);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: key("plain-0"), connected: true });
+    await update(sidebar, () => gateway.publish({ hello: gatewayHelloForMethods([method]) }));
+    await update(sidebar, { sessionKey: key("plain-1") });
+    expect(row(key("plain-1"))).not.toBeNull();
+    expect(subscriptions()).toEqual([]);
+    const parent = session("parent", {
+      updatedAt: 150,
+      childSessions: ["agent:main:subagent:child"],
+    });
+    const work = session("work", {
+      updatedAt: 151,
+      worktree: { id: "example", branch: "work", repoRoot: "/example" },
+    });
+    publish([parent, work, ...rows]);
+    await waitForSolid(() =>
+      expect(subscriptions()).toEqual([
+        { sessionKeys: [], passiveSessionKeys: [parent.key, work.key] },
+      ]),
+    );
+    publish(rows);
+    await waitForSolid(() => expect(subscriptions().at(-1)).toEqual({ sessionKeys: [] }));
+    const planning = session("planning", { updatedAt: 153 });
+    const task = session("task", {
+      category: "Engineering",
+      parentSessionKey: planning.key,
+      updatedAt: 152,
+    });
+    publish([planning, task, ...rows]);
+    await waitForSolid(() => expect(row(task.key)).not.toBeNull());
+    const parentRow = sidebar
+      .readSessionPullRequestRows()
+      .find((item) => item.key === planning.key);
+    expect(parentRow?.childLoadParentKeys).toEqual([]);
+    await waitForSolid(() =>
+      expect(subscriptions().at(-1)).toEqual({
+        sessionKeys: [],
+        passiveSessionKeys: [planning.key],
+      }),
+    );
+    publish(rows);
+    await waitForSolid(() => expect(subscriptions().at(-1)).toEqual({ sessionKeys: [] }));
+    publish([
+      { ...planning, childSessions: [task.key] },
+      { ...task, parentSessionKey: undefined },
+      ...rows,
+    ]);
+    await waitForSolid(() =>
+      expect(subscriptions().at(-1)).toEqual({
+        sessionKeys: [],
+        passiveSessionKeys: [planning.key],
+      }),
+    );
+    publish(rows);
+    await waitForSolid(() => expect(subscriptions().at(-1)).toEqual({ sessionKeys: [] }));
+    const summaryKey = key("plain-1");
+    sessions.sessions.setPullRequestSummary(summaryKey, { numbers: [7], state: "open" });
+    await waitForSolid(() =>
+      expect(subscriptions().at(-1)).toEqual({ sessionKeys: [], passiveSessionKeys: [summaryKey] }),
+    );
+    sessions.sessions.setPullRequestSummary(summaryKey, undefined);
+    await waitForSolid(() => expect(subscriptions().at(-1)).toEqual({ sessionKeys: [] }));
+  });
+
   it("switches between listed sessions with one shared zone build and no projection or row-key work", async () => {
     const rows = Array.from({ length: 40 }, (_, index) =>
       session(`row-${index}`, { updatedAt: 100 - index }),

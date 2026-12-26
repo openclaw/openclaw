@@ -13,6 +13,7 @@ import {
   openChatDetails,
   openChatPublication,
 } from "./chat-details.test-support.ts";
+import { focusSessionForPullRequests } from "./chat-github-publication.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -171,6 +172,11 @@ suite.define(() => {
       expect(await userBubble.getAttribute("data-entry-id")).toBe("archive-action-user");
       await expectVersionAuthority(activePane, viewport.label === "mobile", false);
 
+      if (viewport.label === "mobile") {
+        await openChatDetails(activePane);
+      } else {
+        await focusSessionForPullRequests(page, sessionKey);
+      }
       await gateway.waitForRequest(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD);
       await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
         sessions: {
@@ -188,6 +194,9 @@ suite.define(() => {
           },
         },
       });
+      if (viewport.label === "desktop") {
+        await page.keyboard.press("Escape");
+      }
       const publicationLabel = viewport.label === "mobile" ? "Publish PR" : "Create PR";
       const publication = await openChatPublication(activePane);
       await ui.button(publication, publicationLabel, false).waitFor();

@@ -19,7 +19,7 @@ import {
   scrollChatThreadToTop,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
-import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import { reviewHome, waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -130,6 +130,7 @@ suite.define(() => {
     const baseTs = Date.now() - 100_000;
     const historyMessages = history("Dock history", 41, baseTs);
     const gateway = await installMockGateway(page, {
+      sessions: [reviewHome],
       featureMethods: [...dockMethods, "progressCard.get"],
       historyMessages,
       methodResponses: {
@@ -146,6 +147,7 @@ suite.define(() => {
     await waitForChatScrollIdle(page);
     report.initial = await dockGeometry(page);
 
+    await openChatDetails(page);
     const watchedKey = await waitForWatchedSessionKey(gateway);
     await publishPr(gateway, watchedKey, true);
     const pullRequests = await openDetailsPullRequests(page);
@@ -293,6 +295,7 @@ suite.define(() => {
       }),
     ];
     const gateway = await installMockGateway(page, {
+      sessions: [reviewHome],
       featureMethods: [...dockMethods, "chat.send"],
       historyMessages: runHistory,
       inFlightRun: { runId, text: "" },
@@ -314,6 +317,7 @@ suite.define(() => {
     await page.getByText("Stream history 29").waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: "Scroll to latest", exact: true }).click();
     await waitForChatScrollIdle(page);
+    await openChatDetails(page);
     const watchedKey = await waitForWatchedSessionKey(gateway);
     await publishPr(gateway, watchedKey);
     await openDetailsPullRequests(page);

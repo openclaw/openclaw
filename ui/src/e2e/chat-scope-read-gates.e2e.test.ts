@@ -5,7 +5,8 @@ import {
 } from "../../../src/gateway/control-ui-contract.js";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { publicationMethods } from "./chat-github-publication.test-support.ts";
+import { openChatDetails } from "./chat-details.test-support.ts";
+import { reviewHome, publicationMethods } from "./chat-github-publication.test-support.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -117,7 +118,9 @@ suite.define(() => {
 
   it("loads publication options while the own-PR read is unavailable", async () => {
     await suite.withPage(options, async ({ page }) => {
-      const row = createControlUiSessionRow("agent:main:main", "Scoped workspace", Date.now());
+      const row = createControlUiSessionRow("agent:main:main", "Scoped workspace", Date.now(), {
+        createdActor: reviewHome.createdActor,
+      });
       const gateway = await installMockGateway(page, {
         sessionKey: row.key,
         sessions: [row],
@@ -137,6 +140,7 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: row.key } });
       await page.locator("openclaw-chat-pane.chat-pane-cache__pane--active").waitFor();
       await gateway.waitForRequest("sessions.github.options");
+      await openChatDetails(page);
       const ownRead = await gateway.waitForRequest(subscribe);
       expect(ownRead.params).toMatchObject({ sessionKeys: [row.key] });
       expect(ownRead.params).not.toHaveProperty("passiveSessionKeys");

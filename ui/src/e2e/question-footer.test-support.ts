@@ -12,7 +12,11 @@ import {
 } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, type MockGatewayControls } from "../test-helpers/control-ui-e2e.ts";
-import { closeChatDetails, openDetailsPullRequests } from "./chat-details.test-support.ts";
+import {
+  openChatDetails,
+  closeChatDetails,
+  openDetailsPullRequests,
+} from "./chat-details.test-support.ts";
 import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
@@ -138,6 +142,7 @@ export function defineQuestionFooterTests({
         errorMessage,
       });
       await expectTranscriptFailure(page, errorMessage);
+      await openChatDetails(page);
       const watchedKey = await waitForWatchedSessionKey(gateway, questionSessionKey);
       await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
         sessions: {

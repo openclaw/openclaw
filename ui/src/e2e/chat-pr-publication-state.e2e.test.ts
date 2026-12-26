@@ -12,6 +12,7 @@ import {
   openDetailsPullRequests,
 } from "./chat-details.test-support.ts";
 import {
+  reviewHome,
   publicationMethods,
   publicationOptions,
   showPublicationBranch,
@@ -50,6 +51,7 @@ function installPublicationGateway(
 ) {
   return installMockGateway(page, {
     communityInvite: false,
+    sessions: [reviewHome],
     featureMethods: publicationMethods,
     ...overrides,
     methodResponses: {
@@ -99,6 +101,7 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "chat");
         const thread = page.locator(".chat-thread-inner");
         await thread.getByText("Publish the session list fix.", { exact: true }).waitFor();
+        await openChatDetails(page);
         const key = await waitForWatchedSessionKey(gateway);
         await emitPrs(gateway, key, {
           repository,
@@ -140,6 +143,7 @@ suite.define(() => {
           methodResponses: { "sessions.github.publish": receipt },
         });
         await page.goto(suite.server.baseUrl + "chat");
+        await openChatDetails(page);
         await showPublicationBranch(gateway, branch);
         const environment = await openChatPublication(page);
         await page.keyboard.press("Escape");
@@ -259,6 +263,7 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatDetails(page);
       await showPublicationBranch(gateway, "openclaw/review-request");
       await gateway.waitForRequest(githubOptions);
       const chip = page.locator(`a.markdown-github-item[href="${href}"]`);
@@ -289,6 +294,7 @@ suite.define(() => {
     await suite.withPage(publicationContextOptions(), async ({ page }) => {
       const gateway = await installPublicationGateway(page);
       await page.goto(suite.server.baseUrl + "chat");
+      await openChatDetails(page);
       const key = await waitForWatchedSessionKey(gateway);
       const emit = (status: "ready" | "unavailable", state: "open" | "merged" = "open") =>
         emitPrs(gateway, key, {
@@ -350,6 +356,7 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
+      await openChatDetails(page);
       const key = await waitForWatchedSessionKey(gateway);
       await gateway.waitForRequest(githubOptions);
       await openChatPublication(page);
@@ -432,6 +439,7 @@ suite.define(() => {
       await gateway.waitForRequest(githubOptions, { after: beforeRetirement });
       await expect.poll(() => history.count()).toBe(0);
       await page.reload();
+      await openChatDetails(page);
       const reloadedKey = await waitForWatchedSessionKey(gateway);
       await gateway.waitForRequest(githubOptions);
       await emitPrs(gateway, reloadedKey, published);
@@ -509,6 +517,7 @@ suite.define(() => {
         return key;
       };
       await page.goto(suite.server.baseUrl + "chat");
+      await openChatDetails(page);
       const key = await showBranch();
       await openChatPublication(page);
       const optionsRequest = await gateway.waitForRequest(githubOptions);

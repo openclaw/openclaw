@@ -426,6 +426,12 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           nativePresentation: this.sessionPresentation,
           mobileHost,
           onRequestDetails: this.requestSessionDetails,
+          onPresentPullRequests: this.presentPullRequests,
+          hasPullRequestActivity: Boolean(
+            paneChatProps.mobileActivities &&
+            (chatProps.pullRequests?.length ||
+              paneChatProps.mobileActivities.publication?.eligible),
+          ),
           deferDiscovery: this.sessionDetailsDeferred,
           contentPending:
             this.transcriptHydrationPending ||

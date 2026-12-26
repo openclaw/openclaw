@@ -9,7 +9,7 @@ import {
   controlUiSessionUrl,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { openChatPublication } from "./chat-details.test-support.ts";
+import { openChatDetails, openChatPublication } from "./chat-details.test-support.ts";
 import {
   defineGitHubPublicationAccountTests,
   installPublicationGateway,
@@ -17,6 +17,7 @@ import {
   selectPublicationAccount,
 } from "./chat-github-publication-accounts.test-support.ts";
 import {
+  reviewHome,
   personalAccount,
   personalGeneration,
   publicationOptions,
@@ -96,6 +97,7 @@ async function openPublicationPage(
       ? controlUiSessionUrl(suite.server.baseUrl, options.sessionKey)
       : `${suite.server.baseUrl}chat`,
   );
+  await openChatDetails(page);
   await showPublicationBranch(gateway, branch, options.sessionKey);
   await openChatPublication(page);
   return { page, gateway };
@@ -257,6 +259,7 @@ suite.define(() => {
       const target = { sessionKey, agentId: "research" };
       const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b6";
       const row = createControlUiSessionRow(sessionKey, "Research publication", 1, {
+        createdActor: reviewHome.createdActor,
         kind: "global",
       });
       const result = {
@@ -308,6 +311,7 @@ suite.define(() => {
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:research:main"));
+      await openChatDetails(page);
       await showPublicationBranch(gateway, confirmation.branch);
       await openChatPublication(page);
       const optionRequest = await gateway.waitForRequest("sessions.github.options");
@@ -375,9 +379,14 @@ suite.define(() => {
       assistantName: "Publication QA",
       workspace: "/synthetic/publication-qa",
       sessionKey,
-      sessions: [createControlUiSessionRow(sessionKey, "Publication task", 1)],
+      sessions: [
+        createControlUiSessionRow(sessionKey, "Publication task", 1, {
+          createdActor: reviewHome.createdActor,
+        }),
+      ],
     });
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    await openChatDetails(page.locator("openclaw-chat-pane.chat-split-view__pane").nth(1));
     await showPublicationBranch(gateway);
     const panes = page.locator("openclaw-chat-pane.chat-split-view__pane");
     await expect.poll(() => panes.count()).toBe(2);
@@ -424,7 +433,9 @@ suite.define(() => {
       workspace: "/synthetic/publication-qa",
       sessionKey: sessionA,
       sessions: [
-        createControlUiSessionRow(sessionA, "Publication task", 2),
+        createControlUiSessionRow(sessionA, "Publication task", 2, {
+          createdActor: reviewHome.createdActor,
+        }),
         ...via.map((key, index) =>
           createControlUiSessionRow(key, index === 0 ? "Other task" : `Other task ${index + 1}`, 1),
         ),
@@ -458,6 +469,7 @@ suite.define(() => {
     await expect.poll(() => originalPane!.evaluate((element) => element.isConnected)).toBe(false);
     await sessionLink(sessionA).click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(sessionA));
+    await openChatDetails(page);
     await showPublicationBranch(gateway, undefined, sessionA);
     await openChatPublication(page);
     const publication = activePane.locator(".chat-environment__branch");
@@ -702,6 +714,7 @@ suite.define(() => {
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
     await page.reload();
+    await openChatDetails(page);
     await showPublicationBranch(gateway);
     const surface = await openChatPublication(page);
     const details = surface.locator(".chat-pr__publication-outcome");

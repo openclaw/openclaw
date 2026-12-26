@@ -8,7 +8,8 @@ import {
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
-import { openDetailsPullRequests } from "./chat-details.test-support.ts";
+import { openChatDetails, openDetailsPullRequests } from "./chat-details.test-support.ts";
+import { reviewHome } from "./chat-github-publication.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -19,13 +20,15 @@ const suite = createControlUiE2eSuite({
 suite.define(() => {
   it("retries a timed-out subscription after a late acknowledgment", async () => {
     await suite.withPage({}, async ({ page }) => {
+      const scope = { sessionKeys: [reviewHome.key] };
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD],
-        heldMethods: [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD],
+        sessions: [reviewHome],
+        heldRequests: [{ method: SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, match: scope }],
       });
       await page.clock.install();
       await page.goto(`${suite.server.baseUrl}chat`);
-      const scope = { sessionKeys: ["agent:main:main"] };
+      await openChatDetails(page);
       const first = await gateway.waitForRequest(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, {
         match: scope,
       });
