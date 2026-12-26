@@ -353,21 +353,38 @@ function collectTelegramMissingEnvTokenWarnings(params: {
   ];
 }
 
+function repairTelegramTextAllowFrom(source: OpenClawConfig) {
+  const cfg = structuredClone(source);
+  const changes: string[] = [];
+  for (const { prefix, account } of collectChannelAccountScopes({ cfg, channelId: "telegram" })) {
+    for (const { pathLabel, holder, key } of collectTelegramAllowFromLists(prefix, account)) {
+      const text = holder[key];
+      const entry = normalizeTelegramAllowFromEntry(text);
+      if (typeof text === "string" && /^(\d+|@\w{5,})$/.test(entry)) {
+        holder[key] = [entry];
+        changes.push(`- ${sanitizeForLog(pathLabel)}: changed text to a list with one entry.`);
+      }
+    }
+  }
+  return { config: changes.length > 0 ? cfg : source, changes };
+}
+
 async function repairTelegramConfig(params: { cfg: OpenClawConfig }): Promise<{
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
 }> {
   const apiRootRepair = maybeRepairTelegramApiRoots(params.cfg);
-  const hits = scanTelegramInvalidAllowFromEntries(apiRootRepair.config);
+  const textRepair = repairTelegramTextAllowFrom(apiRootRepair.config);
+  const hits = scanTelegramInvalidAllowFromEntries(textRepair.config);
   const warnings = collectTelegramGroupWarnings(hits);
   const allowFromRepair = await maybeRepairTelegramAllowFromUsernames(
-    apiRootRepair.config,
+    textRepair.config,
     hits.filter((hit) => hit.kind === "sender"),
   );
   return {
     config: allowFromRepair.config,
-    changes: [...apiRootRepair.changes, ...allowFromRepair.changes],
+    changes: [...apiRootRepair.changes, ...textRepair.changes, ...allowFromRepair.changes],
     ...(warnings.length ? { warnings } : {}),
   };
 }

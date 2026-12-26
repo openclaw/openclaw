@@ -90,6 +90,7 @@ function migrateRecord(params: {
   if (
     !params.canWriteGroupAllowFrom ||
     Array.isArray(params.account.groupAllowFrom) ||
+    typeof (params.account.groupAllowFrom ?? params.parent?.groupAllowFrom) === "string" ||
     params.parentHadGroupAllowFrom ||
     (params.account.groupPolicy ?? params.parent?.groupPolicy ?? params.defaultGroupPolicy) ===
       "disabled"
