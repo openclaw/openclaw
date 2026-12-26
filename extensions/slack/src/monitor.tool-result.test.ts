@@ -237,6 +237,42 @@ describe("Slack monitor dispatch", () => {
     });
   });
 
+  it("omits generated titles from routine channel-thread status updates", async () => {
+    configure({ replyToMode: "all", channels: { C1: { requireMention: false } } });
+    replyMock.mockImplementation(async (...args: unknown[]) => {
+      const options = (args[1] ?? {}) as { onReplyStart?: () => Promise<void> | void };
+      await options.onReplyStart?.();
+      return { text: "ok" };
+    });
+    const client = getSlackClient();
+    client.conversations.info.mockResolvedValue({ channel: { name: "general", is_channel: true } });
+    client.conversations.replies.mockResolvedValue({
+      messages: [{ text: "Is my backup drive healthy?", user: "U1", ts: "123" }],
+    });
+    await run({ text: "Is my backup drive healthy?", channel_type: "channel" }, true);
+    await run(
+      { text: "And the other one?", ts: "124", thread_ts: "123", channel_type: "channel" },
+      true,
+    );
+    const setStatus = client.apiCall;
+    await vi.waitFor(
+      () =>
+        expect(
+          setStatus.mock.calls.filter(
+            ([method, payload]) =>
+              method === "agents.sessions.setStatus" &&
+              (payload as { status?: string }).status === "processing",
+          ),
+        ).toHaveLength(2),
+      { timeout: 5_000 },
+    );
+    const titles = setStatus.mock.calls
+      .filter(([method]) => method === "agents.sessions.setStatus")
+      .map(([, payload]) => (payload as { title?: string }).title)
+      .filter(Boolean);
+    expect(titles).toEqual([]);
+  });
+
   it("keeps a self-thread DM reply on the main DM session", async () => {
     replyMock.mockResolvedValue({ text: "thread reply" });
     await run({ thread_ts: "123", parent_user_id: "U2" });
