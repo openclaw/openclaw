@@ -1,6 +1,6 @@
 import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
-import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
+import { buildChatMediaFetchHeaders } from "./chat-media-headers.ts";
 import {
   isManagedOutgoingMediaSource,
   resolveManagedOutgoingMediaSessionKey,

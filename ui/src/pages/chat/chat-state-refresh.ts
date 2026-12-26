@@ -1,6 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
-import { pendingForegroundReply, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import {
+  pendingForegroundReply,
+  pendingInitialTranscript,
+  pendingReconnectReply,
+} from "../../app/connection-bootstrap.ts";
 import type {
   ChatMetadataResult,
   ChatMetadataRefresh,
@@ -13,6 +17,7 @@ import {
   retireChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
 import {
@@ -37,7 +42,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
 import { flushChatQueueForEvent } from "./chat-send-actions.ts";
 import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
-import { applyChatMetadataCommands } from "./chat-session-commands.ts";
+import { applyChatMetadataCommands, readChatSessionCommands } from "./chat-session-commands.ts";
 import {
   refreshCurrentChatSessionList,
   retireChatModelSelectionOwnership,
@@ -307,7 +312,12 @@ export async function refreshChatMetadata(
     return;
   }
   const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
-    kind: options?.startup ? "startup" : undefined,
+    kind:
+      options?.startup ||
+      (isGatewayCapabilityAdvertised(binding.client, "chat-startup-commands-on-demand") &&
+        !readChatSessionCommands(host))
+        ? "startup"
+        : undefined,
   });
   const freshCatalog = applyChatModelCatalogSnapshot(host);
   if (binding.refreshPending?.refresh === refresh) {
@@ -423,6 +433,10 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     host.sessionKey === sessionKey &&
     resolveChatAgentId(host) === agentId;
   try {
+    const startup = !runId && pendingInitialTranscript(client);
+    if (startup && (!(await startup) || !ownsRequest())) {
+      return;
+    }
     const reply = pendingReconnectReply(client);
     if (reply && (!(await reply) || !ownsRequest())) {
       return;

@@ -602,7 +602,7 @@ export function createGatewayChatMetadataRuntime(params: {
     });
   };
 
-  const readStartup = async (
+  const readPreparedStartup = async (
     readParams: ChatStartupProjectionReadParams,
   ): Promise<ChatStartupProjectionResult | undefined> => {
     assertAgentDatabaseReadAdmitted(readParams.agentId);
@@ -671,6 +671,24 @@ export function createGatewayChatMetadataRuntime(params: {
       sessionModelCatalog: session.projection.modelCatalog,
       defaultModelCatalog: neutral.projection.modelCatalog,
     });
+  };
+
+  const readStartup = async (readParams: ChatStartupProjectionReadParams) => {
+    if (readParams.readPolicy !== "on-demand") {
+      return readPreparedStartup(readParams);
+    }
+    const catalogs = await readPreparedStartup({ ...readParams, readPolicy: "ready" });
+    const config = params.getConfig();
+    return {
+      ...catalogs,
+      metadata: {
+        swarmEnabled: resolveSwarmConfig(config, readParams.agentId).enabled,
+        requiredWorkerInferenceProfileId: resolveRequiredWorkerInferenceProfileId(
+          readParams,
+          config,
+        ),
+      },
+    };
   };
 
   const invalidate = () => {

@@ -607,11 +607,19 @@ it("keeps an unreceived command catalog out of an opted-in cursor delta", () =>
     const session = await seedSession("cursor-catalog");
     await appendText(session, "Retained", 1);
     const commands = [{ name: "fixture", description: "x".repeat(24_000) }];
+    let projectionAvailable = true;
     const context = await createHistoryReadContext({
-      readChatStartupProjection: async () => ({
-        commandsRevision: "current",
-        metadata: { commands, swarmEnabled: false },
-      }),
+      readChatStartupProjection: async () =>
+        projectionAvailable
+          ? {
+              commandsRevision: "current",
+              metadata: {
+                commands,
+                swarmEnabled: false,
+                requiredWorkerInferenceProfileId: "dedicated",
+              },
+            }
+          : undefined,
     });
     const client = adminClient("cursor-reader");
     client.connect.client = {
@@ -660,6 +668,17 @@ it("keeps an unreceived command catalog out of an opted-in cursor delta", () =>
     expect(asOptionalRecord(cached.metadata)?.commands).toBeUndefined();
     expect(cached.stateRevision).toMatchObject({ commands: "current" });
     expect(await read()).toMatchObject({ metadata: { commands } });
+    client.connect.caps = ["chat-startup-commands-on-demand"];
+    const opening = await read();
+    expect(opening.metadata).toEqual({
+      swarmEnabled: false,
+      requiredWorkerInferenceProfileId: "dedicated",
+    });
+    expect(asOptionalRecord(opening.metadata)?.commands).toBeUndefined();
+    expect(asOptionalRecord(opening.stateRevision)?.commands).toBeUndefined();
+    expect(await read(cursor, "stale")).toMatchObject({ metadata: { commands } });
+    projectionAvailable = false;
+    expect((await read()).metadata).toBeUndefined();
   }));
 
 it.each(["", "First words."])(

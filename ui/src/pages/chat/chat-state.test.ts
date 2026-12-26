@@ -1916,6 +1916,29 @@ describe("refreshChatMetadata", () => {
     }) as unknown as ChatPageHost;
   }
 
+  it("refreshes models without fetching deferred startup commands on invalidation", async () => {
+    const request = vi.fn(async (method: string) =>
+      method === "models.list" ? { models: [] } : { commands: [] },
+    );
+    const state = createMetadataState(request);
+    const client = state.client!;
+    Object.assign(client, {
+      hello: { features: { capabilities: ["chat-startup-commands-on-demand"] } },
+    });
+    try {
+      await refreshChatMetadata(state, { startup: true });
+      invalidateChatMetadataStore(client);
+      await refreshChatMetadata(state);
+      expect(requestCalls(request, "models.list")).toHaveLength(2);
+      expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
+      await revalidateChatMetadata(client, { agentId: "work", sessionKey: state.sessionKey });
+      expect(requestCalls(request, "chat.metadata")).toHaveLength(1);
+    } finally {
+      retireChatMetadataRequests(state);
+      state.sessions.dispose();
+    }
+  });
+
   it("ends a retired automatic catalog's loading before unrelated commands settle", async () => {
     const catalog = createDeferred<{ models: [] }>();
     const commands = createDeferred<{ commands: [] }>();

@@ -101,6 +101,19 @@ function remoteCommand(name: string, description: string) {
 }
 
 describe("refreshSlashCommands", () => {
+  it("does not reuse commands from a previous connection when the first demand fails", async () => {
+    const { client, request, refresh } = catalogFixture();
+    request
+      .mockResolvedValueOnce(commandResult("previous_viewer"))
+      .mockRejectedValueOnce(new Error("unavailable"));
+    await refresh("agent:main:shared");
+    expect(commandByName("previous_viewer")).toBeDefined();
+    vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    await refresh("agent:main:shared");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(commandByName("previous_viewer")).toBeUndefined();
+    expect(commandByName("new")).toBeDefined();
+  });
   it("keeps managed command catalogs scoped to the session when the same viewer switches chats", async () => {
     const { request, refresh } = catalogFixture();
     request.mockResolvedValueOnce(commandResult("notes_alex"));

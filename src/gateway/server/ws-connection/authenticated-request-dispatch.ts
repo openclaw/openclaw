@@ -63,6 +63,7 @@ import {
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
 import type { GatewayFrameWriteObserver } from "../connection-transport.js";
+import { noteInitialPresenceSubscription } from "../initial-presence.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -179,6 +180,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (sendResponse === send && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
+    const presenceWrite =
+      req.method === "sessions.messages.subscribe" && sendResponse === send && clients.has(client)
+        ? noteInitialPresenceSubscription(client, req.params)
+        : undefined;
     const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
     const requestTrace = upstreamTrace
       ? createChildDiagnosticTraceContext(upstreamTrace)
@@ -404,8 +409,22 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         initialPayload?: unknown,
         initialError?: ErrorShape,
         meta?: Record<string, unknown>,
-        observeWrite?: GatewayFrameWriteObserver,
+        downstream?: GatewayFrameWriteObserver,
       ) => {
+        const observeWrite: GatewayFrameWriteObserver | undefined =
+          !presenceWrite || !downstream
+            ? (presenceWrite ?? downstream)
+            : (bytes) => {
+                const sent = downstream(bytes);
+                const drain = presenceWrite(bytes);
+                return (failure) => {
+                  try {
+                    sent(failure);
+                  } finally {
+                    drain(failure);
+                  }
+                };
+              };
         let ok = initialOk;
         let payload = initialPayload;
         let error = initialError;

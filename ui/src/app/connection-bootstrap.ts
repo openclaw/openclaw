@@ -5,6 +5,24 @@ export type ConnectionBootstrapCoordinator = ReturnType<
 >;
 
 const MAX_CONNECTION_BOOTSTRAP_CONCURRENCY = 2;
+const INITIAL_TRANSCRIPT_GRACE_MS = 250;
+const MAX_INITIAL_TRANSCRIPT_WAIT_MS = 30_000;
+type InitialTranscript = {
+  ready: Promise<boolean>;
+  discovery?: ReturnType<typeof createDeferredCore<boolean>>;
+  discoveryReleased?: boolean;
+};
+const initialTranscripts = new WeakMap<object, InitialTranscript>();
+
+export function pendingInitialTranscript(client: object, priority?: "discovery") {
+  const initial = initialTranscripts.get(client);
+  if (initial && priority === "discovery" && !initial.discoveryReleased) {
+    initial.discovery ??= createDeferredCore<boolean>();
+    return initial.discovery.promise;
+  }
+  return initial?.ready;
+}
+
 const MAX_RECONNECT_PRIORITY_MS = 120_000;
 const MAX_RECONNECT_TURNS = 128;
 type ReconnectDispatch = {
@@ -93,6 +111,7 @@ type ForegroundPane = {
   sessionKey: string;
   client: object | null;
   ready: boolean;
+  transcriptPending?: boolean;
   replyHost?: object;
   replyRunId?: () => string | null | undefined;
   replyScope?: () => ReplyScope | undefined;
@@ -112,6 +131,57 @@ export function createConnectionBootstrapCoordinator() {
   let active = 0;
   let foregroundRoute: string | null | undefined = null;
   let foregroundPane: (ForegroundPane & { owner: object }) | undefined;
+  let firstConnection = true;
+  let initial: { reconcile: () => void; cancel: () => void } | undefined;
+  const holdInitialTranscript = (source: object) => {
+    const barrier = createDeferredCore<boolean>();
+    const gate: InitialTranscript = { ready: barrier.promise };
+    initialTranscripts.set(source, gate);
+    const until = Date.now() + MAX_INITIAL_TRANSCRIPT_WAIT_MS;
+    const finish = (resume: boolean) => {
+      clearTimeout(timer);
+      initialTranscripts.delete(source);
+      initial = undefined;
+      gate.discovery?.resolve(resume);
+      barrier.resolve(resume);
+    };
+    let timer = setTimeout(() => finish(true), MAX_INITIAL_TRANSCRIPT_WAIT_MS);
+    let resting = false;
+    const release = () => {
+      const remaining = until - Date.now();
+      if (resting && gate.discovery && !gate.discoveryReleased && remaining > 0) {
+        gate.discoveryReleased = true;
+        gate.discovery.resolve(true);
+        timer = setTimeout(() => finish(true), Math.min(remaining, INITIAL_TRANSCRIPT_GRACE_MS));
+      } else {
+        finish(true);
+      }
+    };
+    return {
+      cancel: () => finish(false),
+      reconcile: () => {
+        if (foregroundRoute === null) {
+          finish(true);
+          return;
+        }
+        const settled =
+          active === 0 &&
+          foregroundPane?.client === source &&
+          foregroundPane.sessionKey === foregroundRoute &&
+          foregroundPane.ready &&
+          !foregroundPane.transcriptPending;
+        if (settled !== resting) {
+          resting = settled;
+          clearTimeout(timer);
+          const remaining = Math.max(0, until - Date.now());
+          timer = setTimeout(
+            release,
+            resting ? Math.min(remaining, INITIAL_TRANSCRIPT_GRACE_MS) : remaining,
+          );
+        }
+      },
+    };
+  };
   const deadlines = new Map<string, number>();
   let priority:
     | {
@@ -204,12 +274,14 @@ export function createConnectionBootstrapCoordinator() {
       }
       task.started = true;
       active++;
+      initial?.reconcile();
       const finish = () => {
         task.resolve();
         if (tasks.get(key) === task) {
           tasks.delete(key);
           active--;
           drain();
+          initial?.reconcile();
         }
       };
       try {
@@ -308,6 +380,7 @@ export function createConnectionBootstrapCoordinator() {
   }
 
   const reset = (retainBudget = false) => {
+    initial?.cancel();
     finishPriority(false);
     if (!retainBudget) {
       deadlines.clear();
@@ -378,10 +451,18 @@ export function createConnectionBootstrapCoordinator() {
         reset(params.client !== null && (!client || client === params.client));
       }
       client = nextClient;
+      if (firstConnection && client) {
+        firstConnection = false;
+        if (foregroundRoute !== null && !priority) {
+          initial = holdInitialTranscript(client);
+          initial.reconcile();
+        }
+      }
       drain();
     },
     setForegroundRoute(this: void, sessionKey: string | null | undefined) {
       foregroundRoute = sessionKey;
+      initial?.reconcile();
       drain();
     },
     setForegroundPane(this: void, owner: object, state: ForegroundPane | null) {
@@ -390,6 +471,7 @@ export function createConnectionBootstrapCoordinator() {
       } else if (!state && foregroundPane?.owner === owner) {
         foregroundPane = undefined;
       }
+      initial?.reconcile();
       drain();
     },
     run(

@@ -19,7 +19,7 @@ type RemoteSlashCommandCacheEntry = {
 };
 
 const remoteSlashCommandCache = new WeakMap<
-  GatewayBrowserClient,
+  object,
   Map<string, Map<string, RemoteSlashCommandCacheEntry>>
 >();
 
@@ -53,10 +53,11 @@ function loadRemoteSlashCommands(
   ) {
     return Promise.resolve(buildFallbackSlashCommands());
   }
-  let cache = remoteSlashCommandCache.get(client);
+  const connection = client.hello ?? client;
+  let cache = remoteSlashCommandCache.get(connection);
   if (!cache) {
     cache = new Map();
-    remoteSlashCommandCache.set(client, cache);
+    remoteSlashCommandCache.set(connection, cache);
   }
   let variants = cache.get(sessionCacheKey(scope));
   if (!variants) {
@@ -110,7 +111,7 @@ export function invalidateSessionSlashCommands(
   scope: { agentId?: string; sessionKey?: string },
 ): void {
   refreshSeq += 1;
-  remoteSlashCommandCache.get(client)?.delete(sessionCacheKey(scope));
+  remoteSlashCommandCache.get(client.hello ?? client)?.delete(sessionCacheKey(scope));
 }
 
 export function applyRemoteSlashCommandsResult(
@@ -132,6 +133,7 @@ export async function refreshSlashCommands(params: {
   onResolved?: (commands: readonly SlashCommandDef[]) => void;
 }): Promise<void> {
   const seq = ++refreshSeq;
+  const connection = params.client?.hello;
   const agentId = params.agentId?.trim() || undefined;
   const projectId = params.sessionKey ? undefined : params.projectId?.trim() || undefined;
   const commands = params.client
@@ -142,7 +144,7 @@ export async function refreshSlashCommands(params: {
         sessionSkillScope: params.sessionSkillScope || undefined,
       })
     : undefined;
-  if (params.shouldApply?.() === false) {
+  if (params.client?.hello !== connection || params.shouldApply?.() === false) {
     return;
   }
   if (seq === refreshSeq) {

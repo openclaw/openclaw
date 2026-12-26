@@ -346,6 +346,7 @@ export abstract class ChatPaneStateOwner {
             sessionKey: resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }),
             client: state.client,
             ready: this.transcriptReady || getAcceptedChatHistorySession(state) !== undefined,
+            transcriptPending: !this.transcriptReady,
             replyHost: state,
             replyRunId: this.reconnectRun,
             replyScope: () => {

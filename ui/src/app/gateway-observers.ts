@@ -3,6 +3,7 @@ import type {
   ModelsSnapshotEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { EventLogEntry } from "../api/event-log.ts";
+import { loadGatewayHelloStorage } from "../api/gateway-hello-feature-catalog.ts";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import { invalidateChatMetadataStore } from "../lib/chat/chat-metadata-cache.ts";
 import {
@@ -243,8 +244,30 @@ export function createGatewayMetadataObserver(
                     catalog: structuredClone(catalog),
                   }
                 : undefined;
+          const requested = target;
           if (publishModelCatalogResult(currentRead, scope, catalog)) {
             held = nextReceipt;
+            if (
+              requested &&
+              nextReceipt &&
+              !("unchanged" in publication) &&
+              host.client &&
+              host.client === currentRead.client &&
+              !catalog.modelSelectionPolicy?.restricted &&
+              !catalog.refreshFailed &&
+              !catalog.pendingProviders?.length
+            ) {
+              const client = host.client;
+              const auth = client.auth;
+              void loadGatewayHelloStorage().then(
+                ({ saveModelRevision }) => {
+                  if (held === nextReceipt && client.auth === auth) {
+                    saveModelRevision(client, requested, nextReceipt.revision);
+                  }
+                },
+                () => undefined,
+              );
+            }
             return { ...event, payload: { target: publication.target, scope, catalog } };
           }
         }

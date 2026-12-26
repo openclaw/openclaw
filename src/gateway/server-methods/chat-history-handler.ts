@@ -119,6 +119,12 @@ export async function handleChatHistoryRequest({
   } = params;
   const pageCursor = decodeChatHistoryPageCursor(cursor);
   const controlUi = isControlUiClient(client?.connect.client);
+  const commandsOnDemand =
+    controlUi &&
+    method === "chat.startup" &&
+    knownState !== undefined &&
+    knownState.commands === undefined &&
+    hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_STARTUP_COMMANDS_ON_DEMAND);
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
   const retainedSessionId = retainedTranscript?.sessionId;
@@ -162,7 +168,8 @@ export async function handleChatHistoryRequest({
               agentId: sessionAgentId,
               sessionKey: canonicalKey,
               sessionEntry: entry,
-              readPolicy: method === "chat.history" ? "ready" : "current",
+              readPolicy:
+                method === "chat.history" ? "ready" : commandsOnDemand ? "on-demand" : "current",
             });
           } catch (error) {
             context.logGateway.debug(
@@ -292,19 +299,25 @@ export async function handleChatHistoryRequest({
         pendingInputs: typeof pendingInputs;
       },
     ) => {
-      const projected = projectOperatorModelRead(modelReadScope, payload);
+      const projected = projectOperatorModelRead(
+        modelReadScope,
+        commandsOnDemand && startupProjection?.metadata
+          ? { ...payload, metadata: startupProjection.metadata }
+          : payload,
+      );
       if (knownState === undefined) {
         return projected;
       }
       const deferCommands =
-        controlUi &&
-        projected.kind === "delta" &&
         projected.metadata !== undefined &&
-        knownState.commands === undefined &&
-        hasGatewayClientCap(
-          client?.connect.caps,
-          GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
-        );
+        (commandsOnDemand ||
+          (controlUi &&
+            projected.kind === "delta" &&
+            knownState.commands === undefined &&
+            hasGatewayClientCap(
+              client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
+            )));
       const stateRevision = {
         commands:
           startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,

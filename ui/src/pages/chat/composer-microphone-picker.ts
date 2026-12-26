@@ -1,7 +1,7 @@
 import type { TalkCatalogResult, TalkConfigResult } from "@openclaw/gateway-protocol";
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import { pendingInitialTranscript, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -208,6 +208,10 @@ export class ComposerMicrophoneOwner extends EventTarget {
       return;
     }
     const request = ++this.catalogRequest;
+    const startup = automatic && pendingInitialTranscript(client, "discovery");
+    if (startup && (!(await startup) || request !== this.catalogRequest)) {
+      return;
+    }
     const reply = automatic && pendingReconnectReply(client);
     if (reply && (!(await reply) || request !== this.catalogRequest)) {
       return;

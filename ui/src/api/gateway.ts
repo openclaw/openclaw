@@ -167,8 +167,24 @@ export class GatewayBrowserClient {
           remoteIngress: this.#remoteIngress,
           pendingDeviceTokenRetry: this.#deviceTokenRetry === "pending",
         });
+        if (
+          this.#helloFeatureCatalog === undefined &&
+          !this.#remoteIngress &&
+          (plan.params.modelCatalog || this.#opts.offlineRecoveryScope)
+        ) {
+          const catalog = await import("./gateway-hello-feature-catalog.ts")
+            .then(({ GatewayHelloFeatureCatalog }) =>
+              GatewayHelloFeatureCatalog.open(this.#opts, plan.params, this),
+            )
+            .catch(() => false as const);
+          context.assertCurrent();
+          this.#helloFeatureCatalog = catalog;
+        }
         if (this.#helloFeatureCatalog) {
-          plan.params.caps = this.#helloFeatureCatalog.offer(plan.params.caps);
+          plan.params.caps = this.#helloFeatureCatalog.offer(
+            plan.params.caps,
+            plan.params.modelCatalog,
+          );
         } else if (this.#helloFeatureCatalog !== false) {
           (plan.params.caps ??= []).push("hello-feature-catalog-v1");
           void import("./gateway-hello-feature-catalog.ts").then(

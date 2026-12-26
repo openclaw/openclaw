@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
-import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
+import { pendingInitialTranscript, pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
 import {
@@ -654,6 +654,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         this.#modelAuthRefresh = refresh;
         void (async () => {
           try {
+            const startup = pendingInitialTranscript(client);
+            if (startup && (!(await startup) || !currentAuth())) {
+              return;
+            }
             const reply = pendingReconnectReply(client);
             if (reply && !(await reply)) {
               return;

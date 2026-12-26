@@ -563,6 +563,7 @@ export async function prepareGatewayKernelState(params: {
   const presencePublisher = createPresencePublisher({
     scheduler,
     broadcast: connectionState.broadcast,
+    recipients: connectionState,
     incrementPresenceVersion,
     getHealthVersion,
     prepare: () => {

@@ -7,7 +7,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { loadChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatProps, ChatViewFrame } from "./chat-view-frame.ts";
-import { CompactAttachmentCard } from "./components/chat-attachment-card-solid.tsx";
+import { CompactAttachmentCard } from "./components/chat-attachment-card-header.tsx";
 import { MessageImages } from "./components/chat-message-deferred.tsx";
 import { ChatNotice } from "./components/chat-notice-view.tsx";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
