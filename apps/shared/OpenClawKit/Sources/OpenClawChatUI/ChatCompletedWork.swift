@@ -88,12 +88,12 @@ extension ChatTranscriptRow {
 
         return turns.enumerated().flatMap { index, turn -> [Self] in
             let isFenced = ownership.fenced[index]
-            // A handoff's closing line describes the whole request, not one run's work. Only OpenAI
-            // models mark what they say between tool calls, so only their turns fold; every other
-            // model's text stays where it was said (web isOpenAIWorkSegment, chat-turn-presentation.ts:219-243).
+            // A handoff's closing line describes the whole request, not one run's work. Fold only
+            // turns with a model author; the provider does not decide, so unlabelled text stays
+            // where it was said for every model (web hasWorkAuthor, chat-turn-presentation.ts).
             guard !liveTurns.contains(index), terminalReplies[index] != nil,
                   !turn.contains(where: { $0.workMessage?.hasConfirmedHandoff == true }),
-                  Self.isOpenAIWork(turn)
+                  Self.hasWorkAuthor(turn)
             else {
                 #if os(iOS)
                 if liveTurns.contains(index) {
@@ -121,7 +121,7 @@ extension ChatTranscriptRow {
                    terminalReplies[index] != nil || turn
                        .contains(where: { $0.workMessage?.resumesProjectedTurn == true })
                 {
-                    // A nested turn outside an OpenAI work fold may still have consecutive, linked operations.
+                    // A nested turn outside a completed-work fold may still have consecutive, linked operations.
                     return Self.coalescingActivityRuns(turn)
                 }
                 #endif
@@ -294,6 +294,11 @@ extension ChatTranscriptRow {
                 }
             }
         }
+        // Failed attempts stay inline beside their partial reply, even under a later answer.
+        let failedRunIDs = Set(turn.compactMap { row -> String? in
+            guard let message = row.workMessage, message.endsRunInFailure else { return nil }
+            return message.workRunID
+        })
         // Each visible answer bounds its own work. Keep later runs' tools below earlier answers.
         var projected = Array(turn[..<start])
         var lowerBound = start
@@ -303,6 +308,7 @@ extension ChatTranscriptRow {
                 range: lowerBound...reply,
                 finalIndex: reply,
                 continuationID: nil,
+                failedRunIDs: failedRunIDs,
                 runDurations: runDurations)
             lowerBound = reply + 1
         }
@@ -311,6 +317,7 @@ extension ChatTranscriptRow {
             range: lowerBound...end,
             finalIndex: finalIndex,
             continuationID: continuationID,
+            failedRunIDs: failedRunIDs,
             runDurations: runDurations)
         return projected + Array(turn[(end + 1)...])
     }
@@ -320,6 +327,7 @@ extension ChatTranscriptRow {
         range: ClosedRange<Int>,
         finalIndex: Int?,
         continuationID: UUID?,
+        failedRunIDs: Set<String>,
         runDurations: [String: Double]) -> [Self]
     {
         var work: [OpenClawChatMessage] = []
@@ -334,9 +342,11 @@ extension ChatTranscriptRow {
             {
                 continue
             }
+            let failedRun = source.workRunID.map(failedRunIDs.contains) ?? false
             // Only a later answer can put a failed result inside completed work (web :420-428).
-            let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
-                (!source.hasUnresolvedWork && !source.endsRunInFailure)
+            let canFold = !failedRun &&
+                ((finalIndex.map { cursor < $0 } ?? true) ||
+                    (!source.hasUnresolvedWork && !source.endsRunInFailure))
             // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
             // started, is blocked or was reviewed.
             if canFold, cursor != finalIndex, source.foldsAsWork,
@@ -604,9 +614,10 @@ extension ChatTranscriptRow {
         return (next, previous)
     }
 
-    /// Every model-authored row was answered by an OpenAI model. Host rows, streamed commentary and
-    /// subagent completions are not authors; a turn with no author does not fold.
-    static func isOpenAIWork(_ turn: [Self]) -> Bool {
+    /// A turn folds only when some model-authored assistant row exists. Host rows, streamed
+    /// commentary and subagent completions are not authors; the provider does not decide
+    /// whether work folds, only the content does.
+    static func hasWorkAuthor(_ turn: [Self]) -> Bool {
         var foundAuthor = false
         for row in turn {
             let messages: [OpenClawChatMessage] = switch row {
@@ -621,7 +632,6 @@ extension ChatTranscriptRow {
                 message.provider?.lowercased() != "openclaw" && message.streamSegmentID == nil &&
                 !message.content.contains(where: { $0.type == "subagent_completion" })
             {
-                guard message.isRecordedOpenAIModel else { return false }
                 foundAuthor = true
             }
         }
@@ -726,10 +736,9 @@ extension OpenClawChatMessage {
                 (self.role.lowercased() == "assistant" && self.content.contains(where: \.isWorkContent)))
     }
 
-    /// Tool output, reasoning, and narration that is not an explicit final answer; media and spoken
-    /// renditions stay visible (web isCollapsibleWorkGroup, chat-turn-presentation.ts:131-147).
-    /// Visible text is narration only when it is marked commentary, stopped for tool use, or rides
-    /// with tool blocks; a plain earlier reply stays visible.
+    /// Tool output, reasoning, and explicit commentary are work; media and spoken renditions stay
+    /// visible. Unlabelled assistant text is a reply, not work, whatever provider recorded it
+    /// (web isCollapsibleWorkGroup, chat-turn-presentation.ts:131-147).
     fileprivate var foldsAsWork: Bool {
         guard !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript, !self.hasWorkMedia else { return false }
         let role = self.role.lowercased()
@@ -737,14 +746,20 @@ extension OpenClawChatMessage {
         guard role == "assistant" else { return false }
         let phase = self.workPhase
         guard phase != "final_answer" else { return false }
-        return !self.hasWorkReplyContent || phase == "commentary" || self.stoppedForToolUse ||
-            self.content.contains { $0.isToolCall || $0.isToolResult }
+        return !self.hasWorkReplyContent || phase == "commentary"
     }
 
-    /// A tool call or result, or a reasoning step: what makes a fold worth showing.
+    /// A tool call or result, or reasoning with display text: what makes a fold worth showing.
     fileprivate var recordsWork: Bool {
         ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
-            self.content.contains(where: \.isWorkContent)
+            self.content.contains(where: \.isToolCall) ||
+            self.content.contains(where: \.isToolResult) ||
+            self.content.contains { block in
+                let type = block.type?.lowercased() ?? ""
+                guard type == "thinking" || type == "redacted_thinking" else { return false }
+                if type == "redacted_thinking" { return true }
+                return !(block.thinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
     }
 
     /// A row that shows only tool operations: no narration, media, final answer, or the
@@ -759,11 +774,11 @@ extension OpenClawChatMessage {
     }
 
     /// Where a reply ends: visible assistant output that is not commentary. Without a phase, a stop
-    /// for tool use is commentary. Failures do not disqualify it: a stopped or errored reply still
-    /// closes its turn (web isFinalReplyGroup and assistantMessageKind, chat-assistant-reply.ts:93-125).
+    /// for tool use is commentary. An interrupted or errored reply does not close the turn, so its
+    /// work stays inline (web isFinalReplyGroup, chat-assistant-reply.ts:93-125).
     fileprivate var isFinalReply: Bool {
         guard self.role.lowercased() == "assistant", !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript,
-              self.hasWorkReplyContent else { return false }
+              self.hasWorkReplyContent, !self.endsRunInFailure else { return false }
         let phase = self.workPhase
         return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
     }
@@ -797,30 +812,6 @@ extension OpenClawChatMessage {
 }
 
 extension OpenClawChatMessage {
-    /// The saved response, not the composer's model, says which model answered; a router counts by
-    /// the model it served (web isRecordedOpenAIModel, chat-turn-presentation.ts:186-216).
-    var isRecordedOpenAIModel: Bool {
-        func lowered(_ value: String?) -> String {
-            value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        }
-        let (model, provider, served) = (lowered(self.model), lowered(self.provider), lowered(self.responseModel))
-        guard !provider.isEmpty, !model.isEmpty else { return false }
-        let direct = ["openai", "codex", "openai-codex"].contains(provider)
-        func upstream(_ id: String) -> (provider: String, model: String)? {
-            let id = !direct && id.hasPrefix(provider + "/") ? String(id.dropFirst(provider.count + 1)) : id
-            guard let slash = id.firstIndex(of: "/") else { return nil }
-            let vendor = id[..<slash].trimmingCharacters(in: .whitespaces)
-            let name = id[id.index(after: slash)...].trimmingCharacters(in: .whitespaces)
-            return vendor.isEmpty || name.isEmpty ? nil : (vendor, name)
-        }
-        if let actual = upstream(served) { return actual.provider == "openai" }
-        let requested = upstream(model)
-        if direct { return requested.map { $0.provider == "openai" } ?? true }
-        guard let requested, requested.provider == "openai" else { return false }
-        let undated = served.replacingOccurrences(of: #"-\d{4}-\d{2}-\d{2}$"#, with: "", options: .regularExpression)
-        return served.isEmpty || served == requested.model || undated == requested.model
-    }
-
     /// A spoken realtime-voice rendition: its own footer identity, never collapsible work.
     var isRealtimeVoiceTranscript: Bool {
         self.provenance?.kind == "realtime_voice" || self.model == "realtime-voice"

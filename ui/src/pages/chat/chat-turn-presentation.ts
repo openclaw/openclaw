@@ -1,17 +1,17 @@
-import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
+import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
@@ -23,7 +23,11 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
-import { isHandoffBoundaryItem, readHandoffDisplay } from "./chat-sessions-yield.ts";
+import {
+  isHandoffBoundaryItem,
+  readHandoffDisplay,
+  toolCardNeedsUserAction,
+} from "./chat-sessions-yield.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -137,7 +141,11 @@ function isCollapsibleWorkGroup(item: TurnRenderItem): item is MessageGroup {
     (item.compaction && !item.runId) ||
     item.isStreaming ||
     groupHasVisibleReplyContent(item, false) ||
-    item.messages.some(({ message }) => isProviderVoiceTranscript(message))
+    item.messages.some(
+      ({ message }) =>
+        isProviderVoiceTranscript(message) ||
+        extractToolCardsCached(message).some(toolCardNeedsUserAction),
+    )
   ) {
     return false;
   }
@@ -174,39 +182,12 @@ function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
     item.kind === "group" &&
     !item.isStreaming &&
     assistantGroupCanOwnActiveRunStatus(item) &&
-    assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary"
+    assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary" &&
+    !groupEndsRunInFailure(item)
   );
 }
 
-function isRecordedOpenAIModel(record: Record<string, unknown>): boolean {
-  const model = normalizeLowercaseStringOrEmpty(record.model);
-  const provider = normalizeLowercaseStringOrEmpty(record.provider);
-  if (!provider || !model) {
-    return false;
-  }
-  const served = normalizeLowercaseStringOrEmpty(record.responseModel);
-  const direct = provider === "openai" || isLegacyCodexProviderId(provider);
-  const upstream = (id: string) =>
-    parseProviderModelRef(
-      !direct && id.startsWith(`${provider}/`) ? id.slice(provider.length + 1) : id,
-    );
-  const requested = upstream(model);
-  const actual = upstream(served);
-  if (actual) {
-    return actual.provider === "openai";
-  }
-  if (direct) {
-    return !requested || requested.provider === "openai";
-  }
-  return (
-    requested?.provider === "openai" &&
-    (!served ||
-      served === requested.model ||
-      served.replace(/-\d{4}-\d{2}-\d{2}$/, "") === requested.model)
-  );
-}
-
-function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number): boolean {
+function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): boolean {
   let foundAuthor = false;
   for (let index = start; index <= end; index++) {
     const item = turn[index]!;
@@ -224,13 +205,101 @@ function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number)
       ) {
         continue;
       }
-      if (!isRecordedOpenAIModel(record)) {
-        return false;
-      }
       foundAuthor = true;
     }
   }
   return foundAuthor;
+}
+
+function splitReasoningContent(
+  message: unknown,
+): { reasoning: Record<string, unknown>; visible?: Record<string, unknown> } | null {
+  const record = asRecord(message);
+  if (record?.role !== "assistant" || !Array.isArray(record.content)) {
+    return null;
+  }
+  const reasoningBlocks: unknown[] = [];
+  const visibleBlocks: unknown[] = [];
+  for (const block of record.content) {
+    if (asRecord(block)?.type === "thinking") {
+      reasoningBlocks.push(block);
+    } else {
+      visibleBlocks.push(block);
+    }
+  }
+  if (reasoningBlocks.length === 0) {
+    return null;
+  }
+  // Opaque reasoning can persist as an empty thinking block. Only split when the reasoning
+  // renderer has nonblank text to show, or Worked would open to nothing.
+  if (extractThinkingCached(record) === null) {
+    return null;
+  }
+  const reasoning: Record<string, unknown> = { ...record, content: reasoningBlocks };
+  delete reasoning.id;
+  delete reasoning.messageId;
+  delete reasoning.text;
+  delete reasoning.phase;
+  const metadata = asRecord(record["__openclaw"]);
+  if (metadata) {
+    const rest = { ...metadata };
+    delete rest.id;
+    delete rest.messageId;
+    delete rest.seq;
+    delete rest.truncated;
+    delete rest.mirrorOrigin;
+    delete rest.runTerminal;
+    delete rest.media;
+    reasoning["__openclaw"] = rest;
+  }
+  const visible = { ...record, content: visibleBlocks };
+  return resolveMessageVisibleContent(visible, normalizeMessage(visible)) === "none"
+    ? { reasoning }
+    : { reasoning, visible };
+}
+
+function splitMixedWorkGroup(
+  group: MessageGroup,
+): { reasoning: MessageGroup; visible: MessageGroup } | null {
+  const item: TurnRenderItem = group;
+  if (
+    group.role.toLowerCase() !== "assistant" ||
+    assistantGroupIsIndependentBoundary(group) ||
+    isCollapsibleWorkGroup(item) ||
+    group.messages.some(({ message }) => isProviderVoiceTranscript(message))
+  ) {
+    return null;
+  }
+  const reasoningMessages: MessageGroup["messages"] = [];
+  const visibleMessages: MessageGroup["messages"] = [];
+  for (const source of group.messages) {
+    const parts = splitReasoningContent(source.message);
+    if (!parts) {
+      visibleMessages.push(source);
+      continue;
+    }
+    reasoningMessages.push({
+      ...source,
+      key: `${source.key}:reasoning`,
+      message: parts.reasoning,
+      hasVisibleContent: true,
+    });
+    if (parts.visible) {
+      visibleMessages.push({ ...source, message: parts.visible });
+    }
+  }
+  if (reasoningMessages.length === 0 || visibleMessages.length === 0) {
+    return null;
+  }
+  return {
+    reasoning: {
+      ...group,
+      key: `${group.key}:reasoning`,
+      messages: reasoningMessages,
+      visibleContent: "none",
+    },
+    visible: { ...group, messages: visibleMessages },
+  };
 }
 
 function turnUserMessages(turn: TurnRenderItem[]): unknown[] {
@@ -314,6 +383,8 @@ export function collapseCompletedTurnWork(
     searchActive?: boolean;
     session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
     runDurations?: ReadonlyMap<string, number>;
+    showReasoning?: boolean;
+    drawsGroup?: (group: MessageGroup) => boolean;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
@@ -359,6 +430,8 @@ export function collapseCompletedTurnWork(
     : -1;
 
   const result: Array<TurnRenderItem | WorkGroupRenderItem> = [];
+  const showReasoning = opts.showReasoning !== false;
+  const drawsGroup = opts.drawsGroup ?? (() => true);
   for (const [turnIndex, turn] of turns.entries()) {
     const isLive =
       turnIndex === liveTurnIndex ||
@@ -391,10 +464,8 @@ export function collapseCompletedTurnWork(
     if (
       lastHandoff >= 0 &&
       (lastHandoff >= finalReplyIndex ||
-        !terminalReply.messages.some(
-          ({ message }) =>
-            assistantMessageCanOwnTurnActions(message, true) &&
-            isRecordedOpenAIModel(asRecord(message) ?? {}),
+        !terminalReply.messages.some(({ message }) =>
+          assistantMessageCanOwnTurnActions(message, true),
         ))
     ) {
       const trailing = turn.slice(finalReplyIndex + 1);
@@ -413,10 +484,16 @@ export function collapseCompletedTurnWork(
       );
       continue;
     }
+    const failedRunIds = new Set<string>();
+    for (const item of turn) {
+      if (item.kind === "group" && item.runId !== undefined && groupEndsRunInFailure(item)) {
+        failedRunIds.add(item.runId);
+      }
+    }
     const replyRunIds = new Set<string>();
     for (const item of turn) {
       if (item.kind === "stream-run") {
-        if (item.runId) {
+        if (item.runId && !failedRunIds.has(item.runId)) {
           replyRunIds.add(item.runId);
         }
         continue;
@@ -425,7 +502,10 @@ export function collapseCompletedTurnWork(
         continue;
       }
       const includeText = item.role.toLowerCase() !== "tool";
-      if (item.isStreaming || groupHasVisibleReplyContent(item, includeText)) {
+      if (
+        !failedRunIds.has(item.runId) &&
+        (item.isStreaming || groupHasVisibleReplyContent(item, includeText))
+      ) {
         replyRunIds.add(item.runId);
       }
     }
@@ -436,7 +516,7 @@ export function collapseCompletedTurnWork(
       }
       segmentEnd += 1;
     }
-    if (!isOpenAIWorkSegment(turn, segmentStart, segmentEnd)) {
+    if (!hasWorkAuthor(turn, segmentStart, segmentEnd)) {
       result.push(...turn);
       continue;
     }
@@ -459,12 +539,39 @@ export function collapseCompletedTurnWork(
     const groups: MessageGroup[] = [];
     const answers: TurnRenderItem[] = [];
     const workRunIds = new Set<string | undefined>();
+    let splitTerminalReply: MessageGroup | undefined;
+    const inFailedRun = (group: MessageGroup | undefined) =>
+      group?.runId !== undefined && failedRunIds.has(group.runId);
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
+      const group = item.kind === "group" ? item : undefined;
+      const split = showReasoning && group ? splitMixedWorkGroup(group) : null;
+      const workAllowed =
+        group !== undefined &&
+        !inFailedRun(group) &&
+        (index < finalReplyIndex ||
+          (!groupHasFailedResult(group) && !groupEndsRunInFailure(group)));
+      if (split && workAllowed && isCollapsibleWorkGroup(split.reasoning)) {
+        groups.push(split.reasoning);
+        if (earlierRunReplies.size > 0) {
+          let runId = split.reasoning.runId;
+          for (let next = index + 1; runId === undefined && next <= segmentEnd; next += 1) {
+            const later = turn[next]!;
+            runId = later.kind === "group" ? later.runId : undefined;
+          }
+          workRunIds.add(runId);
+        }
+        if (index === finalReplyIndex) {
+          splitTerminalReply = split.visible;
+        }
+        answers.push(split.visible);
+        continue;
+      }
       if (
         index !== finalReplyIndex &&
         isCollapsibleWorkGroup(item) &&
         !earlierRunReplies.has(item) &&
+        !inFailedRun(item) &&
         (index < finalReplyIndex || (!groupHasFailedResult(item) && !groupEndsRunInFailure(item)))
       ) {
         groups.push(item);
@@ -480,14 +587,14 @@ export function collapseCompletedTurnWork(
         answers.push(item);
       }
     }
-    if (groups.length === 0) {
+    if (!groups.some(drawsGroup)) {
       result.push(...turn);
       continue;
     }
     const firstAnswer = answers.find((answer): answer is MessageGroup => answer.kind === "group");
     const ownerReply =
       earlierRunReplies.size === 0
-        ? terminalReply
+        ? (splitTerminalReply ?? terminalReply)
         : workRunIds.size === 1 && firstAnswer && workRunIds.has(firstAnswer.runId)
           ? firstAnswer
           : undefined;

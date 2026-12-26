@@ -1,0 +1,601 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
+import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({ name: "Worked fold" });
+const viewport = { width: 1280, height: 1100 };
+const provider = { provider: "openrouter", model: "qwen/qwen4-35b-a3b" };
+
+async function captureProof(page: Page, name: string) {
+  const dir = process.env.OPENCLAW_WORKED_FOLD_PROOF_DIR;
+  if (!dir) {
+    return;
+  }
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: path.join(dir, `${name}.png`) });
+}
+
+suite.define(() => {
+  it("folds completed non-OpenAI work while keeping ordinary reply text visible", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-qwen";
+      const runId = "qwen-research";
+      const now = Date.now();
+      const started = now - 30_000;
+      let seq = 0;
+      const row = (
+        role: string,
+        content: unknown,
+        extra: Record<string, unknown> & { __openclaw?: Record<string, unknown> } = {},
+      ) => {
+        seq += 1;
+        const { __openclaw: metadata, ...rest } = extra;
+        return {
+          role,
+          content,
+          ...rest,
+          timestamp: started + seq * 1_000,
+          __openclaw: { id: `worked-fold-${seq}`, seq, ...metadata },
+        };
+      };
+      const assistant = (content: unknown, extra: Record<string, unknown> = {}) =>
+        row("assistant", content, {
+          ...provider,
+          runId,
+          __openclaw: { runId },
+          ...extra,
+        });
+      const result = (toolCallId: string, toolName: string, text: string) =>
+        row("toolResult", [{ type: "text", text }], {
+          toolCallId,
+          toolName,
+          isError: false,
+          runId,
+          __openclaw: { runId },
+        });
+      const finalText = "Use the compact spacing for the updated panel.";
+      const messages = [
+        row("user", "Compare the three design notes."),
+        assistant([{ type: "thinking", thinking: "First, read the layout notes." }], {
+          stopReason: "toolUse",
+        }),
+        assistant(
+          [{ type: "toolCall", id: "read-notes", name: "read", arguments: { path: "notes.md" } }],
+          { stopReason: "toolUse" },
+        ),
+        result("read-notes", "read", "notes.md loaded"),
+        assistant(
+          [
+            { type: "text", text: "I'll check the spacing note before comparing." },
+            {
+              type: "toolCall",
+              id: "read-spacing",
+              name: "read",
+              arguments: { path: "spacing.md" },
+            },
+          ],
+          { stopReason: "toolUse" },
+        ),
+        result("read-spacing", "read", "spacing.md loaded"),
+        assistant([{ type: "thinking", thinking: "The spacing notes disagree." }], {
+          stopReason: "toolUse",
+        }),
+        assistant(
+          [
+            {
+              type: "thinking",
+              thinking: "Use the compact spacing; it matches the current panel.",
+            },
+            { type: "text", text: finalText },
+          ],
+          { stopReason: "stop" },
+        ),
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-qwen",
+            label: "Qwen research notes",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText(finalText, { exact: true }).waitFor();
+      await thread
+        .getByText("I'll check the spacing note before comparing.", { exact: true })
+        .waitFor();
+      await captureProof(page, "completed-collapsed");
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+      await expect.poll(() => worked.first().textContent()).toContain("Worked");
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(0);
+      await worked.first().click();
+      const thinking = thread.locator(".chat-thinking");
+      await expect.poll(() => thinking.count()).toBe(3);
+      await captureProof(page, "completed-expanded");
+      const text = (await thread.textContent()) ?? "";
+      const order = [
+        "First, read the layout notes.",
+        "The spacing notes disagree.",
+        "Use the compact spacing; it matches the current panel.",
+      ].map((fragment) => text.indexOf(fragment));
+      expect(order.every((position) => position >= 0)).toBe(true);
+      expect(order).toEqual(order.toSorted((left, right) => left - right));
+      expect(text).toContain(finalText);
+      expect(text).toContain("I'll check the spacing note before comparing.");
+      await page.reload();
+      await thread.getByText(finalText, { exact: true }).waitFor();
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+      await captureProof(page, "completed-reloaded");
+      await page.locator(".chat-header-session-menu__trigger").click();
+      const menu = page.locator("openclaw-chat-header-session-menu > .chat-header-session-menu");
+      await menu.getByRole("menuitem", { name: "View", exact: true }).hover();
+      const reasoning = menu.getByRole("menuitemcheckbox", { name: "Reasoning" });
+      await reasoning.click();
+      await expect.poll(() => reasoning.getAttribute("aria-checked")).toBe("false");
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await page.reload();
+      await thread.getByText(finalText, { exact: true }).waitFor();
+      await expect.poll(() => worked.count()).toBe(1);
+      await worked.first().click();
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(0);
+      await captureProof(page, "completed-reasoning-off");
+    }));
+
+  it("folds a resumed wait and keeps a stopped partial reply inline", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-wait";
+      const now = Date.now();
+      const started = now - 30_000;
+      let seq = 0;
+      const row = (
+        role: string,
+        content: unknown,
+        extra: Record<string, unknown> & { __openclaw?: Record<string, unknown> } = {},
+      ) => {
+        seq += 1;
+        const { __openclaw: metadata, ...rest } = extra;
+        return {
+          role,
+          content,
+          ...rest,
+          timestamp: started + seq * 1_000,
+          __openclaw: { id: `worked-fold-wait-${seq}`, seq, ...metadata },
+        };
+      };
+      const assistant = (runId: string, content: unknown, extra: Record<string, unknown> = {}) =>
+        row("assistant", content, {
+          ...provider,
+          runId,
+          __openclaw: { runId },
+          ...extra,
+        });
+      const messages = [
+        row("user", "Check whether the preview build finished."),
+        assistant("preview-build", [{ type: "text", text: "Building the preview." }], {
+          phase: "commentary",
+          stopReason: "toolUse",
+        }),
+        assistant(
+          "preview-build",
+          [{ type: "toolCall", id: "pause", name: "sessions_yield", arguments: {} }],
+          { stopReason: "toolUse" },
+        ),
+        row(
+          "toolResult",
+          JSON.stringify({ status: "yielded", acknowledgment: "Waiting for the preview build." }),
+          {
+            toolCallId: "pause",
+            toolName: "sessions_yield",
+            runId: "preview-build",
+            __openclaw: { runId: "preview-build" },
+          },
+        ),
+        assistant("preview-check", [{ type: "text", text: "Checking the links." }], {
+          phase: "commentary",
+          __openclaw: { runId: "preview-check", continuation: { source: "exec" } },
+        }),
+        assistant(
+          "preview-check",
+          [{ type: "text", text: "The preview build finished successfully." }],
+          {
+            phase: "final_answer",
+            stopReason: "stop",
+            __openclaw: {
+              runId: "preview-check",
+              recordTimestampMs: started + 6_000,
+            },
+          },
+        ),
+        row("user", "Draft a migration plan."),
+        assistant(
+          "migration-stop",
+          [
+            {
+              type: "toolCall",
+              id: "migration-read",
+              name: "read",
+              arguments: { path: "migration.md" },
+            },
+          ],
+          { stopReason: "toolUse" },
+        ),
+        row("toolResult", [{ type: "text", text: "migration.md loaded" }], {
+          toolCallId: "migration-read",
+          toolName: "read",
+          isError: false,
+          runId: "migration-stop",
+          __openclaw: { runId: "migration-stop" },
+        }),
+        assistant(
+          "migration-stop",
+          [{ type: "text", text: "I started drafting the migration plan." }],
+          {
+            stopReason: "aborted",
+            openclawAbort: { aborted: true },
+          },
+        ),
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-wait",
+            label: "Resumed wait and stopped turn",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("The preview build finished successfully.", { exact: true }).waitFor();
+      await thread.getByText("I started drafting the migration plan.", { exact: true }).waitFor();
+      await captureProof(page, "wait-stopped");
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      const stoppedRead = thread
+        .locator(".chat-tool-row")
+        .filter({ hasText: "migration.md" })
+        .first();
+      await expect.poll(() => stoppedRead.isVisible()).toBe(true);
+      await expect
+        .poll(() =>
+          thread.getByText("I started drafting the migration plan.", { exact: true }).count(),
+        )
+        .toBe(1);
+      await expect.poll(() => thread.getByText("Interrupted", { exact: true }).count()).toBe(1);
+    }));
+
+  it("keeps recovered mixed reply identity, attachment, and reaction outside Worked", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-recovery";
+      const messageId = "recovered-mixed-reply";
+      const runId = "recovered-run";
+      const now = Date.now();
+      const attachment = {
+        path: "/workspace/recovered-proof.txt",
+        contentType: "text/plain",
+        fileName: "recovered-proof.txt",
+      };
+      const messages = [
+        {
+          role: "user",
+          content: "Recover the full saved note.",
+          timestamp: now - 5_000,
+          __openclaw: { id: "recovery-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "thinking", thinking: "Saved reasoning preview." },
+            { type: "text", text: "Answer preview." },
+          ],
+          timestamp: now - 4_000,
+          __openclaw: { id: messageId, seq: 2, runId, truncated: true, media: [attachment] },
+        },
+      ];
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-recovery",
+            label: "Recovered mixed reply",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        deferredMethods: ["chat.message.get"],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+        sessionReactions: {
+          [sessionKey]: {
+            [messageId]: [
+              { emoji: "👍", count: 1, identities: [{ id: "peer:reviewer", label: "Peer" }] },
+            ],
+          },
+        },
+      });
+      await page.route("**/__openclaw__/assistant-media**", (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("meta") === "1") {
+          return route.fulfill({ json: mediaTicketPayload("recovered-proof-ticket") });
+        }
+        return route.fulfill({
+          body: "Recovered proof attachment.\n",
+          contentType: "text/plain; charset=utf-8",
+          headers: { "content-disposition": 'attachment; filename="recovered-proof.txt"' },
+        });
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const request = await gateway.waitForRequest("chat.message.get");
+      expect(request.params).toMatchObject({ sessionKey, messageId });
+      await gateway.resolveDeferred("chat.message.get", {
+        ok: true,
+        message: {
+          role: "assistant",
+          content: "Recovered full answer.",
+          __openclaw: { id: messageId, media: [attachment] },
+        },
+      });
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Recovered full answer.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await worked.first().click();
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(1);
+      const recoveredReasoning = (await thread.locator(".chat-thinking").allTextContents()).join(
+        " ",
+      );
+      expect(recoveredReasoning).toContain("Saved reasoning preview.");
+      expect(recoveredReasoning).not.toContain("Recovered full answer.");
+      const attachmentHosts = thread.locator(".chat-assistant-attachments");
+      await expect.poll(() => attachmentHosts.count()).toBe(1);
+      const reactions = thread.locator(`.chat-message-reactions[data-message-id="${messageId}"]`);
+      await expect.poll(() => reactions.count()).toBe(1);
+      await expect
+        .poll(() => thread.locator(".chat-work-group .chat-assistant-attachments").count())
+        .toBe(0);
+      await expect
+        .poll(() => thread.locator(".chat-work-group .chat-message-reactions").count())
+        .toBe(0);
+      await expect
+        .poll(() => thread.locator(".chat-work-group").getByText("Recovered full answer.").count())
+        .toBe(0);
+      await expect
+        .poll(() => thread.getByText("Recovered full answer.", { exact: true }).count())
+        .toBe(1);
+      await captureProof(page, "recovered-mixed");
+    }));
+
+  it("folds reasoning from an earlier mixed reply while keeping both answers visible", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-earlier-mixed";
+      const now = Date.now();
+      const messages = [
+        {
+          role: "user",
+          content: "Compare both runs.",
+          timestamp: now - 5_000,
+          __openclaw: { id: "earlier-mixed-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "thinking", thinking: "Earlier reasoning." },
+            { type: "text", text: "Earlier answer." },
+          ],
+          timestamp: now - 4_000,
+          __openclaw: { id: "earlier-mixed-answer", seq: 2, runId: "earlier-run" },
+          runId: "earlier-run",
+          stopReason: "stop",
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "thinking", thinking: "Later reasoning." },
+            { type: "text", text: "Later answer." },
+          ],
+          timestamp: now - 3_000,
+          __openclaw: { id: "later-mixed-answer", seq: 3, runId: "later-run" },
+          runId: "later-run",
+          stopReason: "stop",
+        },
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-earlier-mixed",
+            label: "Earlier mixed reply",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Earlier answer.", { exact: true }).waitFor();
+      await thread.getByText("Later answer.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await worked.first().click();
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(2);
+      const reasoningText = (await thread.locator(".chat-thinking").allTextContents()).join(" ");
+      expect(reasoningText).toContain("Earlier reasoning.");
+      expect(reasoningText).toContain("Later reasoning.");
+      expect(reasoningText).not.toContain("Earlier answer.");
+      expect(reasoningText).not.toContain("Later answer.");
+      await expect.poll(() => thread.getByText("Earlier answer.", { exact: true }).count()).toBe(1);
+      await expect.poll(() => thread.getByText("Later answer.", { exact: true }).count()).toBe(1);
+      await captureProof(page, "earlier-mixed");
+    }));
+
+  it("keeps a failed follow-up activity inline after an earlier completed answer", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-failed-follow-up";
+      const now = Date.now();
+      const messages = [
+        {
+          role: "user",
+          content: "Complete the first pass and then check the follow-up.",
+          timestamp: now - 7_000,
+          __openclaw: { id: "failed-follow-up-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "Checking the first pass." }],
+          timestamp: now - 6_000,
+          phase: "commentary",
+          runId: "first-pass",
+          __openclaw: { id: "failed-follow-up-commentary", seq: 2, runId: "first-pass" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "First pass complete." }],
+          timestamp: now - 5_000,
+          runId: "first-pass",
+          stopReason: "stop",
+          __openclaw: { id: "failed-follow-up-answer", seq: 3, runId: "first-pass" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            {
+              type: "toolCall",
+              id: "follow-up-read",
+              name: "read",
+              arguments: { path: "follow-up.md" },
+            },
+          ],
+          timestamp: now - 4_000,
+          runId: "follow-up-run",
+          stopReason: "toolUse",
+          __openclaw: { id: "failed-follow-up-read", seq: 4, runId: "follow-up-run" },
+        },
+        {
+          role: "toolResult",
+          toolCallId: "follow-up-read",
+          toolName: "read",
+          isError: false,
+          content: [{ type: "text", text: "follow-up.md loaded" }],
+          timestamp: now - 3_500,
+          runId: "follow-up-run",
+          __openclaw: { id: "failed-follow-up-result", seq: 5, runId: "follow-up-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "I started the follow-up before it failed." }],
+          timestamp: now - 3_000,
+          runId: "follow-up-run",
+          stopReason: "error",
+          __openclaw: { id: "failed-follow-up-partial", seq: 6, runId: "follow-up-run" },
+        },
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-failed-follow-up",
+            label: "Failed follow-up",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("First pass complete.", { exact: true }).waitFor();
+      await thread
+        .getByText("I started the follow-up before it failed.", { exact: true })
+        .waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect
+        .poll(() => thread.locator(".chat-work-group").getByText("follow-up.md").count())
+        .toBe(0);
+      const followUp = thread.locator(".chat-tool-row").filter({ hasText: "follow-up.md" });
+      await expect.poll(() => followUp.count()).toBe(1);
+      await expect.poll(() => followUp.first().isVisible()).toBe(true);
+      await expect
+        .poll(() =>
+          thread.getByText("I started the follow-up before it failed.", { exact: true }).count(),
+        )
+        .toBe(1);
+      await expect
+        .poll(() =>
+          thread
+            .getByText("I started the follow-up before it failed.", { exact: true })
+            .isVisible(),
+        )
+        .toBe(true);
+      await captureProof(page, "failed-follow-up");
+    }));
+});

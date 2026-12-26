@@ -83,24 +83,24 @@ function expectHistory(messages: unknown[], shown: number[], folded: number[]) {
 }
 beforeEach(() => resetChatThreadState());
 
-it("folds only recorded OpenAI work as consecutive turns and the selected model change", () => {
+it("folds recorded work across providers and model changes as consecutive turns", () => {
   const claude = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
   const gpt = { provider: "clawrouter", model: "openai/gpt-5.5" };
   const imported = { provider: "openai", model: "native-history" };
   const claudeImported = { provider: "claude-cli", model: "native-history" };
   const turns = [
-    { progress: claude, response: claude, fold: false },
-    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5" }, fold: true },
-    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5-2026-08-01" }, fold: true },
-    { progress: gpt, response: { ...gpt, responseModel: "other-2026-08-01" }, fold: false },
-    { progress: gpt, response: { ...gpt, responseModel: claude.model }, fold: false },
-    { progress: gpt, response: { ...gpt, responseModel: "unidentified-upstream" }, fold: false },
-    { progress: gpt, response: { ...claude, responseModel: gpt.model }, fold: true },
-    { progress: claude, response: openAIModel, fold: false },
-    { progress: imported, response: imported, fold: true },
-    { progress: claudeImported, response: claudeImported, fold: false },
-    { progress: {}, response: {}, fold: false },
-  ].map(({ progress, response, fold }, i) => {
+    { progress: claude, response: claude },
+    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5" } },
+    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5-2026-08-01" } },
+    { progress: gpt, response: { ...gpt, responseModel: "other-2026-08-01" } },
+    { progress: gpt, response: { ...gpt, responseModel: claude.model } },
+    { progress: gpt, response: { ...gpt, responseModel: "unidentified-upstream" } },
+    { progress: gpt, response: { ...claude, responseModel: gpt.model } },
+    { progress: claude, response: openAIModel },
+    { progress: imported, response: imported },
+    { progress: claudeImported, response: claudeImported },
+    { progress: {}, response: {} },
+  ].map(({ progress, response }, i) => {
     const start = 1_000 * (i + 1);
     const prompt = message("user", `Check file ${i}`, start);
     const update = message("assistant", `Inspecting file ${i}`, start + 1, {
@@ -116,9 +116,9 @@ it("folds only recorded OpenAI work as consecutive turns and the selected model 
     const history = [prompt, update, read, answer];
     return {
       history,
-      visible: fold ? [prompt, answer] : [prompt, update, answer],
-      activity: fold ? [] : [read],
-      work: fold ? [update, read] : [],
+      visible: [prompt, answer],
+      activity: [],
+      work: [update, read],
     };
   });
   const groups = cachedGroups(turns.flatMap((turn) => turn.history));
@@ -148,6 +148,30 @@ it("keeps provider speech separate from answer ownership and completed-work roll
   ]);
   expect(assistantGroupCanOwnActiveRunStatus(groups[1]!)).toBe(true);
   expect(assistantGroupCanOwnActiveRunStatus(groups[2]!)).toBe(false);
+  expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toEqual(groups);
+});
+
+it.each([
+  {
+    name: "stopped partial reply",
+    terminal: { stopReason: "aborted", openclawAbort: { aborted: true } },
+  },
+  { name: "failed partial reply", terminal: { stopReason: "error" } },
+])("keeps a non-OpenAI $name out of the completed-work fold", ({ terminal }) => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const messages = [
+    message("user", "Inspect the layout", 1),
+    message("assistant", [{ type: "toolCall", id: "read", name: "read", arguments: {} }], 2, {
+      ...provider,
+      stopReason: "toolUse",
+    }),
+    tool("read", 3),
+    message("assistant", "I started inspecting the layout.", 4, {
+      ...provider,
+      ...terminal,
+    }),
+  ];
+  const groups = cachedGroups(messages);
   expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toEqual(groups);
 });
 
@@ -248,16 +272,178 @@ it.each([
     openAIMessage([thinking, outcome], 3000),
   ];
   const groups = groupHistory(messages, true);
-  expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toMatchObject([
+  const collapsed = collapseCompletedTurnWork(groups, { sessionKey, runWorking: false });
+  expect(collapsed).toMatchObject([
     { kind: "group", role: "user" },
-    { kind: "work-group", groups: [{ messages: [{ message: messages[1] }] }] },
-    { kind: "group", messages: [{ message: messages[2] }] },
+    {
+      kind: "work-group",
+      groups: [
+        { messages: [{ message: { content: [{ type: "thinking" }] } }] },
+        { messages: [{ message: { content: [{ type: "thinking" }] } }] },
+      ],
+    },
+    { kind: "group", messages: [{ message: { content: [outcome] } }] },
   ]);
+  expect(JSON.stringify(collapsed[1])).toContain("Checking the evidence.");
+  expect(JSON.stringify(collapsed[2])).not.toContain("Checking the evidence.");
+  if (collapsed[1]?.kind === "work-group") {
+    for (const group of collapsed[1].groups) {
+      for (const source of group.messages) {
+        expect(source.message).toMatchObject({ content: [{ type: "thinking" }] });
+      }
+    }
+  }
   const reasoning = groups[1];
   expect(reasoning?.kind).toBe("group");
   if (reasoning?.kind === "group") {
     expect(assistantGroupCanOwnActiveRunStatus(reasoning)).toBe(false);
   }
+});
+
+it("folds non-OpenAI reasoning work while keeping a mixed reasoning and answer message visible", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const thinking = { type: "thinking", thinking: "Checking the evidence." };
+  const confirmation = { type: "thinking", thinking: "Confirming the fix." };
+  const messages = [
+    message("user", "Check it.", 1_000),
+    message("assistant", [thinking], 2_000, provider),
+    message("assistant", [confirmation, textBlock("The layout is fixed.")], 3_000, provider),
+  ];
+  const groups = groupHistory(messages, true);
+  const collapsed = collapseCompletedTurnWork(groups, { sessionKey, runWorking: false });
+  expect(collapsed).toMatchObject([
+    { kind: "group", role: "user" },
+    {
+      kind: "work-group",
+      groups: [
+        { messages: [{ message: { content: [thinking] } }] },
+        { messages: [{ message: { content: [confirmation] } }] },
+      ],
+    },
+    { kind: "group", messages: [{ message: { content: [textBlock("The layout is fixed.")] } }] },
+  ]);
+  expect(JSON.stringify(collapsed[1])).toContain("Checking the evidence.");
+  expect(JSON.stringify(collapsed[1])).toContain("Confirming the fix.");
+  expect(JSON.stringify(collapsed[1])).not.toContain("The layout is fixed.");
+  expect(JSON.stringify(collapsed[2])).not.toContain("Confirming the fix.");
+});
+
+it("keeps persisted attachments on the visible mixed-message reply", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const attachment = {
+    path: "/tmp/diagram.png",
+    contentType: "image/png",
+    fileName: "diagram.png",
+  };
+  const messages = [
+    message("user", "Review the diagram.", 1),
+    message(
+      "assistant",
+      [
+        { type: "thinking", thinking: "Checking the diagram." },
+        { type: "text", text: "The diagram is correct." },
+      ],
+      2,
+      {
+        ...provider,
+        __openclaw: { id: "persisted-diagram-reply", media: [attachment], truncated: true },
+      },
+    ),
+  ];
+  const groups = groupHistory(messages, true);
+  const collapsed = collapseCompletedTurnWork(groups, { sessionKey, runWorking: false });
+  expect(collapsed).toMatchObject([
+    { kind: "group", role: "user" },
+    {
+      kind: "work-group",
+      groups: [{ messages: [{ message: { content: [{ type: "thinking" }] } }] }],
+    },
+    {
+      kind: "group",
+      messages: [{ message: { content: [{ type: "text", text: "The diagram is correct." }] } }],
+    },
+  ]);
+  const foldedJson = JSON.stringify(collapsed[1]);
+  const visibleJson = JSON.stringify(collapsed[2]);
+  expect(foldedJson).not.toContain("diagram.png");
+  expect(foldedJson).not.toContain("persisted-diagram-reply");
+  expect(foldedJson).not.toContain('"truncated":true');
+  expect(visibleJson).toContain("diagram.png");
+  expect(visibleJson).toContain("persisted-diagram-reply");
+  expect(visibleJson).toContain('"truncated":true');
+});
+
+it("keeps a stopped follow-up's activity outside an earlier completed fold", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const messages = [
+    message("user", "Compare the notes.", 1),
+    message("assistant", [{ type: "text", text: "Checking the first pass." }], 2, {
+      ...provider,
+      runId: "first-run",
+      phase: "commentary",
+    }),
+    message("assistant", [{ type: "text", text: "First answer." }], 3, {
+      ...provider,
+      runId: "first-run",
+      stopReason: "stop",
+    }),
+    message(
+      "assistant",
+      [{ type: "toolCall", id: "follow-read", name: "read", arguments: { path: "follow-up.md" } }],
+      4,
+      { ...provider, runId: "follow-up-run", stopReason: "toolUse" },
+    ),
+    tool("follow-read", 5, { runId: "follow-up-run" }),
+    message("assistant", [{ type: "text", text: "I started the follow-up." }], 6, {
+      ...provider,
+      runId: "follow-up-run",
+      stopReason: "aborted",
+      openclawAbort: { aborted: true },
+    }),
+  ];
+  const items = projected(messages);
+  const folded = JSON.stringify(work(items));
+  expect(folded).toContain("Checking the first pass.");
+  expect(folded).not.toContain("follow-up.md");
+  const serialized = JSON.stringify(items);
+  expect(serialized.indexOf("First answer.")).toBeLessThan(serialized.indexOf("follow-up.md"));
+  expect(serialized.indexOf("First answer.")).toBeLessThan(
+    serialized.indexOf("I started the follow-up."),
+  );
+  expect(serialized).toContain("I started the follow-up.");
+});
+
+it("folds reasoning from an earlier mixed reply while keeping both answers visible", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const messages = [
+    message("user", "Compare the runs.", 1),
+    message(
+      "assistant",
+      [
+        { type: "thinking", thinking: "Earlier reasoning." },
+        { type: "text", text: "Earlier answer." },
+      ],
+      2,
+      { ...provider, runId: "earlier-run", stopReason: "stop" },
+    ),
+    message("assistant", [{ type: "text", text: "Later answer." }], 3, {
+      ...provider,
+      runId: "later-run",
+      stopReason: "stop",
+    }),
+  ];
+  const collapsed = collapseCompletedTurnWork(groupHistory(messages, true), {
+    sessionKey,
+    runWorking: false,
+  });
+  const rollup = collapsed.find((item) => item.kind === "work-group");
+  expect(rollup).toMatchObject({ replyRunId: "earlier-run" });
+  expect(JSON.stringify(rollup)).toContain("Earlier reasoning.");
+  expect(JSON.stringify(rollup)).not.toContain("Earlier answer.");
+  expect(JSON.stringify(rollup)).not.toContain("Later answer.");
+  const answers = JSON.stringify(collapsed.filter((item) => item.kind === "group"));
+  expect(answers).toContain("Earlier answer.");
+  expect(answers).toContain("Later answer.");
 });
 
 it("preserves malformed user content", () => {
@@ -318,12 +504,12 @@ it.each([true, false])(
   },
 );
 
-it.each<[string, object, boolean, boolean?]>([
+it.each<[string, object, boolean, boolean?, boolean?]>([
   ["settled terminal", {}, true],
   ["explicit commentary", { phase: "commentary" }, false],
-  ["interrupted text", { openclawAbort: { aborted: true } }, true],
+  ["interrupted text", { openclawAbort: { aborted: true } }, true, false, true],
   ["legacy unphased reply", {}, true, true],
-])("preserves %s through history reload", (_name, extra, preserved, legacy) => {
+])("preserves %s through history reload", (_name, extra, preserved, legacy, failedRun) => {
   const run = { runId: "completed-run" };
   const messages = [
     nativeMessage("user", "Inspect the file", 1, run),
@@ -343,7 +529,11 @@ it.each<[string, object, boolean, boolean?]>([
       stopReason: "stop",
     }),
   ];
-  expectHistory(messages, preserved ? [0, 2, 3] : [0, 3], preserved ? [1] : [1, 2]);
+  expectHistory(
+    messages,
+    preserved ? [0, 2, 3] : [0, 3],
+    failedRun ? [] : preserved ? [1] : [1, 2],
+  );
 });
 it.each<[string, boolean, number[], number[]]>([
   ["final_answer", false, [0, 1, 2], []],

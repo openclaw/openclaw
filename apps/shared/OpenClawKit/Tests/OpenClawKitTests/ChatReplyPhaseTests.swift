@@ -16,26 +16,27 @@ extension OpenClawChatMessage {
 }
 
 extension [OpenClawChatMessage] {
-    /// Fixtures written for folding read as an OpenAI model's: only those turns fold (web isOpenAIWorkSegment).
-    func answeredByOpenAI() -> Self {
+    /// Fixtures written when folding required an OpenAI author. Folding is provider-neutral now,
+    /// so the recorded model no longer decides whether a turn folds (web hasWorkAuthor).
+    func withFixtureAuthor() -> Self {
         self.map { $0.provider == nil ? $0.answered(by: "openai", model: "gpt-5.6") : $0 }
     }
 }
 
 extension [ChatTranscriptRow] {
-    func answeredByOpenAI() -> Self {
+    func withFixtureAuthor() -> Self {
         self.map { row in
             guard case let .message(message) = row else { return row }
-            return .message([message].answeredByOpenAI()[0])
+            return .message([message].withFixtureAuthor()[0])
         }
     }
 }
 
-/// Victor's rule, one case per row: only a turn an OpenAI model answered folds into "Worked"; every other model's
-/// text stays where it was said and its tools read as activity logs (web chat-turn-presentation.ts:186-243).
-@Suite("Reply outside Worked")
+/// One case per row: content and phases decide what folds into "Worked"; the provider does not
+/// (web hasWorkAuthor and isCollapsibleWorkGroup, chat-turn-presentation.ts).
+@Suite("Completed work across providers")
 struct ChatReplyPhaseTests {
-    @Test func `openai commentary folds with its tools above the final answer`() {
+    @Test func `commentary folds with its tools above the final answer`() {
         let rows = Self.collapse(
             [
                 Self.user,
@@ -43,12 +44,12 @@ struct ChatReplyPhaseTests {
                 Self.call("read", at: 3),
                 Self.text("The layout is ready", at: 4, phase: "final_answer"),
             ],
-            provider: "openai",
-            model: "gpt-5.6")
+            provider: "anthropic",
+            model: "claude-opus-5-5")
         #expect(Self.shape(rows) == ["user", "work:2", "The layout is ready"])
     }
 
-    @Test func `openai final answer stays visible when a tool follows it`() {
+    @Test func `final answer stays visible when a tool follows it`() {
         let rows = Self.collapse(
             [
                 Self.user,
@@ -56,12 +57,12 @@ struct ChatReplyPhaseTests {
                 Self.text("Here is the summary", at: 3, phase: "final_answer"),
                 Self.call("write", at: 4),
             ],
-            provider: "openai",
-            model: "gpt-5.6")
+            provider: "anthropic",
+            model: "claude-opus-5-5")
         #expect(Self.shape(rows) == ["user", "work:2", "Here is the summary"])
     }
 
-    @Test func `without a phase text before a tool call is the reply`() {
+    @Test func `unlabelled text before a tool call stays visible above the answer`() {
         let rows = Self.collapse(
             [
                 Self.user,
@@ -71,10 +72,10 @@ struct ChatReplyPhaseTests {
             ],
             provider: "anthropic",
             model: "claude-opus-5-5")
-        #expect(Self.shape(rows) == ["user", "Yes, all seven are merged.", "tool", "Saved the notes."])
+        #expect(Self.shape(rows) == ["user", "work:3", "Yes, all seven are merged.", "Saved the notes."])
     }
 
-    @Test func `without a phase text between tool calls stays between them`() {
+    @Test func `unlabelled text between tool calls stays visible below the fold`() {
         let rows = Self.collapse(
             [
                 Self.user,
@@ -87,15 +88,15 @@ struct ChatReplyPhaseTests {
             provider: "clawrouter",
             model: "anthropic/claude-fable-5-2",
             served: "claude-fable-5-2")
-        #expect(Self.shape(rows) == ["user", "activity:2", "Found it in the header.", "tool", "Fixed."])
+        #expect(Self.shape(rows) == ["user", "work:2", "Found it in the header.", "Fixed."])
     }
 
-    @Test func `without a phase text after the last tool call closes the turn without a fold`() {
+    @Test func `unlabelled text after the last tool call stays visible above its work`() {
         let rows = Self.collapse(
             [Self.user, Self.call("read", at: 2), Self.call("grep", at: 3), Self.text("Done.", at: 4)],
             provider: "zai",
             model: "glm-5.3-flash")
-        #expect(Self.shape(rows) == ["user", "activity:2", "Done."])
+        #expect(Self.shape(rows) == ["user", "work:2", "Done."])
     }
 
     @Test func `text only never folds`() {
@@ -114,33 +115,40 @@ struct ChatReplyPhaseTests {
         #expect(Self.shape(rows) == ["user", "activity:2"])
     }
 
-    @Test func `the served model decides, not the route or the composer`() {
-        let routed = OpenClawChatMessage(role: "assistant", content: [], timestamp: 1)
-        #expect(routed.answered(by: "clawrouter", model: "openai/gpt-5.6").isRecordedOpenAIModel)
-        #expect(routed.answered(by: "clawrouter", model: "openai/gpt-5.6", served: "gpt-5.6-2026-10-01")
-            .isRecordedOpenAIModel)
-        #expect(!routed.answered(by: "clawrouter", model: "openai/gpt-5.6", served: "claude-opus-5-5")
-            .isRecordedOpenAIModel)
-        #expect(!routed.answered(by: "clawrouter", model: "openai/gpt-5.6", served: "anthropic/claude-opus-5-5")
-            .isRecordedOpenAIModel)
-        #expect(routed.answered(by: "openai-codex", model: "gpt-5.6").isRecordedOpenAIModel)
-        #expect(!routed.answered(by: "anthropic", model: "claude-opus-5-5").isRecordedOpenAIModel)
-        #expect(!routed.isRecordedOpenAIModel, "No recorded model is not OpenAI")
+    @Test func `provider does not decide which turns fold`() {
+        for (provider, model) in [
+            ("anthropic", "claude-opus-5-5"),
+            ("google", "gemini-3-pro"),
+            ("openrouter", "qwen/qwen4-35b-a3b"),
+            ("deepseek", "deepseek-chat"),
+        ] {
+            let rows = Self.collapse(
+                [
+                    Self.user,
+                    Self.text("Checking the layout", at: 2, phase: "commentary"),
+                    Self.call("read", at: 3),
+                    Self.text("The layout is ready", at: 4, phase: "final_answer"),
+                ],
+                provider: provider,
+                model: model)
+            #expect(Self.shape(rows) == ["user", "work:2", "The layout is ready"])
+        }
     }
 
-    @Test func `a turn with another model in it does not fold, and host rows are not authors`() {
+    @Test func `mixed providers in one turn fold and host rows are not authors`() {
         let mixed = [
             Self.user,
             Self.text("Checking", at: 2, phase: "commentary").answered(by: "openai", model: "gpt-5.6"),
             Self.call("read", at: 3).answered(by: "anthropic", model: "claude-opus-5-5"),
-            Self.text("Done", at: 4, phase: "final_answer").answered(by: "openai", model: "gpt-5.6"),
+            Self.text("Done", at: 4, phase: "final_answer").answered(by: "google", model: "gemini-3-pro"),
         ]
-        #expect(Self.shape(Self.fold(mixed)) == ["user", "Checking", "tool", "Done"])
-        var host = Self.text("Published the change.", at: 5)
-        host.provider = "openclaw"
-        let withHost = mixed.enumerated()
-            .map { $0.offset == 2 ? $0.element.answered(by: "openai", model: "gpt-5.6") : $0.element }
-        #expect(Self.shape(Self.fold(withHost + [host])).prefix(2) == ["user", "work:2"])
+        #expect(Self.shape(Self.fold(mixed)) == ["user", "work:2", "Done"])
+        var hostCall = Self.call("read", at: 2)
+        hostCall.provider = "openclaw"
+        var hostReply = Self.text("Published the change.", at: 3)
+        hostReply.provider = "openclaw"
+        let hostWork = [Self.user, hostCall, hostReply]
+        #expect(Self.shape(Self.fold(hostWork)) == ["user", "tool", "Published the change."])
     }
 
     // MARK: - Fixtures

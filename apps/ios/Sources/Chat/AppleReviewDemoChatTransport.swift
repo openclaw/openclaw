@@ -643,7 +643,8 @@ actor LocalFixtureChatStore {
             (arguments.contains("--openclaw-step-labels-fixture") && !arguments
                 .contains("--openclaw-nested-tools-fixture"))
         {
-            // These fixtures exercise Worked, which folds only when the recorded author is OpenAI.
+            // These fixtures exercise Worked; folding is provider-neutral, and stamping a recorded
+            // author keeps their transcript snapshots consistent with the original fixture history.
             historyWireMessages = historyWireMessages.map { row in
                 guard var message = row.dictionaryValue, message["role"]?.stringValue == "assistant" else {
                     return row

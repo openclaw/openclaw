@@ -149,13 +149,13 @@ struct ChatCompletedWorkTests {
         #expect(Self.visibleIDs(rows) == [final.id, unfinished.id, unfinished.id])
     }
 
-    @Test func `stopped reply still closes its turn and failed output after an answer stays put`() {
+    @Test func `interrupted reply stays inline and failed output after an answer stays put`() {
         let user = Self.message("user", "Check the layout", at: 1000)
         let tool = Self.toolCall(at: 2000)
         let stopped = testChatText(role: "assistant", text: "Partial answer", at: 3000, stopReason: "aborted")
         let rows = Self.collapse([user, tool, stopped])
-        #expect(Self.work(in: rows).map { $0.messages.map(\.id) } == [[tool.id]])
-        #expect(Self.visibleIDs(rows) == [user.id, stopped.id])
+        #expect(Self.work(in: rows).isEmpty)
+        #expect(Self.visibleIDs(rows) == [user.id, tool.id, stopped.id])
 
         let answer = Self.message("assistant", "Layout checked", at: 3000, phase: "final_answer")
         let timedOut = OpenClawChatMessage(
@@ -401,7 +401,7 @@ struct ChatCompletedWorkTests {
         ].map(Self.decode)
         let rows = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages))
 
-        let works = Self.work(in: ChatTranscriptRow.collapseCompletedWork(rows.answeredByOpenAI(), runWorking: false))
+        let works = Self.work(in: ChatTranscriptRow.collapseCompletedWork(rows.withFixtureAuthor(), runWorking: false))
         #expect(works.count == 1)
         let work = try #require(works.first)
         #expect(work.durationMilliseconds == 1_655_000)
@@ -441,7 +441,7 @@ struct ChatCompletedWorkTests {
         let rows = try ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: json.map(Self.decode)))
         // Automatic continuations resume the same request (web chat-turn-boundary.ts:88-102).
         #expect(rows.filter(\.startsTurn).count == 1)
-        let collapsed = ChatTranscriptRow.collapseCompletedWork(rows.answeredByOpenAI(), runWorking: false)
+        let collapsed = ChatTranscriptRow.collapseCompletedWork(rows.withFixtureAuthor(), runWorking: false)
         let projected = collapsed.dropFirst().map { row -> String? in
             switch row {
             case let .message(message): ChatMessageVisibleText.visibleText(in: message)
@@ -454,10 +454,11 @@ struct ChatCompletedWorkTests {
             case .systemNotice, .historyDivider, .delegatedActivity: nil
             }
         }
+        // Unlabelled narration in a mixed tool message stays visible with the answers.
         #expect(projected == [
             "a1", "Both problems will be fixed here.",
             "b1", "I hit a snag.",
-            "c1,c2", "The PR is not merged yet.",
+            "c1,c2", "This failure comes from the test.", "The PR is not merged yet.",
         ])
     }
 
@@ -555,7 +556,7 @@ struct ChatCompletedWorkTests {
         // Answered: the other tools fold into "Worked"; the launch stays beside the answer.
         let answer = Self.message("assistant", "Auditor is on it.", at: 3, run: "p", phase: "final_answer")
         let done = ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: (merged + [answer]).answeredByOpenAI()), runWorking: false)
+            ChatTranscriptRow.build(from: (merged + [answer]).withFixtureAuthor()), runWorking: false)
         #expect(Self.visibleIDs(done) == [user.id, launchRow.id, answer.id])
         #expect(Self.work(in: done).map(\.messages.count) == [4])
         #expect(Self.work(in: done).map(\.isActivityRun) == [false])
@@ -596,7 +597,7 @@ struct ChatCompletedWorkTests {
 
     private static func collapse(_ messages: [OpenClawChatMessage], working: Bool = false) -> [ChatTranscriptRow] {
         ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: messages.answeredByOpenAI()), runWorking: working)
+            ChatTranscriptRow.build(from: messages.withFixtureAuthor()), runWorking: working)
     }
 
     private static func work(in rows: [ChatTranscriptRow]) -> [ChatTranscriptRow.CompletedWork] {
