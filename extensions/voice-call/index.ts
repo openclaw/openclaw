@@ -493,15 +493,10 @@ export default definePluginEntry({
                       "Call not placed: resumeOnEnd requires a requesting session. Retry from a signed-in agent turn or authenticated Gateway WebSocket session.",
                     );
                   }
-                  const capture = api.runtime.system.capturePinnedSessionEventTargetV1;
-                  if (!capture) {
-                    throw new VoiceCallCommandInputError(
-                      "Call not placed: resumeOnEnd requires a host with transcript pinning; upgrade OpenClaw before dialing.",
-                    );
-                  }
                   let resultTarget;
                   try {
-                    resultTarget = await capture(
+                    // Bundled Voice Call ships with the matching host; the SDK also types older hosts.
+                    resultTarget = await api.runtime.system.capturePinnedSessionEventTargetV1!(
                       agentId,
                       requesterSessionKey,
                       toolContext.sessionId,

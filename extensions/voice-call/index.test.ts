@@ -479,12 +479,15 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   };
   expect(Value.Check(VoiceCallToolSchema, args)).toBe(true);
   expect(Value.Check(VoiceCallToolSchema, { ...args, resumeOnEnd: "false" })).toBe(false);
-  const olderHost = registerVoiceCall({ system, sessionStore }).toolFactory({
+  const missingCapture = registerVoiceCall({ system, sessionStore }).toolFactory({
     agentId: "support",
     sessionKey,
     sessionId,
   });
-  expect((await olderHost.execute("older", args)).details.error).toContain("upgrade OpenClaw");
+  expect((await missingCapture.execute("missing-capture", args)).details.error).toContain(
+    "call not placed",
+  );
+  expect(system.captureSessionEventTarget).not.toHaveBeenCalled();
   expect(runtimeStub.manager.initiateCall).not.toHaveBeenCalled();
   const unbound = toolFactory({ agentId: "support", sessionKey });
   expect((await unbound.execute("unbound", args)).details.error).toContain(
