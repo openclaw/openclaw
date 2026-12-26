@@ -1,10 +1,8 @@
-import {
-  projectUpdateRunHistory,
-  type UpdateRunServingIdentity,
-} from "../../../src/infra/update-run-history-projection.ts";
+import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { historicalUpdateHeadline } from "../app/update-guidance.ts";
 import {
   isFinishingUpdateCampaign,
   isUpdateActionable,
@@ -35,7 +33,7 @@ export function isUpdateRunAttentionVisible(
 ): boolean {
   return Boolean(
     run &&
-    !projectUpdateRunHistory(run, serving) &&
+    !historicalUpdateHeadline(run, serving) &&
     (run.status === "running" ||
       (!acknowledged &&
         run.finishedAtMs !== null &&
@@ -59,7 +57,7 @@ export function resolveSidebarHistoricalUpdateAttention(
   ) {
     return null;
   }
-  const headline = projectUpdateRunHistory(run, gateway.hello?.server);
+  const headline = historicalUpdateHeadline(run, gateway.hello?.server);
   if (!headline) {
     return null;
   }
@@ -99,8 +97,7 @@ export function resolveSidebarUpdateAttention(
       ? context.gateway.snapshot.hello?.server
       : undefined,
   );
-  const statusBanner =
-    snapshot.updateStatusCheckBanner ?? (run ? null : snapshot.updateStatusBanner);
+  const statusBanner = run ? null : snapshot.updateStatusBanner;
   const busy =
     snapshot.updateRunning ||
     snapshot.updateReconciliationPending ||

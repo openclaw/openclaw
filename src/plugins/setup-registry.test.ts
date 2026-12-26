@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { createEmptyPluginSetupRegistry } from "./setup-registry.test-support.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import {
   getRegistryJitiMocks,
   resetRegistryJitiMocks,
@@ -28,7 +28,9 @@ vi.mock("./plugin-instance-module-loader.js", async (importOriginal) => {
   };
 });
 
-const tempDirs: string[] = [];
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-setup-registry", () => {
+  clearPluginSetupRegistryCache();
+});
 const mocks = getRegistryJitiMocks();
 
 type SetupRegistryApi = import("./types.js").OpenClawPluginApi;
@@ -39,10 +41,6 @@ let resolveRegistry: typeof import("./setup-registry.js").resolvePluginSetupRegi
 let resolveProvider: typeof import("./setup-registry.js").resolvePluginSetupProviderCore;
 let resolveBackend: typeof import("./setup-registry.js").resolvePluginSetupCliBackend;
 let runMigrations: typeof import("./setup-registry.js").runPluginSetupConfigMigrations;
-
-function makeTempDir(): string {
-  return makeTrackedTempDir("openclaw-setup-registry", tempDirs);
-}
 
 function fixture(fields: Pick<ManifestRecord, "id"> & Partial<ManifestRecord>) {
   const rootDir = fields.rootDir ?? makeTempDir();
@@ -82,11 +80,6 @@ function contributions(api: SetupRegistryApi, label: string) {
   api.registerConfigMigration((config) => ({ config, changes: [label] }));
   api.registerAutoEnableProbe(() => label);
 }
-
-afterEach(() => {
-  clearPluginSetupRegistryCache();
-  cleanupTrackedTempDirs(tempDirs);
-});
 
 beforeAll(async () => {
   resetRegistryJitiMocks();

@@ -24,6 +24,7 @@ export type GenerationWorkerInput = (
       captureId: number;
       rootDir: string;
       entryFile?: string | readonly string[];
+      hostRoot?: string;
       bundledReloadSource?: BundledPluginReloadSource;
       storage: PluginSourceCaptureStorage;
       installRoots: PluginInstallRoots;

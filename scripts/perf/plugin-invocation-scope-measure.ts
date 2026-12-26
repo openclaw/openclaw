@@ -13,8 +13,11 @@ import { expectDefined } from "../../packages/normalization-core/src/expect.ts";
 import type { ContextEngineFactoryResources } from "../../src/context-engine/registry.resources.js";
 import type { ContextEngine } from "../../src/context-engine/types.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
-import { summarizeDurationDistribution } from "../lib/perf-duration-distribution.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import {
+  summarizeDurationDistribution,
+  summarizeEventLoopDelay,
+} from "../lib/perf-duration-distribution.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -374,12 +377,7 @@ try {
     await nextTurn();
     recordGcCollections(observer.takeRecords(), collections, measuredStart, measuredEnd);
     observer.disconnect();
-    const gc = (kind?: number) =>
-      summarizeDurationDistribution(
-        collections
-          .filter((entry) => kind === undefined || entry.kind === kind)
-          .map((entry) => entry.ms),
-      );
+    const gc = createGcSummarizer(collections, summarizeDurationDistribution);
     const elapsedMs = measuredEnd - measuredStart;
     const total = gc();
     timing = {
@@ -400,12 +398,7 @@ try {
         incremental: gc(constants.NODE_PERFORMANCE_GC_INCREMENTAL),
         weakCallbacks: gc(constants.NODE_PERFORMANCE_GC_WEAKCB),
       },
-      loop: {
-        samples: loop.count,
-        maxMs: loop.max / 1e6,
-        p95: { samples: loop.count, ms: loop.percentile(95) / 1e6 },
-        p99: { samples: loop.count, ms: loop.percentile(99) / 1e6 },
-      },
+      loop: summarizeEventLoopDelay(loop),
       memoryBefore,
       memoryAfter: process.memoryUsage(),
       promotion: values["gc-log"]

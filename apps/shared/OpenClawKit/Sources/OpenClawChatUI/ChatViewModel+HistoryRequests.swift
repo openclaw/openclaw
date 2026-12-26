@@ -105,8 +105,6 @@ extension OpenClawChatViewModel {
         let policy = HistoryRefreshPolicy(
             preservingOptimisticLocalMessages: preservingHeldHistory,
             syncThinkingOptions: true)
-        #if os(iOS)
-        // A run can change while the Gateway reads its transcript. Retry the read, not the connection.
         for attempt in 0..<2 {
             let result = await self.refreshHistory(
                 request: request, policy: policy, openingPage: attempt == 0 ? openingPage : nil)
@@ -117,7 +115,6 @@ extension OpenClawChatViewModel {
                 return .failed
             }
         }
-        #endif
         return await self.refreshHistory(request: request, policy: policy)
     }
 

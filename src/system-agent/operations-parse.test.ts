@@ -125,6 +125,8 @@ describe("operation grammar", () => {
     [String.raw`channels.synology-chat.accounts.prod\ guild.webhookUrl`, '"secret"'],
     ['plugins.entries.codex.config.appServer.headers["X-Test"]', '"secret"'],
     ['broadcast["token=prod"]', '["telegram"]'],
+    ["proxy.proxyUrl", "http://127.0.0.1:3128"],
+    ["models.providers.openai.request.proxy.url", "http://127.0.0.1:3128"],
   ])("preserves config write path %s", (path, value) => {
     expect(parseOperation(`config set ${path} ${value}`)).toEqual({
       kind: "config-set",

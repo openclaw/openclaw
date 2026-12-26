@@ -76,14 +76,14 @@ suite.define(() => {
     await page.keyboard.press("Enter");
     await page.locator("openclaw-profile-page").waitFor();
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
-    expect(await page.evaluate(() => document.activeElement?.closest(".chat-thread") == null)).toBe(
-      true,
-    );
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest(".chat-thread") == null))
+      .toBe(true);
   });
 
   it.each([
     "Design notes",
-    "Design notes [release]: cover selection and accessibility feedback for the final review",
+    "Design notes [release] (ui): cover selection and accessibility feedback for the final review &#91;",
   ])("drops a sidebar session into the current message without opening it: %s", async (title) => {
     const current = "agent:main:release-review";
     const source = "agent:main:design-notes";
@@ -134,6 +134,10 @@ suite.define(() => {
     };
     expect(await chip.evaluate(appearance)).toEqual(await sent.evaluate(appearance));
     expect(await label.textContent()).toBe(title);
+    if (title !== "Design notes") {
+      await chip.hover();
+      await page.getByRole("tooltip", { name: title, exact: true }).waitFor();
+    }
     expect(await label.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
       title !== "Design notes",
     );
@@ -968,6 +972,10 @@ suite.define(() => {
     const tree = row.locator("..");
     const list = tree.locator('xpath=ancestor::*[@role="list"][1]');
     await expectText(label, readableTitle);
+    await page.waitForFunction((sessionKey) => {
+      const readiness = window.openclawControlUi?.snapshot();
+      return readiness?.routeReady === true && readiness.sessionKey === sessionKey;
+    }, key);
     expect(await list.getAttribute("role")).toBe("list");
     expect(await tree.getAttribute("role")).toBe("listitem");
     expect(await row.getAttribute("role")).toBeNull();
@@ -993,8 +1001,8 @@ suite.define(() => {
       })
       .toContainEqual(expect.objectContaining({ includeDerivedTitles: true }));
     await expectText(label, readableTitle);
-    expect(await link.getAttribute("aria-current")).toBe("page");
     await expect.poll(() => link.ariaSnapshot()).toContain(`link "Unread ${readableTitle}"`);
+    expect(await link.getAttribute("aria-current")).toBe("page");
     expect(await link.getByRole("img", { name: "Unread", exact: true }).count()).toBe(1);
     await captureSessionAccessibilityProof(suite, page, "after-patch-refresh");
   });

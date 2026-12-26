@@ -231,6 +231,8 @@ export const PluginsSessionActionResultSchema = Type.Union([
 
 export const PluginRuntimeStatusSchema = closedObject({
   state: stringLiteralUnion(["unloaded", "disabled", "active", "service-failed"]),
+  /** Version the running Gateway loaded; can differ from the saved install after a rejected replacement. */
+  version: Type.Optional(NonEmptyString),
   error: Type.Optional(Type.String()),
 });
 
@@ -281,6 +283,8 @@ export const PluginCatalogEntrySchema = closedObject({
 
 export const PluginsListParamsSchema = closedObject({
   projection: Type.Optional(Type.Literal("names")),
+  /** Adds `runtime.version`; send only when the Gateway advertises `plugin-runtime-version`. */
+  runtimeVersion: Type.Optional(Type.Boolean()),
 });
 
 export const PluginsListNamesResultSchema = closedObject({
@@ -292,6 +296,23 @@ export const PluginsListResultSchema = closedObject({
   plugins: Type.Array(PluginCatalogEntrySchema),
   diagnostics: Type.Array(Type.Unknown()),
   mutationAllowed: Type.Boolean(),
+});
+
+export const PluginsRecipesParamsSchema = closedObject({
+  kind: Type.String({ maxLength: 64, pattern: "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$" }),
+});
+
+export const PluginsRecipesResultSchema = closedObject({
+  recipes: Type.Array(
+    closedObject({
+      pluginId: NonEmptyString,
+      pluginName: NonEmptyString,
+      kind: NonEmptyString,
+      version: Type.Integer({ minimum: 1 }),
+      id: NonEmptyString,
+      spec: Type.Record(Type.String(), Type.Unknown()),
+    }),
+  ),
 });
 
 export const PluginsInspectParamsSchema = Type.Union([
@@ -382,6 +403,7 @@ export const PluginDiscoveryCatalogFactsSchema = closedObject({
 
 export const PluginDiscoveryLocalFactsSchema = closedObject({
   present: Type.Boolean(),
+  publishedOnlyCapabilityMatch: Type.Optional(Type.Literal(true)),
   installed: Type.Boolean(),
   enabled: Type.Boolean(),
   state: PluginCatalogEntrySchema.properties.state,
@@ -406,6 +428,7 @@ export const PluginsCatalogBrowseParamsSchema = closedObject({
   query: Type.Optional(Type.String({ maxLength: 200 })),
   searchSource: Type.Optional(Type.Literal("openclaw-control-ui")),
   intent: Type.Optional(PluginDiscoveryIntentSchema),
+  capabilities: Type.Optional(Type.String({ maxLength: 2048 })),
   category: Type.Optional(
     Type.String({ minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }),
   ),
@@ -428,6 +451,9 @@ export const PluginsCatalogBrowseResultSchema = closedObject({
   categories: Type.Optional(Type.Array(PluginDiscoveryCategorySchema)),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
   remoteError: Type.Optional(Type.String()),
+  retryAfterMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  capabilityFilterIncomplete: Type.Optional(stringLiteralUnion(["unsupported", "unavailable"])),
+  manualContinuation: Type.Optional(Type.Literal(true)),
 });
 
 export const PluginsCatalogCategoriesParamsSchema = closedObject({});
@@ -695,6 +721,7 @@ export const PluginsReloadResultSchema = closedObject({
 
 export const PluginsUninstallParamsSchema = closedObject({
   pluginId: NonEmptyString,
+  exactOnly: Type.Optional(Type.Boolean()),
   keepFiles: Type.Optional(Type.Boolean()),
 });
 
@@ -722,6 +749,8 @@ export type ControlUiPluginWidgetKind = Static<typeof ControlUiPluginWidgetKindS
 export type PluginRuntimeStatus = Static<typeof PluginRuntimeStatusSchema>;
 export type PluginsListParams = Static<typeof PluginsListParamsSchema>;
 export type PluginsListResult = Static<typeof PluginsListResultSchema>;
+export type PluginsRecipesParams = Static<typeof PluginsRecipesParamsSchema>;
+export type PluginsRecipesResult = Static<typeof PluginsRecipesResultSchema>;
 export type PluginsInspectParams = Static<typeof PluginsInspectParamsSchema>;
 export type PluginsInspectResult = Static<typeof PluginsInspectResultSchema>;
 export type PluginOverviewCapabilities = Static<typeof PluginOverviewCapabilitiesSchema>;

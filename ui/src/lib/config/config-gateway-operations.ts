@@ -77,6 +77,7 @@ export type ConfigPatchOptions = {
   replacePaths?: string[];
   canDispatch?: () => boolean;
   onValidationRejected?: () => void;
+  reportStartRefusal?: () => boolean;
 };
 
 export type ConfigPatchBuildResult = { options: ConfigPatchOptions } | { error: string };
@@ -161,6 +162,7 @@ export type ConfigWriteCoordinatorContext = {
       "background" | "beforeApplySnapshot" | "preservePendingChanges"
     >,
   ) => Promise<boolean>;
+  scheduleBackground?: (task: () => Promise<void>) => Promise<void>;
   canCallConfigMethod: (method: ConfigMethod) => boolean;
   appliedRefresh: AppliedConfigRefresh;
   isDisposed: () => boolean;
@@ -632,7 +634,7 @@ export async function patchConfig(
   state: RuntimeConfigState,
   options: ConfigPatchOptions,
   onSubmitted: ConfigSubmissionObserver,
-): Promise<"saved" | "failed" | "reported-failure"> {
+): Promise<"saved" | "failed" | "reported-failure" | "start-refusal-handled"> {
   const client = state.client;
   const currentSnapshot = state.configSnapshot;
   if (!client || !state.connected || !currentSnapshot) {
@@ -650,6 +652,8 @@ export async function patchConfig(
     return "failed";
   }
   const draftStatus = state.configFormDirty ? state.configAutoSaveStatus : "idle";
+  const previousStatus = state.configAutoSaveStatus;
+  const previousError = state.lastError;
   const submitted = {
     operation: "independent" as const,
     raw: state.configRawOriginal,
@@ -696,6 +700,24 @@ export async function patchConfig(
   } catch (err) {
     if (isCurrentConfigConnection(state, client, connectionEpoch)) {
       const persisted = persistedConfigReceipt(err);
+      if (
+        options.reportStartRefusal &&
+        !persisted &&
+        isGatewayProtocolResponseError(err) &&
+        err.gatewayCode === ErrorCodes.UNAVAILABLE &&
+        err.retryable &&
+        err.responsePayload === undefined &&
+        isRecord(err.details) &&
+        err.details.reason === "request-start-timeout" &&
+        err.details.publication === undefined &&
+        options.reportStartRefusal()
+      ) {
+        if (state.configAutoSaveStatus === "saving") {
+          state.configAutoSaveStatus = previousStatus;
+          state.lastError ??= previousError;
+        }
+        return "start-refusal-handled";
+      }
       if (persisted) {
         onSubmitted({ ...submitted, ack: persisted.ack });
         const adoptedStatus = adoptConfigWriteAck(state, submitted, persisted.ack);

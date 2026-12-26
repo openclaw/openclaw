@@ -1,4 +1,7 @@
-import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import {
+  captureSessionMcpRuntimeRetirement,
+  startSessionMcpRuntimeRetirement,
+} from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -126,7 +129,11 @@ export async function stopExactClientRun(params: {
           assertCurrent,
           beforeKill: stopParent,
           parentStopAccepted: () => result.aborted,
-          stopSource: params.notifyStoppedSubagents ? "client-run" : undefined,
+          stopSource: accessLoss
+            ? undefined
+            : params.notifyStoppedSubagents
+              ? "client-run"
+              : "talk",
         });
         const settled = await Promise.allSettled([descendants, stopPreparing && stopParent()]);
         if (settled[0].status === "fulfilled") {
@@ -150,7 +157,9 @@ export async function stopExactClientRun(params: {
       result.failure = { error };
     }
   }
-  if (result.aborted) {
+  if (result.aborted && !accessLoss) {
+    mcpRetirements.forEach(startSessionMcpRuntimeRetirement);
+  } else if (result.aborted) {
     const retired = await Promise.allSettled(
       mcpRetirements.map((retirement) => retirement.retire(() => {})),
     );

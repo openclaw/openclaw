@@ -6,10 +6,9 @@ read_when:
 title: "Radius"
 ---
 
-[Radius](https://radius.earendil.com) is Earendil's model gateway for Pi-compatible
-clients. The `radius` plugin connects OpenClaw's agent loop to Radius, including
-streamed responses, reasoning, images on supported models, and tool calls.
-Radius owns upstream routing, model policies, rewrites, and billing.
+[Radius](https://radius.earendil.com) is Earendil's model gateway. The `radius`
+plugin gives OpenClaw's agent access to its models. Radius controls routing,
+model policies, and billing.
 
 ## Sign in
 
@@ -21,9 +20,8 @@ openclaw models auth login --provider radius --method oauth --set-default
 ```
 
 OpenClaw displays a pairing code and opens the Radius verification page. Enter
-the code, choose your organization, and authorize access. This device flow also
-works on a remote Gateway: open the displayed URL in your local browser.
-OpenClaw stores the OAuth credentials in its auth profiles and refreshes them
+the code, choose your organization, and authorize access. On a remote Gateway,
+open the displayed URL in your local browser. OpenClaw refreshes the sign-in
 automatically. Signing in to Pi separately does not sign OpenClaw in.
 
 You can also select Radius during onboarding:
@@ -48,9 +46,8 @@ manager and run:
 openclaw onboard --auth-choice radius-api-key
 ```
 
-Both authentication methods use the selected organization's credits, budgets,
-and model access. An expired or revoked API key needs replacement; OAuth refresh
-does not extend an API key's lifetime.
+Both methods use the selected organization's credits, budgets, and model
+access. Replace an API key when it expires or is revoked.
 
 ## Choose a model
 
@@ -59,28 +56,23 @@ openclaw models list --provider radius --refresh
 openclaw models set radius/balanced
 ```
 
-OpenClaw discovers the catalog from Radius using your credential. This includes
-organization models, reasoning capabilities, context limits, and pricing tiers.
-Sign-in recommends `radius/balanced` when available, otherwise the first model
-in your organization's catalog. Use a model ID shown by `models list`; available
-models and virtual routes can change.
+OpenClaw discovers your organization's models from Radius. Sign-in recommends
+`radius/balanced` when available, otherwise the first model in the catalog. Use
+a model ID shown by `models list`; available models can change.
 
-Radius uses its native Pi message protocol at `https://radius.pi.dev/v1`.
-The plugin selects that transport automatically. Do not configure Radius as an
+The plugin sets the endpoint and protocol for you. Do not configure Radius as an
 OpenAI-compatible `/chat/completions` endpoint.
 
 ## Scope and troubleshooting
 
-This plugin provides model access. Radius's optional Pi extension packages,
-including their `/radius` commands, web search, artifacts, and Google Workspace
-tools, are separate integrations and are not installed by this plugin.
-Organization-side routing and rewrite policies still apply to model requests.
+This plugin provides model access only. It does not install Radius's Pi
+extension packages, such as the `/radius` commands, web search, artifacts, or
+Google Workspace tools.
 
 If sign-in expires, start it again and enter the new pairing code. If model
 discovery rejects authentication, sign in again or replace the organization API
 key. If no models are available, check the organization's model access and
-budgets in Radius. A broken or truncated response is reported as an error rather
-than a successful empty reply.
+budgets in Radius.
 
 See [Radius documentation](https://radius.earendil.com/docs),
 [Radius models](https://radius.earendil.com/docs/models), and

@@ -5,7 +5,9 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { prepareGatewayMatrixProcessOwner } from "../../scripts/lib/code-mode-matrix-process-owner.js";
 import {
   BUILD_STAMP_FILE,
   RUNTIME_POSTBUILD_STAMP_FILE,
@@ -13,6 +15,11 @@ import {
 import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { formatCliCommand } from "../../src/cli/command-format.js";
 import { hasErrnoCode } from "../../src/infra/errno.js";
+import {
+  registerSealedRuntimeProcessEntrypoints,
+  resolveRuntimeProcessEntrypointUrl,
+} from "../../src/infra/runtime-process-url.js";
+import { runtimeNeedsTypeScriptLoader } from "../../src/infra/runtime-worker-url.js";
 import {
   appendCapturedOutput,
   createCapturedOutputBuffers,
@@ -27,9 +34,15 @@ import {
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
 import { cleanupSessionStateForTest } from "../../src/test-utils/session-state-cleanup.js";
 import { sleep } from "../../src/utils.js";
-import { decodeUtf8Tail } from "./bounded-child-output.js";
+import {
+  appendLogChunk,
+  createBoundedStringLog,
+  formatLogs,
+  readLogBuffer,
+} from "./bounded-child-output.js";
 import { createOpenClawTestProcess, type OpenClawTestProcess } from "./openclaw-test-process.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
+import { createTempDirTracker } from "./temp-dir.js";
 import { beginUiE2ePhase } from "./ui-e2e-phase.js";
 
 type OpenClawTestStateOptions = NonNullable<Parameters<typeof createOpenClawTestState>[0]>;
@@ -152,7 +165,6 @@ const GATEWAY_START_TIMEOUT_MS = 60_000;
 const GATEWAY_STOP_TIMEOUT_MS = 1_500;
 const GATEWAY_ENTRYPOINT_PREPARE_TIMEOUT_MS = 120_000;
 const COMMAND_TIMEOUT_MS = 30_000;
-const LOG_TAIL_MAX_BYTES = 256 * 1024;
 const GATEWAY_MIGRATION_CONVERGENCE_MAX_RESTARTS = 1;
 const GATEWAY_MIGRATION_CONVERGENCE_REFUSAL_PREFIX =
   "OpenClaw plugin migration inputs changed during startup convergence;";
@@ -160,66 +172,29 @@ const GATEWAY_MIGRATION_CONVERGENCE_RESTART_MARKER =
   "[openclaw-test-instance] restarting gateway after migration convergence refusal\n";
 const entrypointPromises = new Map<string, Promise<string[]>>();
 
-type BoundedStringLog = string[] & {
-  maxBytes?: number;
-  byteLength?: number;
-  truncated?: boolean;
-};
+let gatewayProcessOwner: Promise<void> | undefined;
+
+async function prepareGatewayProcessOwner() {
+  if (process.platform !== "linux") {
+    return;
+  }
+  const anchor = resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
+  if (!runtimeNeedsTypeScriptLoader(fileURLToPath(anchor))) {
+    return;
+  }
+  const fixtures = createTempDirTracker();
+  process.once("exit", fixtures.cleanup);
+  const bootstrap = await prepareGatewayMatrixProcessOwner(
+    fileURLToPath(new URL("../../", import.meta.url)),
+    fixtures.make("openclaw-gateway-owner-"),
+  );
+  registerSealedRuntimeProcessEntrypoints("serviceChildRelay", bootstrap);
+}
 
 type OpenClawTestProcessReadiness = Pick<OpenClawTestProcess, "pid" | "exitCode" | "signalCode"> & {
   once: (event: "exit", listener: () => void) => unknown;
   off: (event: "exit", listener: () => void) => unknown;
 };
-function createBoundedStringLog(maxBytes = LOG_TAIL_MAX_BYTES): string[] {
-  const log = [] as BoundedStringLog;
-  log.maxBytes = Math.max(1, maxBytes);
-  log.byteLength = 0;
-  log.truncated = false;
-  return log;
-}
-
-function appendLogChunk(log: string[], chunk: unknown): void {
-  const chunks = log as BoundedStringLog;
-  const limit = chunks.maxBytes ?? LOG_TAIL_MAX_BYTES;
-  const text = String(chunk);
-  const textBytes = Buffer.byteLength(text);
-  if (textBytes > limit) {
-    const buffer = Buffer.from(text);
-    const tail = decodeUtf8Tail(buffer.subarray(buffer.length - limit));
-    chunks.splice(0, chunks.length, tail);
-    chunks.byteLength = Buffer.byteLength(tail);
-    chunks.truncated = true;
-    return;
-  }
-
-  chunks.push(text);
-  chunks.byteLength = (chunks.byteLength ?? 0) + textBytes;
-  while ((chunks.byteLength ?? 0) > limit && chunks.length > 0) {
-    const first = chunks[0] ?? "";
-    const firstBytes = Buffer.byteLength(first);
-    const overflow = (chunks.byteLength ?? 0) - limit;
-    if (firstBytes <= overflow) {
-      chunks.shift();
-      chunks.byteLength = (chunks.byteLength ?? 0) - firstBytes;
-      chunks.truncated = true;
-      continue;
-    }
-
-    const buffer = Buffer.from(first);
-    const tail = decodeUtf8Tail(buffer.subarray(overflow));
-    chunks[0] = tail;
-    chunks.byteLength = chunks.reduce((total, entry) => total + Buffer.byteLength(entry), 0);
-    chunks.truncated = true;
-  }
-}
-
-function readLogBuffer(log: string[]): string {
-  const text = log.join("");
-  return (log as BoundedStringLog).truncated
-    ? `[output truncated to last ${(log as BoundedStringLog).maxBytes ?? LOG_TAIL_MAX_BYTES} bytes]\n${text}`
-    : text;
-}
-
 function isGatewayMigrationConvergenceRefusal(
   code: number | null,
   signal: NodeJS.Signals | null,
@@ -643,20 +618,6 @@ function mergeConfig(
   return result;
 }
 
-function formatLogs(stdout: string[], stderr: string[], maxBytes = LOG_TAIL_MAX_BYTES): string {
-  const diagnosticTail = (log: string[]): string => {
-    const tail = createBoundedStringLog(
-      Math.min((log as BoundedStringLog).maxBytes ?? LOG_TAIL_MAX_BYTES, maxBytes),
-    ) as BoundedStringLog;
-    for (const chunk of log) {
-      appendLogChunk(tail, chunk);
-    }
-    tail.truncated ||= (log as BoundedStringLog).truncated;
-    return readLogBuffer(tail);
-  };
-  return `--- stdout ---\n${diagnosticTail(stdout)}\n--- stderr ---\n${diagnosticTail(stderr)}`;
-}
-
 type PortListenerOwner = { pid: number; pgid: number | null; comm: string | null };
 type PortListenerScan = { owners: PortListenerOwner[]; complete: boolean } | "unsupported";
 
@@ -1029,6 +990,7 @@ export async function createOpenClawTestInstance(
         }
         readiness.length = 0;
         const commandEntrypoint = await entrypoint();
+        await (gatewayProcessOwner ??= prepareGatewayProcessOwner());
         signal?.throwIfAborted();
         const gatewayArgs = [
           ...commandEntrypoint,
@@ -1057,6 +1019,7 @@ export async function createOpenClawTestInstance(
           const attemptStderr = createBoundedStringLog();
           await releasePort();
           signal?.throwIfAborted();
+          const spawnedAtMs = Date.now();
           let spawned: Awaited<ReturnType<typeof spawnGatewayProcess>>;
           try {
             spawned = await spawnGatewayProcess(gatewayArgs, attemptStderr, deadline);
@@ -1067,7 +1030,7 @@ export async function createOpenClawTestInstance(
             return;
           }
           const attempt = spawned.process;
-          const owner = { ...spawned, ready: false, spawnedAtMs: Date.now() };
+          const owner = { ...spawned, ready: false, spawnedAtMs };
           child = owner;
           constructionCleanup = undefined;
           try {
@@ -1313,8 +1276,5 @@ async function runCommand(params: {
 }
 
 export const testing = {
-  appendLogChunk,
-  createBoundedStringLog,
-  formatLogs,
   waitForGatewayReady,
 };

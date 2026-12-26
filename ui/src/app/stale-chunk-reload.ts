@@ -30,18 +30,19 @@ type StaleChunkReloadDeps = {
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
   reload?: () => void;
   canReload?: () => boolean;
-  checkServingBuild?: boolean;
+  preloadError?: Error;
 };
 
 type RecoveryState = {
   buildId: string | null;
-  attemptedAt: number;
+  attemptedAt?: number;
   pending?: Promise<boolean>;
   controller?: AbortController;
   checkServingBuild?: boolean;
 };
 
 const recoveryByStorage = new WeakMap<object, RecoveryState>();
+const optionalImportFailures = new WeakSet<Error>();
 const unavailableStorage = {};
 let importReachability: Promise<boolean> | undefined;
 let inFlightDocumentProbe: Promise<{ sameBuild: boolean } | null> | null = null;
@@ -51,6 +52,12 @@ let assetRefresh: Promise<void> = Promise.resolve();
 
 export function isStaleChunkImportError(error: unknown): error is Error {
   return error instanceof Error && MODULE_IMPORT_ERROR_PATTERN.test(error.message);
+}
+
+export function ignoreOptionalImportFailure(error: unknown): void {
+  if (isStaleChunkImportError(error)) {
+    optionalImportFailures.add(error);
+  }
 }
 
 function waitForImportReachability(): Promise<boolean> {
@@ -195,11 +202,12 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   if (deps.buildId === undefined && recovery?.pending && recovery.buildId !== buildId) {
     return false;
   }
-  const supersedesClassification = recovery?.checkServingBuild && !deps.checkServingBuild;
+  const supersedesClassification = recovery?.checkServingBuild && !deps.preloadError;
   if (
     recovery?.buildId === buildId &&
     !recovery.pending &&
     !supersedesClassification &&
+    recovery.attemptedAt !== undefined &&
     now - recovery.attemptedAt < ATTEMPT_COOLDOWN_MS
   ) {
     return false;
@@ -209,16 +217,15 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
     const controller = new AbortController();
     const target: RecoveryState = {
       buildId,
-      attemptedAt: now,
       controller,
-      checkServingBuild: deps.checkServingBuild,
+      checkServingBuild: Boolean(deps.preloadError),
     };
     recoveryByStorage.set(storageIdentity, target);
     const wait = () =>
       waitForReachableControlUiDocument(
         {
           timeoutMs: deps.buildId === undefined ? Infinity : undefined,
-          checkServingBuild: deps.checkServingBuild,
+          preloadError: deps.preloadError,
         },
         () =>
           recoveryByStorage.get(storageIdentity) === target &&
@@ -234,16 +241,19 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
       delayMs > 0 ? sleepWithAbort(delayMs, controller.signal).then(wait, () => false) : wait();
     recovery = target;
   }
+  let shouldReload;
   try {
-    if (!(await recovery.pending)) {
-      return false;
-    }
+    shouldReload = await recovery.pending;
   } finally {
     recovery.pending = undefined;
-    recovery.attemptedAt = Date.now();
   }
+  if (deps.preloadError && optionalImportFailures.has(deps.preloadError)) {
+    return false;
+  }
+  recovery.attemptedAt = Date.now();
   const reload = deps.reload ?? reloadControlUiDocument;
   if (
+    !shouldReload ||
     !canReloadControlUiDocument() ||
     deps.canReload?.() === false ||
     recoveryByStorage.get(storageIdentity) !== recovery ||
@@ -320,7 +330,7 @@ async function waitForReachableControlUiDocument(
     }
     if (reachable) {
       await refreshFailedAssets();
-      return !deps.checkServingBuild || !reachable.sameBuild;
+      return !deps.preloadError || !reachable.sameBuild;
     }
     const remainingWait = deadline - performance.now();
     if (remainingWait <= 0) {
@@ -340,28 +350,35 @@ function refreshFailedAssets(): Promise<void> {
   for (const entry of failedAssets?.takeRecords() ?? []) {
     recordFailedAsset(entry);
   }
-  const urls = [...failedAssetUrls];
+  const refreshes = Array.from(failedAssetUrls, async (url) => {
+    const response = await fetch(url, {
+      cache: "reload",
+      signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
+    });
+    await response.arrayBuffer();
+  });
   failedAssetUrls.clear();
-  const refresh = Promise.allSettled(
-    urls.map(async (url) => {
-      const response = await fetch(url, {
-        cache: "reload",
-        signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
-      });
-      await response.arrayBuffer();
-    }),
-  ).then(() => {});
-  assetRefresh = Promise.all([assetRefresh, refresh]).then(() => {});
+  assetRefresh = Promise.allSettled([assetRefresh, ...refreshes]).then(() => {});
   return assetRefresh;
 }
 
 function recordFailedAsset(entry: PerformanceEntry): void {
   // SAFETY: the observer subscribes only to "resource" entries.
   const resource = entry as PerformanceResourceTiming;
+  const failedResponse =
+    resource.responseStatus >= 400 && ["script", "link", "css"].includes(resource.initiatorType);
+  const emptyWebKitImport =
+    resource.responseStatus === undefined &&
+    resource.initiatorType === "other" &&
+    resource.transferSize === 0 &&
+    resource.decodedBodySize === 0;
+  if (!failedResponse && !emptyWebKitImport) {
+    return;
+  }
+  const url = new URL(resource.name);
   if (
-    resource.responseStatus >= 400 &&
-    ["script", "link", "css"].includes(resource.initiatorType) &&
-    new URL(resource.name).origin === location.origin
+    url.origin === location.origin &&
+    (failedResponse || (!url.search && /\/assets\/[^/]+-[\w-]{8,}\.js$/u.test(url.pathname)))
   ) {
     failedAssetUrls.add(resource.name);
   }
@@ -446,8 +463,9 @@ export function installStaleChunkReloadListener(): () => void {
     failedAssets.observe({ type: "resource", buffered: true });
   } catch {}
   const stop = listen(window, "vite:preloadError", (event: Event & { payload?: unknown }) => {
-    if (isStaleChunkImportError(event.payload)) {
-      void scheduleStaleChunkReload({ checkServingBuild: true, canReload: () => active });
+    const error = event.payload;
+    if (isStaleChunkImportError(error)) {
+      void scheduleStaleChunkReload({ preloadError: error, canReload: () => active });
     }
   });
   return () => {
@@ -471,8 +489,7 @@ export function installMissingStylesheetRecovery(): () => void {
     }
     banner = document.createElement("div");
     banner.role = "alert";
-    banner.style.cssText =
-      "position:fixed;inset:0 0 auto;z-index:2147483647;padding:12px;text-align:center;background:#1f2937;color:#fff;font:14px system-ui";
+    banner.id = "openclaw-style-error";
     const reloadButton = document.createElement("button");
     reloadButton.textContent = t("common.reload");
     listen(reloadButton, "click", () => void retryStaleChunkReloadWhenReachable({ timeoutMs: 0 }));

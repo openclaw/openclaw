@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { hasExecutableCommand } from "../../auto-reply/command-detection.js";
 import {
   resolveInboundDebounceMs,
   type InboundDebounceCreateParams,
@@ -495,6 +496,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
             },
             flushKey: vi.fn(),
             cancelKey: vi.fn(() => false),
+            cancelKeyWhere: vi.fn(() => false),
             drain: async () => {
               await Promise.all(activeCompletions);
             },
@@ -506,6 +508,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
           ),
       },
       commands: {
+        hasExecutableCommand: vi.fn(hasExecutableCommand),
         resolveCommandAuthorizedFromAuthorizers: vi.fn<
           PluginRuntime["channel"]["commands"]["resolveCommandAuthorizedFromAuthorizers"]
         >(() => false),

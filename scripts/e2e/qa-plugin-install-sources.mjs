@@ -38,38 +38,43 @@ const requiredMarkers = [
   "Testing ClawHub plugin install and uninstall...",
 ];
 const seenMarkers = new Set();
-let markerCarry = "";
 let receivedSignal = null;
-let bundledSelectionProven = false;
+const missingMarkers = [];
 
-const collectMarkers = (chunk) => {
-  const text = `${markerCarry}${chunk}`;
-  for (const marker of requiredMarkers) {
-    if (text.includes(marker)) {
-      seenMarkers.add(marker);
-    }
-  }
-  if (/bundled plugin install\/uninstall sweep passed \(([1-9]\d*) plugin\(s\)\)/u.test(text)) {
-    bundledSelectionProven = true;
-  }
-  markerCarry = text.slice(-256);
-};
-
-const runScript = (script, env = {}) =>
+const runScript = (script, env, bundledShard) =>
   new Promise((resolve, reject) => {
+    let bundledSelectionProven = false;
+    const carry = new Map();
     const child = spawn("bash", [script], {
       env: { ...process.env, ...env },
       stdio: ["inherit", "pipe", "pipe"],
     });
     const onChunk = (stream, chunk) => {
       writer.appendLog(chunk);
-      collectMarkers(chunk);
+      const text = `${carry.get(stream) ?? ""}${chunk}`;
+      carry.set(stream, text.slice(-256));
+      if (bundledShard === undefined) {
+        for (const marker of requiredMarkers) {
+          if (text.includes(marker)) {
+            seenMarkers.add(marker);
+          }
+        }
+      } else if (
+        /bundled plugin install\/uninstall sweep passed \(([1-9]\d*) plugin\(s\)\)/u.test(text)
+      ) {
+        bundledSelectionProven = true;
+      }
       stream.write(chunk);
     };
     child.stdout.on("data", (chunk) => onChunk(process.stdout, chunk));
     child.stderr.on("data", (chunk) => onChunk(process.stderr, chunk));
     child.once("error", reject);
     child.once("close", (code, signal) => {
+      if (bundledShard !== undefined && !bundledSelectionProven) {
+        missingMarkers.push(
+          `bundled plugin install/uninstall sweep passed (>0 plugin(s)), shard ${bundledShard}`,
+        );
+      }
       receivedSignal ??= signal;
       resolve(code ?? 1);
     });
@@ -80,12 +85,37 @@ let status = await runScript("scripts/e2e/plugins-docker.sh", {
   OPENCLAW_PLUGINS_E2E_CLAWHUB: "1",
   OPENCLAW_PLUGINS_E2E_LIVE_CLAWHUB: "0",
 });
+missingMarkers.push(...requiredMarkers.filter((marker) => !seenMarkers.has(marker)));
 if (status === 0) {
-  status = await runScript("scripts/e2e/bundled-plugin-install-uninstall-docker.sh");
-}
-const missingMarkers = requiredMarkers.filter((marker) => !seenMarkers.has(marker));
-if (!bundledSelectionProven) {
-  missingMarkers.push("bundled plugin install/uninstall sweep passed (>0 plugin(s))");
+  const { env } = process;
+  const script = "scripts/e2e/bundled-plugin-install-uninstall-docker.sh";
+  if (
+    env.OPENCLAW_BUNDLED_PLUGIN_SWEEP_TOTAL ||
+    env.OPENCLAW_BUNDLED_PLUGIN_SWEEP_INDEX ||
+    env.OPENCLAW_BUNDLED_PLUGIN_SWEEP_IDS ||
+    env.OPENCLAW_BUNDLED_PLUGIN_INSTALL_UNINSTALL_E2E_IMAGE
+  ) {
+    status = await runScript(script, {}, env.OPENCLAW_BUNDLED_PLUGIN_SWEEP_INDEX ?? "0");
+  } else {
+    const image =
+      env.OPENCLAW_PLUGINS_E2E_IMAGE || env.OPENCLAW_DOCKER_E2E_IMAGE || "openclaw-plugins-e2e";
+    const results = await Promise.all(
+      [0, 1].map((index) =>
+        runScript(
+          script,
+          {
+            OPENCLAW_BUNDLED_PLUGIN_INSTALL_UNINSTALL_E2E_IMAGE: image,
+            OPENCLAW_SKIP_DOCKER_BUILD: "1",
+            OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
+            OPENCLAW_BUNDLED_PLUGIN_SWEEP_TOTAL: "2",
+            OPENCLAW_BUNDLED_PLUGIN_SWEEP_INDEX: String(index),
+          },
+          index,
+        ),
+      ),
+    );
+    status = results.find((code) => code !== 0) ?? 0;
+  }
 }
 if (missingMarkers.length > 0) {
   status = 1;

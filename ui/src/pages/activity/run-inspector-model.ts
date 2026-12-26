@@ -38,10 +38,6 @@ export function activityRunInspectorSelectorHref(
   return `${pathForRoute("activity", basePath)}${activityRunInspectorSearch(selector, receipt)}`;
 }
 
-export function activityRunInspectorHref(runId: string, basePath: string): string {
-  return activityRunInspectorSelectorHref({ kind: "run", id: runId }, basePath);
-}
-
 export function resolveActivityRouteData(
   search: string,
   pathPersonId?: string | null,

@@ -6,6 +6,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-
 import {
   capturePreparedModelRuntimeRefreshError,
   isPreparedModelRuntimePluginLifecycleFailure,
+  PreparedModelRuntimeInputSupersededError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import { retirePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
@@ -31,6 +32,7 @@ export type PreparedModelRuntimeAuthMutation = {
 
 type PreparedModelRuntimeAuthTransaction = {
   adoptedBy?: PreparedModelRuntimeReplacementGateId;
+  publishedOwners: Set<PreparedModelRuntimeOwner>;
   ownerGates: Map<
     PreparedModelRuntimeOwner,
     Deferred<PreparedModelRuntimeSnapshot> & { retries?: number }
@@ -78,6 +80,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     const transaction =
       this.#transaction ??
       (this.#transaction = {
+        publishedOwners: new Set(),
         ownerGates: new Map(),
         publicationQueued: false,
         profileSetChanged: false,
@@ -155,6 +158,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       const published =
         owners.get(ownerKey(owner.input)) ?? resolveConfiguredOwner(owners, owner.input);
       if (published?.snapshot && !published.needsRefresh && !published.pending) {
+        transaction.publishedOwners.add(published);
         gate.resolve(published.snapshot);
       } else {
         gate.reject(
@@ -210,7 +214,8 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       }
       throw error;
     }
-    for (const { owner, gate, snapshot } of completed) {
+    for (const { owner, gate, published, snapshot } of completed) {
+      transaction.publishedOwners.add(published);
       transaction.ownerGates.delete(owner);
       gate.resolve(snapshot);
     }
@@ -245,6 +250,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       owners: PreparedModelRuntimeOwner[],
       includeCredentialProviders: boolean,
       reusePluginGenerations: boolean,
+      isBuildCurrent: (isCurrent: () => boolean) => boolean,
     ) => Promise<void>;
     publishOwners: (owners: readonly PreparedModelRuntimeOwner[]) => void;
     commit?: () => void;
@@ -276,6 +282,8 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         for (const gate of gates) {
           gate.retries = retries;
         }
+        const hasQueuedUpdate = () =>
+          this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)));
         try {
           if (owners.length > 0) {
             const publish = async () => {
@@ -284,6 +292,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
                   owners,
                   this.#transaction?.profileSetChanged === true,
                   !retrying,
+                  (isCurrent) => isCurrent() && !hasQueuedUpdate(),
                 );
               } catch (error) {
                 const transaction = this.#transaction;
@@ -329,14 +338,17 @@ export class PreparedModelRuntimeAuthPublicationOwner {
             this.settleComponent(transaction, componentOwners, params.owners, params.publishOwners);
           }
         } catch (error) {
-          if (this.#transaction?.adoptedBy) {
-            if (
-              error instanceof PreparedModelRuntimePublicationSupersededError &&
-              this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)))
-            ) {
-              this.#events.push(componentOwners);
-              continue;
-            }
+          const adopted = this.#transaction?.adoptedBy;
+          if (
+            (adopted
+              ? error instanceof PreparedModelRuntimePublicationSupersededError
+              : error instanceof PreparedModelRuntimeInputSupersededError) &&
+            hasQueuedUpdate()
+          ) {
+            this.#events.push(componentOwners);
+            continue;
+          }
+          if (adopted) {
             throw error;
           }
           const transaction = this.#transaction;

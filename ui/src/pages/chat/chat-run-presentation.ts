@@ -18,6 +18,7 @@ const RUN_FIELDS = [
   "providerPolicyNotice",
   "compactionStatus",
   "fallbackStatus",
+  "chatContextHandoff",
   "observerDigest",
   "chatRunStatus",
   "chatSessionApprovalQueue",
@@ -45,7 +46,7 @@ function sameStartupPresentation(
   if (left?.state !== "status" || right?.state !== "status") {
     return true;
   }
-  if (left.phase !== right.phase) {
+  if (left.phase !== right.phase || left.fallbackModel !== right.fallbackModel) {
     return false;
   }
   if (left.phase === "waiting_for_model" && right.phase === "waiting_for_model") {

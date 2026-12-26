@@ -79,7 +79,7 @@ async function create(name: string) {
       authority,
     ),
   ).toMatchObject({ kind: "committed" });
-  return { target, binding, run: <T>(run: () => T) => runWithSessionActorStorage(binding, run) };
+  return { target, binding };
 }
 async function withCommitRevocation(
   target: SessionTranscriptRuntimeTarget,

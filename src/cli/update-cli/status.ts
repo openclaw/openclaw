@@ -18,6 +18,7 @@ import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import {
   auditGatewayServiceConfig,
   reportableDefinitionError,
+  SERVICE_AUDIT_CODES,
   type ServiceDefinitionDrift,
 } from "../../daemon/service-audit.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -56,7 +57,7 @@ import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-
 import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { VERSION } from "../../version.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { parseUpdateTimeoutMs, resolveUpdateRoot, type UpdateStatusOptions } from "./shared.js";
 import { readUpdateRecoverySetStatus } from "./status-recovery.js";
 import { inspectUpdateReleaseStatus } from "./status-releases.js";
@@ -136,8 +137,8 @@ async function inspectUpdateStatus(
   const migrationWarningErrors: string[] = [];
   const databaseInspectionPromise = inspect(
     "state database",
-    () =>
-      withUpdateDatabaseEngine(process.env, async () => ({
+    () => {
+      return withUpdateDatabaseEngine(process.env, async () => ({
         status: Promise.all([
           inspect<RunStatus>("update history", readRunStatus, {
             runStatusError: "Update history inspection unavailable",
@@ -194,7 +195,8 @@ async function inspectUpdateStatus(
           ]),
           warnings: Promise.resolve([[], undefined] as const),
         };
-      }),
+      });
+    },
     undefined,
     (message) => {
       migrationWarningErrors[0] = message;
@@ -310,7 +312,7 @@ async function inspectUpdateStatus(
     ? []
     : [
         ...formatConfigIssueLines(configValidation.issues, "", { normalizeRoot: true }),
-        "Run openclaw doctor --fix to repair the configuration.",
+        `Run ${formatRecoveryCommand("openclaw doctor --fix")} to repair the configuration.`,
       ].map(safeMessage);
   const lastGatewayInstallationReplacement = replacement
     ? { ...replacement, reason: safeMessage(replacement.reason) }
@@ -339,11 +341,15 @@ async function inspectUpdateStatus(
       : undefined;
     if (audit) {
       const definitionError = reportableDefinitionError(audit);
+      const hostShutdownLimit = audit.issues.find(
+        (issue) => issue.code === SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,
+      );
       serviceDefinition = {
         drift: audit.definitionDrift ?? [],
         warnings: [
           ...(audit.definitionDrift ?? []).map((fact) => fact.message),
           ...(definitionError ? [definitionError] : []),
+          ...(hostShutdownLimit ? [hostShutdownLimit.message] : []),
         ].map(safeMessage),
       };
     }
@@ -408,9 +414,10 @@ async function inspectUpdateStatus(
   const packageRoot = update.root ?? root;
   const packageNotWritable =
     packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
-  const automaticUpdateHint = packageNotWritable
-    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
-    : null;
+  const automaticUpdateHint =
+    packageNotWritable && !releaseStatus?.releaseOwner
+      ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+      : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
@@ -592,6 +599,15 @@ async function inspectUpdateStatus(
               "refused restart recovery",
               () => resolveRefusedRestartRecovery({ run, activeRoot: update.root }),
               undefined,
+              (message) => {
+                if (
+                  !inspectionErrors.some(
+                    (error) => error.section === "service command" && error.message === message,
+                  )
+                ) {
+                  printWarning(`OpenClaw couldn’t check how to restart the Gateway: ${message}`);
+                }
+              },
             )
           : undefined;
       const summary = renderUpdateRunSummary(
@@ -643,7 +659,7 @@ async function inspectUpdateStatus(
 
   const updateHint =
     automaticUpdateHint ??
-    (activeRun || progressUnavailable || releaseStatus?.notice
+    (activeRun || progressUnavailable || releaseStatus?.notice || releaseStatus?.releaseOwner
       ? null
       : formatUpdateAvailableHint(update));
   if (updateHint) {

@@ -10,6 +10,7 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import {
   identifiedClient,
@@ -40,14 +41,11 @@ async function withFixture(
 async function createFixture(others: "none" | "view") {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "reader",
-        definitions: {
-          reader: { agents: "*", scopes: ["operator.read"], sessions: { others } },
-        },
-      },
-    },
+    gateway: gatewayWithRole("reader", {
+      agents: "*",
+      scopes: ["operator.read"],
+      sessions: { others },
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   setActivePluginRegistry(createEmptyPluginRegistry());

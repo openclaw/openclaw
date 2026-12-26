@@ -4,14 +4,50 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { flushDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
-import * as cleanupOwner from "./run-loop-cleanup.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { runLoopFixture as fixture } from "./run-loop-mocks.test-support.js";
 import { createLifecycleGate } from "./run-loop.test-support.js";
 
+const cleanupOwner = await import("./run-loop-cleanup.js");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
+afterEach(unstubEnvsAndRestoreMocks);
+
+it("records a fence for a CLI update restart without an explicit run ID", async () => {
+  fixture.consumeGatewayRestartIntentPayload.mockResolvedValueOnce({
+    force: true,
+    reason: "update.run",
+  });
+  await fixture.withRunningGateway(async ({ captureSignal, start, exited }) => {
+    captureSignal("SIGUSR2")();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    captureSignal("SIGINT")();
+    await expect(exited).resolves.toBe(0);
+  });
+  expect(fixture.recordUpdateRestartFence).toHaveBeenCalledExactlyOnceWith(
+    undefined,
+    expect.any(Number),
+  );
+});
+
+it("records the update restart fence on the wall clock the update ledger uses", async () => {
+  const wallClock = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => wallClock() + 10_000);
+  fixture.consumeGatewayRestartIntentPayload.mockResolvedValueOnce({
+    force: true,
+    reason: "update.run",
+    updateRunId: "clock-step-run",
+  });
+  let signalledAtMs = 0;
+  await fixture.withRunningGateway(async ({ captureSignal, start, exited }) => {
+    signalledAtMs = Date.now();
+    captureSignal("SIGUSR2")();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    captureSignal("SIGINT")();
+    await expect(exited).resolves.toBe(0);
+  });
+  const [runId, fenceAtMs] = fixture.recordUpdateRestartFence.mock.calls[0] ?? [];
+  expect(runId).toBe("clock-step-run");
+  expect(Math.abs((fenceAtMs ?? 0) - signalledAtMs)).toBeLessThan(1_000);
 });
 
 it.each(["drained", "retained", "failed"])(

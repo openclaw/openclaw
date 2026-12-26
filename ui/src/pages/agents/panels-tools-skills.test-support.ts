@@ -54,6 +54,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     onOpenGitHubConnections: vi.fn(),
     onProfileChange: () => undefined,
     onOverridesChange: () => undefined,
+    onMachinesChange: () => true,
     ...overrides,
   };
 }

@@ -2,12 +2,12 @@
 
 ## Ownership Map
 
-- Tests: `run-vitest.mjs`; follow [testing skill](../.agents/skills/openclaw-testing/SKILL.md) + [test-authoring skill](../.agents/skills/test-audit/SKILL.md).
+- Tests: `run-vitest.mjs`; follow [OpenClaw testing](../.agents/skills/openclaw-testing/SKILL.md).
 - Package scripts and CI use `run-oxlint.mjs` and `run-tsgo.mjs`. `check-changed.mjs` runs checks. Only `changed-lanes.mjs` classifies paths.
 - Knip for commands and dynamic children: [Before You PR](../CONTRIBUTING.md#before-you-pr). Pair generators and verification with `*:gen` / `*:check` scripts.
-- Before changing `pr` / `pr-lib`, read the relevant contracts: [preparation and gate bindings](../docs/reference/scripts/pr-preparation.md), [supervision, locks and dependencies](../docs/reference/scripts/pr-tooling.md) and [GitHub/Octopool transport](../docs/reference/scripts/github-transport.md).
-- `pr-lib` owns merge policy and outcomes. Read [admission](../docs/reference/scripts/merge-admission.md), [recovery](../docs/reference/scripts/merge-recovery.md) or [prior-CI admin admission](../docs/reference/scripts/prior-ci.md) for your operation.
-- Read [remote gates](../docs/reference/scripts/remote-gates.md) before changing `crabbox-wrapper.mjs` capsules or `.github/actions/prepare-testbox-shell` shell/cwd. Operate via [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md).
+- Before changing `pr` / `pr-lib`, read the relevant contracts: [preparation and gate bindings](../contributing/reference/scripts/pr-preparation.md), [supervision, locks and dependencies](../contributing/reference/scripts/pr-tooling.md) and [GitHub/Octopool transport](../contributing/reference/scripts/github-transport.md).
+- `pr-lib` owns merge policy and outcomes. Read [admission](../contributing/reference/scripts/merge-admission.md), [recovery](../contributing/reference/scripts/merge-recovery.md) or [prior-CI admin admission](../contributing/reference/scripts/prior-ci.md) for your operation.
+- Read [remote gates](../contributing/reference/scripts/remote-gates.md) before changing `crabbox-wrapper.mjs` capsules or `.github/actions/prepare-testbox-shell` shell/cwd. Operate via [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md).
 
 ## Wrapper Rules
 
@@ -30,7 +30,7 @@
 - Join mutating children before return. Drained failures unlock automatically. For interrupted or uncertain locks verify no children remain before the reported exact-OID `scripts/pr lock-recover`. Never delete lock refs.
 - Never edit `lifetime.sqlite` or delete cache entries. Release holds only via reviewed `scripts/pr dependency-hold-release`.
 - Preserve journals, preparation evidence, receipts and captures. Never push or clear `refs/openclaw/pr-merge-outcomes/<PR>`. Failure, elapsed time, process absence or an open PR never prove non-execution.
-- Investigate accepted, pending or uncertain writes through [native recovery](../docs/reference/scripts/merge-recovery.md). Authority covers investigated same-scope recovery only. Never bypass gates, change methods or blindly retry.
+- Investigate accepted, pending or uncertain writes through [native recovery](../contributing/reference/scripts/merge-recovery.md). Authority covers investigated same-scope recovery only. Never bypass gates, change methods or blindly retry.
 - Confirm merge receipt before comments or ownership-checked cleanup. Attempt completion comments once, reconcile by marker. Keep unresolved worktrees and captures. Never delete recreated branches by name.
 
 ## Execution Gotchas

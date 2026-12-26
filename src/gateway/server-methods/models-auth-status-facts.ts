@@ -28,10 +28,10 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { hasConfiguredSecretInput } from "../../config/types.secrets.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import type { UsageProviderId } from "../../infra/provider-usage.types.js";
+import { resolveModelProviderCapabilities } from "../../plugins/provider-login-options.js";
 import { NON_ENV_SECRETREF_MARKER } from "../../secrets/provider-credential-values.js";
 import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import type { PreparedGatewayModelCatalogSnapshot } from "../server-model-catalog-auth.js";
-import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { resolveConfigBoundProfileIds } from "./models-auth-status-config.js";
 import type { ModelAuthStatusProvider } from "./models-auth-status.types.js";
 
@@ -83,6 +83,7 @@ function buildModelAuthStatusFacts(
     ...listProviderEnvAuthLookupKeys(lookupMaps),
   ]);
   const apiKeys = new Map<string, ModelAuthStatusProvider["apiKey"]>();
+  const configuredProfileByProvider = new Map<string, string>();
   const explicitConfigApiKeyProviders = new Set<string>();
   for (const rawProvider of providerIds) {
     const provider = normalizeProviderId(rawProvider);
@@ -97,7 +98,9 @@ function buildModelAuthStatusFacts(
         provider,
         store,
       });
-      if (profileReference.kind !== "profile" && profileReference.kind !== "profile-incompatible") {
+      if (profileReference.kind === "profile" || profileReference.kind === "profile-incompatible") {
+        configuredProfileByProvider.set(provider, profileReference.profileId);
+      } else {
         if (ref && ref.source !== "env") {
           apiKeys.set(provider, { source: "config" });
           continue;
@@ -256,6 +259,7 @@ function buildModelAuthStatusFacts(
   return {
     authAliasLookupParams,
     apiKeys,
+    configuredProfileByProvider,
     explicitConfigApiKeyProviders,
     expectsOAuth,
     authHealth,

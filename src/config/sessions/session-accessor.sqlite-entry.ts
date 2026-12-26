@@ -75,6 +75,7 @@ import {
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
+import { captureSessionWriteCaller } from "./session-write-caller.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 import { mergeSessionEntry } from "./types.js";
 
@@ -200,6 +201,7 @@ async function patchSessionEntryInScope(
   if (memory) {
     return (await memory).entry;
   }
+  const caller = captureSessionWriteCaller();
   const storePath = resolveSessionStorePathForScope(scope);
   return withPreparedSqliteScope(
     scope,
@@ -209,6 +211,7 @@ async function patchSessionEntryInScope(
       }
       assertCanonicalSessionKeyWrite(resolved.sessionKey, resolved.agentId);
       return patchSqliteSessionEntrySnapshot({
+        caller,
         operationLabel: "session-entry.patch",
         validateCanonicalKeys: options.replaceEntry !== true,
         options,
@@ -280,6 +283,7 @@ async function patchSessionEntryTargetInScope(
   if (memory) {
     return (await memory).entry;
   }
+  const caller = captureSessionWriteCaller();
   const source = scope.readSource;
   const target = {
     agentId: scope.agentId,
@@ -290,6 +294,7 @@ async function patchSessionEntryTargetInScope(
   const storePath = source?.path ?? resolveSessionStorePathForScope(target);
   const patch = (resolved: ResolvedSqliteScope, sharedWriteReserved = false) =>
     patchSqliteSessionEntrySnapshot({
+      caller,
       operationLabel: "session-entry-target.patch",
       capturedSource: source,
       validateCanonicalKeys: true,
@@ -576,7 +581,7 @@ async function patchSqliteSessionEntrySnapshot(
       return runWithSessionSourceScope(sourceAssertion, patchNative, { checkAfter: false });
     },
     params.operationLabel,
-    undefined,
+    { caller: params.caller },
     params.sharedWriteReserved || options.retainedExecution || (useWorker && !sourceAssertion)
       ? "foreground-reentrant"
       : "foreground",
@@ -610,9 +615,14 @@ async function patchSqliteSessionEntrySnapshot(
 
 export async function recordInboundSessionMeta(
   input: RecordInboundSessionMetaParams,
+  options?: { keepDeliveryRoute?: boolean },
 ): Promise<SessionEntry | null> {
   normalizeInternalTurnContext(input.ctx);
-  const metadata = prepareSessionMetaPatch(input);
+  const metadata = prepareSessionMetaPatch({
+    ctx: input.ctx,
+    groupResolution: input.groupResolution,
+    keepDeliveryRoute: options?.keepDeliveryRoute,
+  });
   return await applySessionEntryOperation(
     { sessionKey: input.sessionKey, storePath: input.storePath },
     {

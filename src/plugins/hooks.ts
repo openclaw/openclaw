@@ -78,8 +78,13 @@ import type {
   PluginHookResolveExecEnvContext,
   PluginHookResolveExecEnvEvent,
 } from "./hook-types.js";
-import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
+  getPluginValueInstance,
+  pluginInstanceState,
+  runPluginCleanup,
+} from "./plugin-instance-scope.js";
+import {
+  formatKnowledgeHookTiming,
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
   ProjectMemoryBudget,
@@ -311,10 +316,11 @@ export function createHookRunner(
     hookName: PluginHookName;
     pluginId: string;
     error: unknown;
+    logDetail?: string;
   }): never | void => {
     const msg = `[hooks] ${params.hookName} handler from ${params.pluginId} failed: ${formatHookErrorForLog(params.error)}`;
     if (shouldCatchHookErrors(params.hookName)) {
-      logger?.error(msg);
+      logger?.error(msg + (params.logDetail ?? ""));
       return;
     }
     throw new Error(msg, { cause: params.error });
@@ -520,11 +526,9 @@ export function createHookRunner(
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
         if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
-          handleHookError({
-            hookName,
-            pluginId: current.pluginId,
-            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
-          });
+          logger?.debug?.(
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+          );
           assertActive();
           continue;
         }
@@ -534,6 +538,7 @@ export function createHookRunner(
           Array.isArray(event.messages)
             ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
             : event;
+        let memoryStartedAt: number | undefined;
         try {
           const handlerEvent = policy.eventForHandler
             ? policy.eventForHandler(dispatchEvent, result)
@@ -564,7 +569,8 @@ export function createHookRunner(
                 ),
               );
             outcome = budget
-              ? await budget.run(async (remainingMs) => {
+              ? await budget.run(async (remainingMs, startedAt) => {
+                  memoryStartedAt = startedAt;
                   if (!remainingMs) {
                     return await withHookTimeout(invoke(true), 1);
                   }
@@ -607,7 +613,15 @@ export function createHookRunner(
           if (err instanceof HookIsolationError) {
             throw err;
           }
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            logDetail:
+              memoryStartedAt === undefined
+                ? undefined
+                : formatKnowledgeHookTiming(current.registrationId, memoryStartedAt),
+          });
         }
         assertActive();
       }
@@ -672,15 +686,34 @@ export function createHookRunner(
         let replaced = false;
         try {
           const invokeHandler = async (): Promise<TResult | void> => {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
-                event,
-                ctx,
-              ),
-            );
-            const outcome = await awaitHook(current, promise);
-            replaced = outcome === HOOK_REPLACED;
-            return outcome === HOOK_REPLACED ? undefined : outcome;
+            const reportProgress = "reportProgress" in ctx ? ctx.reportProgress : undefined;
+            let handlerActive = true;
+            const handlerContext =
+              typeof reportProgress === "function"
+                ? {
+                    ...ctx,
+                    reportProgress: (detail?: string) => {
+                      if (handlerActive) {
+                        reportProgress(detail);
+                      }
+                    },
+                  }
+                : ctx;
+            try {
+              const promise = selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
+                  event,
+                  handlerContext,
+                ),
+              );
+              const outcome = await awaitHook(current, promise);
+              replaced = outcome === HOOK_REPLACED;
+              return outcome === HOOK_REPLACED ? undefined : outcome;
+            } finally {
+              // Timed-out work can continue while the chain awaits its next handler.
+              // Retire progress with the host's await, not the underlying promise.
+              handlerActive = false;
+            }
           };
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
@@ -703,6 +736,9 @@ export function createHookRunner(
     return firstError ? { status: "error", error: firstError } : { status: "declined" };
   }
 
+  const isInitialPromptBuildHook = (registration: PluginHookRegistration<"before_prompt_build">) =>
+    !registration.requiresToolAuthority;
+
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
@@ -710,7 +746,7 @@ export function createHookRunner(
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => !registration.requiresToolAuthority,
+      includeRegistration: isInitialPromptBuildHook,
       projectMemoryBudget,
     });
   }
@@ -907,22 +943,25 @@ export function createHookRunner(
           if (acc?.block === true) {
             return acc;
           }
-          const approvalAlreadyRequested = acc?.requireApproval !== undefined;
+          let requireApproval = acc?.requireApproval;
           let params = next.params ?? acc?.params;
-          if (approvalAlreadyRequested) {
+          if (requireApproval) {
             params = acc?.params;
-          } else if (next.requireApproval && params !== undefined) {
-            params = cloneHookIsolationValue("before_tool_call", params);
+          } else if (next.requireApproval) {
+            requireApproval = { ...next.requireApproval, pluginId: reg.pluginId };
+            const owner = getPluginValueInstance(reg.handler);
+            if (owner?.pluginId === reg.pluginId) {
+              pluginInstanceState.values.setHost(requireApproval, owner);
+            }
+            if (params !== undefined) {
+              params = cloneHookIsolationValue("before_tool_call", params);
+            }
           }
           return {
             params,
             block: stickyTrue(acc?.block, next.block),
             blockReason: next.blockReason ?? acc?.blockReason,
-            requireApproval:
-              acc?.requireApproval ??
-              (next.requireApproval
-                ? { ...next.requireApproval, pluginId: reg.pluginId }
-                : undefined),
+            requireApproval,
           };
         },
         shouldStop: (result) => result.block === true,
@@ -993,6 +1032,8 @@ export function createHookRunner(
       mergeResults: mergeAgentTurnPrepare,
     }),
     runBeforePromptBuild,
+    hasBeforePromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+      getHooksForName(registry, "before_prompt_build", ctx).some(isInitialPromptBuildHook),
     runAuthorizedPromptBuild,
     hasAuthorizedPromptBuildHooks: (
       ctx?: Partial<HookContext<"before_prompt_build">>,
@@ -1077,6 +1118,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>

@@ -10,7 +10,7 @@ import {
 import { formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import { type GatewayRestartIntent, normalizeRestartIntentReason } from "./restart-intent.js";
-import { pendingGatewayRestart } from "./restart-pending.js";
+import { isGatewayUpdatePreparing, pendingGatewayRestart } from "./restart-pending.js";
 import {
   GatewayRestartRequest,
   PendingGatewayRestart,
@@ -59,8 +59,15 @@ let pendingRestartSkipDeferral = false;
 let pendingRestartPreparing = false;
 let restartTransientGeneration = 0;
 
+// Longer update waits only delay abort-and-resume; markers already cover active work.
+const UPDATE_RESTART_DEFERRAL_TIMEOUT_MS = 60_000;
+const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
+
+export function shouldDeferConfigRestart(): boolean {
+  return isGatewayUpdatePreparing() || pendingRestartRequest?.updateRunId !== undefined;
+}
+
 function shouldPreferRestartReason(next?: string, current?: string): boolean {
-  const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
   return isUpdateRestart(next) && !isUpdateRestart(current);
 }
 
@@ -112,11 +119,34 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
         });
         return;
       }
-      const deferralTimeoutMs = resolveGatewayRestartDeferralTimeoutMs();
+      const label = `gateway restart reason=${scheduledReason ?? "unspecified"}`;
+      let deferred = false;
       deferGatewayRestartUntilIdle(
         {
-          getPendingCount: pendingCheck,
-          maxWaitMs: deferralTimeoutMs,
+          getPendingCount: () => {
+            const pending = pendingCheck();
+            if (pending > 0 && !deferred) {
+              deferred = true;
+              restartLog.info(`${label} deferring for active work pending=${pending}`);
+            }
+            return pending;
+          },
+          hooks: {
+            onStillPending: (pending, elapsedMs) =>
+              restartLog.warn(
+                `${label} still deferred after ${Math.round(elapsedMs)}ms pending=${pending}`,
+              ),
+            onTimeout: (pending, elapsedMs) =>
+              restartLog.warn(
+                `${label} timeout after ${Math.round(elapsedMs)}ms pending=${pending ?? "unknown"}; forcing restart`,
+              ),
+            onCheckError: (err) =>
+              restartLog.warn(`${label} deferral check failed (${formatErrorMessage(err)})`),
+            onReady: () => deferred && restartLog.info(`${label} active work drained`),
+          },
+          maxWaitMs: isUpdateRestart(scheduledReason)
+            ? UPDATE_RESTART_DEFERRAL_TIMEOUT_MS
+            : resolveGatewayRestartDeferralTimeoutMs(),
           reason: scheduledReason,
           timeoutIntent: { force: true, ...(scheduledReason ? { reason: scheduledReason } : {}) },
         },
@@ -622,6 +652,7 @@ export function deferGatewayRestartUntilIdle(
       return undefined;
     }
   };
+  const waitingForUpdate = () => !scheduledRequest && shouldDeferConfigRestart();
   const isIdleOutsideCaller = () => {
     const current = readPendingCount();
     return (
@@ -724,6 +755,10 @@ export function deferGatewayRestartUntilIdle(
     if (cancelled) {
       return;
     }
+    if (waitingForUpdate()) {
+      prepared = false;
+      return;
+    }
     const current = readPendingCount();
     const now = monotonicNow();
     const elapsedMs = now - startedAt;
@@ -753,7 +788,7 @@ export function deferGatewayRestartUntilIdle(
   const pending = readPendingCount();
   poll = setInterval(inspectPending, DEFAULT_DEFERRAL_POLL_MS);
   pendingGatewayRestart.deferralPolls.add(poll);
-  if (pending !== undefined && pending <= 0) {
+  if (pending !== undefined && pending <= 0 && !waitingForUpdate()) {
     attemptEmission(false);
   }
   return {
@@ -848,7 +883,7 @@ export function scheduleGatewayRestart(opts?: {
   if (pendingGatewayRestart.timer || pendingRestartPreparing) {
     const remainingMs = pendingRestartPreparing ? 0 : Math.max(0, pendingRestartDueAt - nowMs);
     const preservePendingHooks =
-      opts?.preservePendingEmitHooksOnDeferralBypass === true &&
+      (opts?.preservePendingEmitHooksOnDeferralBypass === true || isUpdateRestart(reason)) &&
       opts?.emitHooks === undefined &&
       requestOwner.sessionKey !== undefined;
     if (pendingRestartPreparing && skipDeferral && pendingGatewayRestart.deferralPolls.size > 0) {

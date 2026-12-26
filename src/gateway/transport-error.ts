@@ -10,6 +10,8 @@ export class GatewayTransportError extends Error {
   readonly connectionDetails: GatewayConnectionDetails;
   readonly code?: number;
   readonly reason?: string;
+  readonly socketCode?: string;
+  readonly matchesLocalGatewayConfig?: boolean;
   readonly timeoutMs?: number;
   readonly requestDispatched?: boolean;
 
@@ -19,6 +21,8 @@ export class GatewayTransportError extends Error {
     connectionDetails: GatewayConnectionDetails;
     code?: number;
     reason?: string;
+    socketCode?: string;
+    matchesLocalGatewayConfig?: boolean;
     timeoutMs?: number;
     requestDispatched?: boolean;
   }) {
@@ -31,6 +35,12 @@ export class GatewayTransportError extends Error {
     }
     if (params.reason !== undefined) {
       this.reason = params.reason;
+    }
+    if (params.socketCode !== undefined) {
+      this.socketCode = params.socketCode;
+    }
+    if (params.matchesLocalGatewayConfig !== undefined) {
+      this.matchesLocalGatewayConfig = params.matchesLocalGatewayConfig;
     }
     if (params.timeoutMs !== undefined) {
       this.timeoutMs = params.timeoutMs;
@@ -152,15 +162,20 @@ export function isGatewayUnreachableSocketError(error: Error): boolean {
 export function createGatewayUnreachableTransportError(params: {
   cause: Error;
   connectionDetails: GatewayConnectionDetails;
+  matchesLocalGatewayConfig?: boolean;
+  requestDispatched?: boolean;
 }): GatewayTransportError {
   const code = extractErrorCodeOrErrno(params.cause);
   return new GatewayTransportError({
     kind: "closed",
     reason: firstGatewayErrorLine(params.cause.message),
+    socketCode: code,
+    matchesLocalGatewayConfig: params.matchesLocalGatewayConfig,
     connectionDetails: params.connectionDetails,
+    requestDispatched: params.requestDispatched,
     message: [
       `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,
-      "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
+      "Check `openclaw gateway status`.",
       params.connectionDetails.message,
     ].join("\n"),
   });

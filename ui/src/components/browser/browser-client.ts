@@ -105,7 +105,9 @@ export type BrowserPanelTab = {
   title: string;
   url: string;
   favicon?: string;
-  urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed";
+  muted?: boolean;
+  audible?: boolean;
+  urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed" | "private";
 };
 
 export type BrowserPageMetrics = NonNullable<Awaited<ReturnType<typeof readBrowserPageMetrics>>>;
@@ -222,9 +224,17 @@ function normalizeTab(value: unknown): BrowserPanelTab | null {
     kind: "remote",
     id: tabId || targetId,
     targetId,
-    title: stringOrEmpty(record?.title),
+    title:
+      record?.urlUnavailableReason === "private"
+        ? t("browser.signIn")
+        : stringOrEmpty(record?.title),
+    ...(typeof record?.muted === "boolean" && {
+      muted: record.muted,
+      audible: record.audible === true,
+    }),
     url: stringOrEmpty(record?.url),
-    ...(record?.urlUnavailableReason === "navigation_blocked" ||
+    ...(record?.urlUnavailableReason === "private" ||
+    record?.urlUnavailableReason === "navigation_blocked" ||
     record?.urlUnavailableReason === "navigation_check_failed"
       ? { urlUnavailableReason: record.urlUnavailableReason }
       : {}),
@@ -244,7 +254,13 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
-export type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
+export type BrowserLogin = { id: string; tab: BrowserTabTarget };
+type BrowserOperatorControl = {
+  available: boolean;
+  controlled: boolean;
+  byYou: boolean;
+  login?: BrowserLogin;
+};
 
 export async function requestBrowserOperatorControl(
   client: BrowserRequestClient,
@@ -259,7 +275,39 @@ export async function requestBrowserOperatorControl(
   ) {
     throw new Error(t("browser.controlInvalidReply"));
   }
-  return { available: result.available, controlled: result.controlled, byYou: result.byYou };
+  return {
+    available: result.available,
+    controlled: result.controlled,
+    byYou: result.byYou,
+    ...browserLoginStatus(result),
+  };
+}
+
+type BrowserLoginStatus = Pick<BrowserOperatorControl, "login">;
+function browserLoginStatus(result: Record<string, unknown>): BrowserLoginStatus {
+  const login = asRecord(result.login);
+  const tab = readBrowserTabTarget(login?.tab);
+  return tab && typeof login?.id === "string" ? { login: { id: login.id, tab } } : {};
+}
+
+export async function readBrowserLogin(client: BrowserRequestClient): Promise<BrowserLoginStatus> {
+  const result = asRecord(await browserRequest(client, { method: "GET", path: "/login" }));
+  if (!result || !Object.hasOwn(result, "login")) {
+    throw new Error(t("browser.controlInvalidReply"));
+  }
+  return browserLoginStatus(result);
+}
+
+export async function finishBrowserLogin(
+  client: BrowserRequestClient,
+  id: string,
+  cancel: boolean,
+) {
+  await browserRequest(client, {
+    method: cancel ? "DELETE" : "POST",
+    path: "/login",
+    body: { id },
+  });
 }
 
 export async function startBrowser(
@@ -281,6 +329,25 @@ export async function openBrowserTab(
       body: { url },
     }),
   );
+}
+
+export async function muteBrowserTab(
+  client: BrowserRequestClient,
+  targetId: string,
+  muted: boolean,
+) {
+  const result = asRecord(
+    await browserRequest(client, {
+      method: "POST",
+      path: "/tabs/mute",
+      query: OPERATOR_INPUT,
+      body: { targetId, muted },
+    }).catch(() => null),
+  );
+  if (result?.muted !== muted) {
+    return null;
+  }
+  return { muted, audible: result.audible === true };
 }
 
 export async function focusBrowserTab(client: BrowserRequestClient, targetId: string) {
@@ -349,7 +416,7 @@ export async function requestBrowserScreencast(
   return wsPath;
 }
 
-function hasBrowserErrorCode(error: unknown, code: string): boolean {
+export function hasBrowserErrorCode(error: unknown, code: string): boolean {
   const record = asRecord(error);
   const details = asRecord(record?.details);
   return (
@@ -419,14 +486,27 @@ export async function pressBrowserKey(
   await browserAction(client, { kind: "press", targetId: params.targetId, key: params.key }, true);
 }
 
+export class BrowserTextInsertionError extends Error {
+  constructor(outcome: "unconfirmed" | "unsupported" = "unconfirmed") {
+    super(
+      outcome === "unsupported"
+        ? t("browser.errors.textInsertionUnsupported")
+        : t("browser.errors.textInsertionUnconfirmed"),
+    );
+  }
+}
+
 export async function insertBrowserText(
   client: BrowserRequestClient,
   params: { targetId: string; text: string },
 ) {
   try {
     await browserAction(client, { kind: "insertText", ...params }, true);
-  } catch {
-    throw new Error(t("browser.errors.pasteFailed"));
+  } catch (error) {
+    const unsupported =
+      error instanceof GatewayRequestError &&
+      asRecord(error.details)?.code === "ACT_EXISTING_SESSION_UNSUPPORTED";
+    throw new BrowserTextInsertionError(unsupported ? "unsupported" : "unconfirmed");
   }
 }
 
@@ -473,7 +553,7 @@ function redactOperatorInputError(
   return isBrowserOperatorInputUnsupportedError(error) ||
     !inputs.some((input) => input.kind === "insertText")
     ? error
-    : new Error(t("browser.errors.pasteFailed"));
+    : new BrowserTextInsertionError();
 }
 
 export async function sendBrowserOperatorInput(
@@ -481,6 +561,7 @@ export async function sendBrowserOperatorInput(
   params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
 ): Promise<{
   sent: number;
+  openedTargetId?: string;
   navigated: boolean;
   blockedByDialog: boolean;
   selectMenu?: BrowserSelectMenu;
@@ -503,6 +584,7 @@ export async function sendBrowserOperatorInput(
     }),
   );
   return {
+    openedTargetId: stringOrEmpty(asRecord(result?.openedTab)?.targetId).trim() || undefined,
     sent: typeof result?.sent === "number" ? result.sent : 0,
     navigated: result?.navigated === true,
     blockedByDialog: result?.blockedByDialog === true,

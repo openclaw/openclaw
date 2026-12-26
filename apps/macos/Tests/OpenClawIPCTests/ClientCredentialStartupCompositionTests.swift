@@ -55,7 +55,8 @@ struct ClientCredentialStartupCompositionTests {
             timeout: 15)
         try #require(!result.timedOut, "Credential failure must exit without forced termination")
         try #require(result.success, Comment(rawValue: result.stderr))
-        #expect(result.stderr.contains("OpenClaw client credentials need recovery."))
+        #expect(result.stderr.contains("OpenClaw configuration could not be read. "))
+        #expect(result.stderr.contains(configURL.path))
 
         try Data("{}".utf8).write(to: configURL)
         try await Self.assertAppCredentials(
@@ -108,7 +109,7 @@ struct ClientCredentialStartupCompositionTests {
             // A remount changes the volume's device number while preserving this file's inode.
             receipt.sharedFile?.dev = actualBinding.dev == "1" ? "2" : "1"
             try owner.writeReceipt(receipt)
-            #expect(throws: OpenClawNativeStateError.self) { try owner.assertReady(rootURL: root) }
+            try owner.assertReady(rootURL: root)
         }
         try await Self.assertAppCredentials(
             app: app, root: root, profileName: profileName, material: material,

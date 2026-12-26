@@ -55,7 +55,6 @@ it("preserves admission counts across durable/live ownership and generation chan
 
     const expected = countAdmissionBefore(persisted, subagentRuns, "owner-0");
     const snapshot = getSubagentSessionListReadSnapshotIdentity();
-    expect(snapshot).toBeInstanceOf(Map);
     if (!(snapshot instanceof Map)) {
       throw new Error("Expected the resident durable registry");
     }

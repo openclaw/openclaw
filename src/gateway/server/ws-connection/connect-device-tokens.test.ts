@@ -40,7 +40,7 @@ it("fences person-bound credential publication when the profile row ends", async
     bootstrapDeviceTokens: [],
   };
   const context: Parameters<typeof createGatewayConnectDeviceTokenPreparation>[0] = {
-    configSnapshot: { gateway: { openclawId: { enabled: true }, roles: { definitions: {} } } },
+    configSnapshot: { gateway: { roles: { definitions: {} } } },
     hasBrowserOriginHeader: false,
     handler: { ingressAttribution: { kind: "direct" }, clients: [] },
   };
@@ -60,4 +60,50 @@ it("fences person-bound credential publication when the profile row ends", async
   expect(issue).toHaveBeenCalledOnce();
   expect(state.deviceToken).toBeNull();
   expect(state.bootstrapDeviceTokens).toEqual([]);
+});
+
+it("does not issue a reusable token for a node admitted through a v2 channel", async () => {
+  const peerKey = `iroh:${"01".repeat(32)}`;
+  const issue = vi.spyOn(tokens, "ensureDeviceToken").mockResolvedValue(null);
+  const prepare = createGatewayConnectDeviceTokenPreparation(
+    {
+      configSnapshot: {},
+      hasBrowserOriginHeader: false,
+      handler: { clients: [], ingressAttribution: { kind: "openclaw-id-tunnel", peerKey } },
+    },
+    {
+      role: "node",
+      authMethod: "trusted-proxy",
+      authResult: {
+        ok: true,
+        openclawId: {
+          kind: "node",
+          peerKey,
+          authority: { v: 2, clawId: "example", generation: "g1", grantId: "n1" },
+        },
+      },
+      authPolicy: captureGatewayAuthPolicy({}, { role: "node", authMethod: "trusted-proxy" }),
+      device: {
+        id: "node-device",
+        publicKey: "key",
+        signature: "signature",
+        signedAt: 1,
+        nonce: "nonce",
+      },
+      isControlUi: false,
+      isBrowserOperatorUi: false,
+      isNativeAppUi: false,
+      isWebchat: false,
+      trustedProxyAuthOk: false,
+      sessionUsesSharedGatewayAuth: false,
+      handoffBootstrapProfile: null,
+      scopes: [],
+    },
+    true,
+  );
+  await expect(prepare({ profileId: undefined, openclawIdMember: false })).resolves.toEqual({
+    deviceToken: null,
+    bootstrapDeviceTokens: [],
+  });
+  expect(issue).not.toHaveBeenCalled();
 });

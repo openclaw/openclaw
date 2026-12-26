@@ -19,6 +19,7 @@ import {
   RowVisibilityReason,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import {
   createSidebarRenameScope,
   SidebarRenameScope,
@@ -51,7 +52,9 @@ function SessionSection(params: {
     orderWhileRenaming(directRows(), previous, renameScope.editing),
   );
   const collapsed = createMemo(
-    () => section().renderHeader && host().collapsedSessionSections.has(section().id),
+    () =>
+      (section().renderHeader || section().id.startsWith("agent:")) &&
+      host().collapsedSessionSections.has(section().id),
   );
   const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
   const toggle = () => host().toggleSection(section().id);
@@ -101,13 +104,15 @@ function SessionSection(params: {
         : personOwnerValue.label || personOwnerValue.id
       : sectionValue.id === "pinned"
         ? t("chat.sidebar.pinned")
-        : sectionValue.project
-          ? sectionValue.project.name
-          : sectionValue.groups
-            ? t("chat.sidebar.groups")
-            : sectionValue.work
-              ? t("chat.sidebar.coding")
-              : (sectionValue.projectCategory ?? groupValue ?? t("chat.sidebar.otherSessions"));
+        : sectionValue.id === "agent:multi"
+          ? t("chat.sidebar.multiAgent")
+          : sectionValue.project
+            ? sectionValue.project.name
+            : sectionValue.groups
+              ? t("chat.sidebar.groups")
+              : sectionValue.work
+                ? t("chat.sidebar.coding")
+                : (sectionValue.projectCategory ?? groupValue ?? t("chat.sidebar.otherSessions"));
   });
   const zone = createMemo(() => {
     const personOwnerValue = personOwner();
@@ -132,8 +137,8 @@ function SessionSection(params: {
   const collapsedRunningDot = createMemo(
     () =>
       collapsed() &&
-      section().work &&
-      section().rows.some((row) => rowDemandsVisibility(row, RowVisibilityReason.ActiveRun)),
+      (section().work || section().id === "ungrouped") &&
+      (section().collapsedRunning ?? section().rows.some(showsSessionActivity)),
   );
   const collapsedAttentionDot = createMemo(
     () =>
@@ -322,6 +327,14 @@ function SessionSection(params: {
                   class="sidebar-session-group-toggle"
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
+                  aria-description={
+                    [
+                      collapsedRunningDot() && t("sessionsView.activeRun"),
+                      collapsedAttentionDot() && t("sessionsView.attentionRequired"),
+                    ]
+                      .filter(Boolean)
+                      .join(", ") || undefined
+                  }
                   title={section().project?.path ?? undefined}
                   onClick={toggle}
                 >
@@ -445,8 +458,9 @@ function SessionSection(params: {
           </For>
           <Show
             when={
-              section().visibleRowCount < section().totalRowCount ||
-              section().visibleRowCount > section().collapsedVisibleRowCount
+              section().id !== "work" &&
+              (section().visibleRowCount < section().totalRowCount ||
+                section().visibleRowCount > section().collapsedVisibleRowCount)
             }
           >
             <SidebarViewBoundary fallback={false}>

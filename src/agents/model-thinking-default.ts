@@ -4,6 +4,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 import { buildThinkingCatalog, resolveThinkingDefaultCore } from "./model-thinking-default-core.js";
 export {
+  prepareModelThinkingPolicy,
   resolveConfiguredThinkingDefaultCore as resolveConfiguredThinkingDefault,
   resolveThinkingDefaultCore as resolveThinkingDefault,
   resolveThinkingSelectionCore as resolveThinkingSelection,

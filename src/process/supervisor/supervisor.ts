@@ -191,12 +191,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       return settleConstructionResult(owner.terminationReason);
     }
 
-    if (input.mode !== "anchored-shell" && input.argv.length === 0) {
+    if ((input.mode === "child" || input.mode === "pty") && input.argv.length === 0) {
       throw new Error("spawn argv cannot be empty");
     }
     const resolvedArgs = input.mode === "child" ? input.resolveArgs?.() : undefined;
     const argv =
-      input.mode === "anchored-shell"
+      input.mode === "anchored-shell" || input.mode === "adapter"
         ? []
         : resolvedArgs
           ? [...input.argv, ...resolvedArgs]
@@ -252,11 +252,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
 
     let cancelAdapter: ((reason: TerminationReason) => void) | null = null;
     const constructionAbort = new AbortController();
-    const constructionAbortError = new Error("adapter construction aborted");
-    const constructionAbortPromise = new Promise<never>((_, reject) => {
-      const rejectConstruction = () => reject(constructionAbortError);
-      constructionAbort.signal.addEventListener("abort", rejectConstruction, { once: true });
-    });
+    const constructionCancelled = createDeferredCore<TerminationReason>();
 
     const requestCancel = (reason: TerminationReason) => {
       if (!forcedReason && !resultSettled) {
@@ -265,6 +261,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       input.onCancel?.(reason);
       cancelAdapter?.(reason);
       if (!cancelAdapter) {
+        constructionCancelled.resolve(forcedReason ?? reason);
         constructionAbort.abort();
       }
     };
@@ -326,6 +323,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       void cleanup.promise.catch(() => undefined);
       let constructionCleanup: Promise<ProcessExtinctionResult> | undefined;
       let ownedAdapter: SpawnProcessAdapter | undefined;
+      let pendingLaunch: (() => boolean) | undefined;
       overallDeadline.reset();
       outputDeadline.reset();
       const construction = {
@@ -344,32 +342,49 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         },
       };
       const startupPromise =
-        input.mode === "pty"
-          ? createPtyAdapter({
-              ...construction,
-              shell: expectDefined(argv[0], "spawn executable"),
-              args: argv.slice(1),
-            }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
-          : input.mode === "anchored-shell"
-            ? createChildAdapter({
+        input.mode === "adapter"
+          ? input
+              .start(constructionAbort.signal)
+              .then((adapter) => ({ adapter, ready: Promise.resolve() }))
+          : input.mode === "pty"
+            ? createPtyAdapter({
                 ...construction,
-                anchoredShellCommand: input.command,
-              })
-            : createChildAdapter({
-                ...construction,
-                ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
-                ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
-                retainNativeCustody:
-                  requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
-                argv,
-                argv0: input.argv0,
-                exactEnv: input.exactEnv,
-                windowsVerbatimArguments: input.windowsVerbatimArguments,
-                input: input.input,
-                prepareInput: input.prepareInput,
-                stdinMode: input.stdinMode,
-                secretInput: input.secretInput,
-              });
+                shell: expectDefined(argv[0], "spawn executable"),
+                args: argv.slice(1),
+              }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
+            : input.mode === "anchored-shell"
+              ? createChildAdapter({
+                  ...construction,
+                  anchoredShellCommand: input.command,
+                })
+              : createChildAdapter({
+                  ...construction,
+                  ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
+                  ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                  retainNativeCustody:
+                    requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
+                  argv,
+                  argv0: input.argv0,
+                  exactEnv: input.exactEnv,
+                  sandboxTransport:
+                    external && input.executionIntent === "agent-tool" ? true : undefined,
+                  windowsVerbatimArguments: input.windowsVerbatimArguments,
+                  input: input.input,
+                  prepareInput: input.prepareInput,
+                  ...(input.onInputSubmitted && {
+                    onPendingLaunch: (mayHaveStarted) => {
+                      pendingLaunch = mayHaveStarted;
+                    },
+                    onInputSubmitted: () => {
+                      pendingLaunch = undefined;
+                      if (!resultSettled) {
+                        input.onInputSubmitted?.();
+                      }
+                    },
+                  }),
+                  stdinMode: input.stdinMode,
+                  secretInput: input.secretInput,
+                });
       const nativeExtinctionPromise = startupPromise
         .then(
           async ({ adapter: started, ready }) => {
@@ -455,16 +470,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       );
       const settleAbortedConstruction = (reason: TerminationReason) => {
         settleResult(ownedAdapter);
+        if (input.mode === "child" && pendingLaunch?.()) {
+          input.onInputSubmitted?.();
+        }
         return settleConstructionResult(reason, cleanup.promise, { ...captured, lastOutputAtMs });
       };
-      let startup: Awaited<typeof startupPromise>;
-      try {
-        startup = await Promise.race([startupPromise, constructionAbortPromise]);
-      } catch (err) {
-        if (err !== constructionAbortError || !forcedReason) {
-          throw err;
-        }
-        return settleAbortedConstruction(forcedReason);
+      const startup = await Promise.race([startupPromise, constructionCancelled.promise]);
+      if (typeof startup === "string") {
+        return settleAbortedConstruction(startup);
       }
       const adapter = startup.adapter;
 
@@ -500,14 +513,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         );
       }
 
+      let cancelled: TerminationReason | void;
       try {
-        await Promise.race([startup.ready, constructionAbortPromise]);
+        cancelled = await Promise.race([startup.ready, constructionCancelled.promise]);
       } catch (error) {
-        if (error === constructionAbortError && forcedReason) {
-          return settleAbortedConstruction(forcedReason);
-        }
         settleResult(adapter);
         throw error;
+      }
+      if (cancelled) {
+        return settleAbortedConstruction(cancelled);
       }
 
       cancelAdapter = (reason: TerminationReason) => {

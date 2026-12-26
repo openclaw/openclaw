@@ -23,7 +23,11 @@ import {
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
-import { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.js";
+import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
+import {
+  prepareAuthProfileModelProbe,
+  recordSetupKeyCheck,
+} from "../../agents/auth-profiles/usage.js";
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
@@ -38,6 +42,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
   resolveUsableCustomProviderApiKey,
 } from "../../agents/model-auth.js";
+import { scopeModelCatalogAuth } from "../../agents/model-catalog-auth-scope.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { prepareLocalCapabilityAccountSecrets } from "../../cli/capability-cli/local-account-secrets.js";
@@ -70,6 +75,7 @@ import { formatMs } from "./shared.js";
 export { redactAuthProbeError };
 
 export type AuthProbeStatus =
+  | "skipped"
   | "ok"
   | "auth"
   | "rate_limit"
@@ -103,6 +109,7 @@ type AuthProbeTarget = Pick<
 > & {
   model?: { provider: string; model: string } | null;
   recovery?: RunIsolatedCompletionParams["accountProbe"];
+  onVerified?: () => Promise<boolean>;
   boundValue?: string;
   useRuntimeAuth?: boolean;
 };
@@ -247,9 +254,41 @@ export async function buildProbeTargets(params: {
   const requestedProviders = providerFilterKey
     ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
     : providers;
+  const chatStore = scopeModelCatalogAuth({
+    config: cfg,
+    store,
+    agentId: params.agentId,
+    agentDir,
+    probeCandidates: candidates,
+  });
   const catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
-    requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
+    requestedProviders.filter((provider) => {
+      if (candidates.has(normalizeProviderId(provider))) {
+        return false;
+      }
+      if (chatStore === store) {
+        return true;
+      }
+      const profiles = Object.entries(store.profiles).filter(
+        ([id, profile]) =>
+          (!profileFilter.size || profileFilter.has(id)) &&
+          resolveProviderIdForAuth(profile.provider, authAliasLookupParams) ===
+            resolveProviderIdForAuth(provider, authAliasLookupParams),
+      );
+      const direct =
+        options.includeDirectKeys === true &&
+        profileFilter.size === 0 &&
+        (hasConfiguredSecretInput(
+          resolveMergedModelProviderEntry(cfg, provider)?.providerConfig.apiKey,
+          cfg.secrets?.defaults,
+        ) ||
+          resolveEnvApiKey(provider, process.env, authAliasLookupParams) ||
+          hasSyntheticLocalProviderAuthConfig({ cfg, provider }));
+      return (
+        Boolean(direct) || profiles.length === 0 || profiles.some(([id]) => chatStore.profiles[id])
+      );
+    }),
   );
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
@@ -382,7 +421,23 @@ export async function buildProbeTargets(params: {
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
+      if (!chatStore.profiles[profileId]) {
+        results.push({
+          provider: providerKey,
+          profileId,
+          label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
+          source: "profile",
+          mode: profile?.type,
+          status: "skipped",
+        });
+        continue;
+      }
+      const rejectedSetupModel =
+        !profile?.setup?.replacement && hasRejectedSetupSignIn(store, profileId)
+          ? profile?.setup?.modelRef
+          : undefined;
       const profileModel = selectProbeModel({
+        rejectedSetupModel,
         provider: providerKey,
         candidates,
         catalog,
@@ -456,6 +511,17 @@ export async function buildProbeTargets(params: {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
         continue;
       }
+      if (profileModel && rejectedSetupModel) {
+        target.onVerified = () =>
+          recordSetupKeyCheck({
+            store,
+            profileId,
+            agentDir,
+            config: cfg,
+            model: profileModel,
+            rejected: false,
+          });
+      }
       if (selectedProfileApi && profileModel) {
         if (
           profile?.provider === providerKey &&
@@ -477,7 +543,11 @@ export async function buildProbeTargets(params: {
         const view = target.recovery?.authStore ?? store;
         if (isProfileInCooldown(view, profileId, undefined, profileModel.model)) {
           const reason =
-            resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
+            resolveProfilesUnavailableReason({
+              store: view,
+              profileIds: [profileId],
+              forModel: profileModel.model,
+            }) ?? "unknown";
           results.push(
             buildProbeResult(target, { status: PROBE_STATUS_BY_FAILOVER_REASON[reason] }),
           );
@@ -631,6 +701,7 @@ export async function withAuthProbeStateOwnership<T>(
 export async function runAuthProbes(
   params: Parameters<typeof buildProbeTargets>[0] & {
     onProgress?: (update: { completed: number; total: number; label?: string }) => void;
+    onSetupKeyRecovered?: () => void;
     stateOwnership?: AuthProbeStateOwnership;
   },
 ) {
@@ -762,6 +833,12 @@ export async function runAuthProbes(
               );
               if (!completionResult.text.trim()) {
                 return buildResult("format", "The provider returned no visible text.");
+              }
+              if (target.onVerified) {
+                if (!(await target.onVerified())) {
+                  return buildResult("unknown");
+                }
+                params.onSetupKeyRecovered?.();
               }
               return buildResult("ok");
             } catch (err) {

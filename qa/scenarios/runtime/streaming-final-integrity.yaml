@@ -17,7 +17,7 @@ scenario:
     - Any edit/chunk events leave exactly one final marker-bearing outbound message.
   docsRefs:
     - docs/concepts/streaming.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-recovery.ts

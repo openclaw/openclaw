@@ -15,18 +15,11 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory turn completion opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory turn completion allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory turn completion opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory turn completion allocated a worker"));
 
 const scope = {
   agentId: "main",

@@ -49,11 +49,18 @@ const sheetAdapter: OverlayNativeAdapter = {
 };
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
+function matchesTerm(text: string, term: string) {
+  return text.includes(term) || text.normalize("NFKC").includes(term.normalize("NFKC"));
+}
+
 export function PickerContent<Option extends PickerOption>(props: {
   params: PickerParams<Option>;
   host: HTMLElement;
   renderers?: {
-    trigger?: (attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>) => JSX.Element;
+    trigger?: (
+      attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>,
+      triggerRef: (element: HTMLButtonElement) => void,
+    ) => JSX.Element;
     option?: (
       attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>,
       option: Accessor<Option>,
@@ -142,7 +149,7 @@ export function PickerContent<Option extends PickerOption>(props: {
       const ungrouped: Section<Option> = { options: [], expanded: true };
       const groups = new Map<string, Section<Option>>();
       for (const [index, { option, group }] of catalog().entries()) {
-        if (text && !terms.every((term) => text[index]!.includes(term))) {
+        if (text && !terms.every((term) => matchesTerm(text[index]!, term))) {
           continue;
         }
         if (!group) {
@@ -167,7 +174,12 @@ export function PickerContent<Option extends PickerOption>(props: {
     { lazy: true },
   );
   const rows = createMemo(
-    () => sections().flatMap((section) => (section.expanded ? section.options : [])),
+    () => {
+      const visibleSections = sections();
+      return visibleSections.length === 1 && visibleSections[0]?.expanded
+        ? visibleSections[0].options
+        : visibleSections.flatMap((section) => (section.expanded ? section.options : []));
+    },
     {
       lazy: true,
       equals: (a, b) => a?.length === b.length && a.every((option, index) => option === b[index]),
@@ -235,7 +247,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     },
     { anchored: !initialSheet, paused: () => !overlay.open },
   );
-  onSettled(() => overlay.bindSurface(surface));
   const menuDirection: typeof direction = () => (overlay.open ? direction() : "ltr");
   const menu = useMenuMachine(overlay, menuDirection, commit, undefined, {
     ids: { content: contentId, trigger: triggerId },
@@ -440,6 +451,7 @@ export function PickerContent<Option extends PickerOption>(props: {
     }
   }
   onSettled(() => {
+    overlay.bindSurface(surface);
     const disconnectAnchor = anchor.connect();
     const stop = control.connect(() => {}, onOpenChange);
     const interactionRef = props.params.interactionRef;
@@ -516,15 +528,16 @@ export function PickerContent<Option extends PickerOption>(props: {
       </Show>
     );
   };
+  // Keep this out of the spread attributes: a pending save can delay a spread ref past onSettled.
+  const triggerRef = (element: HTMLButtonElement) => (trigger = element);
   const triggerAttributes = (): JSX.ButtonHTMLAttributes<HTMLButtonElement> => ({
-    ref: (element) => (trigger = element),
     onKeyDown: handleKeydown,
     "data-menu-trigger": id,
     id: triggerId(),
     class: "picker-select__trigger",
     type: "button",
     "aria-label": selected()
-      ? `${props.params.label}: ${[selected()?.label, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
+      ? `${props.params.label}: ${[selected()?.label, selected()?.badgeText, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
       : props.params.label,
     "aria-haspopup": "listbox",
     "aria-expanded": opened() ? "true" : "false",
@@ -541,13 +554,14 @@ export function PickerContent<Option extends PickerOption>(props: {
         when={props.renderers?.trigger}
         fallback={
           <PickerTriggerContent
+            triggerRef={triggerRef}
             attributes={triggerAttributes}
             selected={selected}
             params={props.params}
           />
         }
       >
-        {(render) => <>{render()(triggerAttributes)}</>}
+        {(render) => <>{render()(triggerAttributes, triggerRef)}</>}
       </Show>
       <div
         {...menu.content()}

@@ -224,7 +224,13 @@ export function projectSessionMemberPermissions(params: {
     }
     profile.aliases.add(display.id);
   }
-  const members = new Set(params.members.map((member) => member.identityId));
+  const members = new Map<string, SessionMemberEvidence>();
+  for (const member of params.members) {
+    const { identityId } = member;
+    if (!members.has(identityId)) {
+      members.set(identityId, member);
+    }
+  }
   const permissions: SessionMemberPermission[] = [];
   for (const profile of profiles.values()) {
     const identity = identities.get(profile.profileId);
@@ -246,7 +252,7 @@ export function projectSessionMemberPermissions(params: {
     const ceiling = policy?.sessions.maxInvitedAccess;
     if (ceiling) {
       const levels = ["read", "suggest", "send"] as const;
-      const member = params.members.find((value) => value.identityId === profile.profileId);
+      const member = members.get(profile.profileId);
       const access = resolveSessionMemberAccess({
         policy,
         scopes: policy?.scopes ?? [],

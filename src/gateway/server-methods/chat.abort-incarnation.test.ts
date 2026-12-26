@@ -1,7 +1,7 @@
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { SubagentLifecycleController } from "../../agents/subagents/registry/subagent-registry-lifecycle.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
@@ -89,10 +89,8 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
       expect(subagentRuns.get("ended")?.endedReason).toBe("subagent-complete");
     }
     expect(isSameSubagentRunOwner(subagentRuns.get("ended"), ended)).toBe(true);
-    const entered = createDeferred();
-    const resume = createDeferred();
-    const endedMutationEntered = createDeferred();
-    const resumeEndedMutation = createDeferred();
+    const gate = createEnteredGate();
+    const endedMutationGate = createEnteredGate();
     const admission = await sessionLifecycle.beginSessionEffect({
       scope: storePath,
       identities: [activeKey, "active-session"],
@@ -117,8 +115,7 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
           Array.from(params.identities).includes(endedKey)
         ) {
           holdEndedMutation = false;
-          endedMutationEntered.resolve();
-          await resumeEndedMutation.promise;
+          await endedMutationGate.hold();
         }
         return await mutateSession(params);
       });
@@ -129,8 +126,7 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
       .mockImplementation(async function (this: SubagentLifecycleController, runId) {
         const release = await acquireTerminal.call(this, runId);
         if (runId === "active") {
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
         }
         return release;
       });
@@ -140,7 +136,7 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
     let newAdmission: Awaited<ReturnType<typeof sessionLifecycle.beginSessionEffect>> | undefined;
     try {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         abort.pending.then(() => {
           throw new Error("abort missed admission drain");
         }),
@@ -148,7 +144,7 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
       expect(abort.parent.input.abortSignal.aborted).toBe(true);
       expect(sessionLifecycle.isSessionControllerWorkActive(storePath, [activeKey])).toBe(false);
       if (!completed) {
-        await endedMutationEntered.promise;
+        await endedMutationGate.entered;
       }
       if (reset) {
         const respond = vi.fn();
@@ -195,8 +191,8 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
         activeRunIds: ["capacity"],
         start: dispatch,
       });
-      resume.resolve();
-      resumeEndedMutation.resolve();
+      gate.release();
+      endedMutationGate.release();
       const respond = await abort.pending;
       expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ aborted: true }));
       expect(subagentRuns.get("active")?.endedReason).toBe("subagent-killed");
@@ -214,8 +210,8 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
       }
     } finally {
       newAdmission?.release();
-      resume.resolve();
-      resumeEndedMutation.resolve();
+      gate.release();
+      endedMutationGate.release();
       admission.release();
       try {
         await abort.pending;

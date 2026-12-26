@@ -143,7 +143,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
-  const creationPlans = createCronCreationPlans(opts?.requireCreationPlan);
+  const creationPlans = createCronCreationPlans(opts?.requireCreationPlan, opts?.runId);
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
@@ -633,8 +633,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             }
             case "run": {
               const id = requireCronJobIdParam(params);
-              const runMode =
-                params.runMode === "due" || params.runMode === "force" ? params.runMode : "due";
+              const runMode = params.runMode === "force" ? "force" : "due";
               const waitTimeoutMs = Math.min(
                 parsedGatewayOpts.timeoutMs ?? 60_000,
                 CRON_RUN_MAX_WAIT_MS,
@@ -651,6 +650,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   throw error;
                 }
                 result = await callGateway("cron.run", gatewayOpts, { id, mode: runMode });
+              }
+              if (result.reason === "not-due") {
+                return jsonResult({
+                  ...result,
+                  note: 'This automation is not due. To run it manually now, pass runMode: "force".',
+                });
               }
               if (result.enqueued !== true || result.run) {
                 return jsonResult(result);

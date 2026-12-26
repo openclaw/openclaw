@@ -47,7 +47,7 @@ export function createStructuredOutputTool(params: {
     name: "structured_output",
     catalogMode: "direct-only",
     displaySummary: "Record the collector result.",
-    description: `Call exactly once as {"result": ...}, where result matches this JSON Schema: ${requestedSchema}`,
+    description: `Call exactly once as {"result": ...}, where result matches this JSON Schema: ${requestedSchema}. A recorded result ends your run.`,
     parameters: Type.Object(
       {
         result: Type.Unsafe({
@@ -96,7 +96,8 @@ export function createStructuredOutputTool(params: {
         }
         if (validation.ok) {
           await commitState({ structured: validation.value, invalidAttempts: 0 });
-          return jsonResult({ status: "recorded" });
+          // The recorded result is the collector's answer; end the turn instead of asking the model for closing text.
+          return { ...jsonResult({ status: "recorded" }), terminate: true };
         }
         const invalidAttempts = (prior?.invalidAttempts ?? 0) + 1;
         const schemaError = validation.errors

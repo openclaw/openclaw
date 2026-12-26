@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
 import { buildBoardWidgetSandboxPath } from "../../../src/gateway/board-sandbox.js";
 import { createSandboxHostHttpServer } from "../../../src/gateway/mcp-app-sandbox-http.js";
+import { iconData } from "../components/icon-data.ts";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
 import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -629,6 +630,9 @@ suite.define(() => {
         for (const dock of ["left", "bottom", "right"] as const) {
           await dockChatSidePanel(page, dock);
           await expectPaneHeaderGeometry(page, dock);
+          const icon = dock === "bottom" ? iconData.panelBottomOpen : iconData.sessionPanelsActive;
+          const iconPath = page.locator(".chat-pane__panels-toggle svg path").last();
+          expect(await iconPath.getAttribute("d")).toBe(icon.children.at(-1)?.[1].d);
           await expectSideConversationFits(page);
           if (dock !== "bottom") {
             expect(await regionSize(chat)).toBeCloseTo(width, 0);

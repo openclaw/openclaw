@@ -24,6 +24,12 @@ it("describes the emitted static JS/CSS graph without importing optional dynamic
     "/plus-subview.js": "globalThis.plusSubviewLoaded = true;",
     "/fixture/ui/src/components/sidebar-menus-render.tsx":
       'import "/sidebar.css"; export { shared } from "/shared.js";',
+    "/fixture/ui/src/pages/chat/components/chat-header-session-menu-content.tsx":
+      'import "/header.css"; export { shared } from "/shared.js";',
+    "/header.css": ".header-menu { color: blue; }",
+    "/fixture/ui/src/pages/chat/components/chat-model-picker-panel.tsx": "export const model = 1;",
+    "/fixture/ui/src/pages/chat/components/chat-effort-picker-panel.tsx":
+      "export const effort = 1;",
     "/sidebar.css": ".sidebar-menu { color: red; }",
   };
   const built = await build({
@@ -64,6 +70,9 @@ it("describes the emitted static JS/CSS graph without importing optional dynamic
           entry: "/entry.js",
           page: "/fixture/ui/src/pages/templates/page.tsx",
           chat: "/fixture/ui/src/pages/chat/route-entry.ts",
+          header: "/fixture/ui/src/pages/chat/components/chat-header-session-menu-content.tsx",
+          model: "/fixture/ui/src/pages/chat/components/chat-model-picker-panel.tsx",
+          effort: "/fixture/ui/src/pages/chat/components/chat-effort-picker-panel.tsx",
           sidebar: "/fixture/ui/src/components/sidebar-menus-render.tsx",
         },
         preserveEntrySignatures: "allow-extension",
@@ -123,9 +132,17 @@ it("describes the emitted static JS/CSS graph without importing optional dynamic
   expect(manifest["chat-next"]).toContain(plus?.fileName);
   expect(manifest["chat-next"]?.some((file) => file.endsWith(".css"))).toBe(true);
   expect(manifest["chat-next"]).not.toContain(plusSubview?.fileName);
-  const sidebar = built.output.find((file) => file.type === "chunk" && file.name === "sidebar");
-  expect(sidebar?.viteMetadata?.importedCss.size).toBe(1);
-  expect(manifest["sidebar-menus"]).toEqual([sidebar?.fileName]);
+  for (const name of ["header", "sidebar", "model", "effort"]) {
+    const entry = built.output.find((file) => file.type === "chunk" && file.name === name);
+    expect(entry).toBeDefined();
+    expect(manifest["chat-next"]).toContain(entry?.fileName);
+    if (name === "header" || name === "sidebar") {
+      expect(entry?.viteMetadata?.importedCss.size).toBe(1);
+      expect(manifest["chat-next"]).toEqual(
+        expect.arrayContaining([...entry!.viteMetadata!.importedCss]),
+      );
+    }
+  }
   expect(manifest["roster-next"]).not.toContain("assets/plugin-island.js");
   expect(descriptor.fileName).toMatch(/^assets\/navigation-preloads-[\w-]+\.json$/u);
 });

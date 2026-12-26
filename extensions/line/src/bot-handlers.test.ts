@@ -1,4 +1,4 @@
-import type { webhook } from "@line/bot-sdk";
+import { HTTPFetchError, type webhook } from "@line/bot-sdk";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
@@ -37,9 +37,10 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
     ),
   matchesMentionPatterns: () => false,
 }));
-const { buildChannelInboundEventContext } = await vi.importActual<
-  typeof import("openclaw/plugin-sdk/channel-inbound")
->("openclaw/plugin-sdk/channel-inbound");
+const { buildChannelInboundEventContext, createChannelPartialDeliveryError } =
+  await vi.importActual<typeof import("openclaw/plugin-sdk/channel-inbound")>(
+    "openclaw/plugin-sdk/channel-inbound",
+  );
 vi.mock("openclaw/plugin-sdk/channel-pairing", () => ({
   createChannelPairingChallengeIssuer:
     ({ upsertPairingRequest }: { upsertPairingRequest: (args: unknown) => Promise<unknown> }) =>
@@ -96,29 +97,6 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
   danger: (text: string) => text,
   logVerbose: logVerboseMock,
 }));
-vi.mock("openclaw/plugin-sdk/reply-history", () => ({
-  DEFAULT_GROUP_HISTORY_LIMIT: 20,
-  createChannelHistoryWindow: ({ historyMap }: { historyMap: Map<string, HistoryEntry[]> }) => ({
-    record: ({
-      historyKey,
-      limit,
-      entry,
-    }: {
-      historyKey: string;
-      limit: number;
-      entry: HistoryEntry;
-    }) => {
-      const existing = historyMap.get(historyKey) ?? [];
-      historyMap.set(historyKey, [...existing, entry].slice(-limit));
-    },
-    buildInboundHistory: ({ historyKey, limit }: { historyKey: string; limit: number }) => {
-      if (limit <= 0) {
-        return undefined;
-      }
-      return (historyMap.get(historyKey) ?? []).slice(-limit);
-    },
-  }),
-}));
 const { readAllowFromStoreMock, upsertPairingRequestMock } = vi.hoisted(() => ({
   readAllowFromStoreMock: vi.fn(async () => [] as string[]),
   upsertPairingRequestMock: vi.fn(async (_args: unknown) => ({ code: "CODE", created: true })),
@@ -150,7 +128,11 @@ const {
   resolveLineQuestionPostbackMock,
 } = vi.hoisted(() => ({
   buildLineMessageContextMock: vi.fn(
-    async (_params: { allMedia?: { path: string }[]; event?: { replyToken?: string } }) => ({
+    async (_params: {
+      allMedia?: { path: string }[];
+      event?: { replyToken?: string };
+      inboundHistory?: HistoryEntry[];
+    }) => ({
       ctxPayload: { From: "line:group:group-1" },
       replyToken: "reply-token",
       route: { agentId: "default" },
@@ -178,6 +160,15 @@ vi.mock("./bot-message-context.js", async (importOriginal) => ({
 
 const { handleLineWebhookEvents } = await import("./bot-handlers.js");
 type LineWebhookContext = Parameters<typeof import("./bot-handlers.js").handleLineWebhookEvents>[1];
+
+function rejectedReplyToken() {
+  return new HTTPFetchError("400 - invalid reply token", {
+    status: 400,
+    statusText: "Bad Request",
+    headers: new Headers(),
+    body: "invalid reply token",
+  });
+}
 
 function postbackEvent(
   webhookEventId: string,
@@ -381,7 +372,6 @@ describe("handleLineWebhookEvents", () => {
     vi.doUnmock("openclaw/plugin-sdk/command-auth-native");
     vi.doUnmock("openclaw/plugin-sdk/runtime-group-policy");
     vi.doUnmock("openclaw/plugin-sdk/runtime-env");
-    vi.doUnmock("openclaw/plugin-sdk/reply-history");
     vi.doUnmock("openclaw/plugin-sdk/conversation-runtime");
     vi.doUnmock("./download.js");
     vi.doUnmock("./send.js");
@@ -447,18 +437,22 @@ describe("handleLineWebhookEvents", () => {
     expect(readAllowFromStoreMock).not.toHaveBeenCalled();
   });
 
-  it("falls back to push when the pairing reply was not delivered", async () => {
-    pairingDeliveryMocks.invokePairingReply = true;
-    pairingDeliveryMocks.replyMessageLine.mockRejectedValueOnce(
-      new Error("provider delivery rejected"),
-    );
-    await createHarness({ dmPolicy: "pairing" }).receive(
-      textEvent("pairing-final", "pairing-user", "pairing-final-event"),
-    );
-
-    expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledOnce();
-    expect(pairingDeliveryMocks.pushMessageLine).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    { failure: rejectedReplyToken(), pushes: 1 },
+    { failure: new Error("reply transport failed"), pushes: 0 },
+  ])(
+    "pushes a pairing challenge only after confirmed non-delivery: $failure.message",
+    async ({ failure, pushes }) => {
+      pairingDeliveryMocks.invokePairingReply = true;
+      pairingDeliveryMocks.replyMessageLine.mockRejectedValueOnce(failure);
+      pairingDeliveryMocks.pushMessageLine.mockResolvedValue(undefined);
+      await createHarness({ dmPolicy: "pairing" }).receive(
+        textEvent("pairing-final", "pairing-user", "pairing-final-event"),
+      );
+      expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledOnce();
+      expect(pairingDeliveryMocks.pushMessageLine).toHaveBeenCalledTimes(pushes);
+    },
+  );
 
   it("does not authorize DM senders from another account's pairing-store entries", async () => {
     const { receive, processMessage, context } = createHarness({ dmPolicy: "pairing" });
@@ -485,6 +479,29 @@ describe("handleLineWebhookEvents", () => {
       id: "cross-account-user",
       accountId: "work",
     });
+  });
+
+  it("uses only the original sender's latest edit when submitting queued group history", async () => {
+    const { context, send, processMessage } = createHistoryHarness("G");
+    const edit = (user: string, text: string, time: number) =>
+      handleLineWebhookEvents(
+        [{ ...createHistoryEvent("G", user, "m-day", text, time), type: "messageEdited" }],
+        context,
+      );
+    await send("one", "m-day", "Wednesday", 1);
+    await edit("one", "Thursday", 2);
+    await send("two", "m-ask", "@Bot which day?", 3, true);
+    expectHistory([expect.objectContaining({ body: "Thursday" })]);
+    const entry = buildLineMessageContextMock.mock.calls[0]![0].inboundHistory![0]!;
+    const pending = processMessage.mock.calls[0]![1].pendingGroupHistory;
+    const controller = new AbortController();
+    const read = pending?.retainQueuedRows?.(() => [entry], controller.signal);
+    await edit("one", "Friday", 5);
+    await edit("two", "Saturday", 6);
+    await edit("one", "Thursday", 4);
+    expect(read?.(entry)).toBe("Friday");
+    controller.abort();
+    expect(processMessage).toHaveBeenCalledTimes(1);
   });
 
   it("keeps matching display names distinct in pending group history", async () => {
@@ -604,10 +621,12 @@ describe("handleLineWebhookEvents", () => {
         if (revoked) {
           readAllowFromStoreMock.mockResolvedValue([]);
         }
-        throw Object.assign(
-          new Error("reply failed"),
-          partial ? { code: "CHANNEL_PARTIAL_DELIVERY" } : {},
-        );
+        throw partial
+          ? createChannelPartialDeliveryError(new Error("activity store unavailable"), {
+              messageIds: ["accepted-notice"],
+              visibleReplySent: true,
+            })
+          : rejectedReplyToken();
       });
       pairingDeliveryMocks.pushMessageLine.mockResolvedValueOnce(undefined);
       await receive(noticeEvent(`notice-fallback-${revoked}-${partial}`));

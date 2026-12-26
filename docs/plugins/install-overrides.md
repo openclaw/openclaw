@@ -40,19 +40,13 @@ The override map is JSON keyed by plugin id. Values support:
 
 ## Behavior
 
-When a setup-time flow installs a plugin whose id appears in the map, OpenClaw
-uses the override source instead of the catalog, bundled, or default npm
-source. This applies to onboarding and any other flow using the shared
-setup-time plugin installer.
+Overrides apply to onboarding and other setup flows that install plugins.
 
-- Overrides still enforce the expected plugin id: a tarball mapped to `codex`
-  must install a plugin whose manifest id is `codex`.
-- Overrides do not inherit official trusted-source status. Even when the
-  catalog entry normally represents an OpenClaw-owned package, an override is
-  treated as operator-supplied test input.
-- Workspace `.env` files cannot enable install overrides; both env vars are on
-  the blocked workspace dotenv list. Set them in the trusted shell, CI job, or
-  remote test command that launches OpenClaw.
+- The plugin id must match: a tarball mapped to `codex` must have the manifest id
+  `codex`.
+- An override is never treated as an official trusted package.
+- Workspace `.env` files cannot set these variables. Set them in the shell or CI job
+  that starts OpenClaw.
 
 ## Package E2E
 
@@ -75,6 +69,5 @@ find "$OPENCLAW_STATE_DIR/npm/projects" -path '*/node_modules/@openclaw/codex/pa
 grep -R '"@openclaw/codex"' "$OPENCLAW_STATE_DIR/npm/projects"/*/package-lock.json
 ```
 
-For live provider E2E, source the real API key from a trusted shell or CI
-secret before launching the test command. Do not print keys; report only the
-source and whether the key was present.
+To test with a real provider, set the API key from a trusted shell or CI secret. Do not
+print it.

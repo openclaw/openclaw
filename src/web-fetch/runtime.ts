@@ -23,7 +23,6 @@ type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["
 
 type ResolveWebFetchDefinitionParams = {
   config?: OpenClawConfig;
-  sandboxed?: boolean;
   runtimeWebFetch?: RuntimeWebFetchMetadata;
   providerId?: string;
 };
@@ -93,10 +92,7 @@ export async function resolveWebFetchDefinition(
   const runtimeWebFetch =
     options?.runtimeWebFetch ?? getActiveRuntimeWebToolsMetadataFromState()?.fetch;
   const providers = sortPluginEntriesForAutoDetect(
-    await resolvePluginWebFetchProvidersAsync({
-      config: options?.config,
-      ...(options?.sandboxed ? { sandboxed: true } : {}),
-    }),
+    await resolvePluginWebFetchProvidersAsync({ config: options?.config }),
   );
   if (providers.length === 0) {
     return null;

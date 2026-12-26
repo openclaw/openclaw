@@ -77,7 +77,6 @@ export function createGatewaySessionFactsBackfillScheduler(params: {
         run: async (signal) => {
           signal.throwIfAborted();
           params.signal.throwIfAborted();
-          backfillSource.assertCurrent();
           if (!backfill) {
             const { createSessionTranscriptFactsBackfill } =
               await import("../config/sessions/session-transcript-facts-backfill.js");
@@ -180,5 +179,15 @@ export async function runGatewaySessionStartupMaintenance(params: {
   }
   if (reconciledSessions > 0) {
     params.log.info(`session: rebuilt ${reconciledSessions} transcript projection(s)`);
+  }
+  const { finishDeletedSessionState } = await import("../config/sessions/session-deleted-state.js");
+  for (const { database, assertCurrent: assertDatabaseCurrent } of params.databases) {
+    await finishDeletedSessionState(database, {
+      signal: params.signal,
+      assertCurrent: () => {
+        params.assertCurrent?.();
+        assertDatabaseCurrent();
+      },
+    });
   }
 }

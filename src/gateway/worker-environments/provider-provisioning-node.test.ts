@@ -35,7 +35,7 @@ function create(service: Service, idempotencyKey: string, overrides: Partial<Req
 
 function nodeService(
   overrides: Partial<WorkerProvider>,
-  options: Parameters<typeof support.createService>[1] = {},
+  options: Parameters<typeof support.createService>[1],
   requiresNodeEnrollment = true,
 ) {
   return support.createService(
@@ -695,8 +695,6 @@ describe("node worker provider provisioning", () => {
       getEnvironment: (id) => state.store.get(id),
       listEnvironments: () => state.store.list(),
       getTransport: () => transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: () => false,
       workspaceTransfer,
     });
     const stop = vi.spyOn(nodeTunnels, "stop");

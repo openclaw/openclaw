@@ -12,6 +12,7 @@ import {
   readWorkboardLifecycleSessions,
   syncWorkboardSubagentEnded,
 } from "./src/lifecycle-sync.js";
+import { resolveSessionsBoardToolReader } from "./src/sessions-board-visibility.js";
 import { createWorkboardSessionsBoardService } from "./src/sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./src/sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./src/store-lifecycle.js";
@@ -199,7 +200,6 @@ export default definePluginEntry({
         guardWorkboardToolsForWorkspaceAccess(
           createWorkboardTools({ context, store, gateway: api.runtime.gateway }),
           context,
-          api.runtime.sandbox.resolveWorkspaceAuthority,
         ),
       {
         names: [...WORKBOARD_CARD_TOOL_NAMES],
@@ -211,6 +211,10 @@ export default definePluginEntry({
         contextVersion: 2,
         create: (ctx) => {
           const caller = { assertCurrent: ctx.assertInvocationCurrent };
+          const sessionReader = async () => ({
+            ...caller,
+            canRead: await resolveSessionsBoardToolReader(ctx),
+          });
           const resolveBoardId = async (record: Record<string, unknown>): Promise<string> => {
             if (record.boardId !== undefined) {
               return readStringParam(record, "boardId", { required: true });
@@ -238,7 +242,11 @@ export default definePluginEntry({
               execute: async (_toolCallId, rawParams) => {
                 const record = asNonArrayRecord(rawParams);
                 return jsonResult(
-                  await sessionsBoard.read(await resolveBoardId(record), undefined, caller),
+                  await sessionsBoard.read(
+                    await resolveBoardId(record),
+                    undefined,
+                    await sessionReader(),
+                  ),
                 );
               },
             },
@@ -252,7 +260,9 @@ export default definePluginEntry({
                 const record = asNonArrayRecord(rawParams);
                 const boardId = await resolveBoardId(record);
                 const { boardId: _boardId, ...patch } = record;
-                return jsonResult({ board: await sessionsBoard.update(boardId, patch, caller) });
+                return jsonResult({
+                  board: await sessionsBoard.update(boardId, patch, await sessionReader()),
+                });
               },
             },
             {
@@ -267,7 +277,7 @@ export default definePluginEntry({
                   await resolveBoardId(record),
                   readStringParam(record, "sessionKey", { required: true }),
                   readStringParam(record, "columnId", { required: true }),
-                  caller,
+                  await sessionReader(),
                 );
                 return jsonResult(snapshot);
               },

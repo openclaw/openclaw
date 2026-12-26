@@ -107,13 +107,11 @@ else { process.stdout.write(JSON.stringify(process.argv.slice(2))); process.exit
   it("preserves literal path bytes after released relocation", () => {
     const component = '$store `literal` "double" back\\slash apostrophe\'s two words *glob*';
     const target = fixture(component, "bunPath");
-    // A POSIX argv probe avoids Node's separate ESM restriction on backslash filenames.
     fs.writeFileSync(target.bunPath, '#!/bin/sh\n[ -f "$1" ] || exit 98\nprintf \'%s\\0\' "$@"\n', {
       mode: 0o755,
     });
     const content = render(target);
     const liveRoot = join(target.root, `live ${component}`);
-    // Published 2026.9.7 relocates raw sourceRoot + '/' bytes before retiring staging.
     fs.writeFileSync(target.path, content.replaceAll(`${target.packageRoot}/`, `${liveRoot}/`), {
       mode: 0o755,
     });

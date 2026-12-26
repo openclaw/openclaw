@@ -357,7 +357,7 @@ describe("dispatchCronDelivery", () => {
       expectDelivered(state);
       expect(state).toMatchObject({ summary: text, outputText: text, synthesizedText: text });
       expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-      expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${text}` }] });
+      expectDeliveryCall(0, { payloads: [{ text }] });
     },
   );
 
@@ -375,7 +375,7 @@ describe("dispatchCronDelivery", () => {
       expect(waitForDescendantSubagentSummary).toHaveBeenCalledTimes(bestEffort ? 0 : 1);
       expect(state.deliveryAttempted).toBe(true);
       expect(state.delivered).toBe(true);
-      expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${text}` }] });
+      expectDeliveryCall(0, { payloads: [{ text }] });
     },
   );
 
@@ -389,7 +389,7 @@ describe("dispatchCronDelivery", () => {
     const state = await dispatchCronDelivery(emptyParams(true));
 
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-    expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${reply}` }] });
+    expectDeliveryCall(0, { payloads: [{ text: reply }] });
     expect(state).toMatchObject({ delivered: true, summary: reply, outputText: reply });
     expect(state.disposition).toBeUndefined();
   });
@@ -423,7 +423,7 @@ describe("dispatchCronDelivery", () => {
         channel: "telegram",
         to: "123456",
         ...(threadId === undefined ? {} : { threadId }),
-        payloads: [{ text: `[Test Job]\n${childReply}` }],
+        payloads: [{ text: childReply }],
       });
       expect(state).toMatchObject({ delivered: true, deliveryAttempted: true });
       expect(state).toMatchObject({ summary: childReply, outputText: childReply });
@@ -666,9 +666,7 @@ describe("dispatchCronDelivery", () => {
     });
     expectDelivered(state);
     expectDeliveryCall(0, {
-      payloads: [
-        { text: "[Test Job]\nRun-scoped child result, everything finished successfully." },
-      ],
+      payloads: [{ text: "Run-scoped child result, everything finished successfully." }],
     });
   });
 
@@ -712,32 +710,23 @@ describe("dispatchCronDelivery", () => {
     expectDelivered(state);
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
     expectDeliveryCall(0, {
-      payloads: [
-        { mediaUrl: "https://example.com/image.png", text: "[Test Job]\nAll done\n\nNO_REPLY" },
-      ],
+      payloads: [{ mediaUrl: "https://example.com/image.png", text: "All done\n\nNO_REPLY" }],
     });
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["08:00", true],
-    ["12:00", false],
-  ] as const)("measures one-shot lateness after quiet hours at %s", async (time, delivered) => {
+  it("delivers a late one-shot answer after quiet hours", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(`2026-03-18T${time}:00Z`));
+    vi.setSystemTime(new Date("2026-03-18T12:00:00Z"));
     const params = makeBaseParams({ synthesizedText: "Morning reminder." });
     params.job.schedule = { kind: "at", at: "2026-03-18T02:00:00Z" };
     params.job.state = { nextRunAtMs: Date.parse(params.job.schedule.at) };
     params.job.activeHours = { start: "08:00", end: "22:00", timezone: "user" };
     params.cfgWithAgentDefaults.agents = { defaults: { userTimezone: "UTC" } };
     const state = await dispatchCronDelivery(params);
-    expect(state.delivered).toBe(delivered);
-    if (delivered) {
-      expectDeliveryCall(0, { payloads: [{ text: "[Test Job]\nMorning reminder." }] });
-    } else {
-      expect(deliverOutboundPayloads).not.toHaveBeenCalled();
-      expect(state.deliveryError).toContain("skipping stale delivery");
-    }
+    expectDelivered(state);
+    expect(deliverOutboundPayloads).toHaveBeenCalledOnce();
+    expectDeliveryCall(0, { payloads: [{ text: "Morning reminder." }] });
   });
 
   it("suppresses a late cron start without deleting its session", async () => {
@@ -1107,7 +1096,7 @@ describe("dispatchCronDelivery", () => {
         expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
           expect.objectContaining({
             sessionKey: dashboardSessionKey,
-            text: "[Test Job]\nscheduled dashboard report",
+            text: "scheduled dashboard report",
           }),
         );
       }
@@ -1140,7 +1129,7 @@ describe("dispatchCronDelivery", () => {
       expectDeliveryCall(0, {
         payloads: descendant
           ? [
-              { text: "[Test Job]\nExample report", mediaUrl: "/tmp/allowed-media/report.png" },
+              { text: "Example report", mediaUrl: "/tmp/allowed-media/report.png" },
               { text: "Final descendant reply" },
             ]
           : [{ mediaUrl: "https://example.com/report.png?token=redacted" }],

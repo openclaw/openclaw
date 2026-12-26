@@ -67,7 +67,7 @@ function createNormalizer(
   return { instance, provider };
 }
 
-function runtimePlan(normalize: ReturnType<typeof useNormalizer> = vi.fn()) {
+function runtimePlan(normalize: ReturnType<typeof useNormalizer>) {
   return { tools: { normalize, logDiagnostics: vi.fn() } } as unknown as AgentRuntimePlan;
 }
 
@@ -179,6 +179,9 @@ describe("AgentRuntimePlan tool policy helpers", () => {
     const onPreNormalizationSchemaDiagnostics = vi.fn();
 
     expect(normalizeTools([], { onPreNormalizationSchemaDiagnostics })).toEqual([]);
+    const normalize = vi.fn();
+    expect(normalizeTools([], { runtimePlan: runtimePlan(normalize) })).toEqual([]);
+    expect(normalize).not.toHaveBeenCalled();
     expect(onPreNormalizationSchemaDiagnostics).toHaveBeenCalledWith([], []);
     expect(mocks.normalizeProviderToolSchemas).not.toHaveBeenCalled();
   });

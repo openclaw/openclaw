@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { applyExclusiveSlotSelection, kindsEqual, resetPluginSlotsToDefaults } from "./slots.js";
 
-function selectEngine(overrides: Partial<Parameters<typeof applyExclusiveSlotSelection>[0]> = {}) {
+function selectEngine(overrides: Partial<Parameters<typeof applyExclusiveSlotSelection>[0]>) {
   return applyExclusiveSlotSelection({
     config: {},
     selectedId: "vendor-plugin",

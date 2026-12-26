@@ -1,5 +1,7 @@
 export const VITEST_INFRASTRUCTURE_EXIT_CODE = 2;
 
+export class VitestUsageError extends Error {}
+
 export function vitestInfrastructureExitCode(code?: number | null): number {
   return code && code !== 1 ? code : VITEST_INFRASTRUCTURE_EXIT_CODE;
 }

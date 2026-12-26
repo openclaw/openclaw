@@ -122,7 +122,6 @@ it("checks each pinned recovery driver once before scheduling exact rows", () =>
 it.each(["version", "runtime"] as const)("skips unusable %s baselines with evidence", (failure) => {
   const fixture = runFixture(failure);
   expect(fixture.result.status, fixture.result.stderr).toBe(0);
-  // Label and timeout policy belong to targeted-docker-lane-groups.test.ts.
   const groups: Array<Record<string, unknown>> = JSON.parse(fixture.result.stdout);
   expect(
     groups.map((group) => [

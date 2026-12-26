@@ -4,11 +4,13 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { createConfigIO } from "../../config/io.js";
-import { resolveGatewayPort } from "../../config/paths.js";
+import { isNamedProfile, resolveGatewayPort } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveLegacyGatewayProfileUnit } from "../../daemon/constants.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
 import { resolvePinnedDaemonRuntimePath } from "../../daemon/runtime-paths.js";
 import {
+  ServiceOwnershipRefusalError,
   formatServiceInspectionReason,
   ServiceStartRefusalError,
   type ServiceInspectionReason,
@@ -23,6 +25,7 @@ import {
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
 import {
   canPreserveGatewayServiceDefinitionOverrides,
+  formatServiceDefinitionRefusal,
   hasGatewayServiceDefinitionOverrides,
   resolveManagedGatewayServiceCommand,
   type GatewayServiceCommandConfig,
@@ -34,9 +37,17 @@ import {
   resolveGatewayService,
   type GatewayService,
 } from "../../daemon/service.js";
+import {
+  assertLegacySystemdLauncher,
+  findSystemdGatewayScope,
+} from "../../daemon/systemd-scope.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
-import { assertGatewayServiceMutationAllowed } from "../../infra/gateway-supervision.js";
+import {
+  assertGatewayServiceMutationAllowed,
+  resolveGatewayServiceInspectionIdentity,
+  SystemdProfileConflictError,
+} from "../../infra/gateway-supervision.js";
 import {
   GIT_RELEASE_LAUNCHER,
   resolveGitReleaseEntrypointForForwardingTree,
@@ -57,6 +68,7 @@ import {
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isSystemServiceSource } from "../../update/convert-service.js";
 import { formatCliCommand } from "../command-format.js";
 import { resolveNodeRunner } from "./shared.js";
 import type {
@@ -138,18 +150,36 @@ export function resolveGatewayServiceManagementBlockMessageForUpdate(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   try {
-    assertGatewayServiceManagementAllowedForUpdate(env);
+    assertGatewayServiceManagementAllowedForUpdate(resolveGatewayServiceInspectionIdentity(env));
     return undefined;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
 }
 
+export function inspectedUpdateUserUnit(
+  inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
+) {
+  const installation = inspection?.systemdInstallation;
+  return installation?.kind === "user"
+    ? {
+        unitName: installation.user.unitName,
+        savedUnit: inspection?.command?.environment?.OPENCLAW_SYSTEMD_UNIT,
+      }
+    : undefined;
+}
+
 export function assertGatewayServiceManagementAllowedForUpdate(
   env: NodeJS.ProcessEnv = process.env,
+  inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
 ): void {
   try {
-    assertGatewayServiceMutationAllowed("manage the gateway service during update", env);
+    assertGatewayServiceMutationAllowed(
+      "manage the gateway service during update",
+      env,
+      undefined,
+      inspectedUpdateUserUnit(inspection),
+    );
   } catch (err) {
     throw new GatewayServiceUpdateOwnershipError(
       err instanceof Error ? err.message : String(err),
@@ -311,18 +341,27 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
     return { kind: "foreign" };
   }
   const fingerprint = sha256Hex(serialized);
-  return ownsRoot
-    ? {
-        kind: "owned",
-        root,
-        fingerprint,
-        refreshDefinition:
-          (state.definitionMutationCapability?.kind ?? "writable") === "writable" &&
-          (params.updateInstallKind === "package" ||
-            (!command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER) &&
-              !isForwardedServiceEntrypoint(command))),
-      }
-    : { kind: "unresolved", root, fingerprint };
+  if (!ownsRoot) {
+    return { kind: "unresolved", root, fingerprint };
+  }
+  const capability = state.definitionMutationCapability ?? { kind: "writable" };
+  const attached =
+    command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER) ||
+    isForwardedServiceEntrypoint(command);
+  return {
+    kind: "owned",
+    root,
+    fingerprint,
+    refreshDefinition:
+      capability.kind === "writable" && (params.updateInstallKind === "package" || !attached),
+    ...(!attached &&
+    !isSystemServiceSource(command.sourcePath) &&
+    capability.kind !== "writable" &&
+    (capability.kind === "unknown" ||
+      (capability.reason !== "system-owned" && isNamedProfile(state.env)))
+      ? { definitionRefusal: formatServiceDefinitionRefusal(capability) }
+      : {}),
+  };
 }
 
 export function readGatewayServiceStateForUpdate(
@@ -336,6 +375,7 @@ export function readGatewayServiceStateForUpdate(
       env,
       requireEffective: true,
       requireLoadedCommand: true,
+      requireExclusiveState: true,
       loadForInspection,
       validateEnvBeforeStatusRead: assertGatewayServiceManagementAllowedForUpdate,
       timeoutMs,
@@ -345,9 +385,15 @@ export function readGatewayServiceStateForUpdate(
         env: resolveUpdateServiceHeapEnv(state.env, env, state.command?.programArguments),
       }))
       .catch((error: unknown) => {
-        if (error instanceof ServiceStartRefusalError) {
+        if (
+          error instanceof ServiceStartRefusalError ||
+          (error instanceof ServiceOwnershipRefusalError &&
+            error.reason === "systemd-competing-managers")
+        ) {
           throw new GatewayServiceUpdateOwnershipError(
-            error.message,
+            error instanceof ServiceOwnershipRefusalError
+              ? `Update stopped. ${error.message}`
+              : error.message,
             error,
             undefined,
             "service-mutation-refused",
@@ -392,7 +438,18 @@ export async function readManagedGatewayServiceForUpdate(
     let service: ReturnType<typeof resolveGatewayService> | undefined;
     try {
       service = resolveGatewayService();
-      const state = await readGatewayServiceStateForUpdate(service, env);
+      const identity = resolveGatewayServiceInspectionIdentity(env);
+      if (identity !== env) {
+        const user = await findSystemdGatewayScope(identity, "user", { requireLoaded: true });
+        assertGatewayServiceManagementAllowedForUpdate(
+          env,
+          user ? { systemdInstallation: { kind: "user", user }, command: null } : undefined,
+        );
+      }
+      const state = await readGatewayServiceStateForUpdate(service, identity);
+      if (identity !== env) {
+        assertGatewayServiceManagementAllowedForUpdate(env, state);
+      }
       if (!state.command) {
         return null;
       }
@@ -408,7 +465,9 @@ export async function readManagedGatewayServiceForUpdate(
       if (
         hasCommandProcessCleanupError(error) ||
         (error instanceof GatewayServiceUpdateOwnershipError &&
-          error.cause instanceof ServiceStartRefusalError)
+          (error.cause instanceof ServiceStartRefusalError ||
+            error.cause instanceof ServiceOwnershipRefusalError ||
+            error.cause instanceof SystemdProfileConflictError))
       ) {
         throw error;
       }
@@ -477,6 +536,15 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
     return plan;
   }
   const inspected = await readManagedGatewayServiceForUpdate(process.env);
+  if (inspected?.systemdInstallation?.kind === "user") {
+    if (
+      inspected.verdict.refreshDefinition &&
+      inspected.systemdInstallation.user.unitName ===
+        resolveLegacyGatewayProfileUnit(process.env.OPENCLAW_PROFILE)
+    ) {
+      assertLegacySystemdLauncher(inspected.command);
+    }
+  }
   const command = inspected?.command ?? null;
   const layout = await summarizeGatewayServiceLayout(command);
   plan.serviceUnitTarget = layout?.entrypoint ?? "no service entrypoint found";

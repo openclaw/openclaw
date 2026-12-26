@@ -17,6 +17,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
+import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import {
@@ -297,6 +298,7 @@ export async function finishSessionsSendReply(params: {
   targetSession: GatewaySessionStoreTargetWithStore;
   cfg: OpenClawConfig;
   requesterAgentId: string;
+  workerMessageOwner?: string;
   promptedAt: number;
   timeoutSeconds: number;
   deadlineAtMs: number;
@@ -348,7 +350,9 @@ export async function finishSessionsSendReply(params: {
       throw new Error("Accepted Cron parent has no stored session entry.");
     }
     recordSessionParticipantBestEffort({
-      identity: { type: "agent", id: requesterAgentId },
+      identity: params.workerMessageOwner
+        ? { type: "profile", id: params.workerMessageOwner }
+        : { type: "agent", id: requesterAgentId },
       promptedAt,
       agentId: acceptedTarget.agentId,
       sessionKey: acceptedTarget.canonicalKey,
@@ -396,10 +400,17 @@ export async function finishSessionsSendReply(params: {
     await startReplyFlow(true);
     return accepted();
   }
+  let acknowledgeInline: (() => Promise<void>) | undefined;
   const finishInline = async (
     response: ReturnType<typeof jsonResult>,
     reply: NonNullable<typeof result> = result,
   ) => {
+    if (acknowledgeInline) {
+      if (params.signal?.aborted) {
+        return accepted();
+      }
+      await acknowledgeInline();
+    }
     if (params.signal?.aborted && delayedDelivery.status === "pending" && !registryCompletion) {
       await startReplyFlow(true, reply);
     } else {
@@ -427,6 +438,7 @@ export async function finishSessionsSendReply(params: {
       return accepted();
     }
   }
+  let readCommandNotice: (() => string | undefined) | undefined;
   if (
     registryCompletion &&
     params.requesterTurnRunId &&
@@ -434,17 +446,39 @@ export async function finishSessionsSendReply(params: {
       isTerminalAgentWaitTimeout(result) ||
       (result.status === "error" && result.endedAt !== undefined))
   ) {
-    if (!replyContext.requesterSessionKey) {
+    const requesterSessionKey = replyContext.requesterSessionKey;
+    const requesterTurnRunId = params.requesterTurnRunId;
+    if (!requesterSessionKey) {
       throw new Error("Inline child result is missing its requester session.");
     }
     const { acknowledgeSubagentResultForRequesterTurn } =
       await import("../subagents/registry/subagent-registry-requester-claim.js");
-    await acknowledgeSubagentResultForRequesterTurn({
-      runId,
-      requesterSessionKey: replyContext.requesterSessionKey,
-      requesterAgentId,
-      requesterTurnRunId: params.requesterTurnRunId,
-    });
+    const { describeReadyEndedSubagentCommands, pendingDescendantReview } =
+      await import("../subagents/registry/subagent-registry-execution-cleanup.js");
+    const { subagentRuns } = await import("../subagents/registry/subagent-registry-memory.js");
+    const entry = subagentRuns.get(runId);
+    if (
+      !entry ||
+      pendingDescendantReview(entry, result.status === "ok") ||
+      params.signal?.aborted
+    ) {
+      return accepted();
+    }
+    acknowledgeInline = () =>
+      acknowledgeSubagentResultForRequesterTurn({
+        runId,
+        requesterSessionKey,
+        requesterAgentId,
+        requesterTurnRunId,
+        assertCurrent: () => params.signal?.throwIfAborted(),
+      });
+    const endedAt = result.endedAt ?? Date.now();
+    readCommandNotice = () => {
+      const commands = describeReadyEndedSubagentCommands(entry, endedAt);
+      return commands
+        ? wrapPromptDataBlock({ label: "Commands left behind", text: commands })
+        : undefined;
+    };
   }
   if (result.missingScope) {
     return finishInline(
@@ -467,8 +501,12 @@ export async function finishSessionsSendReply(params: {
       jsonResult({
         runId,
         status: result.status,
-        error:
+        error: [
           result.error ?? (result.status === "timeout" ? "agent run timed out" : "agent error"),
+          readCommandNotice?.(),
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         sentBeforeError: true,
         sessionKey: replyContext.displayKey,
       }),
@@ -480,8 +518,21 @@ export async function finishSessionsSendReply(params: {
     agentId: replyContext.targetAgentId,
     callGateway: replyContext.callGateway,
   });
+  const response = sendReplyResult(
+    { runId, sessionKey: replyContext.displayKey },
+    { ...result, ...reply },
+  );
+  const commandNotice = readCommandNotice?.();
+  if (!commandNotice) {
+    return finishInline(response, { ...result, ...reply });
+  }
+  const details = response.details;
   return finishInline(
-    sendReplyResult({ runId, sessionKey: replyContext.displayKey }, { ...result, ...reply }),
+    jsonResult(
+      details.status === "no_reply"
+        ? { ...details, message: [details.message, commandNotice].join("\n\n") }
+        : { ...details, note: [details.note, commandNotice].filter(Boolean).join("\n\n") },
+    ),
     { ...result, ...reply },
   );
 }

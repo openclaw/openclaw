@@ -18,9 +18,10 @@ import {
   serializeMemoryHostEventExport,
 } from "../memory-host-sdk/event-export.js";
 import { listStoredMemoryHostEvents } from "../memory-host-sdk/event-store.js";
+import { normalizeMemoryArtifactRelativePath } from "../memory/memory-artifact-path.js";
 import type { MemoryPluginPublicArtifact } from "../plugins/memory-state.js";
 import { KeyedAsyncQueue } from "./keyed-async-queue.js";
-import { resolveMemoryDreamingWorkspaces } from "./memory-core-host-status.js";
+import { resolveMemoryWorkspaces } from "./memory-core-host-status.js";
 import {
   isMemoryHostEventArtifactAtIdentity,
   isRejectedWorkspaceArtifactPath,
@@ -416,11 +417,9 @@ async function listMemoryWorkspacePublicArtifacts(params: {
     left.path.localeCompare(right.path),
   )) {
     const relativePath = path.relative(params.workspaceDir, absolutePath).replace(/\\/g, "/");
-    addArtifact(
-      relativePath.startsWith("memory/dreaming/") ? "dream-report" : "daily-note",
-      relativePath,
-      absolutePath,
-    );
+    if (normalizeMemoryArtifactRelativePath(relativePath)) {
+      addArtifact("daily-note", relativePath, absolutePath);
+    }
   }
 
   const eventExport = await materializeMemoryHostEventExport({
@@ -436,7 +435,7 @@ async function listMemoryWorkspacePublicArtifacts(params: {
 export async function listMemoryHostPublicArtifacts(params: {
   cfg: OpenClawConfig;
 }): Promise<MemoryPluginPublicArtifact[]> {
-  const workspaces = resolveMemoryDreamingWorkspaces(params.cfg);
+  const workspaces = resolveMemoryWorkspaces(params.cfg);
   const artifacts: MemoryPluginPublicArtifact[] = [];
   for (const workspace of workspaces) {
     artifacts.push(

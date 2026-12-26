@@ -279,6 +279,9 @@ export function createClaudeCliModelCallDiagnostics(params: {
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
   const baseFields = {
     runId: params.context.params.runId,
+    ...(params.context.params.isolatedCompletionPurpose
+      ? { purpose: params.context.params.isolatedCompletionPurpose }
+      : {}),
     ...(params.context.params.agentId ? { agentId: params.context.params.agentId } : {}),
     callId: `${params.context.params.runId}:claude-cli:${crypto.randomUUID()}`,
     ...(params.context.params.sessionKey ? { sessionKey: params.context.params.sessionKey } : {}),
@@ -328,6 +331,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
   let firstCliOutputAt: number | undefined;
   let observedUsage: CliUsage | undefined;
   let observedTerminalUsage: CliUsage | undefined;
+  let readCurrentUsage: (() => CliUsage | undefined) | undefined;
 
   const baseModelContent = (): DiagnosticModelCallContent | undefined => {
     if (!capture.anyModelContent) {
@@ -445,6 +449,9 @@ export function createClaudeCliModelCallDiagnostics(params: {
         capturedAssistantMessages.push(normalized);
       }
     },
+    bindUsageReader: (read: () => CliUsage | undefined): void => {
+      readCurrentUsage = read;
+    },
     observeUsage: (usage: CliUsage, terminal: boolean): void => {
       observedUsage = usage;
       if (terminal) {
@@ -490,7 +497,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
             diagnosticErrorCategory(error),
           ...(failureKind ? { failureKind } : {}),
           ...sizeTimingFields(),
-          ...usageField(observedTerminalUsage ?? observedUsage),
+          ...usageField(readCurrentUsage?.() ?? observedTerminalUsage ?? observedUsage),
         },
         privateData({
           modelContent: completedModelContent(),

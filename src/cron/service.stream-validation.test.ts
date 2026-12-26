@@ -90,13 +90,6 @@ describe("cron stream schedule validation", () => {
         }),
       );
       expect(job.schedule).toMatchObject({ batchMs: 50, maxBatchBytes: 65_536 });
-      await expect(
-        cron.add(
-          streamJob({
-            schedule: { kind: "stream", command: ["echo"], batchMs: 1.5 },
-          }),
-        ),
-      ).rejects.toThrow("batching values must be integers");
     } finally {
       cron.stop();
     }
@@ -435,7 +428,6 @@ describe("cron stream trigger composition", () => {
       async (cron, job, storePath) => {
         await runBatch(cron, job, "failed batch", onTriggerDisposition);
         expect(onTriggerDisposition).toHaveBeenCalledExactlyOnceWith("error");
-        expect(onTriggerDisposition).not.toHaveBeenCalledWith("fired");
         expect(cron.getJob(job.id)?.state).toMatchObject({
           lastRunStatus: "error",
           lastError: "boom",
