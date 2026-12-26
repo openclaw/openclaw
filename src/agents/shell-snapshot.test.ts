@@ -702,4 +702,82 @@ describe("exec shell snapshots", () => {
       "custom-root-ok custom-cmd0-ok",
     );
   });
+
+  it("preserves a hand-written _openclaw_root_completion starting with _arguments -C when harmless", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "_openclaw_root_completion() {",
+        "  _arguments -C '1:profile:(dev prod)'",
+        "  printf custom-profile-ok",
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("_openclaw_root_completion")).toBe("custom-profile-ok");
+  });
+
+  it("preserves functions when .zshrc unsets options", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      ["alias short='echo alias-ok'", "u() { echo fn-ok; }", "unset options", ""],
+      ".zshrc",
+    );
+
+    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
+  });
+
+  it("handles a shadowed printf without leaving stray marker commands in the snapshot", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, wrap, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "u() { echo fn-ok; }",
+        "_openclaw_root_completion() { _arguments -C '1:profile:(dev prod)'; printf custom-profile-ok; }",
+        'printf() { (( ${#2} <= 58 )) && builtin printf "$@"; }',
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
+    const snap = readSnapshot();
+    expect(snap).not.toContain("__SHELL_SNAPSHOT_ZSH_FALLBACK__");
+    expect(snap).not.toContain("__OPENCLAW_SHELL_SNAPSHOT_");
+
+    const { wrapped } = await wrap("true");
+    const stderrCheck = spawnSync(zsh, ["-c", wrapped], { encoding: "utf8" });
+    expect(stderrCheck.status).toBe(0);
+    expect(stderrCheck.stderr).toBe("");
+
+    // When a shadowed printf drops or truncates the section marker, fail closed with no snapshot.
+    const { home: dropHome, wrap: dropWrap } = setup(zsh);
+    writeRc(
+      dropHome,
+      ["alias short='echo alias-ok'", 'printf() { (( ${#2} <= 25 )) && builtin printf "$@"; }', ""],
+      ".zshrc",
+    );
+    const dropped = await dropWrap("true");
+    expect(dropped.wrapped).toBe("true");
+  });
 });
