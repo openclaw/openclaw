@@ -1,5 +1,5 @@
 ---
-summary: "Pick an OpenAI model ref, including GPT-6.1 Sol, GPT-6 Astra, Sol, Luna, and the GPT-5.6 tiers"
+summary: "Pick an OpenAI model ref, including GPT-6.3 Astra, GPT-6.1 Sol, GPT-6 Astra, Sol, Luna, and the GPT-5.6 tiers"
 read_when:
   - You are choosing which OpenAI model ref to run
   - You want to select GPT-6.1 Sol, GPT-6 Sol, or Luna
@@ -8,6 +8,13 @@ read_when:
 title: "OpenAI models"
 sidebarTitle: "Models"
 ---
+
+## GPT-6.3 Astra
+
+Select `openai/gpt-6.3-astra` if your OpenAI API key or ChatGPT subscription
+has access to the model. The Codex harness requires Codex `0.177.0` or later.
+If the model is missing, see [Codex model discovery](/plugins/codex-harness/model-discovery#a-model-fails-or-is-missing).
+The OpenClaw harness has no Codex version requirement.
 
 ## GPT-6.2 Astra and Sol
 
