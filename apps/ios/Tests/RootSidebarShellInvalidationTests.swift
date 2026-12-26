@@ -157,45 +157,208 @@ struct RootSidebarShellInvalidationTests {
         var leading: [CGFloat] = []
     }
 
-    /// Past the leading edge, iOS swaps the iPhone Duo's vertical bar for a horizontal one and back.
-    @Test func `the closing spring keeps the chat card on screen`() async throws {
-        let positions = Positions()
-        let presentation = RootSidebarPresentation(isPresented: true)
-        let host = UIHostingController(rootView: RootSidebarShell(
-            sidebarWidth: 316,
-            isDrawerLayout: true,
-            presentation: presentation,
-            openingRegion: .edge,
-            reduceMotion: false,
-            animation: .spring(response: 0.35, dampingFraction: 0.86),
-            onShow: {},
-            onHide: {},
-            sidebar: Color.clear,
-            detail: Color.clear.onGeometryChange(for: CGFloat.self) { geometry in
-                geometry.frame(in: .global).minX
-            } action: { positions.leading.append($0) },
-            contentSafeAreaInsets: .init()))
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+    private struct SlideHarness<Detail: View>: View {
+        let presentation: RootSidebarPresentation
+        var reduceMotion = false
+        var isRightToLeft = false
+        let detail: Detail
+
+        var body: some View {
+            RootSidebarShell(
+                sidebarWidth: 316,
+                isDrawerLayout: true,
+                presentation: self.presentation,
+                openingRegion: .edge,
+                reduceMotion: self.reduceMotion,
+                animation: .spring(response: 0.35, dampingFraction: 0.86),
+                onShow: {},
+                onHide: {},
+                sidebar: Color.clear,
+                detail: self.detail,
+                contentSafeAreaInsets: .init())
+                .environment(\.layoutDirection, self.isRightToLeft ? .rightToLeft : .leftToRight)
+        }
+    }
+
+    /// Core Animation runs a slide only in a window on screen; a window without a scene lands it at once.
+    private static func present(_ host: UIViewController) throws -> UIWindow {
+        let scene = try #require(UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
         window.rootViewController = host
         window.makeKeyAndVisible()
+        self.settle(host.view)
+        return window
+    }
+
+    /// Applies pending SwiftUI updates, including those of the card's own hosting controller.
+    static func settle(_ root: UIView) {
+        var pending = [root]
+        while let view = pending.popLast() {
+            view.setNeedsLayout()
+            pending += view.subviews
+        }
+        root.layoutIfNeeded()
+        CATransaction.flush()
+    }
+
+    static func descendant<Match: UIView>(_: Match.Type, of root: UIView) -> Match? {
+        if let match = root as? Match { return match }
+        return root.subviews.lazy.compactMap { self.descendant(Match.self, of: $0) }.first
+    }
+
+    /// Past the edge it rests on, the card uncovers the sidebar on its other side, and iOS swaps the iPhone
+    /// Duo's vertical bar for a horizontal one and back.
+    @Test(arguments: [0, -800, -3000, -12000] as [CGFloat])
+    func `the closing slide never carries the card past its resting edge`(releaseVelocity: CGFloat) {
+        let start: CGFloat = 200
+        let spring = RootSidebarCardMotion.spring(
+            presenting: false,
+            distance: -start,
+            releaseVelocity: releaseVelocity)
+        // Core Animation's spring: unit mass, displacement from the target, velocity relative to the distance.
+        var displacement = start
+        var velocity = -spring.initialVelocity * start
+        var lowest = displacement
+        let step: CGFloat = 1 / 4000
+        for _ in 0..<8000 {
+            velocity += (-spring.stiffness * displacement - spring.damping * velocity) * step
+            displacement += velocity * step
+            lowest = min(lowest, displacement)
+        }
+        #expect(lowest > -0.01)
+        #expect(abs(displacement) < 0.5)
+    }
+
+    /// A slide runs on the card's layer. The detail never lays out per frame, and the drawer settles
+    /// only when the card lands.
+    @Test(arguments: [false, true])
+    func `the drawer slides the card layer and settles when it lands`(isRightToLeft: Bool) async throws {
+        let positions = Positions()
+        let presentation = RootSidebarPresentation(isPresented: false)
+        let host = UIHostingController(rootView: SlideHarness(
+            presentation: presentation,
+            isRightToLeft: isRightToLeft,
+            detail: Color.clear.onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.frame(in: .global).minX
+            } action: { positions.leading.append($0) }))
+        let window = try Self.present(host)
         defer {
             window.isHidden = true
             window.rootViewController = nil
         }
-        host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
+        let card = try #require(Self.descendant(RootSidebarCardContainerView.self, of: window)?.subviews.last)
         // Beside the iPhone Duo's vertical bar, the covered card keeps a sliver under the bar.
-        #expect(try (316 - RootSideRail.coveredCardOverlap...316).contains(#require(positions.leading.last)))
+        let open = 316 - RootSideRail.coveredCardOverlap...316
 
-        presentation.isPresented = false
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(presentation.isSettledPresented)
+        for isPresented in [true, false] {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                presentation.isPresented = isPresented
+            }
+            // SwiftUI's own update keeps the transaction's animation; a forced layout pass would not.
+            try await Task.sleep(for: .milliseconds(50))
+            let offset = card.transform.tx * (isRightToLeft ? -1 : 1)
+            #expect(isPresented ? open.contains(offset) : offset == 0)
+            #expect(card.layer.animationKeys()?.isEmpty == false)
+            #expect(presentation.isSettledPresented != isPresented)
+
+            try await Task.sleep(for: .seconds(1))
+            #expect((card.layer.animationKeys() ?? []).isEmpty)
+            #expect(presentation.isSettledPresented == isPresented)
+        }
+        #expect(!positions.leading.isEmpty)
+        #expect(positions.leading.allSatisfy { $0 == 0 || open.contains(abs($0)) }, "\(positions.leading)")
+    }
+
+    /// The chat stays covered, and skips work, until the drawer settles.
+    @Test func `a drawer that fades with Reduce Motion still settles`() async throws {
+        let presentation = RootSidebarPresentation(isPresented: false)
+        let host = UIHostingController(rootView: SlideHarness(
+            presentation: presentation, reduceMotion: true, detail: Color.clear))
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        for isPresented in [true, false] {
+            withAnimation(.easeOut(duration: 0.16)) { presentation.isPresented = isPresented }
+            try await Task.sleep(for: .seconds(1))
+            #expect(presentation.isSettledPresented == isPresented)
+        }
+    }
+
+    /// Grabbing a sliding card must not jump it to where the slide would have ended.
+    @Test(arguments: [false, true])
+    func `a pan takes the card from where it is and stops at its ends`(slidesLeft: Bool) async throws {
+        let sign: CGFloat = slidesLeft ? -1 : 1
+        let presentation = RootSidebarPresentation(isPresented: false)
+        let motion = RootSidebarCardMotion()
+        let host = UIViewController()
+        host.view.addSubview(motion.containerView)
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        motion.containerView.frame = window.bounds
+        let layout = RootSidebarCardMotion.Layout(
+            openOffset: 316, animates: true, slidesLeft: slidesLeft, hasVerticalToolbar: false)
+        motion.update(presentation: presentation, isPresented: false, layout: layout, animated: false)
+
+        for (drag, offset): (CGFloat, CGFloat) in [(120, 120), (400, 316), (-5, 0)] {
+            motion.track(dragOffset: drag)
+            #expect(motion.translation * sign == offset)
+        }
+        motion.endTracking(isPresented: false, velocity: 0)
         try await Task.sleep(for: .seconds(1))
-        #expect(!presentation.isSettledPresented)
 
-        #expect(positions.leading.contains { $0 > 0 && $0 < 316 })
-        #expect(try abs(#require(positions.leading.last)) < 0.1)
-        #expect(positions.leading.allSatisfy { $0 >= 0 })
+        // Slows the slide so the grab lands inside it on a busy machine.
+        window.layer.speed = 0.1
+        presentation.isPresented = true
+        motion.update(presentation: presentation, isPresented: true, layout: layout, animated: true)
+        #expect(motion.translation * sign == 316)
+        try await Task.sleep(for: .milliseconds(600))
+        motion.track(dragOffset: 0)
+        let grabbed = motion.translation * sign
+        #expect(grabbed > 0 && grabbed < 300, "\(grabbed)")
+        motion.track(dragOffset: -10)
+        #expect(abs(motion.translation * sign - max(0, grabbed - 10)) < 0.01)
+        window.layer.speed = 1
+
+        motion.endTracking(isPresented: true, velocity: 0)
+        try await Task.sleep(for: .seconds(1))
+        #expect(motion.translation * sign == 316)
+        #expect(presentation.isSettledPresented)
+        #expect(!presentation.isTracking)
+    }
+
+    /// A slide that Reduce Motion cuts short has no landing left to settle the drawer.
+    @Test(arguments: [true, false])
+    func `turning on Reduce Motion during a slide settles the drawer`(isPresented: Bool) async throws {
+        let presentation = RootSidebarPresentation(isPresented: !isPresented)
+        let motion = RootSidebarCardMotion()
+        let host = UIViewController()
+        host.view.addSubview(motion.containerView)
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        motion.containerView.frame = window.bounds
+        var layout = RootSidebarCardMotion.Layout(
+            openOffset: 316, animates: true, slidesLeft: false, hasVerticalToolbar: false)
+        motion.update(presentation: presentation, isPresented: !isPresented, layout: layout, animated: false)
+
+        presentation.isPresented = isPresented
+        motion.update(presentation: presentation, isPresented: isPresented, layout: layout, animated: true)
+        #expect(presentation.isSettledPresented != isPresented)
+        layout.openOffset = 0
+        layout.animates = false
+        motion.update(presentation: presentation, isPresented: isPresented, layout: layout, animated: false)
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(motion.translation == 0)
+        #expect(presentation.isSettledPresented == isPresented)
     }
 
     /// Hosts the reveal control in a destination toolbar, like the chat screen.

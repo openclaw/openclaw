@@ -40,6 +40,20 @@ public enum ChatScrollSignpost {
             chatScrollSignposter.endInterval("SidebarDrawer", state)
         }
     }
+
+    /// Begins the same `SidebarDrawer` interval for a drawer slide that Core Animation runs outside any
+    /// SwiftUI transaction. Call `end()` on the result when the slide lands or is replaced.
+    public static func beginSidebarDrawer() -> SidebarDrawerInterval {
+        SidebarDrawerInterval(state: chatScrollSignposter.beginInterval("SidebarDrawer"))
+    }
+
+    public struct SidebarDrawerInterval {
+        fileprivate let state: OSSignpostIntervalState
+
+        public func end() {
+            chatScrollSignposter.endInterval("SidebarDrawer", self.state)
+        }
+    }
 }
 
 /// An interval whose begin and end happen in different calls.

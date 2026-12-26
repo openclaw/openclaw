@@ -9,6 +9,7 @@ struct RootSidebarShellContinuityTests {
     private final class Recorder {
         var label: UILabel?
         var setDraft: ((String) -> Void)?
+        var contentFrame: CGRect?
     }
 
     private struct ProbeLabel: UIViewRepresentable {
@@ -33,7 +34,13 @@ struct RootSidebarShellContinuityTests {
         let recorder: Recorder
 
         var body: some View {
-            ProbeLabel(identity: self.identity, draft: self.$draft, recorder: self.recorder)
+            Color.clear
+                .overlay(alignment: .topLeading) {
+                    ProbeLabel(identity: self.identity, draft: self.$draft, recorder: self.recorder)
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    self.recorder.contentFrame = $0
+                }
         }
     }
 
@@ -41,6 +48,7 @@ struct RootSidebarShellContinuityTests {
         let isDrawer: Bool
         let isPresented: Bool
         let reduceMotion: Bool
+        var isRightToLeft = false
         let recorder: Recorder
 
         var body: some View {
@@ -56,28 +64,47 @@ struct RootSidebarShellContinuityTests {
                 sidebar: Color.clear,
                 detail: StatefulDetail(recorder: self.recorder),
                 contentSafeAreaInsets: .init())
+                .environment(\.layoutDirection, self.isRightToLeft ? .rightToLeft : .leftToRight)
         }
     }
 
-    @Test func `drawer card includes the safe area and only clips the corners`() {
-        let bounds = CGRect(x: 0, y: 0, width: 500, height: 700)
-        let insets = EdgeInsets(top: 50, leading: 70, bottom: 30, trailing: 90)
-        let closed = RootSidebarContentClipShape(progress: 0, safeAreaInsets: insets).path(in: bounds)
-        let open = RootSidebarContentClipShape(progress: 1, safeAreaInsets: insets).path(in: bounds)
-        for barPoint in [
-            CGPoint(x: 250, y: -25), CGPoint(x: -35, y: 350),
-            CGPoint(x: 250, y: 715), CGPoint(x: 545, y: 350),
-        ] {
-            #expect(closed.contains(barPoint))
-            #expect(open.contains(barPoint))
+    /// The card paints under the system bars and rounds only its corners, and only beside an open drawer.
+    /// Its content keeps the horizontal safe area and one width, so opening never lays out the chat again.
+    @Test(arguments: [(true, false, false), (true, true, false), (true, true, true), (false, false, false)])
+    func `the card covers the safe areas and its content keeps one width`(
+        isDrawer: Bool,
+        isPresented: Bool,
+        isRightToLeft: Bool) throws
+    {
+        let recorder = Recorder()
+        let host = UIHostingController(rootView: Harness(
+            isDrawer: isDrawer,
+            isPresented: isPresented,
+            reduceMotion: false,
+            isRightToLeft: isRightToLeft,
+            recorder: recorder))
+        host.additionalSafeAreaInsets = UIEdgeInsets(top: 50, left: 70, bottom: 30, right: 90)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 500, height: 700))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
         }
-        let topLeadingCorner = CGPoint(x: -69, y: -49)
-        #expect(closed.contains(topLeadingCorner))
-        #expect(!open.contains(topLeadingCorner))
-        #expect(RootSidebarContentClipShape(progress: -0.05, safeAreaInsets: insets).path(in: bounds).boundingRect ==
-            closed.boundingRect)
-        #expect(RootSidebarContentClipShape(progress: 1.05, safeAreaInsets: insets).path(in: bounds).boundingRect ==
-            open.boundingRect)
+        RootSidebarShellInvalidationTests.settle(host.view)
+        let card = try #require(RootSidebarShellInvalidationTests.descendant(
+            RootSidebarCardContainerView.self, of: window))
+        let label = try #require(recorder.label)
+        let clip = try #require(sequence(first: label as UIView, next: \.superview).first { $0.clipsToBounds })
+        let content = try #require(recorder.contentFrame)
+
+        #expect(card.convert(card.bounds, to: window) == window.bounds)
+        #expect(clip.bounds.size == window.bounds.size)
+        #expect(clip.layer.cornerRadius == (isPresented ? RootSidebarCardMotion.cornerRadius : 0))
+        #expect(abs(content.width - (500 - 70 - 90)) < 0.5, "\(content)")
+        if !isPresented {
+            #expect(abs(content.minX - 70) < 0.5)
+        }
     }
 
     @Test(arguments: [false, true])
@@ -92,14 +119,11 @@ struct RootSidebarShellContinuityTests {
             window.isHidden = true
             window.rootViewController = nil
         }
-        host.view.layoutIfNeeded()
-        CATransaction.flush()
+        RootSidebarShellInvalidationTests.settle(host.view)
         let originalLabel = try #require(recorder.label)
         let setDraft = try #require(recorder.setDraft)
         setDraft("Unsent draft survives resizing")
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-        CATransaction.flush()
+        RootSidebarShellInvalidationTests.settle(host.view)
         let originalText = try #require(originalLabel.text)
         #expect(originalText.hasSuffix("|Unsent draft survives resizing"))
 
@@ -113,9 +137,7 @@ struct RootSidebarShellContinuityTests {
             window.frame.size.width = width
             host.rootView = Harness(
                 isDrawer: isDrawer, isPresented: isPresented, reduceMotion: reduceMotion, recorder: recorder)
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-            CATransaction.flush()
+            RootSidebarShellInvalidationTests.settle(host.view)
             #expect(recorder.label === originalLabel)
             #expect(recorder.label?.text == originalText)
         }

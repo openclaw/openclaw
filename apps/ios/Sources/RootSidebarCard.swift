@@ -1,0 +1,567 @@
+import OpenClawChatUI
+import OpenClawKit
+import SwiftUI
+import UIKit
+
+/// Core Animation slides this card on the render server, so a slide keeps its frame rate while the main thread
+/// is busy. A SwiftUI offset would lay out the navigation bar and transcript on every frame.
+struct RootSidebarCard<Content: View>: UIViewControllerRepresentable {
+    let motion: RootSidebarCardMotion
+    let content: Content
+
+    func makeUIViewController(context _: Context) -> RootSidebarCardController<Content> {
+        RootSidebarCardController(motion: self.motion, rootView: self.content)
+    }
+
+    func updateUIViewController(_ controller: RootSidebarCardController<Content>, context _: Context) {
+        controller.host.rootView = self.content
+    }
+}
+
+final class RootSidebarCardController<Content: View>: UIViewController {
+    let host: UIHostingController<Content>
+    private let motion: RootSidebarCardMotion
+
+    init(motion: RootSidebarCardMotion, rootView: Content) {
+        self.motion = motion
+        self.host = UIHostingController(rootView: rootView)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func loadView() {
+        self.view = self.motion.containerView
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        self.addChild(self.host)
+        self.host.view.backgroundColor = .clear
+        self.motion.install(content: self.host.view)
+        self.motion.onMove = { [weak self] in self?.holdSafeArea() }
+        self.motion.bars = { [weak self] in self?.navigationBars() ?? [] }
+        self.host.didMove(toParent: self)
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        self.holdSafeArea()
+    }
+
+    /// UIKit drops the card's side inset as the card leaves that edge, which would widen its content and lay it
+    /// out again. Gives the content back what the card lost.
+    private func holdSafeArea() {
+        let translation = self.motion.translation
+        let insets = self.view.safeAreaInsets
+        let lost = UIEdgeInsets(
+            top: 0,
+            left: min(insets.left, max(0, translation)),
+            bottom: 0,
+            right: min(insets.right, max(0, -translation)))
+        guard self.host.additionalSafeAreaInsets != lost else { return }
+        self.host.additionalSafeAreaInsets = lost
+    }
+
+    private func navigationBars() -> [UIView] {
+        var controllers: [UIViewController] = [self.host]
+        while let controller = controllers.popLast() {
+            if let navigation = controller as? UINavigationController {
+                guard let page = navigation.topViewController?.viewIfLoaded else { return [] }
+                return navigation.view.subviews.filter { !page.isDescendant(of: $0) }
+            }
+            controllers += controller.children
+        }
+        return []
+    }
+}
+
+/// Only this leaf reads the presentation, so a toggle never updates the card's content.
+struct RootSidebarCardMotionDriver: View {
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.openClawVerticalToolbarEdge) private var verticalToolbarEdge
+
+    let motion: RootSidebarCardMotion
+    let presentation: RootSidebarPresentation
+    let sidebarWidth: CGFloat
+    let isDrawerLayout: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        let hasVerticalToolbar = self.verticalToolbarEdge != nil
+        RootSidebarCardMotionUpdater(
+            motion: self.motion,
+            presentation: self.presentation,
+            isPresented: self.presentation.isPresented,
+            layout: .init(
+                openOffset: RootSidebarCardMotion.openOffset(
+                    sidebarWidth: self.sidebarWidth,
+                    isDrawerLayout: self.isDrawerLayout,
+                    hasVerticalToolbar: hasVerticalToolbar,
+                    reduceMotion: self.reduceMotion),
+                animates: !self.reduceMotion,
+                slidesLeft: (self.layoutDirection == .rightToLeft) != (self.verticalToolbarEdge == .leading),
+                hasVerticalToolbar: hasVerticalToolbar))
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct RootSidebarCardMotionUpdater: UIViewRepresentable {
+    let motion: RootSidebarCardMotion
+    let presentation: RootSidebarPresentation
+    let isPresented: Bool
+    let layout: RootSidebarCardMotion.Layout
+
+    func makeUIView(context _: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_: UIView, context: Context) {
+        self.motion.update(
+            presentation: self.presentation,
+            isPresented: self.isPresented,
+            layout: self.layout,
+            animated: context.transaction.animation != nil && !context.transaction.disablesAnimations)
+    }
+}
+
+final class RootSidebarCardContainerView: UIView {
+    var onLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        self.onLayout?()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
+@MainActor
+final class RootSidebarCardMotion {
+    struct Layout: Equatable {
+        /// The card's distance from rest while the drawer is open; zero for a card that stays in place.
+        var openOffset: CGFloat
+        /// False with Reduce Motion: the card changes place without sliding.
+        var animates: Bool
+        var slidesLeft: Bool
+        /// A card beside the iPhone Duo's vertical bar has no shade, edge or shadow, and its bar buttons stay
+        /// at the screen edge.
+        var hasVerticalToolbar: Bool
+    }
+
+    struct Spring: Equatable {
+        var stiffness: CGFloat
+        var damping: CGFloat
+        /// Fraction of the slide's distance per second, as `CASpringAnimation` expects.
+        var initialVelocity: CGFloat
+    }
+
+    private struct BarSlide {
+        var positions: [(view: UIView, x: CGFloat)]
+        var distance: CGFloat
+        var spring: Spring
+    }
+
+    private struct Style {
+        var offset: CGFloat = 0
+        var progress: CGFloat = 0
+        var scrim: CGFloat = 0
+        var shade: CGFloat = 0
+        var edge: CGFloat = 0
+    }
+
+    static let cornerRadius: CGFloat = 52
+    /// `RootTabs`' SwiftUI drawer spring: `.spring(response: 0.35, dampingFraction: 0.86)`.
+    nonisolated static let response: CGFloat = 0.35
+    nonisolated static let openingDampingRatio: CGFloat = 0.86
+    /// A critically damped close lands where the drawer spring first reaches the leading edge.
+    nonisolated static let closingResponse: CGFloat = 0.27
+    private static let slideKey = "RootSidebarCardMotion.slide"
+    private static let cornersKey = "RootSidebarCardMotion.corners"
+
+    /// The covered card has to keep touching the vertical bar's screen edge, or iOS swaps its vertical bar
+    /// for a horizontal one.
+    static func openOffset(
+        sidebarWidth: CGFloat,
+        isDrawerLayout: Bool,
+        hasVerticalToolbar: Bool,
+        reduceMotion: Bool) -> CGFloat
+    {
+        guard isDrawerLayout, hasVerticalToolbar || !reduceMotion else { return 0 }
+        return hasVerticalToolbar ? max(0, sidebarWidth - RootSideRail.coveredCardOverlap) : sidebarWidth
+    }
+
+    /// Opening keeps the drawer spring's bounce. Closing is critically damped and its release velocity
+    /// capped at the spring's natural frequency, which keeps the card from crossing the edge it rests on:
+    /// past it, the sidebar shows on the other side and iOS drops the iPhone Duo's vertical bar.
+    nonisolated static func spring(presenting: Bool, distance: CGFloat, releaseVelocity: CGFloat) -> Spring {
+        let frequency = 2 * .pi / (presenting ? self.response : self.closingResponse)
+        let dampingRatio = presenting ? self.openingDampingRatio : 1
+        var initialVelocity = abs(distance) >= 1 ? releaseVelocity / distance : 0
+        if !presenting { initialVelocity = min(initialVelocity, frequency) }
+        return Spring(
+            stiffness: frequency * frequency,
+            damping: 2 * dampingRatio * frequency,
+            initialVelocity: initialVelocity)
+    }
+
+    var onMove: (() -> Void)?
+    var bars: (() -> [UIView])?
+    var translation: CGFloat {
+        self.cardView.transform.tx
+    }
+
+    private(set) lazy var containerView = self.makeContainer()
+    private lazy var cardView = UIView()
+    private lazy var scrimView = UIView()
+    private lazy var shadowView = UIView()
+    private lazy var clipView = UIView()
+    private lazy var shadeView = UIView()
+    private lazy var strokeView = UIView()
+
+    private weak var presentation: RootSidebarPresentation?
+    private var layout: Layout?
+    private var isPresented = false
+    private var isTracking = false
+    private var grabbedOffset: CGFloat = 0
+    private var slideGeneration = 0
+    private var barSlide: BarSlide?
+    private var pinnedViews: [UIView] = []
+    private var slideInterval: ChatScrollSignpost.SidebarDrawerInterval?
+
+    func install(content: UIView) {
+        content.frame = self.clipView.bounds
+        content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        self.clipView.insertSubview(content, at: 0)
+    }
+
+    func update(presentation: RootSidebarPresentation, isPresented: Bool, layout: Layout, animated: Bool) {
+        self.presentation = presentation
+        let layoutChanged = layout != self.layout
+        guard layoutChanged || isPresented != self.isPresented else { return }
+        self.layout = layout
+        if layoutChanged {
+            self.snap(to: isPresented, settles: true)
+        } else if self.isTracking {
+            self.isPresented = isPresented
+        } else if animated, layout.animates, layout.openOffset > 0 {
+            self.slide(to: isPresented, releaseVelocity: 0)
+        } else {
+            // SwiftUI's own animation ends the transition of a card that stays in place.
+            self.snap(to: isPresented, settles: layout.openOffset > 0)
+        }
+    }
+
+    func track(dragOffset: CGFloat) {
+        guard let layout, layout.openOffset > 0 else { return }
+        let isGrab = !self.isTracking
+        if isGrab {
+            self.grabbedOffset = self.visibleOffset()
+            self.endSlide()
+            self.isTracking = true
+            self.presentation?.isTracking = true
+        }
+        let style = self.style(offset: min(max(0, self.grabbedOffset + dragOffset), layout.openOffset))
+        self.apply(style)
+        self.setCornerRadius(Self.cornerRadius * min(1, style.progress * 3))
+        if isGrab, layout.hasVerticalToolbar {
+            self.layoutBars()
+        }
+    }
+
+    func endTracking(isPresented: Bool, velocity: CGFloat) {
+        guard self.isTracking else { return }
+        if self.layout?.animates == true {
+            self.isTracking = false
+            self.presentation?.isTracking = false
+            self.slide(to: isPresented, releaseVelocity: velocity)
+        } else {
+            self.snap(to: isPresented, settles: true)
+        }
+    }
+
+    private func snap(to isPresented: Bool, settles: Bool) {
+        self.endSlide()
+        self.isPresented = isPresented
+        let offset = self.restingOffset(isPresented)
+        self.apply(self.style(offset: offset))
+        self.setCornerRadius(offset > 0 ? Self.cornerRadius : 0)
+        // A SwiftUI update may be moving the card, and the presentation cannot change during one.
+        let generation = self.slideGeneration
+        Task { @MainActor [weak self] in
+            guard let self, generation == self.slideGeneration else { return }
+            if self.isTracking {
+                self.isTracking = false
+                self.presentation?.isTracking = false
+            }
+            if settles { self.settle() }
+        }
+    }
+
+    private func slide(to isPresented: Bool, releaseVelocity: CGFloat) {
+        let from = self.style(offset: self.visibleOffset())
+        let to = self.style(offset: self.restingOffset(isPresented))
+        self.endSlide()
+        self.isPresented = isPresented
+        let generation = self.slideGeneration
+        let spring = Self.spring(
+            presenting: isPresented,
+            distance: to.offset - from.offset,
+            releaseVelocity: releaseVelocity)
+        if self.layout?.hasVerticalToolbar == true {
+            self.barSlide = BarSlide(
+                positions: self.barPositions(),
+                distance: self.mirrored(to.offset - from.offset),
+                spring: spring)
+            self.containerView.setNeedsLayout()
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated { self?.slideDidLand(generation) }
+        }
+        self.apply(to)
+        self.animate(
+            self.cardView,
+            "transform.translation.x",
+            self.mirrored(from.offset),
+            self.mirrored(to.offset),
+            spring)
+        self.animate(self.scrimView, "opacity", from.scrim, to.scrim, spring)
+        self.animate(self.shadeView, "opacity", from.shade, to.shade, spring)
+        self.animate(self.shadowView, "opacity", from.edge, to.edge, spring)
+        self.animate(self.strokeView, "opacity", from.edge, to.edge, spring)
+        if isPresented {
+            self.growCorners()
+        }
+        CATransaction.commit()
+        self.slideInterval = ChatScrollSignpost.beginSidebarDrawer()
+    }
+
+    private func slideDidLand(_ generation: Int) {
+        guard generation == self.slideGeneration else { return }
+        self.slideInterval?.end()
+        self.slideInterval = nil
+        if !self.isPresented {
+            self.setCornerRadius(0)
+        }
+        self.settle()
+    }
+
+    private func settle() {
+        guard let presentation, presentation.isPresented == self.isPresented,
+              presentation.isSettledPresented != self.isPresented
+        else { return }
+        presentation.isSettledPresented = self.isPresented
+    }
+
+    private func endSlide() {
+        self.slideGeneration += 1
+        self.slideInterval?.end()
+        self.slideInterval = nil
+        for view in [self.cardView, self.scrimView, self.shadeView, self.shadowView, self.strokeView] {
+            view.layer.removeAnimation(forKey: Self.slideKey)
+        }
+        self.clipView.layer.removeAnimation(forKey: Self.cornersKey)
+        self.strokeView.layer.removeAnimation(forKey: Self.cornersKey)
+        self.barSlide = nil
+        self.pinnedViews.forEach { $0.layer.removeAnimation(forKey: Self.slideKey) }
+        self.pinnedViews = []
+    }
+
+    private func barPositions() -> [(view: UIView, x: CGFloat)] {
+        var positions: [(view: UIView, x: CGFloat)] = []
+        var pending = self.bars?() ?? []
+        while let view = pending.popLast() {
+            positions.append((view, view.convert(CGPoint.zero, to: self.cardView).x))
+            pending += view.subviews
+        }
+        return positions
+    }
+
+    /// iOS keeps a vertical bar's buttons at the screen edge by moving them within the card, to where they
+    /// belong once the slide has landed. Sliding them back by the distance the card still has to go keeps them
+    /// still on screen meanwhile.
+    private func pinBars() {
+        guard let slide = self.barSlide else { return }
+        self.barSlide = nil
+        self.layoutBars()
+        for (view, x) in slide.positions where view.isDescendant(of: self.cardView) {
+            guard abs(view.convert(CGPoint.zero, to: self.cardView).x - x) > 1,
+                  !self.pinnedViews.contains(where: { view.isDescendant(of: $0) })
+            else { continue }
+            self.pinnedViews.append(view)
+            self.animate(view, "transform.translation.x", slide.distance, 0, slide.spring, isAdditive: true)
+        }
+    }
+
+    /// Left alone, iOS moves a vertical bar's buttons one frame after the card. It places them when the
+    /// navigation view, the bar and the bar's content lay out, in that order.
+    private func layoutBars() {
+        let bars = self.bars?() ?? []
+        let navigationView = bars.first?.superview
+        navigationView?.setNeedsLayout()
+        for bar in bars {
+            bar.setNeedsLayout()
+            bar.subviews.forEach { $0.setNeedsLayout() }
+        }
+        navigationView?.layoutIfNeeded()
+    }
+
+    private func animate(
+        _ view: UIView,
+        _ keyPath: String,
+        _ from: CGFloat,
+        _ to: CGFloat,
+        _ spring: Spring,
+        isAdditive: Bool = false)
+    {
+        let animation = CASpringAnimation(keyPath: keyPath)
+        animation.isAdditive = isAdditive
+        animation.mass = 1
+        animation.stiffness = spring.stiffness
+        animation.damping = spring.damping
+        animation.initialVelocity = spring.initialVelocity
+        animation.fromValue = from
+        animation.toValue = to
+        animation.duration = animation.settlingDuration
+        view.layer.add(animation, forKey: Self.slideKey)
+    }
+
+    private func growCorners() {
+        let current = self.clipView.layer.presentation()?.cornerRadius ?? self.clipView.layer.cornerRadius
+        guard current < Self.cornerRadius else { return }
+        self.setCornerRadius(Self.cornerRadius)
+        let animation = CABasicAnimation(keyPath: "cornerRadius")
+        animation.fromValue = current
+        animation.toValue = Self.cornerRadius
+        animation.duration = Self.response / 3
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        self.clipView.layer.add(animation, forKey: Self.cornersKey)
+        self.strokeView.layer.add(animation, forKey: Self.cornersKey)
+    }
+
+    private func visibleOffset() -> CGFloat {
+        let layer = self.cardView.layer
+        return self.mirrored((layer.presentation() ?? layer).affineTransform().tx)
+    }
+
+    private func restingOffset(_ isPresented: Bool) -> CGFloat {
+        isPresented ? self.layout?.openOffset ?? 0 : 0
+    }
+
+    private func mirrored(_ distance: CGFloat) -> CGFloat {
+        self.layout?.slidesLeft == true ? -distance : distance
+    }
+
+    private func style(offset: CGFloat) -> Style {
+        guard let layout, layout.openOffset > 0 else { return Style() }
+        let progress = min(1, max(0, offset / layout.openOffset))
+        let isDark = self.containerView.traitCollection.userInterfaceStyle == .dark
+        let depth = layout.hasVerticalToolbar ? 0 : progress
+        return Style(
+            offset: offset,
+            progress: progress,
+            scrim: layout.animates ? (isDark ? 0.24 : 0.14) * (1 - progress) : 0,
+            shade: 0.24 * depth,
+            edge: depth)
+    }
+
+    private func apply(_ style: Style) {
+        self.cardView.transform = CGAffineTransform(translationX: self.mirrored(style.offset), y: 0)
+        self.onMove?()
+        self.scrimView.alpha = style.scrim
+        self.shadeView.alpha = style.shade
+        self.shadowView.alpha = style.edge
+        self.strokeView.alpha = style.edge
+    }
+
+    private func setCornerRadius(_ radius: CGFloat) {
+        self.clipView.layer.cornerRadius = radius
+        self.strokeView.layer.cornerRadius = radius
+    }
+
+    private func restyle() {
+        self.restyleStroke(self.containerView)
+        self.containerView.setNeedsLayout()
+        guard !self.isTracking, self.cardView.layer.animation(forKey: Self.slideKey) == nil else { return }
+        self.apply(self.style(offset: self.restingOffset(self.isPresented)))
+    }
+
+    private func restyleStroke(_ container: UIView) {
+        self.strokeView.isHidden = container.traitCollection.userInterfaceStyle != .dark
+        self.strokeView.layer.borderWidth = 1 / max(1, container.traitCollection.displayScale)
+    }
+
+    private func layoutViews() {
+        let bounds = self.containerView.bounds
+        self.scrimView.frame = bounds
+        let cardBounds = CGRect(origin: .zero, size: bounds.size)
+        self.cardView.bounds = cardBounds
+        self.cardView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        self.clipView.frame = cardBounds
+        self.shadeView.frame = cardBounds
+        // Centered on the card's edge, like a SwiftUI stroke of the clip shape.
+        let hairline = self.strokeView.layer.borderWidth / 2
+        self.strokeView.frame = cardBounds.insetBy(dx: -hairline, dy: -hairline)
+        if self.shadowView.frame != cardBounds {
+            self.shadowView.frame = cardBounds
+            self.shadowView.layer.shadowPath = UIBezierPath(
+                roundedRect: cardBounds,
+                cornerRadius: Self.cornerRadius).cgPath
+        }
+        self.pinBars()
+    }
+
+    private func makeContainer() -> RootSidebarCardContainerView {
+        let container = RootSidebarCardContainerView()
+        container.backgroundColor = .clear
+
+        self.scrimView.backgroundColor = .black
+        self.scrimView.alpha = 0
+        self.scrimView.isUserInteractionEnabled = false
+
+        self.shadowView.isUserInteractionEnabled = false
+        self.shadowView.alpha = 0
+        self.shadowView.layer.shadowColor = UIColor.black.cgColor
+        self.shadowView.layer.shadowOpacity = 0.14
+        self.shadowView.layer.shadowRadius = 14
+        self.shadowView.layer.shadowOffset = CGSize(width: -4, height: 0)
+
+        self.clipView.clipsToBounds = true
+        self.clipView.layer.cornerCurve = .continuous
+
+        self.shadeView.backgroundColor = OpenClawIOSBrand.canvas
+        self.shadeView.alpha = 0
+        self.shadeView.isUserInteractionEnabled = false
+
+        self.strokeView.isUserInteractionEnabled = false
+        self.strokeView.alpha = 0
+        self.strokeView.layer.cornerCurve = .continuous
+        self.strokeView.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+
+        self.cardView.addSubview(self.shadowView)
+        self.cardView.addSubview(self.clipView)
+        self.cardView.addSubview(self.strokeView)
+        self.clipView.addSubview(self.shadeView)
+        container.addSubview(self.scrimView)
+        container.addSubview(self.cardView)
+
+        container.onLayout = { [weak self] in self?.layoutViews() }
+        let traits: [UITrait] = [UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]
+        container.registerForTraitChanges(traits) { [weak self] (_: RootSidebarCardContainerView, _) in
+            self?.restyle()
+        }
+        self.restyleStroke(container)
+        return container
+    }
+}

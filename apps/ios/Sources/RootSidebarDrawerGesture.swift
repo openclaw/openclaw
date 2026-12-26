@@ -95,7 +95,8 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
     let sidebarWidth: CGFloat
     let opensTowardLeading: Bool
     let onChanged: (CGFloat) -> Void
-    let onEnded: (SidebarDrawerGesturePolicy.Action) -> Void
+    /// The settle action and the release velocity in points per second, positive in the opening direction.
+    let onEnded: (SidebarDrawerGesturePolicy.Action, CGFloat) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
         Coordinator(intent: self.intent, policy: self.policy)
@@ -137,10 +138,10 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
                 translation: translation,
                 velocity: recognizer.drawerVelocity)
             Self.mark(self.intent, "ended:\(action)")
-            self.onEnded(action)
+            self.onEnded(action, recognizer.drawerVelocity)
         case .cancelled, .failed:
             Self.mark(self.intent, "cancelled")
-            self.onEnded(.ignore)
+            self.onEnded(.ignore, 0)
         default:
             break
         }
