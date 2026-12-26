@@ -162,6 +162,7 @@ export type CronRunEventPlan = {
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
+  ifEnabledRun?: boolean;
   remainingTimeoutMs?: number;
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
