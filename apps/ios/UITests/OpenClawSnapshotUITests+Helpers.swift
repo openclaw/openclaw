@@ -349,8 +349,7 @@ extension OpenClawSnapshotUITests {
             initialTab: initialTab,
             initialDestination: initialDestination,
             appearance: appearance)
-        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
-            .wait(for: \.isHittable, toEqual: true, timeout: 45))
+        self.waitForPairedDestination(in: app, destination: initialDestination)
         return app
     }
 
@@ -368,9 +367,20 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let readiness = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(readiness["ready"] as? Bool, true)
-        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
-            .wait(for: \.isHittable, toEqual: true, timeout: 45))
+        self.waitForPairedDestination(in: app, destination: initialDestination)
         return app
+    }
+
+    private func waitForPairedDestination(in app: XCUIApplication, destination: String) {
+        let timeout: TimeInterval = 45
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        guard app.navigationBars["Gateway Details"].waitForNonExistence(timeout: timeout) else {
+            XCTFail("Gateway setup must close after connecting")
+            return
+        }
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        XCTAssertTrue(remaining > 0 && self.destinationAnchor(in: app, destination: destination)
+            .wait(for: \.isHittable, toEqual: true, timeout: remaining))
     }
 
     private func startPairedLiveGatewayApp(
