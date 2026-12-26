@@ -152,6 +152,127 @@ it.each(["live", "older", "reconnect", "hidden", "literal"] as const)(
   },
 );
 
+it.each([
+  "reject",
+  "missing",
+  "reconnect",
+  "unchanged",
+  "hidden",
+  "replaced",
+  "switched",
+  "superseded",
+] as const)(
+  "rechecks only changed skill rows after an unfinished metadata read (%s)",
+  async (mode) => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(performance.now()), 0),
+    );
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+    const hello = gatewayHelloForMethods([
+      "chat.startup",
+      "chat.metadata",
+      "chat.history",
+      "models.list",
+    ]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const first = createDeferred<unknown>();
+    const history = createDeferred<unknown>();
+    const text = "Review $agent_transcript now";
+    const metadata = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({
+        commands: [
+          {
+            name: "agent_transcript",
+            description: "Review",
+            scope: "text",
+            source: "skill",
+            skillDisplayName: "Agent Transcript",
+            skillReferenceable: true,
+            acceptsArgs: false,
+          },
+        ],
+      });
+    const request = makeRequestMock({
+      "chat.startup": {
+        messages: [nativeHistoryMessage(1, "$agent_transcript"), nativeHistoryMessage(2)],
+        metadata: { swarmEnabled: false },
+      },
+      "chat.history": () => history.promise,
+      "chat.metadata": metadata,
+    });
+    const client = createTestGatewayClient(request);
+    const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    const { state } = createTestChatPane({ client });
+    state.hello = hello;
+    let shown = true;
+    state.chatMetadataIsPresented = () => shown;
+    try {
+      await refreshPageChat(state, { startup: true, awaitHistory: true, deferBranches: true });
+      await waitForFast(() => expect(metadata).toHaveBeenCalledOnce());
+      const original = state.chatMessages;
+      if (mode !== "unchanged") {
+        emitGatewayEvent(state, "session.message", {
+          sessionKey: state.sessionKey,
+          messageId: "remote-3",
+          messageSeq: 3,
+          message: nativeHistoryMessage(3, text),
+        });
+        expect(state.chatMessages).not.toBe(original);
+        expect(extractText(state.chatMessages.at(-1))).toBe(text);
+      }
+      await vi.dynamicImportSettled();
+      expect(metadata).toHaveBeenCalledOnce();
+      const release = mode === "reconnect" ? holdReconnectReply(client) : undefined;
+      if (mode === "hidden") {
+        shown = false;
+      } else if (mode === "replaced") {
+        state.chatMessages = [nativeHistoryMessage(1, "Plain replacement")];
+      } else if (mode === "switched") {
+        state.sessionKey = "agent:main:other";
+      } else if (mode === "superseded") {
+        beginChatMetadataPublication(client, { agentId: "main", sessionKey: state.sessionKey });
+      }
+      if (mode === "missing") {
+        first.resolve({});
+      } else {
+        first.reject(new Error("Metadata unavailable"));
+      }
+      await vi.dynamicImportSettled();
+      if (release) {
+        expect(metadata).toHaveBeenCalledOnce();
+        release();
+      }
+      if (mode === "unchanged") {
+        state.chatToolMessages = [];
+        expect(state.chatMessages).toBe(original);
+      }
+      await vi.dynamicImportSettled();
+      const retry = mode === "reject" || mode === "missing" || mode === "reconnect";
+      expect(metadata).toHaveBeenCalledTimes(retry ? 2 : 1);
+      if (retry) {
+        const commands = readChatSessionCommands(state);
+        const accepted = state.chatMessages.at(-1);
+        expect(extractText(accepted)).toBe(text);
+        for (const query of [text, "Review Agent Transcript now"]) {
+          expect(compileTranscriptSearch(query).matches?.(accepted, undefined, commands)).toBe(
+            true,
+          );
+        }
+        expect(metadata).toHaveBeenCalledTimes(2);
+      }
+      expect(requestCalls(request, "commands.list")).toHaveLength(0);
+      expect(requestCalls(request, "models.list")).toHaveLength(1);
+    } finally {
+      history.resolve({ messages: state.chatMessages });
+      first.resolve({ commands: [] });
+      currentHello.mockRestore();
+      retireChatMetadataRequests(state);
+    }
+  },
+);
+
 it.each(["sessions_create", "sessions_spawn", "hidden"] as const)(
   "loads scoped labels for visible parent-agent prompts only (%s)",
   async (mode) => {

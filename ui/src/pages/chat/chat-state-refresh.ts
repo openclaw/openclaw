@@ -93,7 +93,7 @@ type ChatMetadataBinding = {
   catalogRequest?: { controller: AbortController; promise: Promise<boolean> };
   isCurrent: () => boolean;
   unsubscribe: () => void;
-  skillWatch?: { stop: () => void; check: () => void };
+  skillWatch?: { stop: () => void; check: (retry?: boolean) => void };
 };
 const metadataBindings = new WeakMap<ChatPageHost, ChatMetadataBinding>();
 
@@ -351,7 +351,7 @@ export async function refreshChatMetadata(
   ) {
     return;
   }
-  binding.skillWatch?.check();
+  binding.skillWatch?.check(true);
   const commandsOnDemand = binding.commandsOnDemand();
   const commandsDeferred = commandsOnDemand && !readChatSessionCatalog(host)?.commands;
   await Promise.allSettled([
@@ -754,37 +754,32 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
         kind: "metadata",
         revalidateMetadata: isCurrent,
       }).completed;
-      scanned = undefined;
     };
-    const check = () => {
+    const settle = () => {
+      pending = false;
+      if (scanned && scanned !== host.chatMessages) {
+        check();
+      }
+    };
+    let referenced = false;
+    const check = (retry = false) => {
       const messages = host.chatMessages;
-      if (
-        pending ||
-        scanned === messages ||
-        !isCurrent() ||
-        host.chatMetadataIsPresented?.() === false
-      ) {
+      if (pending || !isCurrent() || host.chatMetadataIsPresented?.() === false) {
         return;
       }
-      scanned = messages;
-      if (
-        messages.some(
+      if (scanned !== messages) {
+        scanned = messages;
+        referenced = messages.some(
           (message) =>
             isRealUserInput(message, "transcript") &&
             skillReferenceCandidates(extractTextCached(message)).length,
-        )
-      ) {
+        );
+      } else if (!retry) {
+        return;
+      }
+      if (referenced) {
         pending = true;
-        void request()
-          .catch(() => {
-            scanned = undefined;
-          })
-          .finally(() => {
-            pending = false;
-            if (scanned && scanned !== host.chatMessages) {
-              check();
-            }
-          });
+        void request().then(settle, settle);
       }
     };
     if (!deferred) {
