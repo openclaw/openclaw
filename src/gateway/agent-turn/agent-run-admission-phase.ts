@@ -343,6 +343,10 @@ export async function prepareAgentRunDispatch(
           : {}),
         replyOwnedByPeerSession,
         lifecycleGeneration: params.lifecycleGeneration,
+        ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
+        !params.request.deliver
+          ? { taskContinues: true }
+          : {}),
       });
       admittedRunContext = getAgentRunContext(params.runId);
     }

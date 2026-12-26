@@ -1,10 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { settleRequesterTurnAfterSessionSpawns } from "../agents/subagents/registry/subagent-registry-requester-yield.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import type { NotificationIntent } from "./notification-intent.js";
+import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -327,4 +331,154 @@ it("waits for final completion after a parent yields to its children", async () 
     tag: "openclaw-agent-finished-run-1",
     url: "chat/research",
   });
+});
+
+it("skips task-continuing completions before loading subscriptions or preparing a sender", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const destination = createWebPushNotificationDestination(() => ({}) as OpenClawConfig);
+  const intent: NotificationIntent = {
+    category: "agent-finished",
+    title: "Agent finished",
+    body: "Finished its response.",
+    identifiedBody: "Finished its response.",
+    tag: "openclaw-agent-finished-run-p3-filter",
+    agentId: "research",
+    sessionKeys: ["agent:research:main"],
+    requiredScopes: ["operator.read"],
+    urgency: "normal",
+    canReceive: () => true,
+  };
+
+  expect(await destination.deliver({ ...intent, taskContinues: true })).toBe(false);
+  expect(mocks.subscriptions).not.toHaveBeenCalled();
+  expect(mocks.send).not.toHaveBeenCalled();
+
+  mocks.send.mockResolvedValueOnce([{ ok: true }]);
+  expect(await destination.deliver(intent)).toBe(true);
+  expect(mocks.subscriptions).toHaveBeenCalledTimes(1);
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+});
+
+it("waits for the final answer when the agent ends its turn without yielding", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const sessionKey = "agent:research:main";
+  const delivery = createNotificationDelivery([
+    createWebPushNotificationDestination(() => ({}) as OpenClawConfig),
+  ]);
+  const runIds = [
+    "run-ask",
+    "run-helper",
+    "run-direct",
+    "run-early",
+    "run-other",
+    "run-result",
+  ] as const;
+  for (const runId of runIds) {
+    clearAgentRunContext(runId);
+  }
+  const helperRecord = (runId: string, turnRunId: string, terminal: boolean) => ({
+    runId,
+    requesterTurnRunId: turnRunId,
+    childSessionKey: `agent:research:subagent:${runId}`,
+    requesterSessionKey: sessionKey,
+    requesterAgentId: "research",
+    requesterDisplayKey: "main",
+    task: "compare backup prices",
+    cleanup: "keep" as const,
+    createdAt: 1_000,
+    execution: terminal
+      ? { status: "terminal" as const, endedAt: 2_000 }
+      : { status: "running" as const, startedAt: 1_000 },
+    expectsCompletionMessage: true,
+    completion: { required: true },
+    delivery: {
+      status: terminal ? ("delivered" as const) : ("pending" as const),
+    },
+  });
+  const settleTurn = async (turnRunId: string, entry: ReturnType<typeof helperRecord>) => {
+    registerAgentRunContext(turnRunId, { sessionKey });
+    const runs = new Map([[entry.runId, entry]]);
+    const settled = await settleRequesterTurnAfterSessionSpawns({
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "research",
+      requesterTurnRunId: turnRunId,
+      requesterYielded: false,
+      acceptedSessionSpawns: [
+        {
+          runId: entry.runId,
+          childSessionKey: entry.childSessionKey,
+          expectsCompletionMessage: true,
+        },
+      ],
+      runs,
+      transfer: async (transferParams) => {
+        const drafts = transferParams.entries.map((item) => ({ ...item }));
+        transferParams.mutate(drafts);
+        transferParams.finish(drafts);
+      },
+      schedule: vi.fn(),
+    });
+    expect(settled).toBe(true);
+  };
+  const emitFinal = (runId: string, text: string, targetSessionKey = sessionKey) => {
+    delivery.handleEvent(
+      "chat",
+      {
+        state: "final",
+        runId,
+        sessionKey: targetSessionKey,
+        message: { role: "assistant", content: [{ type: "text", text }] },
+      },
+      {
+        agentId: "research",
+        sessionKeys: [targetSessionKey],
+        notificationRun: captureNotificationRunFacts(runId),
+      },
+    );
+  };
+  const sentTags = () => mocks.send.mock.calls.map(([call]) => call.payload.tag);
+  try {
+    await settleTurn("run-ask", helperRecord("helper-a", "run-ask", false));
+    expect(captureNotificationRunFacts("run-ask")?.taskContinues).toBe(true);
+    emitFinal("run-ask", "Checking with a helper.");
+
+    registerAgentRunContext("run-helper", {
+      sessionKey: "agent:research:subagent:helper-a",
+      agentId: "research",
+      taskContinues: true,
+    });
+    emitFinal("run-helper", "Helper internal result.", "agent:research:subagent:helper-a");
+
+    registerAgentRunContext("run-direct", {
+      sessionKey: "agent:research:subagent:direct",
+      agentId: "research",
+    });
+    emitFinal("run-direct", "Direct thread answer.", "agent:research:subagent:direct");
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+    expect(sentTags()).toEqual(["openclaw-agent-finished-run-direct"]);
+
+    await settleTurn("run-early", helperRecord("helper-b", "run-early", true));
+    expect(captureNotificationRunFacts("run-early")?.taskContinues).toBeUndefined();
+    emitFinal("run-early", "Already has helper result.");
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+
+    registerAgentRunContext("run-other", { sessionKey });
+    emitFinal("run-other", "Unrelated answer.");
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(3));
+
+    registerAgentRunContext("run-result", { sessionKey });
+    expect(captureNotificationRunFacts("run-result")?.taskContinues).toBeUndefined();
+    emitFinal("run-result", "Final combined answer.");
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(4));
+    expect(sentTags()).toEqual([
+      "openclaw-agent-finished-run-direct",
+      "openclaw-agent-finished-run-early",
+      "openclaw-agent-finished-run-other",
+      "openclaw-agent-finished-run-result",
+    ]);
+  } finally {
+    for (const runId of runIds) {
+      clearAgentRunContext(runId);
+    }
+  }
 });

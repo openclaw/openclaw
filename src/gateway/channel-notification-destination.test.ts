@@ -219,6 +219,39 @@ describe("channel notification destination", () => {
     }));
   });
 
+  it("holds back task-continuing completions for an eligible scoped Slack recipient", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+    labelSession("Final report");
+    mocks.residentEntry = { owner: { actor: { type: "human", id: "alice" } } };
+    const destination = createChannelNotificationDestination({
+      getRuntimeConfig: () => cfg,
+      getSessionRowProjection: () =>
+        ({
+          readCapabilityEntry: () =>
+            mocks.sessionLabel
+              ? { entry: { sessionId: "s1", label: mocks.sessionLabel, ...mocks.residentEntry } }
+              : undefined,
+        }) as never,
+    });
+    const scopedIntent = finishedIntent({ sessionScoped: true });
+
+    expect(await destination.deliver(scopedIntent)).toBe(true);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0]?.[0]).toMatchObject({ channel: "slack", to: "user:U1" });
+
+    mocks.send.mockClear();
+    expect(await destination.deliver({ ...scopedIntent, taskContinues: true })).toBe(false);
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    expect(await destination.deliver(scopedIntent)).toBe(true);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+
+    mocks.send.mockClear();
+    expect(await destination.deliver(finishedIntent({ taskContinues: true }))).toBe(false);
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it("sends private copy only to switched-on accounts, as a direct message", async () => {
     link("alice", SLACK, TELEGRAM);
     enable("alice", [

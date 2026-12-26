@@ -85,6 +85,9 @@ export function createWebPushNotificationDestination(
   >();
   return {
     deliver(intent: NotificationIntent) {
+      if (intent.taskContinues) {
+        return Promise.resolve(false);
+      }
       let stage = "subscriptions";
       return (async () => {
         const { agentId, sessionKeys, recipient } = intent;
