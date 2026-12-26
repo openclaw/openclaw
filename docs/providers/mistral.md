@@ -65,6 +65,10 @@ Mistral also hosts these third-party models. They use your Mistral API key and
 | ---------------------------------- | ----------- | --------- | ------------------- | ---------------------------------------- |
 | `mistral/zai-glm-5-4`              | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.4                             |
 | `mistral/zai-glm-5-3`              | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3                             |
+| `mistral/zai-glm-5`                | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3 alias                       |
+| `mistral/zai-glm-latest`           | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3 latest alias                |
+| `mistral/glm-5-latest`             | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3 if listed by your account   |
+| `mistral/glm-5-latest-short`       | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3 if listed by your account   |
 | `mistral/zai-glm-5-3-flash`        | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.3 Flash                       |
 | `mistral/deepseek-v4-1-flash-1017` | text, image | 1,048,576 | 16,384              | DeepSeek V4.1 Flash 1017; public preview |
 

@@ -132,6 +132,30 @@ const profiles = (
       defaultLevel: "high",
     },
     {
+      modelId: "zai-glm-5",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm-5",
+      defaultLevel: "high",
+    },
+    {
+      modelId: "zai-glm-latest",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm-latest",
+      defaultLevel: "high",
+    },
+    {
+      modelId: "glm-5-latest",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm-5-latest",
+      defaultLevel: "high",
+    },
+    {
+      modelId: "glm-5-latest-short",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm-5-latest-short",
+      defaultLevel: "high",
+    },
+    {
       modelId: "zai-glm-5-3-flash",
       profileId: "openclaw/mistral-zai-glm-5-3",
       alias: "my-glm-flash",
@@ -395,6 +419,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
     previous: preparedModelProfile,
   });
   expect(previewProfile.modelProfile.resolved.profileId).toBe("openclaw/base");
+  const previewDefaultLevel = preview === "zai-glm-5-preview" ? "medium" : defaultLevel;
   expect(
     resolveThinkingSelectionCore({
       ...route,
@@ -406,7 +431,11 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
         level: alternateLevel,
       }),
     }),
-  ).toStrictEqual({ requestedLevel: defaultLevel, level: defaultLevel, supported: true });
+  ).toStrictEqual({
+    requestedLevel: previewDefaultLevel,
+    level: previewDefaultLevel,
+    supported: true,
+  });
 
   for (const [catalog, runtimeModel] of [
     [cold, coldModel],
