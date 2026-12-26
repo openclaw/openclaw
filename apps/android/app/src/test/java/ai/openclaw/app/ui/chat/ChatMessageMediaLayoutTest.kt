@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.awaitCancellation
@@ -308,6 +310,68 @@ class ChatMessageMediaLayoutTest {
     assertEquals(1, pauses)
     composeRule.onNodeWithContentDescription("Garden 5", useUnmergedTree = true).assertIsDisplayed()
     capture("assistant-gallery-next-page")
+  }
+
+  @Test
+  fun returningToASeenImageKeepsTheFollowingTextInPlaceDuringReload() {
+    checkReload(narrow = false)
+  }
+
+  @Test
+  fun aNarrowGalleryKeepsTheAccessibleIndicatorInsideThePreview() {
+    checkReload(narrow = true)
+  }
+
+  private fun checkReload(narrow: Boolean) {
+    val bytes = fixtureImage(480, 320)
+    val strip = fixtureImage(1, 1600)
+    val requests = mutableListOf<String>()
+    val caption = "Use the plan above for the front garden."
+    val images = if (narrow) listOf(image(1), image(2)) else listOf(image(1))
+    val label = if (narrow) "garden-narrow" else "garden"
+    composeRule.setContent {
+      ClawDesignTheme {
+        LazyColumn(
+          Modifier
+            .fillMaxSize()
+            .background(ClawTheme.colors.canvas)
+            .testTag("transcript")
+            .padding(16.dp),
+        ) {
+          item(key = "plan") {
+            Message(images + ChatMessageContent(text = caption), "assistant") { id ->
+              requests += id
+              if (narrow && id == "garden-1") strip else bytes
+            }
+          }
+          items(48) { index ->
+            Message(listOf(ChatMessageContent(text = "Garden notes for plot ${index + 1}")), "assistant") { bytes }
+          }
+        }
+      }
+    }
+
+    fun captionTop() = composeRule.onNodeWithText(caption, useUnmergedTree = true).getUnclippedBoundsInRoot().top
+    awaitImages(images.size)
+    val loaded = captionTop()
+    val preview = bounds("Garden 1")
+    capture("$label-loaded")
+    val list = composeRule.onNodeWithTag("transcript")
+    list.performScrollToIndex(36)
+    composeRule.onAllNodesWithContentDescription("Garden 1", useUnmergedTree = true).assertCountEquals(0)
+    list.performScrollToIndex(0)
+    val indicators = composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true)
+    indicators.assertCountEquals(images.size)
+    val indicator = indicators[0].assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertTrue(indicator.left >= preview.left && indicator.right <= preview.right)
+    assertTrue(indicator.top >= preview.top && indicator.bottom <= preview.bottom)
+    val loading = captionTop()
+    capture("$label-reloading")
+    awaitImages(images.size)
+    assertEquals(images.size * 2, requests.size)
+    assertEquals(2, requests.count { it == "garden-1" })
+    assertEquals(loaded, captionTop())
+    assertEquals(loaded, loading)
   }
 
   private fun show(
