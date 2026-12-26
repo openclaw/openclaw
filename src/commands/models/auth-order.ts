@@ -17,7 +17,7 @@ import {
 } from "../../config/mutate.billing-route.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
-import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
+import type { RuntimeEnv } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
 import { refreshRunningGatewayAuthState } from "./auth-refresh.js";
 import { loadModelsConfig } from "./load-config.js";
@@ -161,10 +161,16 @@ export async function saveModelAuthProfileOrder(params: {
   return { store, billingRouteWarnings };
 }
 
+export type AuthOrderUpdateResult = {
+  agentId: string;
+  provider: string;
+  order: string[] | null;
+};
+
 export async function modelsAuthOrderUpdateCommand(
   opts: { provider: string; agent?: string; order: string[] | null; json?: boolean },
   runtime: RuntimeEnv,
-) {
+): Promise<AuthOrderUpdateResult | void> {
   const context = await resolveAuthOrderContext(opts, runtime, "mutation");
   const { cfg, agentId, agentDir, provider } = context;
 
@@ -215,13 +221,17 @@ export async function modelsAuthOrderUpdateCommand(
 
   if (opts.json) {
     await refreshRunningGatewayAuthState(agentId, "update", runtime);
-    const order = requested ? describeOrder(updated.store, provider, cfg) : [];
-    writeRuntimeJson(runtime, {
+    const effectiveStore = requested
+      ? updated.store
+      : await ensureAuthProfileStoreAsync(agentDir, {
+          externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
+        });
+    const order = describeOrder(effectiveStore, provider, cfg);
+    return {
       agentId,
       provider,
       order: order.length > 0 ? order : null,
-    });
-    return;
+    };
   }
 
   runtime.log(`Agent: ${agentId}`);

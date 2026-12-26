@@ -461,27 +461,36 @@ describe("models auth order", () => {
     expect(mocks.refreshRunningGatewayAuthState).not.toHaveBeenCalled();
   });
 
-  it("writes the committed order as JSON for set and clear", async () => {
-    await modelsAuthOrderUpdateCommand(
+  it("returns the committed order payload for set and clear without writing before owner release", async () => {
+    const setResult = await modelsAuthOrderUpdateCommand(
       { provider: "anthropic", agent: "ops", order: ["anthropic:b", "anthropic:a"], json: true },
       runtime,
     );
     expect(runtime.log).not.toHaveBeenCalled();
-    expect(vi.mocked(runtime.writeJson).mock.calls.map(([v]) => v)).toEqual([
-      { agentId: "ops", provider: "anthropic", order: ["anthropic:b", "anthropic:a"] },
-    ]);
-    expect(mocks.refreshRunningGatewayAuthState).toHaveBeenCalledExactlyOnceWith(
-      "ops",
+    expect(runtime.writeJson).not.toHaveBeenCalled();
+    expect(setResult).toEqual({
+      agentId: "ops",
+      provider: "anthropic",
+      order: ["anthropic:b", "anthropic:a"],
+    });
+
+    mocks.ensureAuthProfileStore.mockReturnValue(store(["anthropic:backup", "anthropic:manual"]));
+    const clearResult = await modelsAuthOrderUpdateCommand(
+      { provider: "anthropic", order: null, json: true },
+      runtime,
+    );
+    expect(runtime.log).not.toHaveBeenCalled();
+    expect(runtime.writeJson).not.toHaveBeenCalled();
+    expect(clearResult).toEqual({
+      agentId: "main",
+      provider: "anthropic",
+      order: ["anthropic:backup", "anthropic:manual"],
+    });
+    expect(mocks.refreshRunningGatewayAuthState).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshRunningGatewayAuthState).toHaveBeenLastCalledWith(
+      "main",
       "update",
       runtime,
     );
-
-    vi.mocked(runtime.writeJson).mockClear();
-    mocks.ensureAuthProfileStore.mockReturnValue(store(order));
-    await modelsAuthOrderUpdateCommand({ provider: "anthropic", order: null, json: true }, runtime);
-    expect(runtime.log).not.toHaveBeenCalled();
-    expect(vi.mocked(runtime.writeJson).mock.calls.map(([v]) => v)).toEqual([
-      { agentId: "main", provider: "anthropic", order: null },
-    ]);
   });
 });

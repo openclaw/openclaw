@@ -18,6 +18,7 @@ import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { runRegisteredCli } from "../../test-utils/command-runner.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 const mocks = vi.hoisted(() => ({ password: vi.fn() }));
@@ -223,5 +224,66 @@ it("reports billing changes when the CLI sets or clears one agent's priority", a
       setLoggerOverride(null);
       loggingState.rawConsole = priorConsole;
     }
+  });
+});
+
+it("reports the inherited order after clearing a local override with --json", async () => {
+  await withOpenClawTestState({ label: "models-auth-order-clear-json" }, async (state) => {
+    await state.writeConfig({
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+      plugins: { enabled: false },
+    });
+    const agentDir = state.agentDir();
+    await upsertAuthProfileAsync({
+      agentDir,
+      profileId: "synthetic:manual",
+      credential: { type: "api_key", provider: "synthetic", key: "synthetic-manual-key" },
+    });
+    await upsertAuthProfileAsync({
+      agentDir,
+      profileId: "synthetic:backup",
+      credential: { type: "api_key", provider: "synthetic", key: "synthetic-backup-key" },
+    });
+    const inheritedOrder = ["synthetic:backup", "synthetic:manual"];
+    await setAuthProfileOrder({
+      provider: "synthetic",
+      order: inheritedOrder,
+      sharedStoreWrite: true,
+    });
+    await setAuthProfileOrder({ provider: "synthetic", order: ["synthetic:manual"] });
+    expect(loadAuthProfileStoreWithoutExternalProfiles(agentDir).order?.synthetic).toEqual([
+      "synthetic:manual",
+    ]);
+
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
+    const runJson = async (action: "set" | "clear" | "get") => {
+      writeJson.mockClear();
+      const args = [
+        "models",
+        "auth",
+        "order",
+        action,
+        "--provider",
+        "synthetic",
+        "--json",
+        ...(action === "set" ? ["synthetic:manual"] : []),
+      ];
+      await runRegisteredCli({
+        register: (program: Command) => registerModelsCli(program),
+        argv: args,
+      });
+      return writeJson.mock.calls.map(([value]) => value);
+    };
+
+    const cleared = await runJson("clear");
+    const readBack = await runJson("get");
+    const localOrder = loadPersistedAuthProfileState(agentDir).order?.synthetic;
+    expect(localOrder).toBeUndefined();
+    expect(cleared).toEqual([
+      expect.objectContaining({ provider: "synthetic", order: inheritedOrder }),
+    ]);
+    expect(readBack).toEqual([
+      expect.objectContaining({ provider: "synthetic", order: inheritedOrder }),
+    ]);
   });
 });

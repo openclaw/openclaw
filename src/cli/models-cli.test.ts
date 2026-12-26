@@ -8,6 +8,10 @@ import { registerModelsCli } from "./models-cli.js";
 import { isModelsPlainMachineOutput } from "./models-output-mode.js";
 import { isCommandJsonOutputMode } from "./program/json-mode.js";
 
+const ownerMocks = vi.hoisted(() => ({
+  runWithLocalStateOwner: vi.fn(),
+}));
+
 const mocks = vi.hoisted(() => ({
   modelsListCommand: vi.fn().mockResolvedValue(undefined),
   modelsStatusCommand: vi.fn().mockResolvedValue(undefined),
@@ -60,10 +64,21 @@ vi.mock("../commands/models/aliases.js", () => ({
 }));
 // mock-isolation: Observe CLI routing without changing stored model configuration.
 vi.mock("../commands/models/set.js", () => ({ modelsSetCommand: mocks.modelsSetCommand }));
+// mock-isolation: Exercise post-owner output ordering without acquiring host state locks.
+vi.mock("./local-state-owner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./local-state-owner.js")>()),
+  runWithLocalStateOwner: ownerMocks.runWithLocalStateOwner,
+}));
 
 describe("models cli", () => {
   afterEach(() => vi.restoreAllMocks());
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ownerMocks.runWithLocalStateOwner.mockImplementation(
+      async ({ runLocal }: { runLocal: (assertCurrent: () => void) => Promise<unknown> }) =>
+        runLocal(() => {}),
+    );
+  });
 
   const register = (program: Command) => registerModelsCli(program.enablePositionalOptions());
   const runModelsCommand = (argv: string[] | string) =>
@@ -165,6 +180,46 @@ describe("models cli", () => {
   ])("forwards JSON mode for models %s", async (args, json) => {
     await runModelsCommand(`models ${args}`);
     expectCommandOptions(mocks.modelsAuthOrderUpdateCommand, { json });
+  });
+
+  it("emits one JSON document for auth order set after local state owner cleanup succeeds", async () => {
+    mocks.modelsAuthOrderUpdateCommand.mockResolvedValueOnce({
+      agentId: "main",
+      provider: "anthropic",
+      order: ["anthropic:a"],
+    });
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    await runModelsCommand("models auth order set --provider anthropic anthropic:a --json");
+    expect(writeJson).toHaveBeenCalledExactlyOnceWith({
+      agentId: "main",
+      provider: "anthropic",
+      order: ["anthropic:a"],
+    });
+    writeJson.mockRestore();
+  });
+
+  it("withholds success JSON when local state owner release fails after the write callback resolves", async () => {
+    // Mirror local-state-owner.ts: runLocal writes data, then lock.release() rejects in finally.
+    mocks.modelsAuthOrderUpdateCommand.mockResolvedValueOnce({
+      agentId: "main",
+      provider: "anthropic",
+      order: ["anthropic:a"],
+    });
+    ownerMocks.runWithLocalStateOwner.mockImplementationOnce(
+      async ({ runLocal }: { runLocal: (assertCurrent: () => void) => Promise<unknown> }) => {
+        await runLocal(() => {});
+        throw new Error("lock release failed");
+      },
+    );
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    await expect(
+      runModelsCommand("models auth order set --provider anthropic anthropic:a --json"),
+    ).rejects.toBeInstanceOf(ExitError);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("lock release failed"));
+    expect(mocks.modelsAuthOrderUpdateCommand).toHaveBeenCalledTimes(1);
+    expect(writeJson).not.toHaveBeenCalled();
+    writeJson.mockRestore();
   });
 
   it("maps --device-code and rejects a conflicting --method as an expected error", async () => {

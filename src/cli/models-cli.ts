@@ -5,6 +5,7 @@ import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
+import type { AuthOrderUpdateResult } from "../commands/models/auth-order.js";
 import { inheritOptionFromParent } from "./command-options.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
@@ -42,7 +43,12 @@ async function withModelsRuntime(
 export function runAuthModelCommand<T extends object>(
   command: Command,
   options: (agent: string | undefined) => T,
-  load: () => Promise<(opts: T, runtime: ModelsCliRuntime["defaultRuntime"]) => Promise<void>>,
+  load: () => Promise<
+    (
+      opts: T,
+      runtime: ModelsCliRuntime["defaultRuntime"],
+    ) => Promise<ModelsAuthSetApiKeyResult | AuthOrderUpdateResult | void>
+  >,
 ): Promise<void> {
   return withModelsRuntime(async ({ defaultRuntime, resolveModelAgentOption }) => {
     const agent = resolveModelAgentOption(command);
@@ -178,9 +184,13 @@ export function runAuthModelCommand<T extends object>(
             : undefined,
       runLocal: async () => {
         const run = await load();
-        await run(opts, defaultRuntime);
+        return run(opts, defaultRuntime);
       },
     });
+    if (result && "order" in result) {
+      defaultRuntime.writeJson(result);
+      return;
+    }
     if (result) {
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
