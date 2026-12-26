@@ -25,13 +25,21 @@ export async function runWithGatewayHttpTrace(
   if (!finish) {
     return runWithDiagnosticTraceContext(trace, run);
   }
-  const complete =
-    res === "upgrade"
-      ? () => finish(getWebSocketUpgradeStatus(req.socket), false)
-      : observeHttpResponseCompletion(res, finish);
+  const close = res === "upgrade" ? undefined : observeHttpResponseCompletion(res, finish);
   try {
     await runWithDiagnosticTraceContext(trace, run);
   } finally {
-    complete();
+    if (res === "upgrade") {
+      const socket = req.socket;
+      const status = getWebSocketUpgradeStatus(socket);
+      finish(
+        status,
+        status === undefined &&
+          (socket.destroyed || socket.writableEnded) &&
+          socket.bytesWritten === 0,
+      );
+    } else if (res.destroyed || req.socket.destroyed || res.writableFinished) {
+      close?.();
+    }
   }
 }

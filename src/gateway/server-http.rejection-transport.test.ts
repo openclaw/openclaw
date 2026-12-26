@@ -146,6 +146,23 @@ it("ends the HTTP span at response finish even if the handler is still running",
   expect(end.mock.calls).toEqual([[200, false]]);
 });
 
+it("keeps the HTTP span open when a handler returns before a streamed response ends", async () => {
+  const stream = createDeferredCore<ServerResponse>();
+  await using fixture = await startServer({
+    handleHooksRequest: async (_req, res) => {
+      res.write("first");
+      stream.resolve(res);
+      return true;
+    },
+  });
+  const { end } = observeHttpSpans(fixture);
+  const response = await fetch(`http://127.0.0.1:${fixture.port}/hooks/test`);
+  expect(end).not.toHaveBeenCalled();
+  (await stream.promise).end("last");
+  expect(await response.text()).toBe("firstlast");
+  expect(end.mock.calls).toEqual([[200, false]]);
+});
+
 it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () => {
   await using fixture = await startServer({ handleHooksRequest: async () => false });
   const { end } = observeHttpSpans(fixture);
@@ -252,6 +269,7 @@ it("continues a traceparent for one HTTP request or upgrade without reusing the 
   ]);
   expect(end).toHaveBeenCalledTimes(3);
   expect(end).toHaveBeenCalledWith(202, false);
+  expect(end).toHaveBeenLastCalledWith(undefined, true);
 });
 
 it("contains browser socket errors while plugin upgrade routing is pending", async () => {

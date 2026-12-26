@@ -2,6 +2,7 @@ import {
   context as otelContextApi,
   isSpanContextValid,
   trace,
+  type Context,
   type Link,
   type SpanContext,
   ROOT_CONTEXT,
@@ -183,6 +184,7 @@ export function createDiagnosticsTraceRuntime(
   const exportedInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
+    parentless?: Context,
   ) => {
     const traceContext = internalOrTrustedTraceContext(evt, metadata);
     if (!traceContext) {
@@ -198,7 +200,7 @@ export function createDiagnosticsTraceRuntime(
     };
     const span = resolveSpan(traceContext.spanId) ?? resolveSpan(traceContext.parentSpanId);
     if (!span) {
-      return traceContext.parentSpanId ? null : undefined;
+      return traceContext.parentSpanId ? null : parentless;
     }
     return trace.setSpanContext(otelContextApi.active(), span);
   };
