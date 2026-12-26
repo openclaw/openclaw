@@ -89,7 +89,7 @@ Development databases that have session tables and a schema version below 8 cann
 
 ### Agent schema 50
 
-SQLite adds an empty table that records which helper result each saved chat message belongs to. The table fills in when a chat next checks for a new helper result. Before that, the check reads the whole chat once, which takes longer on chats with many saved results. PostgreSQL changes only its version number. Existing messages are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
+SQLite adds an empty table that records which helper result each saved chat message belongs to. A chat's entries fill in the first time it saves a helper result or notice it has not saved before. That first save reads all of the chat's saved helper results and notices once, which takes longer on chats with many of them. After saved messages in a chat are rewritten or removed, the next such save reads them once more. Later saves read only what was added since. PostgreSQL changes only its version number. Existing messages are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
 
 ### Agent schema 49
 

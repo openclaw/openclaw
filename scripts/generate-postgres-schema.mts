@@ -309,7 +309,7 @@ export async function generatePostgresSchemas(
           item.sql = null;
           item.category = "SQLite-only table";
           item.reason =
-            "SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.";
+            "SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.";
         }
       }
       data.tables = data.tables.filter((table) => table.name !== "transcript_report_runs");
