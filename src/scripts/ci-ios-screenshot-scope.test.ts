@@ -14,7 +14,11 @@ describe("shouldRunIosScreenshots", () => {
       "apps/ios/Resources/Localizable.xcstrings",
       "apps/ios/fastlane/Fastfile",
       "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift",
-      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift",
+      "apps/shared/OpenClawKit/Tests/OpenClawWebKitTestSupport/Package.swift",
+      "apps/shared/OpenClawKit/Tests/FutureTarget/Snapshot.swift",
+      "apps/shared/OpenClawKit/Tests/OpenClawNativeStateTests/Fixtures/receipts.json",
+      "apps/ios/ThirdParty/ESPProvision/Package.swift",
+      "apps/swabble/Package.swift",
       "apps/swabble/Sources/SwabbleKit/WakeWordGate.swift",
       "scripts/ios-screenshots.sh",
       "scripts/ios-screenshot-evidence.mjs",
@@ -46,9 +50,17 @@ describe("shouldRunIosScreenshots", () => {
     "apps/ios/Tests/NodeAppModelInvokeTests.swift",
     "apps/ios/Tests/Logic/WatchVoiceTurnTrackerTests.swift",
     "apps/ios/WatchTests/WatchSpeechPlaybackTests.swift",
+    "apps/ios/ThirdParty/ESPProvision/Tests/ESPProvisionTests/Security2AdvertisementTests.swift",
+    "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift",
+    "apps/shared/OpenClawKit/Tests/OpenClawNativeStateTests/OpenClawNativeStateSQLiteTests.swift",
+    "apps/swabble/Tests/SwabbleKitTests/WakeWordGateTests.swift",
+    "apps/swabble/Tests/swabbleTests/CLIProcessTests.swift",
   ])("keeps %s in native build scope without unrelated screenshot capture", (changedPath) => {
     expect(detectChangedScope([changedPath]).runIosBuild).toBe(true);
     expect(shouldRunIosScreenshots([changedPath])).toBe(false);
+    expect(shouldRunIosScreenshots([changedPath, "apps/ios/UITests/SnapshotTests.swift"])).toBe(
+      true,
+    );
   });
 
   it("keeps screenshot capture wrappers inside the iOS build lane", () => {

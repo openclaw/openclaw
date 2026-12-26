@@ -134,7 +134,9 @@ const WORKER_DEPLOY_ARTIFACT_SCOPE_RE =
 const IOS_BUILD_RE =
   /^(apps\/ios\/|apps\/shared\/|apps\/swabble\/|Swabble\/|scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$)/;
 const IOS_SCREENSHOT_APP_SCOPE_RE =
-  /^(?:apps\/ios\/(?!(?:Tests|WatchTests)\/.*\.swift$)|apps\/shared\/OpenClawKit\/|apps\/swabble\/|Swabble\/)/;
+  /^(?:apps\/ios\/|apps\/shared\/OpenClawKit\/|apps\/swabble\/|Swabble\/)/;
+const IOS_UNIT_TEST_SWIFT_RE =
+  /^apps\/(?:ios\/(?:Tests|WatchTests|ThirdParty\/ESPProvision\/Tests\/ESPProvisionTests)|shared\/OpenClawKit\/Tests\/(?:OpenClawKitTests|OpenClawNativeStateTests)|swabble\/Tests\/(?:SwabbleKitTests|swabbleTests))\/.*\.swift$/;
 const IOS_SCREENSHOT_SCRIPT_SCOPE_RE =
   /^scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|^scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|^scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$/;
 const ANDROID_NATIVE_RE =
@@ -409,7 +411,7 @@ export function shouldRunIosScreenshots(changedPaths) {
   return changedPaths.some((rawPath) => {
     const { path } = getChangedPathFacts(rawPath);
     return (
-      IOS_SCREENSHOT_APP_SCOPE_RE.test(path) ||
+      (IOS_SCREENSHOT_APP_SCOPE_RE.test(path) && !IOS_UNIT_TEST_SWIFT_RE.test(path)) ||
       IOS_SCREENSHOT_SCRIPT_SCOPE_RE.test(path) ||
       isAppleSharedBuildInput(path)
     );
