@@ -563,9 +563,15 @@ export async function configureOllamaNonInteractive(params: {
   };
 
   if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+    const { models: fallbackModels } = await resolveNonInteractiveOllamaModels(
+      baseUrl,
+      undefined,
+      models,
+    );
+    const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
     for (const name of allModelNames) {
-      const availableName = findAvailableOllamaModelName(name, availableModelNames);
+      const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
       if (availableName && !isOllamaNonChatModel(await inspectAvailableModel(availableName))) {
         fallbackModelId = availableName;
         break;
