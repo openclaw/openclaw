@@ -240,6 +240,34 @@ function buildQueryTokens(queryLower: string): string[] {
   ];
 }
 
+// Unspaced questions often share several adjacent character pairs with a page,
+// but not a whole word. Keep short names and all non-CJK terms mandatory.
+function partialCjkScore(text: string, tokens: readonly string[]): number {
+  let score = 1;
+  let partial = false;
+  for (const token of tokens) {
+    if (text.includes(token)) {
+      continue;
+    }
+    if (
+      !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]{4,64}$/u.test(
+        token,
+      )
+    ) {
+      return 0;
+    }
+    const chars = Array.from(token);
+    const pairs = new Set(chars.slice(1).map((char, i) => chars[i] + char));
+    const hits = [...pairs].filter((pair) => text.includes(pair)).length;
+    if (hits < 2 || hits * 3 < pairs.size) {
+      return 0;
+    }
+    partial = true;
+    score = Math.min(score, hits / (pairs.size + 1));
+  }
+  return partial ? score : 0;
+}
+
 function buildRouteQuestionTokens(queryLower: string): string[] {
   const tokens = buildQueryTokens(queryLower);
   const routedTokens = tokens.filter((token) => !ROUTE_QUESTION_STOP_WORDS.has(token));
@@ -542,7 +570,7 @@ function scorePage(params: {
       mode === "route-question" && hasRouteQuestionMatch(buildRouteQuestionFields(page), queryLower)
     )
   ) {
-    return 0;
+    return mode === "auto" ? partialCjkScore(combinedLower, queryTokens) : 0;
   }
   score += Math.min(10, rawLower.split(queryLower).length - 1);
   for (const token of queryTokens) {

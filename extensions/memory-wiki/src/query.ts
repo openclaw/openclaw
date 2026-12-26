@@ -234,9 +234,15 @@ export async function searchMemoryWiki(
     return [...results, ...remaining.results];
   }
 
-  const wikiResults = shouldSearchWiki(effectiveConfig)
+  const matches = shouldSearchWiki(effectiveConfig)
     ? await searchWikiCorpus(resolveWikiPageVisibility(params))
     : [];
+  // Auto-mode full matches start at 1. Decide after the entire Wiki scan so
+  // a match in another batch takes precedence over every partial CJK hit.
+  const wikiResults =
+    mode === "auto" && matches.some((result) => result.score >= 1)
+      ? matches.filter((result) => result.score >= 1)
+      : matches;
   params.signal?.throwIfAborted();
 
   const memoryResults = shouldSearchSharedMemory(effectiveConfig, params.appConfig)

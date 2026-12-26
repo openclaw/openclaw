@@ -309,6 +309,20 @@ describe("searchMemoryWiki", () => {
     }
   });
 
+  it("recovers unspaced CJK queries only when no page matches all terms", async () => {
+    const { searchPaths, writeNote } = await createQueryVault();
+    await writeNote("entities/jobs.md", "Cron", "定时任务没有发出消息，任务本身仍然显示成功。");
+    await writeNote("entities/jobs-ja.md", "Jobs", "ジョブが失敗した場合は管理者に通知します。");
+    await writeNote("entities/other.md", "Other", "任务消息");
+
+    expect(await searchPaths("定时任务没发消息为什么")).toEqual(["entities/jobs.md"]);
+    expect(await searchPaths("ジョブが失敗したら管理者へ通知")).toEqual(["entities/jobs-ja.md"]);
+    expect(await searchPaths("cron 定时任务没发消息")).toEqual(["entities/jobs.md"]);
+    expect(await searchPaths("backup 定时任务没发消息")).toEqual([]);
+    await writeNote("entities/exact.md", "Exact", "定时任务没发消息为什么");
+    expect(await searchPaths("定时任务没发消息为什么")).toEqual(["entities/exact.md"]);
+  });
+
   it("routes people through cards and compiled relationships and exposes claim evidence", async () => {
     const { config, search, writeNote } = await createQueryVault();
     await writeNote("entities/brad.md", "Brad Groux", "Agent card summary.", {
