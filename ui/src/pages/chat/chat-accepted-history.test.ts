@@ -11,11 +11,53 @@ import { makeChatPageHost } from "./chat-pending-inputs.test-support.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
 import { readRetainedReconnectReply } from "./chat-reconnect-reply.ts";
-import { readChatSessionCommands } from "./chat-session-commands.ts";
+import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import { readChatRequiredWorkerInferenceProfileId, refreshPageChat } from "./chat-state-refresh.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
+
+it.each([true, false])(
+  "keeps full reconnect commands on demand only with startup metadata (present: %s)",
+  async (present) => {
+    const hello = gatewayHelloForMethods(["chat.startup", "chat.metadata", "commands.list"]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const host = makeChatPageHost({
+      sessionKey: "agent:main:active",
+      hello,
+      requestHandlers: {
+        "chat.startup": {
+          messages: [],
+          ...(present
+            ? { metadata: { swarmEnabled: false, requiredWorkerInferenceProfileId: "worker" } }
+            : {}),
+        },
+        "chat.metadata": { commands: [], revision: "fallback" },
+        "commands.list": { commands: [] },
+      },
+    });
+    const currentHello = vi.spyOn(host.client!, "hello", "get").mockReturnValue(hello);
+    onTestFinished(() => {
+      currentHello.mockRestore();
+    });
+    const release = holdReconnectReply(host.client!);
+    await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
+    expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+    release();
+    await waitForFast(() => expect(requestCalls(host.request, "models.list")).toHaveLength(1));
+    expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
+    if (present) {
+      expect(readChatRequiredWorkerInferenceProfileId(host)).toBe("worker");
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+      expect(readChatSessionCommands(host)).toBeUndefined();
+      await refreshChatCommands(host);
+      expect(requestCalls(host.request, "commands.list")).toHaveLength(1);
+    } else {
+      await waitForFast(() => expect(readChatSessionCommands(host)).toBeDefined());
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(1);
+    }
+  },
+);
 
 it.each([false, true])(
   "keeps the startup worker profile when commands are omitted (reconnecting: %s)",

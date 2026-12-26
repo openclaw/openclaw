@@ -46,6 +46,7 @@ import {
   resolveChatHistorySelectorError,
 } from "../chat-history-page-cursor.js";
 import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
+import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
@@ -119,11 +120,14 @@ export async function handleChatHistoryRequest({
   } = params;
   const pageCursor = decodeChatHistoryPageCursor(cursor);
   const controlUi = isControlUiClient(client?.connect.client);
-  const commandsOnDemand =
+  const mayDeferCommands =
     controlUi &&
-    method === "chat.startup" &&
     knownState !== undefined &&
     knownState.commands === undefined &&
+    authorizeOperatorScopesForMethod("commands.list", client?.connect.scopes ?? []).allowed;
+  const commandsOnDemand =
+    mayDeferCommands &&
+    method === "chat.startup" &&
     hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_STARTUP_COMMANDS_ON_DEMAND);
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
@@ -311,9 +315,8 @@ export async function handleChatHistoryRequest({
       const deferCommands =
         projected.metadata !== undefined &&
         (commandsOnDemand ||
-          (controlUi &&
+          (mayDeferCommands &&
             projected.kind === "delta" &&
-            knownState.commands === undefined &&
             hasGatewayClientCap(
               client?.connect.caps,
               GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,

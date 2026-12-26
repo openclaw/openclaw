@@ -12,6 +12,7 @@ import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.
 import {
   beginChatMetadataPublication,
   revalidateChatMetadata,
+  subscribeChatMetadata,
 } from "../../lib/chat/chat-metadata-store.ts";
 import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
@@ -48,6 +49,7 @@ import { createPageState } from "./chat-state-page.ts";
 import {
   applySelectedChatAgent,
   applyChatModelCatalogSnapshot,
+  isChatModelSettingsReady,
   readChatRequiredWorkerInferenceProfileId,
   refreshChatMetadata,
   refreshChatModelCatalogOnDemand,
@@ -1920,6 +1922,85 @@ describe("refreshChatMetadata", () => {
     }) as unknown as ChatPageHost;
   }
 
+  it.each(["epoch", "session", "retire"] as const)(
+    "retains no ready model settings or stale auth result after %s owner loss",
+    async (change) => {
+      const request = vi.fn(async (method: string) =>
+        method === "models.authStatus" ? { ts: 1, providers: [] } : { models: [] },
+      );
+      const state = createMetadataState(request, {
+        modelAuthStatusRequestVersion: 0,
+        modelAuthStatusResult: null,
+      });
+      try {
+        await refreshChatMetadata(state, { startup: true });
+        await refreshChatModelAuthStatus(state);
+        expect(state.modelAuthStatusResult?.ts).toBe(1);
+        expect(isChatModelSettingsReady(state)).toBe(true);
+        if (change === "epoch") {
+          state.connectionEpoch += 1;
+        } else if (change === "session") {
+          state.sessionKey = "agent:work:next";
+        } else {
+          retireChatMetadataRequests(state);
+        }
+        expect(isChatModelSettingsReady(state)).toBe(false);
+        retireChatMetadataRequests(state, { keepPresentation: true });
+        expect(state.modelAuthStatusResult).toBeNull();
+      } finally {
+        retireChatMetadataRequests(state);
+        state.sessions.dispose();
+      }
+    },
+  );
+
+  it("does not restore auth status from a read retired before it settles", async () => {
+    const held = createDeferred<{ ts: number; providers: [] }>();
+    const request = vi.fn((method: string) =>
+      method === "models.authStatus" ? held.promise : Promise.resolve({ models: [] }),
+    );
+    const state = createMetadataState(request, {
+      modelAuthStatusRequestVersion: 0,
+      modelAuthStatusResult: null,
+    });
+    try {
+      await refreshChatMetadata(state, { startup: true });
+      const pending = refreshChatModelAuthStatus(state);
+      retireChatMetadataRequests(state);
+      held.resolve({ ts: 1, providers: [] });
+      await pending;
+      expect(state.modelAuthStatusResult).toBeNull();
+      expect(isChatModelSettingsReady(state)).toBe(false);
+    } finally {
+      retireChatMetadataRequests(state);
+      state.sessions.dispose();
+    }
+  });
+
+  it("keeps provider recovery available during auth refresh only on the same binding", async () => {
+    const request = vi.fn(async (method: string) =>
+      method === "models.authStatus" ? { ts: 1, providers: [] } : { models: [] },
+    );
+    const state = createMetadataState(request, {
+      modelAuthStatusRequestVersion: 0,
+      modelAuthStatusResult: null,
+    });
+    try {
+      await refreshChatMetadata(state, { startup: true });
+      expect(isChatModelSettingsReady(state)).toBe(false);
+      await refreshChatModelAuthStatus(state);
+      expect(state.modelAuthStatusResult?.ts).toBe(1);
+      state.modelAuthStatusResult = null;
+      expect(isChatModelSettingsReady(state)).toBe(true);
+      state.connectionEpoch += 1;
+      expect(isChatModelSettingsReady(state)).toBe(false);
+      expect(requestCalls(request, "models.authStatus")).toHaveLength(1);
+    } finally {
+      retireChatMetadataRequests(state);
+      state.sessions.dispose();
+    }
+  });
+
   it("refreshes models and worker policy without fetching deferred startup commands on invalidation", async () => {
     const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === "chat.startup" && asOptionalRecord(params)?.knownState) {
@@ -1968,6 +2049,63 @@ describe("refreshChatMetadata", () => {
       state.sessions.dispose();
     }
   });
+
+  it.each(["coding", undefined])(
+    "retries a refused lean worker refresh and publishes the confirmed profile (%s)",
+    async (profileId) => {
+      let attempt = 0;
+      const request = vi.fn(async (method: string) => {
+        if (method === "chat.startup") {
+          if (++attempt === 1) {
+            throw new Error("Session database is preparing");
+          }
+          if (attempt === 2) {
+            return { messages: [] };
+          }
+          return {
+            messages: [],
+            metadata: profileId ? { requiredWorkerInferenceProfileId: profileId } : {},
+          };
+        }
+        return { models: [] };
+      });
+      const state = createMetadataState(request);
+      const client = state.client!;
+      Object.assign(client, {
+        hello: { features: { capabilities: ["chat-startup-commands-on-demand"] } },
+      });
+      const scope = { agentId: "work", sessionKey: state.sessionKey };
+      const listener = vi.fn();
+      const unsubscribe = subscribeChatMetadata(client, scope, listener);
+      try {
+        await refreshChatMetadata(state, { startup: true });
+        invalidateChatMetadataStore(client);
+        await refreshChatMetadata(state);
+        expect(attempt).toBe(1);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBeUndefined();
+        expect(listener).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: "worker-profile" }),
+        );
+        await refreshChatMetadata(state);
+        expect(attempt).toBe(2);
+        expect(listener).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: "worker-profile" }),
+        );
+        await refreshChatMetadata(state);
+        expect(attempt).toBe(3);
+        expect(listener).toHaveBeenCalledWith({ type: "worker-profile", profileId });
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe(profileId);
+        await refreshChatMetadata(state);
+        expect(attempt).toBe(3);
+        expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
+        expect(requestCalls(request, "commands.list")).toHaveLength(0);
+      } finally {
+        unsubscribe();
+        retireChatMetadataRequests(state);
+        state.sessions.dispose();
+      }
+    },
+  );
 
   it("ends a retired automatic catalog's loading before unrelated commands settle", async () => {
     const catalog = createDeferred<{ models: [] }>();

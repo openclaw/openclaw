@@ -677,6 +677,15 @@ it("keeps an unreceived command catalog out of an opted-in cursor delta", () =>
     expect(asOptionalRecord(opening.metadata)?.commands).toBeUndefined();
     expect(asOptionalRecord(opening.stateRevision)?.commands).toBeUndefined();
     expect(await read(cursor, "stale")).toMatchObject({ metadata: { commands } });
+    client.connect.scopes = ["operator.sessions.write"];
+    client.connect.caps.push("chat-cursor-commands-on-demand");
+    for (const page of [await read(), await read(cursor)]) {
+      expect(page).toMatchObject({
+        metadata: { commands },
+        stateRevision: { commands: "current" },
+      });
+    }
+    client.connect.scopes = ["operator.admin"];
     projectionAvailable = false;
     expect((await read()).metadata).toBeUndefined();
   }));

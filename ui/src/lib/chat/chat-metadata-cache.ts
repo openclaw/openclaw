@@ -30,7 +30,7 @@ export type ChatMetadataUpdate =
       retireCatalog?: boolean;
     }
   | { type: "loading"; startup?: true }
-  | { type: "worker-profile"; profileId: string }
+  | { type: "worker-profile"; profileId: string | undefined }
   | { type: "result"; result: ChatMetadataResult }
   | { type: "error"; error: unknown };
 export type ChatMetadataPublication = {

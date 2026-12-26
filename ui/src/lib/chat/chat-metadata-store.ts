@@ -353,7 +353,7 @@ export function beginChatMetadataPublication(
   return {
     isCurrent,
     publish,
-    publishWorkerProfile(profileId: string) {
+    publishWorkerProfile(profileId: string | undefined) {
       if (isCurrent()) {
         notifyChatMetadataListeners(entry, { type: "worker-profile", profileId });
       }

@@ -65,7 +65,7 @@ import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
-import { readChatModelCatalogState } from "./chat-state-refresh.ts";
+import { isChatModelSettingsReady, readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
@@ -685,7 +685,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           modelSettingsAgentId:
             !catalogKey &&
             !cachedSessionStatePending &&
-            state.modelAuthStatusResult !== null &&
+            isChatModelSettingsReady(state) &&
             selectedAgent &&
             selectedAgent.kind !== "system"
               ? currentAgentId

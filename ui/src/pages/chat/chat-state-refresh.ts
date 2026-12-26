@@ -77,6 +77,7 @@ type ChatMetadataBinding = {
   catalogResult?: ModelCatalogResult;
   requiredWorkerInferenceProfileId?: string;
   workerProfileInvalidated?: boolean;
+  modelAuthReady?: boolean;
   sessionRefreshPending?: boolean;
   sessionFactsRetryPending?: boolean;
   sessionFactsRequest?: { version: number; promise: Promise<void> };
@@ -86,6 +87,13 @@ type ChatMetadataBinding = {
   unsubscribe: () => void;
 };
 const metadataBindings = new WeakMap<ChatPageHost, ChatMetadataBinding>();
+
+export function isChatModelSettingsReady(host: ChatPageHost) {
+  const binding = metadataBindings.get(host);
+  return Boolean(
+    binding?.isCurrent() && (host.modelAuthStatusResult !== null || binding.modelAuthReady),
+  );
+}
 
 export function readChatRequiredWorkerInferenceProfileId(host: ChatPageHost): string | undefined {
   const binding = metadataBindings.get(host);
@@ -99,6 +107,8 @@ export function retireChatMetadataRequests(
   metadataBindings.get(host)?.catalogRequest?.controller.abort();
   metadataBindings.get(host)?.unsubscribe();
   metadataBindings.delete(host);
+  host.modelAuthStatusRequestVersion += 1;
+  host.modelAuthStatusResult = null;
   if (!options?.keepPresentation) {
     applyChatModelCatalog(host);
     host.chatModelCatalogInitialized = false;
@@ -239,7 +249,9 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
             update.result.requiredWorkerInferenceProfileId ??
             binding.requiredWorkerInferenceProfileId;
         } else if (update.type !== "loading" || update.startup) {
-          binding.workerProfileInvalidated = update.type === "invalidated";
+          if (update.type === "invalidated") {
+            binding.workerProfileInvalidated = true;
+          }
           binding.requiredWorkerInferenceProfileId = undefined;
         }
         if (update.type === "invalidated" || update.type === "loading") {
@@ -369,7 +381,7 @@ export async function refreshChatMetadata(
     ) {
       return;
     }
-    binding.workerProfileInvalidated = false;
+    const publication = beginChatMetadataPublication(binding.client, binding.scope);
     const version = binding.version;
     const { metadata } = await binding.client.request<ChatHistoryResult>("chat.startup", {
       ...binding.scope,
@@ -379,8 +391,8 @@ export async function refreshChatMetadata(
       maxChars: 1,
       toolResultMaxChars: 1,
     });
-    if (ownsRefresh() && binding.version === version) {
-      binding.requiredWorkerInferenceProfileId = metadata?.requiredWorkerInferenceProfileId;
+    if (metadata && ownsRefresh() && binding.version === version) {
+      publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
     }
   });
   const promise = Promise.allSettled([workerProfile, catalog]).then(() => {
@@ -468,6 +480,10 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     const result = await loadModelAuthStatus(client, { agentId, refreshUsage: Boolean(runId) });
     if (!ownsRequest()) {
       return;
+    }
+    const binding = metadataBindings.get(host);
+    if (binding?.isCurrent()) {
+      binding.modelAuthReady = true;
     }
     host.modelAuthStatusResult = result;
   } catch {
@@ -631,20 +647,21 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     void refreshChatMetadata(host, { startup: true });
   }
   const refreshOptions = { ...opts };
-  const commandsDeferred = binding && pendingReconnectReply(binding.client);
+  const revalidateCommands =
+    binding &&
+    pendingReconnectReply(binding.client) &&
+    !isGatewayCapabilityAdvertised(binding.client, "chat-startup-commands-on-demand");
   const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
     if (!binding || !publication?.isCurrent()) {
       return;
     }
-    if (metadata?.commands !== undefined) {
-      publication.publish(metadata);
-      return;
-    }
     if (metadata) {
-      if (metadata.requiredWorkerInferenceProfileId) {
-        publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+      publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+      if (metadata.commands !== undefined) {
+        publication.publish(metadata);
+        return;
       }
-      if (!commandsDeferred) {
+      if (!revalidateCommands) {
         return;
       }
     }
