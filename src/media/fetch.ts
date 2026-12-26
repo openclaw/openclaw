@@ -4,6 +4,7 @@ import { parseMediaContentLength } from "@openclaw/media-core/content-length";
 import { basenameFromAnyPath, extnameFromAnyPath } from "@openclaw/media-core/file-name";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -482,7 +483,11 @@ async function* responseBodyChunks(
         return;
       }
       if (value?.byteLength) {
-        onBodyProgress?.();
+        const progress: unknown = onBodyProgress?.();
+        if (isPromiseLike(progress)) {
+          void Promise.resolve(progress).catch(() => undefined);
+          throw new TypeError("onBodyProgress must be synchronous.");
+        }
         yield value;
       }
     }
