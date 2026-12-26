@@ -63,10 +63,7 @@ import {
   resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
 } from "../session-config.js";
-import {
-  buildTalkRealtimeHistoryInstructions,
-  readTalkRealtimeInitialItems,
-} from "../session-history.js";
+import { readTalkRealtimeInitialItems } from "../session-history.js";
 import {
   forgetUnifiedTalkSession,
   getUnifiedTalkSession,
@@ -433,10 +430,9 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               initialItems,
               voiceSelectionVoices: voices,
               instructions:
-                (controlSource !== "transcript"
+                controlSource !== "transcript"
                   ? (providerInstructions ?? "")
-                  : buildRealtimeInstructions(providerInstructions)) +
-                buildTalkRealtimeHistoryInstructions(initialItems),
+                  : buildRealtimeInstructions(providerInstructions),
               tools:
                 controlSource !== "transcript"
                   ? []

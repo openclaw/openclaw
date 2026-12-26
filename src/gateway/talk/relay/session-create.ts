@@ -22,6 +22,7 @@ import {
   assertTalkRelaySessionCapacity,
   closeExpiredTalkRelaySessions,
 } from "../relay-session-lifecycle.js";
+import { buildTalkRealtimeHistoryInstructions } from "../session-history.js";
 import { markTalkVoiceSessionReady } from "../voice-selection.js";
 import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
 import {
@@ -247,7 +248,11 @@ export function createTalkRealtimeRelaySession(
     agentId: relayAgentId,
     providerConfig: params.providerConfig,
     audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-    instructions: params.instructions,
+    instructions:
+      params.instructions + buildTalkRealtimeHistoryInstructions(params.initialItems ?? []),
+    ...(params.provider.id === "openai" && params.initialItems?.length
+      ? { talkHistory: { items: params.initialItems, baseInstructions: params.instructions } }
+      : {}),
     language: params.language,
     autoRespondToAudio: params.forceAgentConsultOnFinalTranscript !== true,
     interruptResponseOnInputAudio: resolveRealtimeVoiceInterruptResponseOnInputAudio(
