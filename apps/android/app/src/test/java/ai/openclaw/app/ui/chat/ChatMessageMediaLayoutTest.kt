@@ -159,6 +159,7 @@ class ChatMessageMediaLayoutTest {
         }
       }
     }
+
     fun captionBounds() = captions.map { composeRule.onNodeWithText(it, useUnmergedTree = true).getUnclippedBoundsInRoot() }
 
     awaitImages(3)
@@ -174,7 +175,7 @@ class ChatMessageMediaLayoutTest {
       width.value = 328.dp
     }
     composeRule.onNodeWithTag("transcript").performScrollToIndex(0)
-    composeRule.onAllNodesWithText("Loading image…").assertCountEquals(3)
+    composeRule.onAllNodesWithText("Loading image…", useUnmergedTree = true).assertCountEquals(3)
     assertEquals("Returning placeholders retain the loaded layout", wide, captionBounds())
 
     composeRule.runOnIdle { width.value = 220.dp }
