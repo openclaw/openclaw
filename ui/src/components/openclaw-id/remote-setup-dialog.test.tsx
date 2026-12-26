@@ -357,6 +357,35 @@ it("keeps the failed sign-in message while the upgrade can still be cancelled", 
   await vi.advanceTimersByTimeAsync(2_000);
   await shows("Switching remote access");
 });
+it("keeps upgrade instructions when a check fails", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const blocked = upgrade("switching");
+  blocked.upgrade!.reason = "Stop build-1 on worker-17.";
+  const { request } = open(blocked);
+  request.mockRejectedValueOnce(new Error("Timed out"));
+  await shows("Stop build-1 on worker-17.");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(request).toHaveBeenCalledTimes(1);
+  await shows("Stop build-1 on worker-17.");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+it("drops the cancel instructions when the upgrade finishes but its list can't load", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open(upgrade("preparing"));
+  request
+    .mockRejectedValueOnce(refusal("setup_refused"))
+    .mockResolvedValueOnce(upgrade("preparing"))
+    .mockResolvedValueOnce(active)
+    .mockRejectedValueOnce(new Error("Timed out"));
+  await click("Sign in to cancel");
+  await shows("Cancel setup in the original tab");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Couldn’t check progress");
+  expect(document.body.textContent).not.toContain("Sign in to cancel");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
 it("explains a refused cancellation and follows the Gateway into switching", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const { request, h } = open(upgrade("preparing"), upgrade("switching"));

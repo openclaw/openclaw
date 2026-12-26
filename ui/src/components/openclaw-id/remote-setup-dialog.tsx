@@ -364,7 +364,12 @@ export function showRemoteSetupDialog(options: Options) {
           !next.upgrade &&
           !next.setupProblem &&
           !connecting(next);
-        return { next, people: ready ? await readPeople() : undefined };
+        if (!ready) {
+          return { next };
+        }
+        const list = readPeople();
+        await list.catch(() => undefined);
+        return { next, list };
       };
       const cancel = async () => {
         const recovering = canRecover();
@@ -437,7 +442,7 @@ export function showRemoteSetupDialog(options: Options) {
         next: OpenClawIdStatusResult,
         interrupted: boolean,
         refusal?: ReturnType<typeof upgradeFailure>,
-        list?: FormerPeople | null,
+        list?: Promise<FormerPeople | null>,
       ) => {
         if (!current()) {
           return;
@@ -509,7 +514,7 @@ export function showRemoteSetupDialog(options: Options) {
             setStep("progress");
             return;
           }
-          const snapshot = list === undefined ? await readPeople() : list;
+          const snapshot = await (list ?? readPeople());
           if (!current()) {
             return;
           }
@@ -971,20 +976,16 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         checking = false;
-        if (stalled() && (!result || progressKey(result.next) === lastProgress)) {
+        if (result ? stalled() && progressKey(result.next) === lastProgress : message()) {
           return;
         }
-        if (cancelFailed && (!result || isPreparation(result.next))) {
-          if (result) {
-            lastProgress = progressKey(result.next);
-            setStatus(result.next);
-          }
+        if (cancelFailed && result && isPreparation(result.next)) {
+          lastProgress = progressKey(result.next);
+          setStatus(result.next);
           return;
         }
         if (step() === "progress") {
-          await run(() =>
-            read.then(({ next, people: list }) => reconcile(next, true, undefined, list)),
-          );
+          await run(() => read.then(({ next, list }) => reconcile(next, true, undefined, list)));
         }
       };
       const stopWaiting = () => {
