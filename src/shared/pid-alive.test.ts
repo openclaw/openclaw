@@ -108,9 +108,12 @@ it.each([
   ["last exited thread", "success", procStatus("X", "1"), false, true],
   ["foreign single-thread zombie", "EPERM", procStatus("Z", "1", 42), false, true],
   ["live foreign process", "EPERM", procStatus("S", "1", 42), true, false],
+  ["foreign thread", "EPERM", procStatus("S", "2", 41), false, true],
+  ["unreadable foreign process", "EPERM", undefined, true, false],
   ["live sibling threads", "EPERM", procStatus("X", "2"), true, false],
 ] as const)("Linux liveness: %s", async (_name, probe, status, alive, dead) => {
   mockKill(probe);
+  vi.spyOn(fsSync, "readlinkSync").mockReturnValue(String(process.pid));
   mockProcReads({
     "/proc/42/status":
       status ??
@@ -121,6 +124,16 @@ it.each([
   await withMockedPlatform("linux", async () => {
     expect(liveness(42)).toEqual([alive, dead]);
     expect(await isPidDefinitelyDeadAsync(42)).toBe(dead);
+  });
+});
+
+it("ignores procfs from another PID namespace when the signal probe is denied", async () => {
+  mockKill("EPERM");
+  vi.spyOn(fsSync, "readlinkSync").mockReturnValue(String(process.pid + 1));
+  mockProcReads({ "/proc/42/status": procStatus("S", "2", 41) });
+  await withMockedPlatform("linux", async () => {
+    expect(isPidDefinitelyDead(42)).toBe(false);
+    expect(await isPidDefinitelyDeadAsync(42)).toBe(false);
   });
 });
 

@@ -574,6 +574,10 @@ it.each([
       });
     });
     processRow(peer, [], { state: "Z", uid: 0 });
+    const inspectLink = readlink.getMockImplementation()!;
+    readlink.mockImplementation((file: string) =>
+      file === "/proc/self" ? String(process.pid) : inspectLink(file),
+    );
     const inspect = read.getMockImplementation()!;
     read.mockImplementation((file: string) =>
       file === `/proc/${peer}/status`

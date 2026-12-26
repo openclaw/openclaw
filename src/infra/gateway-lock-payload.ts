@@ -81,7 +81,7 @@ function isForeignLinuxNamespace(
 export function describeGatewayLockHolder(
   holder: GatewayLockHolder,
   lockPath?: string,
-  localState?: "live" | "unknown" | "unverifiable",
+  localState?: "live" | "unknown" | "unconfirmed" | "unverifiable",
 ) {
   const namespace = GatewayProcessNamespaceSchema.safeParse(holder.processNamespace).data;
   const heartbeatAt = (lockPath ? readLockHeartbeat(lockPath) : undefined) ?? holder.heartbeatAt;
@@ -92,9 +92,11 @@ export function describeGatewayLockHolder(
       ? `The holder ${holder.pid} is alive on this host, stop it first`
       : localState === "unknown"
         ? "Stop the holder before retrying"
-        : localState === "unverifiable"
-          ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
-          : "Run this command inside the Gateway container or with a shared PID namespace";
+        : localState === "unconfirmed"
+          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. Check which program uses that PID. If it is OpenClaw, stop it before retrying. If it is another program and no Gateway uses this state on this host or in a container sharing it, run \`openclaw gateway recover-lock\``
+          : localState === "unverifiable"
+            ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
+            : "Run this command inside the Gateway container or with a shared PID namespace";
   return `holder ${holder.pid ?? "unknown"} at ${location}, last renewed ${ageMs === undefined ? "at an unknown time" : `${Math.max(0, Math.floor(ageMs / 1000))} s ago`}. ${action}.`;
 }
 

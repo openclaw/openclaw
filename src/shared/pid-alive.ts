@@ -81,6 +81,17 @@ function hasLinuxProcfs(): boolean {
   return process.platform === "linux" || process.platform === "android";
 }
 
+function hasOwnNamespaceProcfs(): boolean {
+  if (!hasLinuxProcfs()) {
+    return false;
+  }
+  try {
+    return fsSync.readlinkSync("/proc/self") === String(process.pid);
+  } catch {
+    return false;
+  }
+}
+
 function exitedLinuxStatus(pid: number, status: string): boolean | undefined {
   const state = status.match(/^State:\s+(\S)/m)?.[1];
   const threads = status.match(/^Threads:[ \t]+(\d+)[ \t]*$/m)?.[1];
@@ -115,7 +126,7 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
     return true;
   }
   const probe = probePid(pid);
-  if (probe !== "success" && probe !== "EPERM") {
+  if (probe !== "success" && !(probe === "EPERM" && hasOwnNamespaceProcfs())) {
     return probe === "ESRCH";
   }
   try {
@@ -148,7 +159,7 @@ export function isPidDefinitelyDead(pid: number): boolean {
   const probe = probePid(pid);
   if (
     probe === "unknown" ||
-    (probe === "EPERM" && !hasLinuxProcfs() && process.platform !== "win32")
+    (probe === "EPERM" && process.platform !== "win32" && !hasOwnNamespaceProcfs())
   ) {
     return false;
   }
