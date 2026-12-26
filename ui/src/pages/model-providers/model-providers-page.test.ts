@@ -159,6 +159,8 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForSolid(() =>
       expect(page.querySelector("[data-models-login-discover]")).not.toBeNull(),
     );
+    expect(page.renderRoot.textContent).toContain("Update the Gateway to set up models.");
+    expect(page.querySelector("openclaw-model-setup-page")).toBeNull();
   });
 
   it("does not readopt an old route snapshot when only loader pending changes", async () => {

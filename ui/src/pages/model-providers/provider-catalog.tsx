@@ -1,7 +1,7 @@
 // Every provider this agent can connect, as rows on the page: no picker dialog in between.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
@@ -407,8 +407,9 @@ export function LocalCatalog(props: {
       ),
     ),
   );
-  const connectedChoices = createMemo(() => {
+  const connections = createMemo(() => {
     const choices = new Set<string>();
+    const unresolved = new Set<string>();
     for (const [brand, options] of Map.groupBy(props.providers, (option) =>
       normalizeProviderId(option.brandId),
     )) {
@@ -419,26 +420,49 @@ export function LocalCatalog(props: {
       const [match] = matches;
       if (match && matches.length === 1) {
         choices.add(match.id);
+      } else {
+        unresolved.add(brand);
       }
     }
-    return choices;
+    return { choices, unresolved };
   });
-  const localConnected = (provider: LocalCatalogProvider) => connectedChoices().has(provider.id);
+  const localConnected = (provider: LocalCatalogProvider) => connections().choices.has(provider.id);
+  const sharedBrands = createMemo(() =>
+    Array.from(connections().unresolved).filter((brand) =>
+      local().some((option) => normalizeProviderId(option.brandId) === brand),
+    ),
+  );
   return (
     <CatalogGroup
       visible={!props.query || local().length > 0}
       title={t("modelProviders.catalog.local")}
       count={local().length}
-      connected={local().filter(localConnected).length}
+      connected={local().filter(localConnected).length + sharedBrands().length}
       searching={Boolean(props.query)}
       actions={
-        <RefreshButton
-          label={t("modelProviders.catalog.refreshLocal")}
-          tooltip={t("modelProviders.catalog.refreshLocal")}
-          busy={props.scanning}
-          disabled={props.scanDisabled}
-          onClick={props.scan}
-        />
+        <>
+          <For each={sharedBrands()}>
+            {(brand) => (
+              <button
+                type="button"
+                class="btn btn--sm btn--ghost"
+                onClick={() => props.onManage(brand)}
+              >
+                {t("modelProviders.actionNamed", {
+                  action: t("modelProviders.catalog.manage"),
+                  name: providerDisplayLabel(brand),
+                })}
+              </button>
+            )}
+          </For>
+          <RefreshButton
+            label={t("modelProviders.catalog.refreshLocal")}
+            tooltip={t("modelProviders.catalog.refreshLocal")}
+            busy={props.scanning}
+            disabled={props.scanDisabled}
+            onClick={props.scan}
+          />
+        </>
       }
     >
       <Show

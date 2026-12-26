@@ -111,6 +111,7 @@ it.each([
 
 it("keeps managed setup available when only the external llama.cpp server is connected", () => {
   const [query, setQuery] = createSignal("");
+  const [prepared, setPrepared] = createSignal(false);
   const onManage = vi.fn();
   const onConnect = vi.fn();
   const managed = {
@@ -125,17 +126,20 @@ it("keeps managed setup available when only the external llama.cpp server is con
   };
   const { container } = mountSolid(() =>
     createComponent(LocalCatalog, {
-      providers: [
-        managed,
-        {
-          ...managed,
-          id: "llama-cpp-existing-server",
-          label: "Existing llama-server",
-          prepared: true,
-          detected: true,
-          onConnect: vi.fn(),
-        },
-      ],
+      get providers() {
+        return [
+          managed,
+          {
+            ...managed,
+            id: "llama-cpp-existing-server",
+            label: "Existing llama-server",
+            prepared: prepared(),
+            detected: prepared(),
+            actionLabel: "Connect server",
+            onConnect: vi.fn(),
+          },
+        ];
+      },
       get query() {
         return query();
       },
@@ -150,6 +154,18 @@ it("keeps managed setup available when only the external llama.cpp server is con
   );
   const action = (id: string) =>
     container.querySelector<HTMLButtonElement>(`[data-models-catalog-provider="${id}"] button`)!;
+  const manageBrand = () =>
+    Array.from(container.querySelectorAll("button")).find((button) =>
+      text(button).startsWith("Manage:"),
+    );
+  expect(text(action("llama-cpp"))).toBe("Set up model");
+  expect(text(action("llama-cpp-existing-server"))).toBe("Connect server");
+  manageBrand()!.click();
+  expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
+  onManage.mockClear();
+  setPrepared(true);
+  flush();
+  expect(manageBrand()).toBeUndefined();
   expect(text(action("llama-cpp-existing-server"))).toBe("Manage");
   action("llama-cpp-existing-server").click();
   expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
