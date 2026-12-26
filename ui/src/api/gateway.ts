@@ -101,7 +101,6 @@ export class GatewayBrowserClient {
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
-  #supportsHealthPing = false;
   #lastInboundActivityAt = watchTime();
   #silentSendAt: WatchTime | null = null;
   readonly #awaitingReply = new Map<string, WatchTime>();
@@ -473,7 +472,6 @@ export class GatewayBrowserClient {
       this.#pendingFeatures = features?.catalogRevision ? structuredClone(features) : undefined;
     }
     this.#connectionHello = hello;
-    this.#supportsHealthPing = hello.features?.methods?.includes("health.ping") ?? false;
     this.#recovery.value = hello.auth?.recoveryScope ?? "";
     this.#opts.offlineRecoveryScope = hello.auth?.recoveryScope;
     this.#offlineStorageRetired = false;
@@ -620,23 +618,33 @@ export class GatewayBrowserClient {
       };
       this.#inboundSilenceProbe = probe;
     }
-    const ping = this.#supportsHealthPing;
     const hello = this.#connectionHello;
     void this.#client
-      .request(ping ? "health.ping" : "health", ping ? undefined : { probe: false }, {
+      .request("health.ping", undefined, {
         timeoutMs: probe.expiresAfterMs - elapsedMs(probe.started, now),
         signal: probe.abort.signal,
         onSent: (id) => probe.sent.set(id, now),
       })
       .catch((error: unknown) => {
         if (
-          ping &&
           hello === this.#connectionHello &&
           isGatewayProtocolResponseError(error) &&
           error.gatewayCode === "INVALID_REQUEST" &&
           error.message === "unknown method: health.ping"
         ) {
-          this.#supportsHealthPing = false;
+          this.stop();
+          const mismatch = new GatewayRequestError({
+            code: error.gatewayCode,
+            message: error.message,
+            details: { code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH },
+          });
+          this.#opts.onClose?.({
+            code: CONNECT_FAILED_CLOSE_CODE,
+            reason: "protocol mismatch",
+            error: toGatewayErrorInfo(mismatch),
+            willRetry: false,
+          });
+          return;
         }
         if (this.#inboundSilenceProbe === probe) {
           this.checkInboundSilence();

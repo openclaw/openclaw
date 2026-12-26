@@ -46,7 +46,7 @@ function probes(ws: MockWebSocket): { id: string; method: string; params: unknow
 }
 
 describe("GatewayBrowserClient heartbeat recovery", () => {
-  it("sends advertised pings immediately, confirms silence, and renegotiates after reconnect", async () => {
+  it("pings immediately, confirms silence, and keeps pinging without an advertisement after reconnect", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
     client.checkInboundSilence(true);
@@ -58,34 +58,61 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(ws.lastClose).toBeNull();
     client.stop();
-    const legacy = await connect(client);
+    const replacement = await connect(client);
     client.checkInboundSilence(true);
-    expect(probes(legacy)).toEqual([
-      expect.objectContaining({ method: "health", params: { probe: false } }),
+    expect(probes(replacement)).toEqual([
+      { type: "req", id: expect.any(String), method: "health.ping" },
     ]);
   });
 
+  it.each([{ methods: ["health"] }, { methods: ["health", "health.ping"] }])(
+    "reports incompatible versions when the Gateway lacks the ping method (methods: $methods)",
+    async ({ methods }) => {
+      const onClose = vi.fn();
+      const client = createClient({ onClose });
+      const ws = await connect(client, 30_000, [], methods);
+      client.checkInboundSilence(true);
+      expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
+      ws.emitMessage(
+        gatewayErrorFrame(probes(ws)[0]!.id, {
+          code: "INVALID_REQUEST",
+          message: "unknown method: health.ping",
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          error: expect.objectContaining({
+            details: expect.objectContaining({ code: "PROTOCOL_MISMATCH" }),
+          }),
+          willRetry: false,
+        }),
+      );
+      expect(client.connected).toBe(false);
+      client.checkInboundSilence(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
+      expect(wsInstances).toHaveLength(1);
+      const replacement = await connect(client, 30_000, [], ["health", "health.ping"]);
+      client.checkInboundSilence(true);
+      expect(probes(replacement).map((p) => p.method)).toEqual(["health.ping"]);
+    },
+  );
+
   it.each([
-    ["INVALID_REQUEST", "unknown method: health.ping", "health"],
-    ["INVALID_REQUEST", "unknown method: health", "health.ping"],
-    ["FORBIDDEN", "unknown method: health.ping", "health.ping"],
-    ["UNAVAILABLE", "busy", "health.ping"],
-  ])("negotiates the next probe after %s: %s", async (code, message, next) => {
+    ["INVALID_REQUEST", "unknown method: health"],
+    ["FORBIDDEN", "unknown method: health.ping"],
+    ["UNAVAILABLE", "busy"],
+  ])("keeps the connection and the next ping after %s: %s", async (code, message) => {
     const client = createClient();
     const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
     client.checkInboundSilence(true);
     ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, { code, message }));
     await vi.advanceTimersByTimeAsync(0);
     expect(probes(ws)).toHaveLength(1);
+    expect(ws.lastClose).toBeNull();
     client.checkInboundSilence(true);
-    expect(probes(ws).map((p) => p.method)).toEqual(["health.ping", next]);
-    if (next === "health") {
-      expect(probes(ws)[1]!.params).toEqual({ probe: false });
-      client.stop();
-      const replacement = await connect(client, 30_000, [], ["health", "health.ping"]);
-      client.checkInboundSilence(true);
-      expect(probes(replacement).map((p) => p.method)).toEqual(["health.ping"]);
-    }
+    expect(probes(ws).map((p) => p.method)).toEqual(["health.ping", "health.ping"]);
   });
 
   it.each([true, false])(
@@ -99,7 +126,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(probes(ws)).toHaveLength(1);
       const probe = probes(ws)[0];
       assert(probe);
-      expect(probe.params).toEqual({ probe: false });
+      expect(probe).toEqual({ type: "req", id: expect.any(String), method: "health.ping" });
       ws.emitMessage({ type: "res", id: probe.id, ok, payload: {} });
       await vi.advanceTimersByTimeAsync(59_999);
       expect(ws.lastClose).toBeNull();
