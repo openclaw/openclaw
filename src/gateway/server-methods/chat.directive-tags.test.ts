@@ -543,6 +543,24 @@ vi.mock("../../plugins/hook-runner-global.js", () => {
   };
 });
 
+const voiceSteerMocks = vi.hoisted(() => ({ settled: [] as string[] }));
+
+vi.mock("../talk/relay/steered-replies.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../talk/relay/steered-replies.js")>()),
+  settleSteeredRelayConsult: (runId: string) => voiceSteerMocks.settled.push(runId),
+}));
+
+vi.mock("../../talk/client-voice-session.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../talk/client-voice-session.js")>();
+  return {
+    ...actual,
+    resolveClientVoiceRunBinding: (runId?: string) =>
+      runId === "voice-follow-up"
+        ? ({ voiceSessionId: "voice-1" } as ReturnType<typeof actual.resolveClientVoiceRunBinding>)
+        : actual.resolveClientVoiceRunBinding(runId),
+  };
+});
+
 vi.mock("../../sessions/transcript-events.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../sessions/transcript-events.js")>();
   return {
@@ -1455,6 +1473,35 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       expect(mockState.lastMessageInjectionDisposition).toBeUndefined();
     },
   );
+
+  it("settles a spoken follow-up that the active run accepts by injection", async () => {
+    const { send } = await createSqliteChatRequest("openclaw-chat-send-voice-injection-");
+    await appendTestTranscriptMessage({
+      eventId: "current-leaf",
+      role: "assistant",
+      content: "working",
+      now: 1,
+      parentId: null,
+    });
+    voiceSteerMocks.settled = [];
+    const queueMessage = vi.fn(async () => {});
+    const operation = beginMessageInjectionOperation({
+      originatingLeafEntryId: "current-leaf",
+      legacy: true,
+      isStopped: () => false,
+      queueMessage,
+    });
+    try {
+      await send({
+        idempotencyKey: "voice-follow-up",
+        requestParams: { expectedLeafEntryId: "current-leaf", queueMode: "steer" },
+      });
+      await waitForAssertion(() => expect(voiceSteerMocks.settled).toEqual(["voice-follow-up"]));
+    } finally {
+      operation.complete();
+    }
+    expect(queueMessage).toHaveBeenCalledOnce();
+  });
 
   it("injects a matching leaf-bound steer once through the legacy backend on retry", async () => {
     const { context, respond, send } = await createSqliteChatRequest(

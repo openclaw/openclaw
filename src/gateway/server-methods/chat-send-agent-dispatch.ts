@@ -663,7 +663,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     )
     .then(async (dispatchResult) => {
       if (
-        dispatchResult.deferredToActiveRun === "steer" &&
+        (dispatchResult.deferredToActiveRun === "steer" || acceptedMessageInjection) &&
         resolveClientVoiceRunBinding(clientRunId)
       ) {
         const { settleSteeredRelayConsult } = await steeredRepliesLoader.load();
