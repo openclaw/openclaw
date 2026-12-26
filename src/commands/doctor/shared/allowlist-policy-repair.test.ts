@@ -104,7 +104,7 @@ describe("doctor allowlist-policy repair", () => {
       { accounts: { bot2: { allowFrom: ["222"] } } },
       { accounts: { bot2: { allowFrom: ["222"], groupAllowFrom: ["222"] } } },
       [
-        "- channels.telegram.accounts.bot2.groupAllowFrom: set from its allowFrom to keep group access. To remove someone later, delete them from both lists.",
+        '- channels.telegram.accounts.bot2.groupAllowFrom: set from its allowFrom to keep group access. To remove someone later, delete them from both lists, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account bot2 (needs commands.config: true), or Doctor can add them again. If that empties this list, everyone in a group listed by ID can write to the bot, unless your group settings limit that. To prevent that, keep at least one ID in it or set channels.telegram.accounts.bot2.groupPolicy to "disabled".',
       ],
     ],
     [
@@ -112,7 +112,7 @@ describe("doctor allowlist-policy repair", () => {
       { accounts: { bot2: { allowFrom: ["222"], groupAllowFrom: false } } },
       { accounts: { bot2: { allowFrom: ["222"], groupAllowFrom: ["222"] } } },
       [
-        "- channels.telegram.accounts.bot2.groupAllowFrom: set from its allowFrom to keep group access. To remove someone later, delete them from both lists.",
+        '- channels.telegram.accounts.bot2.groupAllowFrom: set from its allowFrom to keep group access. To remove someone later, delete them from both lists, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account bot2 (needs commands.config: true), or Doctor can add them again. If that empties this list, everyone in a group listed by ID can write to the bot, unless your group settings limit that. To prevent that, keep at least one ID in it or set channels.telegram.accounts.bot2.groupPolicy to "disabled".',
       ],
     ],
   ])(
@@ -131,7 +131,7 @@ describe("doctor allowlist-policy repair", () => {
         ...kept,
       });
       expect(result.changes).toEqual([
-        '- channels.telegram.allowFrom: restored 1 sender entry from pairing store (dmPolicy="allowlist"). Added: 999. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here. If that empties the list, also set channels.telegram.dmPolicy to "disabled", or Doctor adds them again. Do the same for accounts that set dmPolicy to "allowlist" but use this list. Accounts without their own dmPolicy are turned off too. Accounts with dmPolicy "open" or "*" in their own allowFrom can then let everyone in, so restrict them first.',
+        '- channels.telegram.allowFrom: restored 1 sender entry from pairing store (dmPolicy="allowlist"). Added: 999. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account default (needs commands.config: true). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in. Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.',
         ...copied,
         "- channels.telegram.groupAllowFrom: set to [] to keep group access as it was. As before, everyone in a group listed by ID can write to the bot, unless your group settings limit that. People you add to allowFrom later can't write in groups through it; add them to groupAllowFrom for that.",
       ]);
@@ -160,6 +160,8 @@ describe("doctor allowlist-policy repair", () => {
         allowFrom: ["999"],
         groupAllowFrom: expected,
       });
+      const replaced = result.changes.filter((change) => change.includes("replaced with []"));
+      expect(replaced).toHaveLength(own ? 0 : 1);
     },
   );
 
