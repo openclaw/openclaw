@@ -8,7 +8,10 @@ import {
   errorShape,
   validateModelsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  gatewayStartupUnavailableDetails,
+} from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { isPreparedModelRuntimeMissingOwnerError } from "../../agents/prepared-model-runtime.errors.js";
@@ -207,10 +210,11 @@ export const modelsHandlers: GatewayRequestHandlers = {
       } else if (error instanceof SessionMutationAuthorizationChangedError) {
         failure = error.error;
       } else if (isPreparedModelRuntimeMissingOwnerError(error)) {
+        const starting = error instanceof ChatMetadataStartingError;
         failure = errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
-          retryAfterMs: 0,
-          ...(error instanceof ChatMetadataStartingError
+          retryAfterMs: starting ? GATEWAY_STARTUP_RETRY_AFTER_MS : 0,
+          ...(starting
             ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
             : {}),
         });

@@ -5,7 +5,10 @@ import {
   isGatewayRestartUnavailableError,
   isGatewaySuspendUnavailableError,
 } from "@openclaw/gateway-protocol/restart-unavailable";
-import { isRetryableGatewayStartupUnavailableError } from "@openclaw/gateway-protocol/startup-unavailable";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  isRetryableGatewayStartupUnavailableError,
+} from "@openclaw/gateway-protocol/startup-unavailable";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import type { GatewayProtocolClientOptions } from "./protocol-client-contract.js";
 import {
@@ -15,7 +18,7 @@ import {
   retainGatewayResponsePayload,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import { resolveFiniteTimeoutDelayMs, resolveSafeTimeoutDelayMs } from "./timeouts.js";
+import { resolveSafeTimeoutDelayMs } from "./timeouts.js";
 
 export type GatewayProtocolRequestTiming = {
   id: string;
@@ -330,9 +333,13 @@ export class GatewayPendingRequests {
         pending.retryStartup = (retryAfterMs) => {
           pending.resend = send;
           clearTimeout(startupRetry);
+          const hint =
+            typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+              ? resolveSafeTimeoutDelayMs(retryAfterMs)
+              : GATEWAY_STARTUP_RETRY_AFTER_MS;
           startupRetryDelayMs = Math.max(
-            resolveFiniteTimeoutDelayMs(retryAfterMs, GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS),
-            Math.min(8_000, startupRetryDelayMs * 2),
+            hint,
+            startupRetryDelayMs > 0 ? Math.min(8_000, startupRetryDelayMs * 2) : 0,
           );
           startupRetry = setTimeout(send, startupRetryDelayMs);
           startupRetry.unref?.();
