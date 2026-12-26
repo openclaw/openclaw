@@ -67,23 +67,28 @@ export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
   return localPath && ref ? `${localPath} (ref: ${ref})` : localPath;
 }
 
+export function resolveWindowsGitFilePath(url: string): string {
+  const escaped = url.replace(/%(?![a-f0-9]{2})|%(?=00)/gi, "%25");
+  const normalized = escaped.replace(/%2f|%5c/gi, "/");
+  // Git accepts an empty authority followed by a UNC path, and treats an
+  // explicit localhost authority as a UNC share too. Node expects a drive
+  // letter for an empty host and drops localhost before checking.
+  if (/^file:\/{4}[^/]+\/[^/]+/i.test(normalized)) {
+    return decodeURIComponent(normalized.slice("file://".length)).replaceAll("/", "\\");
+  }
+  if (/^file:\/\/localhost\/[^/]+/i.test(normalized)) {
+    return `\\\\${decodeURIComponent(normalized.slice("file://".length)).replaceAll("/", "\\")}`;
+  }
+  // Git treats a raw hash in a rewritten path as a filename character.
+  return fileURLToPath(normalized.replaceAll("#", "%23"), { windows: true });
+}
+
 export function resolveLocalGitSourcePath(input: string | Buffer): string | Buffer | undefined {
   const url = input.toString();
   if (/^file:\/\//i.test(url)) {
     try {
       if (path.sep === "\\") {
-        const escaped = url.replace(/%(?![a-f0-9]{2})|%(?=00)/gi, "%25");
-        const normalized = escaped.replace(/%2f|%5c/gi, "/");
-        // Git accepts an empty authority followed by a UNC path, and treats an
-        // explicit localhost authority as a UNC share too. Node expects a drive
-        // letter for an empty host and drops localhost before checking.
-        if (/^file:\/{4}[^/]+\/[^/]+/i.test(normalized)) {
-          return decodeURIComponent(normalized.slice("file://".length)).replaceAll("/", "\\");
-        }
-        if (/^file:\/\/localhost\/[^/]+/i.test(normalized)) {
-          return `\\\\${decodeURIComponent(normalized.slice("file://".length)).replaceAll("/", "\\")}`;
-        }
-        return fileURLToPath(normalized);
+        return resolveWindowsGitFilePath(url);
       }
       // Git unescapes bytes before discarding the host, leaving %00 and
       // unmatched escapes literal. Latin-1 maps each byte to one code unit.

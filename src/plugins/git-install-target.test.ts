@@ -214,6 +214,52 @@ describe("git install target ownership", () => {
     },
   );
 
+  it("updates without applying an insteadOf rule enabled only after checkout", async () => {
+    const installed = await install();
+    const commit = await commitPlugin("demo", "2.0.0");
+    const config = state.path("gitconfig");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    await fs.writeFile(
+      config,
+      '[init]\n  defaultBranch = staging\n[includeIf "onbranch:main"]\n  path = after-checkout\n',
+    );
+    await fs.writeFile(
+      state.path("after-checkout"),
+      `[url "${pathToFileURL(state.path("missing")).href}"]\n  insteadOf = ${pathToFileURL(sourceDir).href}\n`,
+    );
+
+    const updated = await install({ mode: "update", expectedPluginId: "demo" });
+    expect(updated).toMatchObject({
+      targetDir: installed.targetDir,
+      version: "2.0.0",
+      git: { commit },
+    });
+    expect(await head(updated.targetDir)).toBe(commit);
+  });
+
+  it("updates through a Git rewrite containing a literal hash", async () => {
+    const installed = await install();
+    const commit = await commitPlugin("demo", "2.0.0");
+    const checkout = state.path("team#blue", "demo.git");
+    await fs.mkdir(path.dirname(checkout));
+    await fs.rename(sourceDir, checkout);
+    const url = pathToFileURL(sourceDir).href;
+    const rewritten = pathToFileURL(checkout).href.replace("%23", "#");
+    vi.stubEnv(
+      "GIT_CONFIG_GLOBAL",
+      await state.writeText("gitconfig", `[url "${rewritten}"]\n  insteadOf = ${url}\n`),
+    );
+
+    const updated = await install({ mode: "update", expectedPluginId: "demo" });
+    expect(updated).toMatchObject({
+      targetDir: installed.targetDir,
+      version: "2.0.0",
+      git: { url, commit },
+    });
+    expect(await head(updated.targetDir)).toBe(commit);
+    expect(await git(updated.targetDir, "config", "--get", "remote.origin.url")).toBe(url);
+  });
+
   it("preserves a local Git source reached through an alias of the managed checkout", async () => {
     const gitDir = state.path("git");
     const target = resolvePluginGitRepoDir(gitDir, spec);

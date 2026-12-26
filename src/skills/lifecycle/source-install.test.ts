@@ -392,6 +392,34 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "protects the rewritten source selected on the initial clone branch",
+    async () => {
+      const target = path.join(workspaceDir, "skills", "demo");
+      await initGitSkillRepo(target, "demo");
+      await runGitOk(target, ["branch", "-M", "main"]);
+      const head = await runGitOk(target, ["rev-parse", "HEAD"]);
+      await fs.writeFile(path.join(target, "notes.txt"), "local edits");
+      await initGitSkillRepo(sourceDir, "external");
+      vi.stubEnv("HOME", root);
+      await fs.writeFile(
+        path.join(root, ".gitconfig"),
+        '[init]\n  defaultBranch = staging\n[includeIf "onbranch:staging"]\n  path = before-checkout\n',
+      );
+      const url = pathToFileURL(sourceDir).href;
+      await fs.writeFile(
+        path.join(root, "before-checkout"),
+        `[url "${pathToFileURL(target).href}"]\n  insteadOf = ${url}\n`,
+      );
+
+      await expect(install({ spec: `git:${url}`, slug: "demo", force: true })).rejects.toThrow(
+        "overlaps the install directory",
+      );
+      expect(await runGitOk(target, ["rev-parse", "HEAD"])).toBe(head);
+      expect(await fs.readFile(path.join(target, "notes.txt"), "utf8")).toBe("local edits");
+    },
+  );
+
   it("checks a bare shared repository's own alternates even when an empty .git directory exists", async () => {
     const target = path.join(workspaceDir, "skills", "demo");
     await writeSkill(target, { name: "existing" });

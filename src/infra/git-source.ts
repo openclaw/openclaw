@@ -5,6 +5,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { runCommandBuffered, runCommandWithTimeout } from "../process/exec.js";
+import { removePathWithinRoot } from "./fs-safe-remove.js";
 import { isImmutableGitCommitRef } from "./git-commit-ref.js";
 import { absoluteGitStoragePath, readGitDirectoryPointerTarget } from "./git-root.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
@@ -148,35 +149,34 @@ export async function acquireGitSource(params: {
     };
   };
 
-  const argv = ["git", "clone"];
-  if (params.cloneNoHardlinks) {
-    argv.push("--no-hardlinks");
-  }
-  if (!params.ref || params.refMode === "shallow-branch") {
-    argv.push("--depth", "1");
-  }
-  if (params.ref && params.refMode === "shallow-branch") {
-    argv.push("--branch", params.ref);
-  }
-  if (params.cloneSeparator !== false) {
-    argv.push("--");
-  }
-  argv.push(params.url, params.repoDir);
-  const clone = await run(argv, undefined, true);
-  if (clone.code !== 0) {
-    return await failure({ action: "clone", ...clone });
-  }
+  // Clone reads conditional rewrites with the destination Git directory and its
+  // initial branch. Neither the caller's branch nor the checked-out branch is authoritative.
+  const resolveCloneUrl = async () => {
+    const probe = (args: string[]) =>
+      runCommandBuffered(["git", ...args], {
+        ...params.commandEnv?.(),
+        cwd: params.repoDir,
+        timeoutMs: params.timeoutMs ?? 120_000,
+      });
+    await fs.promises.mkdir(params.repoDir, { recursive: true });
+    // Only clean up a probe we created in the private staging directory.
+    await fs.promises.mkdir(path.join(params.repoDir, ".git"));
+    try {
+      const init = await probe(["init", "--quiet", "--template="]);
+      return init.code === 0 ? await probe(["ls-remote", "--get-url", "--", params.url]) : init;
+    } finally {
+      await removePathWithinRoot({
+        rootDir: params.repoDir,
+        relativePath: ".git",
+        recursive: true,
+      });
+    }
+  };
 
-  // Ask the fresh clone for its fetch URL. This expands insteadOf without
-  // contacting the remote or picking up an unrelated caller's .git/config.
   let originPath: string | Buffer | undefined;
   let originGitDir: string | Buffer | undefined;
   if (params.resolveOriginPath) {
-    const origin = await runCommandBuffered(["git", "ls-remote", "--get-url"], {
-      ...params.commandEnv?.(),
-      cwd: params.repoDir,
-      timeoutMs: params.timeoutMs ?? 120_000,
-    });
+    const origin = await resolveCloneUrl();
     if (origin.code !== 0) {
       return await failure({
         action: "resolve source for",
@@ -203,6 +203,25 @@ export async function acquireGitSource(params: {
           (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0,
       ));
     }
+  }
+
+  const argv = ["git", "clone"];
+  if (params.cloneNoHardlinks) {
+    argv.push("--no-hardlinks");
+  }
+  if (!params.ref || params.refMode === "shallow-branch") {
+    argv.push("--depth", "1");
+  }
+  if (params.ref && params.refMode === "shallow-branch") {
+    argv.push("--branch", params.ref);
+  }
+  if (params.cloneSeparator !== false) {
+    argv.push("--");
+  }
+  argv.push(params.url, params.repoDir);
+  const clone = await run(argv, undefined, true);
+  if (clone.code !== 0) {
+    return await failure({ action: "clone", ...clone });
   }
 
   if (params.ref && params.refMode !== "shallow-branch") {

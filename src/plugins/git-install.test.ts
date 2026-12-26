@@ -58,8 +58,12 @@ vi.mock("./install-security-scan.js", async () => {
 vi.resetModules();
 
 const { installPluginFromGitSpec } = await import("./git-install.js");
-const { formatLocalGitSpecForDisplay, parseGitPluginSpec, resolveLocalGitSourcePath } =
-  await import("./git-source-spec.js");
+const {
+  formatLocalGitSpecForDisplay,
+  parseGitPluginSpec,
+  resolveLocalGitSourcePath,
+  resolveWindowsGitFilePath,
+} = await import("./git-source-spec.js");
 const { onInternalDiagnosticEvent } = await import("../infra/diagnostic-events.js");
 const install = (options: Partial<Parameters<typeof installPluginFromGitSpec>[0]> = {}) =>
   installPluginFromGitSpec({ spec: demoSpec, ...options });
@@ -268,6 +272,12 @@ describe("parseGitPluginSpec", () => {
     const parsed = expectParsedGitSpec(`git:${url}`);
     expect(parsed).toMatchObject({ url, normalizedSpec: `git:${url}` });
     expect(resolveLocalGitSourcePath(url)).toBe(path.join(share, "skill files", "demo.git"));
+  });
+
+  it.each(["#", "%23"])("keeps a Windows Git path component containing %s", (hash) => {
+    expect(resolveWindowsGitFilePath(`file:///C:/repos/team${hash}blue/demo.git`)).toBe(
+      String.raw`C:\repos\team#blue\demo.git`,
+    );
   });
 
   it("treats an encoded backslash as a Git path separator only on Windows", () => {
@@ -654,7 +664,7 @@ describe("installPluginFromGitSpec", () => {
     const markerPath = path.join(existingRepoDir, "existing.txt");
     await fs.mkdir(existingRepoDir, { recursive: true });
     await fs.writeFile(markerPath, "keep");
-    mockGitCommands("", "https://github.com/acme/demo.git\n", "abc123\n", {
+    mockGitCommands("", "https://github.com/acme/demo.git\n", "", "abc123\n", {
       code: 1,
       stderr: "npm failed",
     });
