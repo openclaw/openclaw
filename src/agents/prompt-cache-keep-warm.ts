@@ -738,6 +738,7 @@ type SlotOutcome =
     };
 
 function guardWarmRequest(
+  provider: string,
   expiresAt: number,
   kind: "keep-warm" | "idle summary",
   onRequest?: () => void,
@@ -761,6 +762,10 @@ function guardWarmRequest(
       if (kind === "idle summary" && isIdleSummaryDisabled(getRuntimeConfig())) {
         expired = true;
         throw new Error("Background summaries were turned off before sending.");
+      }
+      if (!started && (state.providerBackoffUntil.get(provider) ?? 0) > Date.now()) {
+        expired = true;
+        throw new Error(`The provider was paused before the ${kind} was sent.`);
       }
       if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
         expired = true;
@@ -879,7 +884,7 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
-      const guard = guardWarmRequest(expiresAt, "idle summary", params.onRequest);
+      const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", params.onRequest);
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -1198,7 +1203,7 @@ async function processCandidate(
   }
   const startedAt = Date.now();
   const ping = (): Promise<SlotOutcome> => {
-    const guard = guardWarmRequest(expiresAt, "keep-warm");
+    const guard = guardWarmRequest(model.provider, expiresAt, "keep-warm");
     return runSessionFork(
       {
         config: cfg,
@@ -1546,8 +1551,6 @@ export async function startEarlySummary(
     return undefined;
   }
   const compactionCount = session.entry.compactionCount ?? 0;
-  const ready = async (summary: Promise<boolean>) =>
-    (await summary) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
   const { reserveTokens } = readCompactionSettings(
     cfg,
     candidate,
@@ -1569,13 +1572,7 @@ export async function startEarlySummary(
   if (!model) {
     return undefined;
   }
-  const running = state.early.get(key);
-  if (running) {
-    return running.route.provider === model.provider && running.route.model === model.model
-      ? ready(running.done)
-      : undefined;
-  }
-  if (state.early.size >= MAX_EARLY_SUMMARIES) {
+  if (state.early.has(key) || state.early.size >= MAX_EARLY_SUMMARIES) {
     return undefined;
   }
   const cancelled = new AbortController();
@@ -1605,7 +1602,7 @@ export async function startEarlySummary(
     done,
   };
   state.early.set(key, early);
-  return ready(done);
+  return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
 }
 
 /** Stores the early summary once no notes attempt remains for this compaction: saved, not needed or given up. */

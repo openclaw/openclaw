@@ -443,6 +443,23 @@ it("saves notes that a restart stopped before it replaces the history", async ()
   expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
 }, 180_000);
 
+it("tries the notes once for a summary that several replies waited beside", async () => {
+  await start("memory");
+  const key = "agent:main:notes-tried-once";
+  notes = "fail";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  await send(key, "Asked during the summary", ABOVE_EARLY_MARK);
+  await send(key, "Asked again during the summary", ABOVE_EARLY_MARK);
+  held.shift()?.();
+  await settled();
+  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await waitForSessionMaintenance(key);
+  await sleep(1_000);
+  await waitForSessionMaintenance(key);
+  expect(stored(key)?.memoryFlush).toMatchObject({ kind: "failed", failureCount: 1 });
+}, 180_000);
+
 it("stores the summary once failed notes are given up for this compaction", async () => {
   await start("memory");
   const key = "agent:main:notes-given-up";
@@ -557,6 +574,22 @@ it("saves notes that are already due while the summary is still being written", 
   await fill("agent:main:due-notes", ABOVE_TRIGGER);
   await until(() => expect(requests).toContain("notes"));
   expect(held).toHaveLength(1);
+}, 180_000);
+
+it("sends no queued summary while its provider is paused", async () => {
+  await start();
+  await fill("agent:main:paused-first", ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  await fill("agent:main:paused-second", ABOVE_EARLY_MARK);
+  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
+  requests.length = 0;
+  const [early] = promptCacheKeepWarmState.early.values();
+  const pausedUntil = Date.now() + 60_000;
+  promptCacheKeepWarmState.providerBackoffUntil.set(early!.route.provider, pausedUntil);
+  held.shift()?.();
+  await settled();
+  expect(requests).toEqual([]);
+  expect([...promptCacheKeepWarmState.providerBackoffUntil.values()]).toEqual([pausedUntil]);
 }, 180_000);
 
 it("sends no queued summary after background summaries are turned off", async () => {
