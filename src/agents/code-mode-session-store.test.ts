@@ -17,7 +17,10 @@ import {
   createCodeModeSessionStoreAccess,
 } from "./code-mode-session-store.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
-import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
+import {
+  sessionScope,
+  withSessionState,
+} from "./sessions/session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./sessions/session-manager-reader.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
@@ -128,6 +131,43 @@ it("reuses committed encodings across admitted turns while isolating loads and b
         branch.close();
       }
     });
+  }));
+
+it("keeps a longer chat's replay while shorter chats replay, until it ages out", () =>
+  withSessionState("store-replay-retention", async ({ scope }) => {
+    const admitted = <T>(target: typeof scope, operation: () => Promise<T>) =>
+      withSelectedTranscriptReader(target, operation, true);
+    await admitted(scope, async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await saveCell(run(manager), "key", "long chat value");
+      await manager.appendMessageAsync(makeUserMessage("Scheduled turn", 1));
+      await manager.appendMessageAsync(makeUserMessage("Next scheduled turn", 2));
+    });
+    let shortChats = 0;
+    const replayShortChats = async (count: number) => {
+      for (const end = shortChats + count; shortChats < end; shortChats++) {
+        const short = sessionScope(scope.storePath, `short-${shortChats}`);
+        await upsertSessionEntryCore(short, { sessionId: short.sessionId, updatedAt: 1 });
+        await admitted(short, async () => {
+          await saveCell(run(await SessionManager.openAsync(short)), "key", shortChats);
+        });
+        await loadDurableStore(short);
+      }
+    };
+    const stringify = vi.spyOn(codeModeJson, "stringifyCodeModeJsonSafe");
+    const replayLongChat = async () => {
+      stringify.mockClear();
+      await expect(loadDurableStore(scope)).resolves.toEqual({
+        value: "long chat value",
+        networkContent: false,
+      });
+      return stringify.mock.calls.length;
+    };
+    await replayLongChat();
+    await replayShortChats(16);
+    expect(await replayLongChat()).toBe(0);
+    await replayShortChats(48);
+    expect(await replayLongChat()).toBe(1);
   }));
 
 it("invalidates cached encodings when a transcript rewrite preserves custom entry IDs", () =>

@@ -48,20 +48,24 @@ type ReplaySnapshot = {
   projection: Projection;
   sessionKey: string;
   bytes: number;
+  retention: number;
   unregister: () => void;
 };
 const replaySnapshots = resolveGlobalSingleton<{
   entries: Map<string, ReplaySnapshot>;
   unsubscribe: (() => void) | undefined;
+  evictedRetention: number;
 }>(
   Symbol.for("openclaw.codeModeReplaySnapshots"),
   () => ({
     entries: new Map<string, ReplaySnapshot>(),
     unsubscribe: undefined,
+    evictedRetention: 0,
   }),
   (cache) => {
     cache.unsubscribe?.();
     cache.unsubscribe = undefined;
+    cache.evictedRetention = 0;
     for (const snapshot of cache.entries.values()) {
       snapshot.unregister();
     }
@@ -135,18 +139,26 @@ function replayAdmitted(
     projection,
     sessionKey: binding.actor.target.sessionKey,
     bytes,
+    retention: replaySnapshots.evictedRetention + version.rawSeq,
     unregister,
   });
   let retainedBytes = 0;
   for (const snapshot of replaySnapshots.entries.values()) {
     retainedBytes += snapshot.bytes;
   }
-  for (const [scope, snapshot] of replaySnapshots.entries) {
-    if (replaySnapshots.entries.size <= 16 && retainedBytes <= maxBytes) {
+  while (replaySnapshots.entries.size > 16 || retainedBytes > maxBytes) {
+    let evicted: [string, ReplaySnapshot] | undefined;
+    for (const entry of replaySnapshots.entries) {
+      if (!evicted || entry[1].retention < evicted[1].retention) {
+        evicted = entry;
+      }
+    }
+    if (!evicted) {
       break;
     }
-    retainedBytes -= snapshot.bytes;
-    discardReplaySnapshot(scope);
+    replaySnapshots.evictedRetention = evicted[1].retention;
+    retainedBytes -= evicted[1].bytes;
+    discardReplaySnapshot(evicted[0]);
   }
   return projection;
 }
