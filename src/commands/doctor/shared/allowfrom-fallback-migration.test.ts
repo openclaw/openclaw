@@ -124,11 +124,11 @@ it.each([["work-dm", "*"], ["*"]])(
   },
 );
 
-it("keeps text in groupAllowFrom, including text an account inherits", () => {
+it.each(["111,222", 222])("keeps %j in groupAllowFrom, also for an account", (groupAllowFrom) => {
   expectUnchanged({
     telegram: {
       allowFrom: channelDm,
-      groupAllowFrom: "111,222",
+      groupAllowFrom,
       accounts: { work: { allowFrom: accountDm } },
     },
   } as never);
