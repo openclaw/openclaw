@@ -22,7 +22,7 @@ const scopes = [
 const principal = "cron-requester@example.test";
 const createMarker = "CRON-REQUESTER-CREATE";
 const effectMarker = "CRON-REQUESTER-EFFECT";
-const ownerRefusal = "I did not run gateway. It needs the Gateway owner's authority";
+const ownerRefusal = "OpenClaw did not run gateway. It needs the Gateway owner's authority";
 const published = {
   "2026.11.5": {
     commit: "e13cf15ece9bbd969b7362927c315362c90c97ff",
