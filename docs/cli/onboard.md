@@ -285,6 +285,11 @@ Ollama. `--custom-base-url` defaults to `http://127.0.0.1:11434`, and `--custom-
 Cloud model IDs such as `kimi-k2.6:cloud` also work:
 
 ```bash
+# A missing selected local model is downloaded automatically without confirmation
+# (this example is roughly 17.5 GB). If the download fails but another installed
+# chat model exists, onboarding logs and saves that fallback as the default and
+# can still exit 0; with no fallback it errors. Scripts should verify the saved
+# default with `openclaw models status`, not the exit code alone.
 openclaw onboard --non-interactive --accept-risk --skip-health \
   --auth-choice ollama \
   --custom-base-url "http://ollama-host:11434" \
