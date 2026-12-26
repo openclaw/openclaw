@@ -24,6 +24,14 @@ export function restorePluginModelSources(
     const originals = isRecord(catalog.pluginModelDefaults) && catalog.pluginModelDefaults[id];
     const current = declarations[normalizeProviderId(id)];
     const api = current?.api ?? provider.api;
+    for (const row of provider.models) {
+      if (isRecord(row)) {
+        row.maxTokensDefaulted ??= true;
+      }
+    }
+    if (!Array.isArray(only) && !isRecord(originals) && api === provider.api) {
+      continue;
+    }
     const overrides = new Map(current?.models?.map((model) => [model.id, model]));
     const configuredOnly = new Set(Array.isArray(only) ? only : []);
     provider.models = provider.models.flatMap((row: unknown) => {

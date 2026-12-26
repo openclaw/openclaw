@@ -7,7 +7,7 @@ import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
-import type { ModelCompatConfig, ModelProviderConfig } from "../../config/types.models.js";
+import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
@@ -19,6 +19,7 @@ import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
 } from "../model-compat-catalog.js";
+import { resolveConfiguredModelParams } from "../model-extra-params.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
 import {
   mergeProviderModels,
@@ -228,30 +229,15 @@ export function projectProviderRequestConfig(config: {
   };
 }
 
-export function readGeneratedPluginModelCatalogProviders<
-  T extends {
-    api?: string;
-    baseUrl?: string;
-    models?: readonly {
-      id: string;
-      api?: string;
-      baseUrl?: string;
-      cost?: unknown;
-      maxTokens?: number;
-      maxTokensDefaulted?: boolean;
-      input?: readonly string[];
-      inference?: { chat?: boolean; audioInput?: boolean };
-      compat?: ModelCompatConfig;
-    }[];
-  },
->(params: Parameters<typeof filterGeneratedPluginModelCatalogProviders<T>>[0]): Record<string, T> {
+export function readGeneratedPluginModelCatalogProviders(
+  params: Parameters<
+    typeof filterGeneratedPluginModelCatalogProviders<RegistryProviderSources[string]>
+  >[0] & { authoredProviders?: RegistryProviderSources },
+): RegistryProviderSources {
   const providers = filterGeneratedPluginModelCatalogProviders(params);
   const plugin = params.pluginMetadataSnapshot?.manifestRegistry?.plugins.find(
     (candidate) => candidate.id === params.catalogPluginId,
   );
-  if (!plugin?.modelCatalog?.providers) {
-    return providers;
-  }
   return Object.fromEntries(
     Object.entries(providers).map(([providerKey, provider]) => {
       if (!provider.models?.length) {
@@ -269,20 +255,23 @@ export function readGeneratedPluginModelCatalogProviders<
             params.pluginMetadataSnapshot?.owners.modelIdNormalizationPolicies,
           ),
       );
-      const rows = planEffectiveModelCatalogRows({
-        registry: { plugins: [plugin] },
-        config: params.config ?? {},
-        providerFilter: providerId,
-      }).rows.filter((row) => row.provider === providerId);
+      const rows = plugin?.modelCatalog?.providers
+        ? planEffectiveModelCatalogRows({
+            registry: { plugins: [plugin] },
+            config: params.config ?? {},
+            providerFilter: providerId,
+          }).rows.filter((row) => row.provider === providerId)
+        : [];
       const catalogRows = new Map(rows.map((row) => [row.id, row]));
       const catalogModels = new Map(
         buildEffectiveManifestProviderConfig(rows)?.models.map((model) => [model.id, model]),
       );
-      const models = provider.models.map((model) => {
+      const sourceModels = provider.models;
+      const describedModels = sourceModels.map((model) => {
         const row = catalogRows.get(model.id);
         const catalogModel = catalogModels.get(model.id);
         if (!row || !catalogModel) {
-          return model;
+          return { ...model, maxTokensDefaulted: model.maxTokensDefaulted ?? true };
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
         const discoveredRoute = {
@@ -340,20 +329,10 @@ export function readGeneratedPluginModelCatalogProviders<
             input = [...input, "audio"];
           }
         }
-        const effectiveApi = findConfiguredModel(model.id)?.api ?? configured?.api ?? routeApi;
-        const limitPolicy = MODEL_CATALOG_LIMIT_POLICIES.get(effectiveApi ?? "");
-        const preserveDiscoveryOrigin = limitPolicy?.preserveDiscoveredMaxTokens(model);
-        const maxTokensSource =
-          model.maxTokens !== undefined &&
-          model.maxTokensDefaulted === false &&
-          preserveDiscoveryOrigin
-            ? model
-            : metadata;
         return {
           ...discovered,
           ...metadata,
-          maxTokens: maxTokensSource.maxTokens,
-          maxTokensDefaulted: preserveDiscoveryOrigin ? (model.maxTokensDefaulted ?? true) : false,
+          maxTokensDefaulted: model.maxTokensDefaulted ?? true,
           ...(input ? { input } : {}),
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {
@@ -371,7 +350,43 @@ export function readGeneratedPluginModelCatalogProviders<
           ...(inference ? { inference } : {}),
         };
       });
-      return [providerKey, { ...provider, models }];
+      const describedProvider = { ...provider, models: describedModels };
+      const authored = params.authoredProviders?.[providerKey];
+      const requestProvider = authored
+        ? mergeProviderModels<ProviderModelCatalog>(describedProvider, authored, {
+            providerId,
+            modelIdMatching: "exact",
+            owners: params.pluginMetadataSnapshot?.owners,
+          })
+        : describedProvider;
+      const requestModels = new Map(requestProvider.models?.map((model) => [model.id, model]));
+      describedModels.forEach((model, index) => {
+        const discovered = sourceModels[index]!;
+        const requestModel = requestModels.get(model.id) ?? model;
+        const configuredModel = findConfiguredModel(model.id);
+        const effectiveApi =
+          configuredModel?.api ?? configured?.api ?? requestModel.api ?? requestProvider.api;
+        const effectiveParams = resolveConfiguredModelParams({
+          cfg: params.config,
+          provider: providerId,
+          modelId: model.id,
+          modelParams: requestModel.params,
+          providerParams: configured?.params,
+          configuredModelParams: configuredModel?.params,
+        });
+        const limitPolicy = MODEL_CATALOG_LIMIT_POLICIES.get(effectiveApi ?? "");
+        const preserveDiscoveryOrigin = limitPolicy?.preserveDiscoveredMaxTokens({
+          id: requestModel.id,
+          params: effectiveParams,
+        });
+        model.maxTokens =
+          discovered.maxTokens !== undefined &&
+          discovered.maxTokensDefaulted === false &&
+          preserveDiscoveryOrigin
+            ? discovered.maxTokens
+            : model.maxTokens;
+      });
+      return [providerKey, { ...provider, models: describedModels }];
     }),
   );
 }

@@ -349,7 +349,7 @@ export class ModelRegistry {
         : emptyCustomModelsResult();
     const capturedPluginResult =
       !replace && catalogs?.length
-        ? this.loadCapturedPluginCatalogs(catalogs, declarations)
+        ? this.loadCapturedPluginCatalogs(catalogs, declarations, customResult.providers)
         : emptyCustomModelsResult();
     const legacyWarning =
       prepared?.legacyWarning ??
@@ -454,6 +454,7 @@ export class ModelRegistry {
   private loadCapturedPluginCatalogs(
     pluginCatalogs: readonly PersistedPluginModelCatalog[],
     declarations: Record<string, ModelProviderConfig>,
+    authoredProviders?: RegistryProviderSources,
   ): CustomModelsResult {
     let providers: RegistryProviderSources = {};
     const errors: string[] = [];
@@ -463,6 +464,7 @@ export class ModelRegistry {
         declarations,
         {
           catalogPluginId: pluginCatalog.pluginId,
+          authoredProviders,
           contents: pluginCatalog.contents,
           includePluginCatalogs: false,
           requireGeneratedCatalog: true,
@@ -485,6 +487,7 @@ export class ModelRegistry {
     declarations: Record<string, ModelProviderConfig>,
     options: {
       catalogPluginId?: string;
+      authoredProviders?: RegistryProviderSources;
       contents?: string;
       includePluginCatalogs?: boolean;
       requireGeneratedCatalog?: boolean;
@@ -503,7 +506,7 @@ export class ModelRegistry {
         return emptyCustomModelsResult();
       }
 
-      if (options.requireGeneratedCatalog) {
+      if (options.requireGeneratedCatalog && this.config) {
         restorePluginModelSources(parsed, declarations);
       }
       const valid = validateModelsConfig.Check(parsed);
@@ -519,10 +522,11 @@ export class ModelRegistry {
         );
       }
 
-      const providers =
+      const providers: RegistryProviderSources =
         options.requireGeneratedCatalog === true
           ? readGeneratedPluginModelCatalogProviders({
               catalogPluginId: options.catalogPluginId,
+              authoredProviders: options.authoredProviders,
               config: this.config,
               isProviderAvailable: (providerId) =>
                 this.authStorage.hasAuth(normalizeProviderId(providerId)) ||
@@ -587,7 +591,11 @@ export class ModelRegistry {
             }`,
           );
         }
-        const pluginResult = this.loadCapturedPluginCatalogs(pluginCatalogs, declarations);
+        const pluginResult = this.loadCapturedPluginCatalogs(
+          pluginCatalogs,
+          declarations,
+          sourceProviders,
+        );
         sourceProviders = mergeProviderSources(
           this.pluginMetadataSnapshot?.owners,
           pluginResult.providers,
