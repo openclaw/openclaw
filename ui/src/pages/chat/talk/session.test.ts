@@ -312,6 +312,34 @@ describe("RealtimeTalkSession", () => {
     );
   });
 
+  it("stops its answer only for a Stop that covers this call", async () => {
+    const stopAnswer = vi.fn();
+    vi.mocked(WebRtcSdpRealtimeTalkTransport).mockImplementationOnce(
+      function (): RealtimeTalkTransport {
+        return { start: webRtcStart, stop: vi.fn(), stopAnswer };
+      },
+    );
+    const session = sessionFor(vi.fn(async () => createWebRtcSession()));
+    await session.start();
+    const { callbacks } = vi.mocked(WebRtcSdpRealtimeTalkTransport).mock.calls[0]![1];
+    callbacks.onConsultRun?.({ runId: "voice-run", sessionKey: "main" });
+
+    expect(session.beginStop("other")).toBeUndefined();
+    const settle = session.beginStop("main")!;
+    const stopped = { ok: true as const, refreshHistory: false };
+    settle("typed-run", stopped);
+    settle("voice-run", { ok: true, refreshHistory: true });
+    settle(null, { ok: false, error: new Error("Stop failed") });
+    expect(stopAnswer).not.toHaveBeenCalled();
+    settle("voice-run", stopped);
+    settle(null, { ok: true, refreshHistory: true });
+    expect(stopAnswer).toHaveBeenCalledTimes(2);
+
+    await session.stop();
+    settle(null, stopped);
+    expect(stopAnswer).toHaveBeenCalledTimes(2);
+  });
+
   it("requests camera-frame for the active video-capable provider without enabling camera", async () => {
     const request = videoRequest();
     const onVideoCapability = vi.fn();
