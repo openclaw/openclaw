@@ -201,6 +201,10 @@ export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   return `${why} ${nextStep}`;
 }
 
+export function isOperatorRefusalGuidance(text: string): boolean {
+  return Object.values(refusalCauses).some(({ why, nextStep }) => text === `${why} ${nextStep}`);
+}
+
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   return `${operatorRefusalPrefix}${action}. ${operatorRefusalGuidance(cause)}`;
 }

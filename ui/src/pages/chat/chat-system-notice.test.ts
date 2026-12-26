@@ -326,6 +326,18 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       ),
     },
   ]);
+  const catalog = operatorRefusalGuidance("automation-owner-catalog-unavailable");
+  expect(
+    render(
+      [
+        {
+          ...alert,
+          content: `Automation "Daily digest" failed\n${catalog}\nGateway diagnostic: model.invalid:1234`,
+        },
+      ],
+      [],
+    ),
+  ).toMatchObject([{ description: catalog }]);
   const stopped = operatorRefusalGuidance("automation-gateway-secret-changed");
   expect(
     render(

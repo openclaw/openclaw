@@ -9,6 +9,7 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { OUTSIDE_CRON_ACTIVE_HOURS } from "../cron/active-hours.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
@@ -22,6 +23,7 @@ import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
 } from "../cron/isolated-agent/delivery-target.js";
+import { readCronOperatorRefusalCause } from "../cron/operator-source-error.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
@@ -53,7 +55,7 @@ import {
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
-import { operatorRefusalGuidance, readOperatorRefusalCause } from "./operator-refusal.js";
+import { operatorRefusalGuidance } from "./operator-refusal.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -712,15 +714,17 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
-      const refusal = readOperatorRefusalCause(params.evt.error);
+      const refusal = readCronOperatorRefusalCause(params.evt.error);
       const recovery = refusal
         ? operatorRefusalGuidance(refusal)
-        : params.evt.error === "cron: job disabled before launch" ||
-            params.evt.error === "cron: queued job schedule changed or was disabled"
-          ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
-          : undefined;
+        : params.evt.status === "skipped" && params.evt.summary === OUTSIDE_CRON_ACTIVE_HOURS
+          ? `${OUTSIDE_CRON_ACTIVE_HOURS}.`
+          : params.evt.error === "cron: job disabled before launch" ||
+              params.evt.error === "cron: queued job schedule changed or was disabled"
+            ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
+            : undefined;
       const guidance =
-        [recovery, params.evt.failureGuidance].filter(Boolean).join(" ") ||
+        [recovery, params.evt.failureGuidance].filter(Boolean).join("\n") ||
         (params.runNotStarted
           ? "The main task did not start. Check Automation history before using Run now. If an automatic retry is pending, wait for it."
           : "Check Automation history to see why the run was skipped before using Run now.");

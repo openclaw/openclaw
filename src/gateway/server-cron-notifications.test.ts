@@ -11,6 +11,7 @@ import {
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
+import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { setupTimeoutErrorMessage } from "../cron/service/execution-errors.js";
 import { cronNotificationJob } from "../cron/service/notification-intents.js";
 import type { CronJob } from "../cron/types.js";
@@ -24,6 +25,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -225,6 +227,23 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
     { name: "fired trigger", status: "error", triggerFired: true, notice: true },
+    {
+      name: "window closed after firing",
+      status: "skipped",
+      triggerFired: true,
+      summary: "Outside this automation's active hours",
+      notice: true,
+      expected: /outside this automation's active hours.*trigger ran/is,
+    },
+    {
+      name: "wrapped refusal",
+      status: "error",
+      error:
+        new CronOperatorSourceError(new OperatorRefusalError("role-denies")).message +
+        " | model.invalid:1234",
+      notice: true,
+      expected: /add the permission to your role/i,
+    },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
@@ -238,6 +257,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         status,
         completionStatus: "failed" as const,
         runAtMs,
+        ...("summary" in admission ? { summary: admission.summary } : {}),
         ...("triggerFired" in admission
           ? {
               triggerFired: true,
@@ -274,9 +294,11 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
             payloads: [
               {
                 text:
-                  "triggerFired" in admission
-                    ? expect.stringMatching(/trigger ran.*did not start.*repeat/i)
-                    : expect.stringContaining("did not start"),
+                  "expected" in admission && admission.expected
+                    ? expect.stringMatching(admission.expected)
+                    : "triggerFired" in admission
+                      ? expect.stringMatching(/trigger ran.*did not start.*repeat/i)
+                      : expect.stringContaining("did not start"),
               },
             ],
           }),
