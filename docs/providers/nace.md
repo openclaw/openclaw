@@ -50,12 +50,13 @@ reasoning or use `auto`; explicit `on` or `off` is rejected.
 
 ## Limits and routing
 
-| Limit                          | Value                                              |
-| ------------------------------ | -------------------------------------------------- |
-| Questions per request          | 400                                                |
-| Choice options or Score levels | 2–255                                              |
-| Tokens per request             | 262,144, covering state and all questions together |
-| Request body                   | 4 MiB                                              |
+| Limit                 | Value                                              |
+| --------------------- | -------------------------------------------------- |
+| Questions per request | 400                                                |
+| Choice options        | 2–255                                              |
+| Score levels          | 2–10                                               |
+| Tokens per request    | 262,144, covering state and all questions together |
+| Request body          | 4 MiB                                              |
 
 Nace rejects oversized requests. OpenClaw does not truncate or split evidence.
 

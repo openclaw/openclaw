@@ -55,6 +55,7 @@ export function buildCodexMessagesSnapshot(params: {
   return messages.map((message) =>
     projectAgentHarnessTranscriptMessageForDisplay({
       hidden: params.runParams.privateCompletion === true || params.runParams.trigger === "memory",
+      privateCompletion: params.runParams.privateCompletion,
       inputProvenance: params.runParams.inputProvenance,
       message: applyCodexTranscriptTaint(message, taint),
     }),

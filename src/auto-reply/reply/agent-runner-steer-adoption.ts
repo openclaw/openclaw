@@ -457,6 +457,7 @@ export async function runActiveReplySteer(
       waitForTranscriptCommit: true,
       queueIdentity,
       abortSignal: resolveFollowupAbortSignal(followupRun),
+      onInputSubmitted: () => parked.submitted(),
       onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode

@@ -131,6 +131,12 @@ function resolveSystemdScopeFromServicePath(
 }
 
 export function resolveServiceEntrypointIndex(args: readonly string[]): number | undefined {
+  return resolveServiceInvocation(args)?.entrypoint;
+}
+
+export function resolveServiceInvocation(
+  args: readonly string[],
+): { entrypoint: number; kind: "gateway" | "node" } | undefined {
   const { position: script } = isStandaloneRuntimeExecutable(args[0] ?? "")
     ? { position: { kind: "not-runtime" } }
     : resolveRuntimeScriptPosition(args);
@@ -156,8 +162,9 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
       }
       command += consumed;
     }
-    if (args[command] === "gateway" || (args[command] === "node" && args[command + 1] === "run")) {
-      return entrypoint;
+    const kind = args[command];
+    if (kind === "gateway" || (kind === "node" && args[command + 1] === "run")) {
+      return { entrypoint, kind };
     }
   }
   return undefined;

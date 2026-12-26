@@ -57,7 +57,7 @@ Auto-join example:
           },
         ],
         daveEncryption: true,
-        decryptionFailureTolerance: 24,
+        decryptionFailureTolerance: 36,
         connectTimeoutMs: 30000,
         reconnectGraceMs: 15000,
         realtime: {
@@ -99,7 +99,7 @@ Keys are under `channels.discord.voice`.
 | `connectTimeoutMs`           | `30000`                     | Wait for the initial voice connection.                                                                                                                                                                                                               |
 | `reconnectGraceMs`           | `15000`                     | Wait for a disconnected session to begin reconnecting. After that OpenClaw logs `discord voice: session ended` and rejoins if the channel is the guild's auto-join target, even after a moderator disconnect. `/vc leave` does not trigger a rejoin. |
 | `daveEncryption`             | `true`                      | Passed to `@discordjs/voice`.                                                                                                                                                                                                                        |
-| `decryptionFailureTolerance` | `24`                        | Passed to `@discordjs/voice`. OpenClaw also leaves and rejoins after repeated decrypt failures.                                                                                                                                                      |
+| `decryptionFailureTolerance` | `36`                        | Passed to `@discordjs/voice`. OpenClaw also leaves and rejoins after repeated decrypt failures.                                                                                                                                                      |
 
 In `stt-tts` mode, STT uses `tools.media.audio`.
 

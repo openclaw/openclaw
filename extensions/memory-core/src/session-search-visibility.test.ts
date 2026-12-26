@@ -470,25 +470,19 @@ describe("reset-generation session search visibility", () => {
     });
   });
 
-  it("allows an archived reset generation of the private anchor conversation", async () => {
-    const hit = searchHit(
-      "sessions/main/current.jsonl.reset.2026-08-11T08-00-00.000Z",
-      "sessions",
-      "prior conversation context",
-    );
-    await expect(resetFilter([hit])).resolves.toEqual([hit]);
-  });
-
-  it("denies an archived deleted generation from another private conversation", async () => {
-    combinedSessionStore["agent:main:telegram:direct:deleted-source"] = directEntry(
-      "deleted-source",
-      1,
-    );
-    const hit = searchHit(
-      "sessions/main/deleted-source.jsonl.deleted.2026-08-11T08-00-00.000Z",
-      "sessions",
-      "intentionally deleted private context",
-    );
-    await expect(resetFilter([hit])).resolves.toEqual([]);
-  });
+  it.each(["2026-08-11T08-00-00.000Z", `2026-08-11T08-00-00.000Z.${"a".repeat(32)}.zst`])(
+    "recalls resets but excludes deleted chats after key reuse (%s)",
+    async (stamp) => {
+      const key = "agent:main:telegram:direct:friend";
+      combinedSessionStore[key] = directEntry("replacement", 3);
+      const deleted = `previous.jsonl.deleted.${stamp}`;
+      vi.mocked(engineSessions.loadArchivedSessionsAsync).mockResolvedValue([
+        { ...archiveRecord(deleted, "previous"), sessionKey: key },
+      ]);
+      const reset = searchHit(`sessions/main/current.jsonl.reset.${stamp}`, "sessions", "reset");
+      const old = searchHit(`sessions/main/${deleted}`, "sessions", "deleted");
+      await expect(resetFilter([old, reset])).resolves.toEqual([reset]);
+      await expect(filter([old], { cfg: visibilityConfig("agent") })).resolves.toEqual([old]);
+    },
+  );
 });

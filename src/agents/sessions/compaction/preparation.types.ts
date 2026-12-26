@@ -1,7 +1,9 @@
+import type { TransportOutputClamp, TransportStream } from "@openclaw/ai/transports";
 import type { CompactionSettings } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
 
 export type CompactionRequestBudget = Readonly<{
   contextWindow: number;
+  replyTokens?: number;
   reserveTokens: number;
   fixedTokens: number;
   pendingTokens: number;
@@ -9,6 +11,17 @@ export type CompactionRequestBudget = Readonly<{
   pendingUserTokens?: number;
   pendingUserIdempotencyKey?: string;
 }>;
+
+export type CompactionTransportBudget = Pick<
+  CompactionRequestBudget,
+  "contextWindow" | "replyTokens"
+> &
+  Readonly<{
+    outputClamp?: TransportOutputClamp;
+    additionalInputTokens?: number;
+    summaryOutputMutable?: boolean;
+    resolveOutputTokens?: TransportStream["resolveOutputTokens"];
+  }>;
 
 export type CompactionRequestConstraints = Readonly<{
   requestBudget?: CompactionRequestBudget;

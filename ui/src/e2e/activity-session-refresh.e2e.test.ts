@@ -88,6 +88,22 @@ async function openTitleSearch(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps Activity search reachable on a zoomed phone", async () => {
+    await suite.withPage(
+      { viewport: { width: 160, height: 320 }, hasTouch: true, locale: "en-US" },
+      async ({ page }) => {
+        await openHistory(page, "agent:main:north", "North");
+        const { field } = titleSearchControls(page);
+        await field.tap({ timeout: 3000 });
+        await expect
+          .poll(() => field.evaluate((input) => input === document.activeElement))
+          .toBe(true);
+        await page.keyboard.type("North");
+        await expect.poll(() => field.inputValue()).toBe("North");
+      },
+    );
+  });
+
   it("offers a Running retry when only the running read fails and recovers the old run", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },
@@ -206,7 +222,14 @@ suite.define(() => {
         const state = {
           history: gate(),
           running: null as ReturnType<typeof gate> | null,
-          active: [migration],
+          active: [
+            migration,
+            ...Array.from({ length: 15 }, (_, index) => ({
+              ...migration,
+              key: `agent:main:running-${index}`,
+              label: `Running session ${index + 1}`,
+            })),
+          ],
         };
         const gateway = await installMockGateway(
           page,
@@ -244,9 +267,16 @@ suite.define(() => {
 
         state.history = gate();
         state.history.open(chatSessionListResponse([notes]));
+        await page
+          .locator(`[data-activity-session="${state.active.at(-1)!.key}"]`)
+          .scrollIntoViewIfNeeded();
+        await expect
+          .poll(() => page.locator(".activity-feed__main").evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(0);
         await feedback.getByRole("button", { name: "Retry" }).click();
         await expectCount(page.locator(`[data-activity-session="${notes.key}"]`)).toBe(1);
         expect(await row.count()).toBe(1);
+        await page.screenshot({ path: path.join(suite.artifactDir, "recent-retry-after.png") });
 
         const historyReads = async () =>
           (await gateway.getRequests("sessions.list", { includePeople: true })).length;

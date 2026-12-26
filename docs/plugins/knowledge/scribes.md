@@ -55,10 +55,9 @@ original title. If setup stopped before scheduling, choose **Turn on** next to
   retire 15 written Timelines and review 6 pages; a nightly run, 10 and 5.
   Both start at 3:45 AM. Nightly uses more tokens.
 - **Learn from chat history** saves decisions, preferences, commitments, and
-  lessons from sessions of the agent running the scribe. It skips other
-  agents' sessions. Ongoing runs check for newly finished sessions daily at
-  4:00 AM. A conversation that cannot be read completely is retried by a later
-  run. Defaults are active sessions from the last 30 days.
+  lessons. Defaults: this agent’s active chats from the last 30 days, daily at
+  4 AM. See **Recent runs** for remaining chats. Later runs skip unchanged chats
+  and retry incomplete reads.
 - **Learn from Granola** turns each meeting into a meeting page and saves its
   decisions and commitments. It needs the [Granola plugin](#the-granola-plugin).
   Ongoing runs check on weekdays at 10 AM, 2 PM, and 6 PM. Defaults are meetings
@@ -104,11 +103,11 @@ memories** to copy them too.
 
 Scribes remember what they have read, so later runs skip it. A mail thread
 or Notion page is read again only when it changes.
-Progress is stored with the agent's private store, not on pages, and is backed up
-and removed with it.
+Keep the original and numbered **Learn from conversations** checkpoint notes
+active. Archiving them can make chat history appear unread again.
 
-If you have an older `Knowledge scribe checkpoint · <scribe>` note page, the first
-run imports it. You can archive the page afterwards.
+Other scribes that import an older checkpoint note into private store progress
+no longer need that note after import.
 
 ### The Granola plugin
 
@@ -376,12 +375,13 @@ Each run ends its reply with a status line, such as
 
 Per-run targets:
 
-| Scribe             | Scheduled run                                         | One-time run          |
-| ------------------ | ----------------------------------------------------- | --------------------- |
-| Learn from Granola | 4 meetings                                            | Every pending meeting |
-| Learn from Mail    | 10 threads, oldest change first; triages at most 80   | Every listed thread   |
-| Learn from Notion  | 8 pages, oldest edit first; fetches at most 40        | Every listed page     |
-| Learn from Slack   | 6 channels with new messages, oldest checkpoint first | Every channel         |
+| Scribe                  | Scheduled run                                                     | One-time run          |
+| ----------------------- | ----------------------------------------------------------------- | --------------------- |
+| Learn from chat history | All time with inventory support: 8 chats, oldest unreviewed first | Every pending chat    |
+| Learn from Granola      | 4 meetings                                                        | Every pending meeting |
+| Learn from Mail         | 10 threads, oldest change first; triages at most 80               | Every listed thread   |
+| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40                    | Every listed page     |
+| Learn from Slack        | 6 channels with new messages, oldest checkpoint first             | Every channel         |
 
 A Granola run reports `needs attention` when it left meetings pending and ingested
 none. A meeting stays pending while it is being recorded or its transcript is not

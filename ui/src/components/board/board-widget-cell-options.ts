@@ -46,6 +46,7 @@ export type BoardWidgetCellProps = {
   contentHeightPx?: number;
   fitAutoContent?: boolean;
   pageChrome?: boolean;
+  fillsPage?: boolean;
   tabs?: readonly BoardTab[];
   session?: BoardGetParams;
   sessionKey?: string;

@@ -33,3 +33,7 @@ export function snapshotOf(
   kind?: "issue" | "pull-request",
   inspectChecks?: boolean,
 ): Promise<Record<string, unknown>>;
+export function snapshotAfterComment(
+  comment: unknown,
+  ...args: Parameters<typeof snapshotOf>
+): ReturnType<typeof snapshotOf>;

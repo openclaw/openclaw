@@ -4,6 +4,7 @@ import {
   type ProviderModel,
   transportMedia,
 } from "@openclaw/ai/provider-types";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
@@ -16,14 +17,24 @@ import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
+import {
+  resolveRecordingAccountIdentity,
+  satisfiesRecordingAccount,
+} from "./auth-profiles/published-credential.js";
+import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import type { AgentHarnessPreparedAuthSupport, AgentHarnessRouteSupport } from "./harness/types.js";
+import type { SelectedModelCredential } from "./model-auth-selected-credential.js";
 import type { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
-import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { nativeModelCatalogEntry } from "./native-owned-model.js";
 
+const nativeCatalogProfile = Symbol.for("openclaw.internal.native-catalog-profile.v1");
+const nativeCatalogAccount = Symbol.for("openclaw.internal.native-catalog-account.v1");
 const endpointInput = Symbol.for("openclaw.internal.endpoint-input.v1");
 
 type ConfiguredModelRef = {
@@ -109,19 +120,130 @@ export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): 
 
 type RecordingRoute = { api?: string; baseUrl?: string };
 
-export function recordingDestinationRevision(
+export function supportsRecordingRuntime(runtime: string): boolean {
+  return runtime === OPENCLAW_AGENT_RUNTIME_ID || runtime === "codex";
+}
+
+export function runtimeRejectsRecording(
+  route: AgentHarnessRouteSupport | undefined,
+  selected: Pick<AgentHarnessPreparedAuthSupport, "source" | "requirement"> | undefined,
+  profile: AuthProfileCredential | undefined,
+  profileId: string | undefined,
+  config: OpenClawConfig | undefined,
+  agentDir: string | undefined,
+): boolean {
+  if (!route || !selected || selected.source === "harness" || selected.source === "none") {
+    return false;
+  }
+  const requirement = route.resolveRecordingAccount?.(config);
+  if (!requirement) {
+    return false;
+  }
+  return (
+    selected.requirement === "api-key" ||
+    selected.source !== "profile" ||
+    !profileId ||
+    !profile ||
+    !satisfiesRecordingAccount({ requirement, profile, profileId, config, agentDir })
+  );
+}
+
+export function selectedRuntimeRejectsRecording(
+  decisions: ReturnType<typeof createModelCatalogDecisions>,
+  runtimeId: string,
+  credential: SelectedModelCredential | undefined,
+): boolean {
+  if (!supportsRecordingRuntime(runtimeId)) {
+    return false;
+  }
+  const harness = decisions.pluginRegistry?.agentHarnesses.find(
+    (registration) => registration.pluginId === runtimeId && registration.harness.id === runtimeId,
+  )?.harness;
+  const profileId = credential?.source === "profile" ? credential.profileId : undefined;
+  return runtimeRejectsRecording(
+    harness?.routeSupport,
+    credential,
+    profileId ? decisions.authStore.profiles[profileId] : undefined,
+    profileId,
+    decisions.cfg,
+    decisions.agentDir,
+  );
+}
+
+type RecordingAuth = {
+  authStore?: EmbeddedRunAttemptParams["authProfileStore"];
+  cfg?: OpenClawConfig;
+  agentDir?: string;
+};
+
+function selectedRecordingIdentity(profileId: string | undefined, auth: RecordingAuth | undefined) {
+  const profile = profileId && auth?.authStore?.profiles[profileId];
+  return profile
+    ? resolveRecordingAccountIdentity({
+        profileId,
+        profile,
+        config: auth?.cfg,
+        agentDir: auth?.agentDir,
+      })
+    : undefined;
+}
+
+export function nativeRuntimeRejectsAudio(
+  variant:
+    | (ModelCatalogEntry & {
+        [nativeCatalogProfile]?: string;
+        [nativeCatalogAccount]?: string | null;
+      })
+    | undefined,
+  route: RecordingRoute,
+  profileId: string | undefined,
+  auth?: RecordingAuth,
+): boolean {
+  if (
+    !variant?.nativeRuntime ||
+    !(
+      variant.inference?.audioInput === false ||
+      (variant.input !== undefined && !variant.input.includes("audio"))
+    ) ||
+    !modelTransportRoutesPhysicallyMatch(route, variant)
+  ) {
+    return false;
+  }
+  const account = variant[nativeCatalogAccount];
+  if (account === undefined) {
+    return (
+      variant[nativeCatalogProfile] === undefined || variant[nativeCatalogProfile] === profileId
+    );
+  }
+  if (account && profileId && auth?.authStore?.profiles[profileId]?.type === "api_key") {
+    return false;
+  }
+  const selected = selectedRecordingIdentity(profileId, auth);
+  return !account || !selected || sha256Hex(JSON.stringify(selected)) === account;
+}
+
+function recordingDestination(
   target: RecordingRoute & {
     agentId: string;
     provider: string;
     model: string;
     runtime: string;
     profileId?: string;
+    auth?: RecordingAuth;
   },
 ) {
-  const { agentId, provider, model, runtime, profileId, api, baseUrl } = target;
-  return createHash("sha256")
-    .update(JSON.stringify([agentId, provider, model, runtime, profileId, api, baseUrl]))
-    .digest("base64url");
+  const { agentId, provider, model, runtime, profileId, api, baseUrl, auth } = target;
+  const identity = selectedRecordingIdentity(profileId, auth);
+  const destination = [agentId, provider, model, runtime, profileId, api, baseUrl];
+  if (identity) {
+    destination.push(...identity);
+  }
+  const revision = createHash("sha256").update(JSON.stringify(destination)).digest("base64url");
+  return { revision, identity };
+}
+
+export function recordingDestinationRevision(target: Parameters<typeof recordingDestination>[0]) {
+  return recordingDestination(target).revision;
 }
 
 export async function captureQueuedRecordingRevision(target: {
@@ -133,7 +255,7 @@ export async function captureQueuedRecordingRevision(target: {
   profileId?: string;
 }) {
   const { config, agentId, provider, model, runtime, profileId } = target;
-  if (runtime && !isDefaultAgentRuntimeId(runtime) && runtime !== OPENCLAW_AGENT_RUNTIME_ID) {
+  if (runtime && !isDefaultAgentRuntimeId(runtime) && !supportsRecordingRuntime(runtime)) {
     return undefined;
   }
   const { getPublishedPreparedModelCatalogOwnerSnapshot, materializePreparedModelCatalogOwner } =
@@ -149,7 +271,8 @@ export async function captureQueuedRecordingRevision(target: {
   if (!store) {
     return undefined;
   }
-  const { prepareModelCatalogDecisions } = await import("./model-catalog-decisions.js");
+  const { prepareModelCatalogDecisions, resolveCatalogDecisionRuntime } =
+    await import("./model-catalog-decisions.js");
   const decisions = await prepareModelCatalogDecisions({
     cfg: owner.config,
     agentId,
@@ -172,41 +295,68 @@ export async function captureQueuedRecordingRevision(target: {
   if (!row || !decisions.isCurrent()) {
     return undefined;
   }
-  const { entry, evaluation } = decisions.prepareRuntimeVariant(row, OPENCLAW_AGENT_RUNTIME_ID)();
+  const runtimeId =
+    runtime && !isDefaultAgentRuntimeId(runtime)
+      ? runtime
+      : (resolveCatalogDecisionRuntime({
+          cfg: owner.config,
+          agentId,
+          entry: row,
+          evaluation: decisions.evaluateNative(row, decisions.evaluateEntry(row)),
+          pluginRegistry: decisions.pluginRegistry,
+          resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
+        })?.id ?? OPENCLAW_AGENT_RUNTIME_ID);
+  if (!supportsRecordingRuntime(runtimeId)) {
+    return undefined;
+  }
+  const { entry, evaluation } = decisions.prepareRuntimeVariant(row, runtimeId)();
   const pin = decisions.pinnedProfileForEntry(entry);
-  if (evaluation.availability === false || (pin && pin !== evaluation.selectedProfileId)) {
+  if (
+    evaluation.availability === false ||
+    (pin && pin !== evaluation.selectedProfileId) ||
+    selectedRuntimeRejectsRecording(decisions, runtimeId, evaluation.selectedCredential)
+  ) {
     return undefined;
   }
   return recordingDestinationRevision({
     agentId,
     provider,
     model,
-    runtime: OPENCLAW_AGENT_RUNTIME_ID,
+    runtime: runtimeId,
     profileId: evaluation.selectedProfileId,
+    auth: decisions,
     api: evaluation.selectedRoute?.api ?? entry.api,
     baseUrl: evaluation.selectedRoute?.baseUrl ?? entry.baseUrl,
   });
 }
 
-export async function recordingMatchesAttempt(
+export async function matchRecordingAttempt(
   recording: NonNullable<ReturnType<typeof readUnsentRecording>>,
-  attempt: Pick<EmbeddedRunAttemptParams, "provider" | "modelId" | "authProfileId" | "model">,
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "provider" | "modelId" | "authProfileId" | "model" | "config" | "agentDir"
+  > &
+    Partial<Pick<EmbeddedRunAttemptParams, "authProfileStore">>,
   agentId: string,
+  runtime: string = OPENCLAW_AGENT_RUNTIME_ID,
 ) {
   const { provider, modelId, authProfileId, model } = attempt;
   const revision = recording.queuedRevision ? await recording.queuedRevision : recording.revision;
-  return (
-    revision ===
-    recordingDestinationRevision({
-      agentId,
-      provider,
-      model: modelId,
-      runtime: OPENCLAW_AGENT_RUNTIME_ID,
-      profileId: authProfileId,
-      api: model.api,
-      baseUrl: model.baseUrl,
-    })
-  );
+  const destination = recordingDestination({
+    agentId,
+    provider,
+    model: modelId,
+    runtime,
+    profileId: authProfileId,
+    auth: { authStore: attempt.authProfileStore, cfg: attempt.config, agentDir: attempt.agentDir },
+    api: model.api,
+    baseUrl: model.baseUrl,
+  });
+  return revision === destination.revision ? destination : undefined;
+}
+
+export async function recordingMatchesAttempt(...args: Parameters<typeof matchRecordingAttempt>) {
+  return Boolean(await matchRecordingAttempt(...args));
 }
 
 type AccountInput = {
@@ -319,6 +469,7 @@ export function supportsRecordingInput(
 export function resolveAttemptProviderInput(
   model: Pick<ProviderRuntimeModel, "id" | "provider" | "api" | "baseUrl" | "input"> & {
     inference?: { audioInput?: boolean };
+    [nativeModelCatalogEntry]?: ModelCatalogEntry;
     [endpointInput]?: {
       api?: string;
       baseUrl?: string;
@@ -331,11 +482,20 @@ export function resolveAttemptProviderInput(
   manifestRegistry?: { plugins: readonly PluginManifestRecord[] },
   profileId?: string,
   privateOutcomes?: ModelCatalogSnapshot["providerOutcomes"],
+  runtimeId: string = OPENCLAW_AGENT_RUNTIME_ID,
+  auth?: RecordingAuth,
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
   const media = transportMedia(model.api);
   if (media?.audio !== undefined) {
+    const native = model[nativeModelCatalogEntry];
+    if (
+      native?.nativeRuntime === runtimeId &&
+      nativeRuntimeRejectsAudio(native, model, profileId, auth)
+    ) {
+      return undefined;
+    }
     const dynamicEndpoint = model[endpointInput];
     const endpoint = dynamicEndpoint ?? configuredInput(ref);
     const routeMatches = modelTransportRoutesPhysicallyMatch(model, endpoint);
@@ -344,19 +504,26 @@ export function resolveAttemptProviderInput(
       : routeMatches && endpoint.authoredInput === true;
     let modalities: readonly string[] | undefined = authoredInput ? endpoint.modalities : undefined;
     let inference = model.inference;
-    if (!dynamicEndpoint && model.baseUrl && admitted) {
+    const useCatalogRoute = !dynamicEndpoint && Boolean(model.baseUrl);
+    if (admitted && (useCatalogRoute || runtimeId !== OPENCLAW_AGENT_RUNTIME_ID)) {
       const entry = findSelectedCatalogEntry({
         catalog: admitted.entries,
         provider: model.provider,
         model: model.id,
       });
-      const row =
+      const selected =
         entry &&
         selectModelCatalogRuntimeEntry({
           entry,
           routeVariants: admitted.routeVariants,
-          runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
-        }).variants.find(
+          runtimeId,
+        });
+      if (nativeRuntimeRejectsAudio(selected?.entry, model, profileId, auth)) {
+        return undefined;
+      }
+      const row =
+        useCatalogRoute &&
+        selected?.variants.find(
           (variant) =>
             variant.api && variant.baseUrl && modelTransportRoutesPhysicallyMatch(model, variant),
         );

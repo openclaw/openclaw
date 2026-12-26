@@ -111,6 +111,7 @@ async function signWithLoader(controller: ServiceWorker | undefined | null, stat
     const result = await new Promise<{
       ok: boolean;
       device?: DeviceProof;
+      reason?: string;
     }>((resolve, reject) => {
       const expiry = AbortSignal.timeout(
         Math.max(1, Math.min(120000, statement.expiresAtMs - Date.now())),
@@ -123,6 +124,11 @@ async function signWithLoader(controller: ServiceWorker | undefined | null, stat
       port1.start();
       controller.postMessage({ type: "ocl-v2-sign-membership", statement }, [port2]);
     });
+    if (!result.ok && result.reason?.startsWith("keys_")) {
+      throw Object.assign(new Error(`This browser cannot use its device keys (${result.reason})`), {
+        code: "device_keys_unusable",
+      });
+    }
     if (!result.ok || !result.device || navigator.serviceWorker.controller !== controller) {
       throw new Error("Membership approval expired");
     }

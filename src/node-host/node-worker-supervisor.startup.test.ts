@@ -239,15 +239,26 @@ ${TEST_WORKER_SOURCE}`,
     },
   );
 
-  it("does not open or signal a child after markRunning observes its terminal receipt", async () => {
-    await using f = fixture({ capacity: 1 });
-    const { supervisor, workspaceDir, capacities } = f;
+  it("does not open or signal a child after markRunning observes its terminal receipt", async ({
+    signal: testSignal,
+  }) => {
+    let adapter: NodeWorkerChildAdapter | undefined;
+    const released = createDeferred<{ total: number; available: number }>();
+    await using f = fixture({
+      capacity: 1,
+      onCapacityChanged: (capacity) => {
+        // Initialization also publishes a free slot before the child is created.
+        if (adapter && capacity.available > 0) {
+          released.resolve(capacity);
+        }
+      },
+    });
+    const { supervisor, workspaceDir } = f;
     const input = launchInput(workspaceDir, "fast-terminal-launch", "fast-terminal");
     let opened: MockInstance | undefined;
     let signalled: MockInstance | undefined;
     let childExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     let cleanupSettled = false;
-    let adapter: NodeWorkerChildAdapter | undefined;
     observeNodeWorkerAdapters((child) => {
       adapter = child;
       child.onExit((code, signal) => {
@@ -279,9 +290,7 @@ ${TEST_WORKER_SOURCE}`,
     });
 
     expect(await f.launch(input)).toMatchObject({ state: "completed" });
-    await vi.waitFor(() => expect(capacities.at(-1)).toEqual({ total: 1, available: 1 }), {
-      timeout: 5_000,
-    });
+    expect(await withinTest(released.promise, testSignal)).toEqual({ total: 1, available: 1 });
     expect(childExit).toEqual({ code: 0, signal: null });
     expect([cleanupSettled, adapter?.stdin?.destroyed]).toEqual([true, true]);
     expect(opened).not.toHaveBeenCalled();

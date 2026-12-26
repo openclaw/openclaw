@@ -170,13 +170,6 @@ export function projectAgentHistoryActivity(
   const entries = messages.map(({ messageId, message }) => {
     const record = asOptionalRecord(message);
     const metadata = asOptionalRecord(record?.["__openclaw"]);
-    if (
-      record?.role === "user" &&
-      !metadata?.steerTargetRunId &&
-      !(record.excludeFromContext === true && metadata?.contextFreeCommand === true)
-    ) {
-      turn += 1;
-    }
     const nestedActivity = readNestedToolActivity(message);
     const nested = nestedActivity?.details;
     const content = nestedActivity
@@ -190,6 +183,18 @@ export function projectAgentHistoryActivity(
         ? [value]
         : [];
     });
+    const onlyToolResults =
+      blocks.length > 0 &&
+      blocks.length === content.length &&
+      blocks.every((block) => isToolResultContentType(block.type));
+    if (
+      record?.role === "user" &&
+      !onlyToolResults &&
+      !metadata?.steerTargetRunId &&
+      !(record.excludeFromContext === true && metadata?.contextFreeCommand === true)
+    ) {
+      turn += 1;
+    }
     if (
       record &&
       (isToolResultContentType(record.role) || record.role === "tool" || record.role === "function")
