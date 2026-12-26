@@ -69,7 +69,11 @@ import type { HumanMentionAccess } from "./components/chat-composer-mention-menu
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
-import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
+import {
+  chatFailureRunId,
+  reconcileChatRunLifecycle,
+  replayPendingChatAbort,
+} from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
   currentInlineSessionApproval,
@@ -638,7 +642,15 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         startupSessionKey,
         historyRefresh.then(() => getChatHistoryLoadState(state).phase === "committed"),
       );
+      const selected = selectedChatSessionRow(state);
       const authVersion = state.modelAuthStatusRequestVersion;
+      if (
+        readsAvailable &&
+        !reactionOwnerChanged &&
+        chatFailureRunId(state.chatRunError, selected)
+      ) {
+        void refreshChatModelAuthStatus(state);
+      }
       void historyRefresh.finally(() => {
         if (
           clientIsCurrent() &&
@@ -650,10 +662,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         void finishStartup();
       });
       void state.loadAssistantIdentity();
-      this.syncSessionSuggestionTarget(
-        resolveChatAgentId(state) ?? "main",
-        selectedChatSessionRow(state),
-      );
+      this.syncSessionSuggestionTarget(resolveChatAgentId(state) ?? "main", selected);
     }
     if (resumeOutboxes && !catalogRouteKey) {
       this.chatState.composerPersistence.persistChangedState();

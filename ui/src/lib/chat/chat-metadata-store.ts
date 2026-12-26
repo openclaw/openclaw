@@ -383,7 +383,7 @@ export function beginChatMetadataPublication(
 
 export function retireChatMetadataRefresh(client: GatewayBrowserClient, scope: ChatMetadataParams) {
   const entry = metadataEntryFor(client, scope);
-  entry.refreshRevision += 1;
+  entry.catalogRevision += 1;
   entry.refreshAfter = undefined;
   const previous = entry.refresh;
   entry.refresh = undefined;

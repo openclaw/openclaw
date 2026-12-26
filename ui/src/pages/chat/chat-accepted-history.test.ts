@@ -1,6 +1,12 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
-import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import {
+  beginChatMetadataPublication,
+  revalidateChatMetadata,
+  subscribeChatMetadata,
+} from "../../lib/chat/chat-metadata-store.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -13,10 +19,112 @@ import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
 import { readRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
-import { readChatRequiredWorkerInferenceProfileId, refreshPageChat } from "./chat-state-refresh.ts";
+import {
+  readChatRequiredWorkerInferenceProfileId,
+  refreshChatModelCatalogOnDemand,
+  refreshPageChat,
+  retireChatMetadataRequests,
+} from "./chat-state-refresh.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
+
+it.each([
+  "required",
+  "unrestricted",
+  "missing",
+  "legacy",
+  "retired",
+  "invalidated",
+  "superseded",
+] as const)(
+  "settles only current startup policy after opening the model picker (%s)",
+  async (policy) => {
+    const hello = gatewayHelloForMethods(["chat.startup", "chat.metadata", "models.list"]);
+    if (policy !== "legacy") {
+      hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    }
+    const history = createDeferred<unknown>();
+    const catalog = createDeferred<unknown>();
+    const startup = vi
+      .fn()
+      .mockReturnValueOnce(history.promise)
+      .mockResolvedValue({
+        messages: [],
+        metadata: { requiredWorkerInferenceProfileId: "replacement" },
+      });
+    const scope = { agentId: "main", sessionKey: "agent:main:active" };
+    const host = makeChatPageHost({
+      sessionKey: scope.sessionKey,
+      hello,
+      requestHandlers: {
+        "chat.startup": startup,
+        "models.list": () => catalog.promise,
+        "chat.metadata": { commands: [] },
+      },
+    });
+    const client = host.client!;
+    const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    const published: (string | undefined)[] = [];
+    const release = subscribeChatMetadata(client, scope, (update) => {
+      if (update.type === "worker-profile") {
+        published.push(update.profileId);
+      }
+    });
+    onTestFinished(() => {
+      release();
+      retireChatMetadataRequests(host);
+      currentHello.mockRestore();
+      catalog.resolve({ models: [] });
+      history.resolve({ messages: [] });
+    });
+    const opening = refreshPageChat(host, {
+      startup: true,
+      awaitHistory: true,
+      deferBranches: true,
+    });
+    await waitForFast(() => expect(startup).toHaveBeenCalledTimes(1));
+    expect(host.chatModelCatalog).toEqual([]);
+    const picker = refreshChatModelCatalogOnDemand(host);
+    const models = [{ id: "fresh", name: "Fresh", provider: "test" }];
+    catalog.resolve({ models });
+    await picker;
+    expect(host.chatModelCatalog).toEqual(models);
+    expect(published).toEqual([]);
+    if (policy === "retired") {
+      host.connectionEpoch += 1;
+    } else if (policy === "invalidated") {
+      invalidateChatMetadataStore(client, scope, undefined, "preserve");
+    } else if (policy === "superseded") {
+      beginChatMetadataPublication(client, scope).publishWorkerProfile("replacement");
+    }
+    const metadata =
+      policy === "unrestricted"
+        ? { swarmEnabled: false }
+        : {
+            requiredWorkerInferenceProfileId: "original",
+            ...(policy === "legacy" ? { commands: [] } : {}),
+          };
+    history.resolve({ messages: [], ...(policy === "missing" ? {} : { metadata }) });
+    await opening;
+    const recovered = policy === "missing" || policy === "invalidated";
+    if (recovered) {
+      await waitForFast(() => expect(published).toEqual(["replacement"]));
+    }
+    const expected =
+      recovered || policy === "superseded"
+        ? "replacement"
+        : policy === "unrestricted" || policy === "retired"
+          ? undefined
+          : "original";
+    expect(published).toEqual(policy === "retired" ? [] : [expected]);
+    expect(readChatRequiredWorkerInferenceProfileId(host)).toBe(expected);
+    expect(startup).toHaveBeenCalledTimes(recovered ? 2 : 1);
+    expect(requestCalls(host.request, "models.list")).toHaveLength(1);
+    expect(requestCalls(host.request, "chat.metadata")).toHaveLength(policy === "missing" ? 1 : 0);
+    expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
+  },
+);
 
 it.each(["missing", "required", "unrestricted"] as const)(
   "keeps worker policy independent of command refresh after %s startup metadata",

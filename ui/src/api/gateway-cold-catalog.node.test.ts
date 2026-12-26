@@ -3,8 +3,11 @@ import {
   projectHelloFeatures,
   takeHelloFeatureCatalogOffer,
 } from "../../../src/gateway/server/ws-connection/hello-feature-catalog.js";
-import { persistBootRecord, resolveBootRecordAuth } from "../app/boot-record.ts";
-import { createGatewayCredentials } from "../app/gateway-store.credentials.ts";
+import { clearBootRecords, persistBootRecord, resolveBootRecordAuth } from "../app/boot-record.ts";
+import {
+  createGatewayCredentials,
+  readCredentialBootRecord,
+} from "../app/gateway-store.credentials.ts";
 import {
   isGatewayCapabilityAdvertised,
   isGatewayMethodAdvertised,
@@ -519,7 +522,10 @@ it.each([
 it("does not trust the stored owner alone after the boot record is retired", async () => {
   await seed();
   const options = createGatewayCredentials(true).prepare(connection, false, null);
-  localStorage.removeItem("openclaw.control.bootRecord.v1:" + url);
+  expect(options.offlineRecoveryScope).toBe(owner);
+  clearBootRecords(url, { recoveryScope: owner });
+  expect(readCredentialBootRecord(connection)).toBeNull();
+  expect(saved().record.owner).toBe(owner);
   expect((await open(options)).offered).toBe("");
 });
 
