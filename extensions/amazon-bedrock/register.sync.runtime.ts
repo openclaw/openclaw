@@ -116,13 +116,14 @@ async function resolveAppProfileTraits(
     const region = modelId.split(":")[3] || fallbackRegion;
     const sdk = await loadBedrockControlPlaneSdk();
     signal?.throwIfAborted();
-    const controlPlaneClient = sdk.createClient(region);
-    client = controlPlaneClient;
     const command = sdk.createGetInferenceProfileCommand({ inferenceProfileIdentifier: modelId });
     const resp = await runBedrockControlPlaneRequest({
       operation: "Bedrock GetInferenceProfile",
       signal,
-      send: (options) => controlPlaneClient.send(command, options),
+      send: (options) => {
+        client = sdk.createClient(region, options.abortSignal);
+        return client.send(command, options);
+      },
     });
     const models = resp.models ?? [];
     const modelArns = models.map((model) => model.modelArn ?? "");
