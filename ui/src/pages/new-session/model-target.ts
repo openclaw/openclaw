@@ -195,11 +195,17 @@ function resolveDraftInheritedThinking(
   defaults?: SessionsListResult["defaults"],
 ) {
   const roster = resolveDraftThinkingTarget(target, agent);
+  const matchingDefaults =
+    defaults?.model === roster.model && defaults?.modelProvider === roster.modelProvider
+      ? defaults
+      : undefined;
+  const agentRuntime =
+    agent?.agentRuntime ?? matchingDefaults?.agentRuntime ?? target?.entry?.agentRuntime;
   const row = resolveThinkingProfileForSession(
     {
       model: roster.model,
       modelProvider: roster.modelProvider,
-      agentRuntime: agent?.agentRuntime ?? defaults?.agentRuntime ?? target?.entry?.agentRuntime,
+      agentRuntime,
     },
     undefined,
     catalog,
@@ -207,17 +213,14 @@ function resolveDraftInheritedThinking(
   if (!row?.thinkingLevels) {
     return { session: roster, defaults };
   }
-  const rosterDefault =
-    agent?.thinkingDefault ??
-    (defaults?.model === roster.model && defaults?.modelProvider === roster.modelProvider
-      ? defaults?.thinkingDefault
-      : undefined);
+  const rosterDefault = agent?.thinkingDefault ?? matchingDefaults?.thinkingDefault;
   const confirmed = row.thinkingLevels.some(
     (level) => !level.fallback && level.id === rosterDefault,
   );
   return {
     session: {
       ...roster,
+      agentRuntime,
       thinkingLevels: row.thinkingLevels,
       thinkingOptions: undefined,
       thinkingDefault: confirmed ? rosterDefault : row.thinkingDefault,

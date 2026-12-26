@@ -7,6 +7,7 @@ import {
   resolveCurrentThinkingLevel,
   resolveThinkingCommandArgOptionsForSession,
   resolveThinkingLevelInput,
+  resolveThinkingProfileForSession,
 } from "./thinking.ts";
 
 type SelectParams = Parameters<typeof resolveChatThinkingSelectState>[0];
@@ -321,5 +322,34 @@ it.each([{ ids: [] as string[] }, { ids: ["ultra"] }])(
     };
     const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
     expect(state.inherited.value).toBe("");
+  },
+);
+
+it.each([undefined, { agentRuntime: { id: "auto", source: "implicit" as const } }])(
+  "promotes levels of the inherited runtime, not the primary one, for session %j",
+  (session) => {
+    const levels = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+    const entry = model({
+      agentRuntime: { id: "primary", source: "model" },
+      thinkingLevels: levels(["low", "high"]),
+      runtimeChoices: [
+        {
+          agentRuntime: { id: "alternative", source: "model" },
+          thinkingLevels: levels(["low", "medium"]),
+        },
+      ],
+    });
+    const profile = resolveThinkingProfileForSession(
+      session,
+      {
+        modelProvider: entry.provider,
+        model: entry.id,
+        contextTokens: null,
+        agentRuntime: { id: "alternative", source: "defaults" },
+        thinkingLevels: [{ id: "high", label: "high", fallback: true }],
+      },
+      [entry],
+    );
+    expect(profile?.thinkingLevels?.map(({ id }) => id)).toEqual(["low", "medium"]);
   },
 );

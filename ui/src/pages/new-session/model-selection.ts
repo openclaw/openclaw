@@ -187,6 +187,7 @@ export abstract class NewSessionModelSelection {
   }
 
   protected applyModelSelection(selection: ReturnType<typeof reconcileDraftModelSelection>) {
+    const remembered = this.rememberedThinkingLevel;
     const changed =
       this.selected !== selection.model ||
       this.agentRuntime !== selection.agentRuntime ||
@@ -195,9 +196,7 @@ export abstract class NewSessionModelSelection {
     this.selected = selection.model;
     this.agentRuntime = selection.agentRuntime;
     this.thinkingLevel = selection.thinkingLevel;
-    if (selection.thinkingLevel) {
-      this.withheldThinkingLevel = "";
-    }
+    this.withheldThinkingLevel = selection.thinkingLevel ? "" : remembered;
     this.fastMode = selection.fastMode;
     return changed;
   }

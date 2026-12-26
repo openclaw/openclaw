@@ -472,6 +472,83 @@ it("drops a stale roster default that the refreshed row no longer confirms", asy
   await waitForFast(() => expect(offered().thinkingDefaults?.thinkingDefault).toBe("medium"));
 });
 
+it.each(["demo/low", ""])(
+  "restores an active effort after a direct switch through %j",
+  async (through) => {
+    const { control, load, request, stored, save } = setupRemembered();
+    request.mockResolvedValue({
+      models: [...rememberedCatalog(["low", "medium"]), ...effortModels],
+    });
+    save({ model: "demo/deep", thinkingLevel: "high" });
+    load();
+    await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+    control.selectModel(through);
+
+    expect(control.thinkingLevel).toBe("");
+    expect(stored()).toBe("high");
+
+    control.selectModel("demo/deep");
+
+    expect(control.thinkingLevel).toBe("high");
+  },
+);
+
+it("reads another model's inherited runtime only for that model", () => {
+  const catalog = rememberedCatalog(["low", "high"]).map((entry) =>
+    Object.assign(entry, {
+      runtimeChoices: [
+        {
+          agentRuntime: { id: "alternative", source: "model" as const },
+          thinkingLevels: levels(["low", "medium"]),
+        },
+      ],
+    }),
+  );
+  const { thinkingLevel } = modelTarget.reconcileDraftModelSelection({
+    model: "",
+    thinkingLevel: "high",
+    confirmedThinkingOnly: true,
+    agent: { id: "main", model: { primary: "openai/gpt-5.6-sol" } },
+    defaults: {
+      modelProvider: "openai",
+      model: "gpt-5.6-luna",
+      contextTokens: null,
+      agentRuntime: { id: "alternative", source: "defaults" },
+    },
+    catalog,
+  });
+  expect(thinkingLevel).toBe("high");
+});
+
+it("does not borrow the primary runtime's levels when the inherited row is all fallback", () => {
+  const catalog = rememberedCatalog(["low", "high"]).map((entry) =>
+    Object.assign(entry, {
+      runtimeChoices: [
+        {
+          agentRuntime: { id: "alternative", source: "model" as const },
+          thinkingLevels: levels(["low", "high"]).map((level) =>
+            Object.assign(level, { fallback: true as const }),
+          ),
+        },
+      ],
+    }),
+  );
+  const { thinkingLevel } = modelTarget.reconcileDraftModelSelection({
+    model: "",
+    thinkingLevel: "high",
+    confirmedThinkingOnly: true,
+    defaults: {
+      modelProvider: "openai",
+      model: "gpt-5.6-sol",
+      contextTokens: null,
+      agentRuntime: { id: "alternative", source: "defaults" },
+    },
+    catalog,
+  });
+  expect(thinkingLevel).toBe("");
+});
+
 it("remembers an effort that a restricted catalog withdraws", async () => {
   const { control, load, request, emitCatalogChanged, choose, stored, save } = setupRemembered();
   const restricted = (ids: string[]) => ({
@@ -620,7 +697,7 @@ it("drops a stored model and reasoning when manual selection is denied", async (
   expect(changed).toHaveBeenLastCalledWith({ model: "", thinkingLevel: "" });
 });
 
-it("clears xhigh when an interactive model switch targets a profile ending at high", async () => {
+it("keeps xhigh remembered while a switched profile ending at high omits it", async () => {
   const { control, context, find, draw, changed } = setup([
     testModel("kimi", "k3", {
       reasoning: true,
@@ -643,7 +720,9 @@ it("clears xhigh when an interactive model switch targets a profile ending at hi
   flush();
   find("model-option", "demo/limited")!.click();
   expect(control).toMatchObject({ selected: "demo/limited", thinkingLevel: "" });
-  expect(changed).toHaveBeenLastCalledWith({ model: "demo/limited", thinkingLevel: "" });
+  expect(changed).toHaveBeenLastCalledWith({ model: "demo/limited", thinkingLevel: "xhigh" });
+  control.selectModel("kimi/k3");
+  expect(control.thinkingLevel).toBe("xhigh");
 });
 const catalog = (id: string, startTerminal = true) => ({
   id,

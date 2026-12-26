@@ -39,6 +39,10 @@ function hasConfirmedThinkingLevels(levels: ChatThinkingTarget["thinkingLevels"]
   );
 }
 
+function concreteRuntimeId(id: string | undefined): string | undefined {
+  return id === "auto" || id === "default" ? undefined : id;
+}
+
 export function resolveThinkingProfileForSession(
   session: ChatThinkingTarget | undefined,
   defaults: ThinkingSessionDefaults,
@@ -52,7 +56,8 @@ export function resolveThinkingProfileForSession(
   const provider = target?.modelProvider ?? null;
   const model = target?.model ?? null;
   const sessionRuntime = session?.agentRuntime?.id?.trim();
-  const runtime = sessionRuntime === "auto" || sessionRuntime === "default" ? "" : sessionRuntime;
+  const runtime =
+    concreteRuntimeId(sessionRuntime) || concreteRuntimeId(target?.agentRuntime?.id?.trim());
   const entry = catalog.find((candidate) => {
     const entryRuntime = candidate.agentRuntime?.id?.trim();
     return (
