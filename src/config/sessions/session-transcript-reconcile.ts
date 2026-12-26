@@ -234,7 +234,12 @@ async function reconcilePreparedTranscriptIndexesPass(
       publication = {
         execute: (command) => client.execute(command, assertCurrent, { signal: operation.signal }),
       };
-      const status = await readTranscriptIndexBacklog(client, assertCurrent, operation.signal);
+      const status = await readTranscriptIndexBacklog(
+        databaseOptions,
+        client,
+        assertCurrent,
+        operation.signal,
+      );
       sessionIds = status.sessionIds;
       pending = status.hasMore;
       if (sessionIds.length === 0) {

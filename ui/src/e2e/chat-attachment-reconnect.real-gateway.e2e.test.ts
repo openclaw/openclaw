@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { assert, expect, it, onTestFinished } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
@@ -13,6 +13,8 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import {
+  countOutboxPayloads,
+  expectOutboxPayload,
   outboxAttachment,
   outboxPageOptions,
   outboxPaneFor,
@@ -124,20 +126,20 @@ suite.define(() => {
           const request = LockManager.prototype.request.bind(navigator.locks) as (
             ...values: unknown[]
           ) => Promise<unknown>;
-          LockManager.prototype.request = function (this: LockManager, ...args: unknown[]) {
+          LockManager.prototype.request = function (name: string, ...args: unknown[]) {
             const state = window as unknown as {
               delayOutboxLock?: boolean;
               outboxLockEntered?: boolean;
               releaseOutboxLock?: () => void;
             };
-            if (!state.delayOutboxLock) {
-              return request(...args);
+            if (!state.delayOutboxLock || !name.startsWith("openclaw-outbox:")) {
+              return request(name, ...args);
             }
             state.delayOutboxLock = false;
             state.outboxLockEntered = true;
             return new Promise<void>((resolve) => {
               state.releaseOutboxLock = resolve;
-            }).then(() => request(...args));
+            }).then(() => request(name, ...args));
           } as typeof LockManager.prototype.request;
         });
         await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
@@ -186,11 +188,20 @@ suite.define(() => {
           }
           release();
         });
-        await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(1);
+        await expect.poll(() => readOutboxQueue(page)).toHaveLength(1);
+        const [queued] = await readOutboxQueue(page);
+        assert(
+          queued?.attachmentPayload && queued.sendRunId,
+          "Missing queued attachment or run ID",
+        );
+        expect(queued.text).toBe(message);
+        await expectOutboxPayload(page, queued.attachmentPayload.key);
+        expect(sends).toHaveLength(0);
         reconnectGate.resolve();
 
         await waitForControlUiGatewayReady(page);
         await expect.poll(() => sends.length, { timeout: 15_000 }).toBe(1);
+        expect(sends[0]?.params?.idempotencyKey).toBe(queued.sendRunId);
         expect(sends[0]?.params).toEqual(
           expect.objectContaining({
             sessionKey,
@@ -201,23 +212,36 @@ suite.define(() => {
         await expect.poll(() => provider.requests.length, { timeout: 15_000 }).toBe(1);
         expect(provider.requests[0]).toContain(message);
         expect(provider.requests[0]).toContain("Exact synthetic outbox bytes");
-        await outboxPaneFor(page)
+        const assistantReply = outboxPaneFor(page)
           .locator(".chat-group.assistant")
-          .getByText(reply, { exact: true })
-          .waitFor();
+          .getByText(reply, { exact: true });
+        await assistantReply.waitFor();
         await expect
           .poll(() => outboxPaneFor(page).locator(".chat-attachment-thumb").count())
           .toBe(0);
 
-        let historyText = "";
+        await expect.poll(() => readOutboxQueue(page)).toEqual([]);
         await expect
-          .poll(async () => {
-            historyText = JSON.stringify(await getClient().request("chat.history", { sessionKey }));
-            return historyText.split(message).length - 1;
+          .poll(() => countOutboxPayloads(page), {
+            message: "Delivered attachment left in IndexedDB",
           })
-          .toBe(1);
-        expect(historyText).toContain(outboxPayloadFile.name);
-        await page.waitForTimeout(1_000);
+          .toBe(0);
+
+        // Let a fresh client restore the outbox and history before checking for a replay.
+        await page.reload();
+        await waitForControlUiGatewayReady(page);
+        await assistantReply.waitFor();
+        const history = await getClient().request<{ messages: { role: string }[] }>(
+          "chat.history",
+          {
+            sessionKey,
+          },
+        );
+        const userMessages = history.messages.filter((item) => item.role === "user");
+        expect(userMessages).toHaveLength(1);
+        const saved = JSON.stringify(userMessages[0]);
+        expect(saved).toContain(message);
+        expect(saved).toContain(outboxPayloadFile.name);
         expect(sends).toHaveLength(1);
         expect(provider.requests).toHaveLength(1);
 
@@ -232,7 +256,7 @@ suite.define(() => {
           },
           chatSendFrames: sends.length,
           providerRequests: provider.requests.length,
-          persistedUserMessages: historyText.split(message).length - 1,
+          persistedUserMessages: userMessages.length,
           complete: true,
         };
         await writeFile(

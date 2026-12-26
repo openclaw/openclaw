@@ -1,6 +1,27 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import { formatPortDiagnostics } from "../../infra/ports-format.js";
+import { formatPortCommandLine, formatPortDiagnostics } from "../../infra/ports-format.js";
+import type { PortListener } from "../../infra/ports-types.js";
 import type { DaemonStatus } from "./status.gather.js";
+
+function maskCommandLines<T extends PortListener>(entries: T[]): T[] {
+  return entries.map((entry) =>
+    entry.commandLine ? { ...entry, commandLine: formatPortCommandLine(entry) } : entry,
+  );
+}
+
+export function maskStatusCommandLines<
+  T extends Pick<DaemonStatus, "port" | "portCli" | "connections">,
+>(status: T): T {
+  const { port, portCli, connections } = status;
+  return {
+    ...status,
+    ...(port && { port: { ...port, listeners: maskCommandLines(port.listeners) } }),
+    ...(portCli && { portCli: { ...portCli, listeners: maskCommandLines(portCli.listeners) } }),
+    ...(connections && {
+      connections: { ...connections, established: maskCommandLines(connections.established) },
+    }),
+  };
+}
 
 export function renderPortDiagnosticsForCli({ port }: DaemonStatus, rpcOk?: boolean): string[] {
   if (!port || port.status === undefined || port.status === "free" || rpcOk === true) {

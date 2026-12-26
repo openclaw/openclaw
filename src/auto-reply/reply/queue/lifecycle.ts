@@ -1,3 +1,4 @@
+import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
   assertProfileSignInRemains,
   type OperatorAdmissionContext,
@@ -145,6 +146,10 @@ export function markFollowupRunEnqueued(run: FollowupRun): boolean {
       completeFollowupRunLifecycle(run);
       throw error;
     }
+    const automation = run.run.scheduledAutomation;
+    if (automation) {
+      noteActiveCronJobOperator(automation.job.id, undefined);
+    }
     retainQueuedDeliveryCorrelations(run, state);
     startFollowupRunPreAdoptionHeartbeat(run);
   }
@@ -194,7 +199,11 @@ export async function prepareFollowupRunOperatorAuthority(
       return;
     }
     const automation = run.run.scheduledAutomation;
-    const restore = automation
+    const scheduled =
+      automation ||
+      (isExecCompletionInputProvenance(inputProvenance) &&
+        run.operatorAuthority.originStartGrant === "operator.cron");
+    const restore = scheduled
       ? restoreScheduledAutomationOperator
       : inputProvenance?.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
         ? restoreTalkConsultOperator
@@ -216,6 +225,9 @@ export async function prepareFollowupRunOperatorAuthority(
     });
     const release = state.releaseAuthority;
     run.operatorAuthority = restored.authority;
+    if (automation) {
+      noteActiveCronJobOperator(automation.job.id, restored.authority.profileId);
+    }
     state.releaseAuthority = restored.release;
     release?.();
     state.failure = undefined;

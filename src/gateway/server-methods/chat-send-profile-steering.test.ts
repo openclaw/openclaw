@@ -95,6 +95,10 @@ it.for([
     const entered = createDeferred();
     const release = createDeferred();
     const finished = createDeferred();
+    const consumption = createDeferred();
+    const decision = createDeferred();
+    const finishDecision = vi.fn(decision.resolve);
+    const takeDecision = vi.fn(() => finishDecision);
     const terminal = createDeferred();
     const nativeEntered = vi.fn();
     const enqueued = vi.fn();
@@ -150,17 +154,23 @@ it.for([
             assertCurrent();
             enqueued(text);
             options?.onQueueAccepted?.(true);
+            await withinTest(consumption.promise, signal);
           } finally {
             finished.resolve();
           }
         },
       },
     });
-    const request = fixture.send(undefined, { expectedProfileId: profile.id });
+    const request = fixture.send(undefined, {
+      expectedProfileId: profile.id,
+      takeSessionInterventionDecision: takeDecision,
+    });
     try {
       const respond = await withinTest(request, signal);
       expect(respond.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "started" } });
       await withinTest(entered.promise, signal);
+      expect(takeDecision).toHaveBeenCalledOnce();
+      expect(finishDecision).not.toHaveBeenCalled();
       if (older) {
         expect(older.mailbox.owner.active).toBe(operation);
         expect(older.injectionOrder.resolved).toBe(false);
@@ -175,6 +185,8 @@ it.for([
       if (older) {
         retireSessionControllerInput(older);
       }
+      await withinTest(decision.promise, signal);
+      consumption.resolve();
       await withinTest(finished.promise, signal);
       expect(nativeEntered).toHaveBeenCalledOnce();
       if (change === "same profile") {
@@ -204,6 +216,7 @@ it.for([
         expect.anything(),
       );
     } finally {
+      consumption.resolve();
       phaseObserver.mockRestore();
       if (older) {
         retireSessionControllerInput(older);

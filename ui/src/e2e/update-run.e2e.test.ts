@@ -261,7 +261,8 @@ suite.define(() => {
           status: failed.status,
           updatedAtMs: failed.updatedAtMs,
         });
-        await gateway.waitForRequest("update.runs.get", { after });
+        const refresh = await gateway.waitForRequest("update.runs.get", { after });
+        expect(refresh.params).toEqual({ runId: failed.runId });
         await gateway.resolveDeferred("update.runs.get", { run: failed });
         const error = toast.getByText("OpenClaw couldn’t finish the update.");
         await error.waitFor();
@@ -296,6 +297,7 @@ suite.define(() => {
         await card.getByRole("button", { name: "View update details", exact: true }).click();
         const inboxReport = page.locator('openclaw-modal-dialog [data-run-status="failed"]');
         await inboxReport.waitFor();
+        expect(await inboxReport.getAttribute("data-run-id")).toBe(failed.runId);
         expect(await inboxReport.textContent()).toContain("Synthetic installer output");
         expect(await toast.count()).toBe(0);
         await screenshot("update-expiry-inbox-report.png");
@@ -304,6 +306,7 @@ suite.define(() => {
         await settingsFailure
           .getByText("The new version didn’t install.", { exact: false })
           .waitFor();
+        expect(await settingsFailure.getAttribute("data-run-id")).toBe(failed.runId);
       },
     );
   });
@@ -356,7 +359,8 @@ suite.define(() => {
             status: finished.status,
             updatedAtMs: finished.updatedAtMs,
           });
-          await gateway.waitForRequest("update.runs.get", { after });
+          const refresh = await gateway.waitForRequest("update.runs.get", { after });
+          expect(refresh.params).toEqual({ runId: finished.runId });
           await gateway.resolveDeferred("update.runs.get", { run: finished });
           const warning = toast.getByText(message, { exact: true });
           await warning.waitFor();

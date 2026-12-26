@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { WebSocket } from "ws";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import {
@@ -11,7 +21,9 @@ import { PROTOCOL_VERSION, type ConnectParams } from "../../packages/gateway-pro
 import { confirmGatewayReachable } from "../cli/daemon-cli/restart-health-probe.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
+import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
 import { loadDeviceAuthTokenReadOnly, storeDeviceAuthToken } from "../infra/device-auth-store.js";
+import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import {
   loadDeviceIdentityIfPresent,
   loadOrCreateDeviceIdentity,
@@ -34,12 +46,19 @@ import {
 } from "../infra/device-pairing.js";
 import { resetLogger, setLoggerOverride } from "../logging.js";
 import { loggingState } from "../logging/state.js";
+import {
+  CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
+  CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+} from "../shared/device-bootstrap-profile.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import * as profileAuthority from "../state/user-channel-identity-operations.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
-import { CONTROL_UI_OPERATOR_SCOPES } from "./control-ui-bootstrap-contract.js";
+import {
+  CONTROL_UI_ROLE_REFRESH_CAP,
+  CONTROL_UI_OPERATOR_SCOPES,
+} from "./control-ui-bootstrap-contract.js";
 import { verifyHttpOperatorDeviceToken } from "./http-operator-device-token.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
@@ -104,8 +123,8 @@ async function closeSharedProxyGateway(): Promise<void> {
   }
 }
 
-async function sharedProxyPort() {
-  sharedProxyGateway ??= await createGatewaySuiteHarness();
+async function sharedProxyPort(port?: number) {
+  sharedProxyGateway ??= await createGatewaySuiteHarness({ port });
   return sharedProxyGateway.port;
 }
 
@@ -146,6 +165,8 @@ async function writeGatewayAuthConfig(params: {
   deviceAutoApprove?: { enabled?: boolean; scopes?: string[] };
   narrowToDeviceGrant?: boolean;
   identityScopes?: GatewayAuthConfig["identityScopes"];
+  allowUsers?: string[];
+  trustedProxies?: string[];
 }): Promise<void> {
   testState.gatewayAuth = undefined;
   await writeConfigFile({
@@ -159,7 +180,7 @@ async function writeGatewayAuthConfig(params: {
           ...(params.mode === "trusted-proxy"
             ? {
                 requiredHeaders: ["x-forwarded-proto"],
-                allowUsers: ["operator@example.com"],
+                allowUsers: params.allowUsers ?? ["operator@example.com"],
                 allowLoopback: true,
               }
             : {}),
@@ -167,7 +188,7 @@ async function writeGatewayAuthConfig(params: {
           ...(params.narrowToDeviceGrant ? { narrowToDeviceGrant: true } : {}),
         },
       },
-      trustedProxies: ["127.0.0.1"],
+      trustedProxies: params.trustedProxies ?? ["127.0.0.1"],
       controlUi: { allowedOrigins: [BROWSER_ORIGIN] },
     },
   });
@@ -708,6 +729,165 @@ describe("trusted-proxy operator device auto-approval", () => {
     expect(paired?.approvedScopes).toEqual(["operator.read"]);
     expect(paired?.approvedVia).not.toBe("trusted-proxy");
   });
+});
+
+test.each(["now", "by an earlier version"])(
+  "saves an automation from a browser paired with a one-time link %s",
+  async (pairedBy) => {
+    onTestFinished(closeSharedProxyGateway);
+    await writeGatewayAuthConfig({ mode: "trusted-proxy" });
+    const port = await sharedProxyPort();
+    const identityPath = deviceIdentityPath("link-automation");
+    const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+    const scopes = [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES];
+    const issued = await issueDeviceBootstrapToken({ profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE });
+    const connect = (ws: WebSocket, auth: { bootstrapToken?: string; deviceToken?: string }) =>
+      connectReq(ws, {
+        skipDefaultAuth: true,
+        ...auth,
+        scopes,
+        client: CONTROL_UI_CLIENT,
+        deviceIdentityPath: identityPath,
+      });
+    await withBrowserWs(port, trustedProxyHeaders(), async (ws) => {
+      expect(await connect(ws, { bootstrapToken: issued.token })).toMatchObject({ ok: true });
+    });
+    let token = (await getPairedDevice(deviceId))?.tokens?.operator;
+    assert(token?.person);
+    if (pairedBy === "now") {
+      expect(token.person.authPolicy.authMethod).toBe("trusted-proxy");
+    } else {
+      const { person } = token;
+      const legacy = await ensureDeviceToken({
+        deviceId,
+        role: "operator",
+        scopes: token.scopes,
+        issuer: token.issuer,
+        person: {
+          ...person,
+          authPolicy: captureGatewayAuthPolicy(loadConfig(), {
+            ...person.authPolicy,
+            authMethod: "bootstrap-token",
+          }),
+        },
+      });
+      assert(legacy?.person?.authPolicy.authMethod === "bootstrap-token");
+      token = legacy;
+    }
+    const deviceToken = deviceAuthTokenForWire(token);
+    await withBrowserWs(port, trustedProxyHeaders(), async (ws) => {
+      expect(await connect(ws, { deviceToken })).toMatchObject({ ok: true });
+      const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+        name: "Garden check",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Check the garden." },
+        delivery: { mode: "none" },
+      });
+      expect(added).toMatchObject({ ok: true });
+      const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+      expect(
+        jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+      ).toMatchObject({
+        authPolicy: { authMethod: "trusted-proxy", verifiedIdentity: "operator@example.com" },
+        device: { deviceId },
+      });
+    });
+    await closeSharedProxyGateway();
+    await writeGatewayAuthConfig({
+      mode: "trusted-proxy",
+      allowUsers: ["operator@example.com", "added@example.com"],
+    });
+    await withBrowserWs(await sharedProxyPort(port), trustedProxyHeaders(), async (ws) => {
+      expect(await connect(ws, {})).toMatchObject({ ok: true });
+    });
+    const renewed = (await getPairedDevice(deviceId))?.tokens?.operator;
+    expect(renewed?.token).toBe(token.token);
+    expect(renewed?.person?.authPolicy.authMethod).toBe("trusted-proxy");
+  },
+);
+
+test("keeps a person's browser sign-in when the list of allowed users changes around them", async () => {
+  onTestFinished(closeSharedProxyGateway);
+  const identityPath = deviceIdentityPath("allowed-users-change");
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  let port: number | undefined;
+  const configure = (allowUsers: string[], trustedProxies?: string[]) =>
+    writeGatewayAuthConfig({
+      mode: "trusted-proxy",
+      deviceAutoApprove: { enabled: true, scopes: READ_WRITE },
+      identityScopes: { "operator@example.com": ["operator.approvals"] },
+      allowUsers,
+      trustedProxies,
+    });
+  const allow = async (allowUsers: string[]) => {
+    await closeSharedProxyGateway();
+    await configure(allowUsers);
+  };
+  const connect = async (
+    scopes: string[],
+    deviceToken?: string,
+    beforeConnect?: () => Promise<void>,
+    user = "operator@example.com",
+  ) => {
+    port = await sharedProxyPort(port);
+    const headers = { ...trustedProxyHeaders(), "x-forwarded-user": user };
+    const response = await withBrowserWs(port, headers, async (ws) => {
+      await beforeConnect?.();
+      return connectReq(ws, {
+        client: CONTROL_UI_CLIENT,
+        deviceIdentityPath: identityPath,
+        scopes,
+        skipDefaultAuth: true,
+        deviceToken,
+        caps: deviceToken ? [CONTROL_UI_ROLE_REFRESH_CAP] : [],
+      });
+    });
+    const auth = asOptionalRecord(asOptionalRecord(response.payload)?.auth);
+    const error = asOptionalRecord(response.error);
+    return {
+      ok: response.ok,
+      deviceToken: auth?.deviceToken,
+      retryable: error?.retryable,
+      approvedScopes: asOptionalRecord(error?.details)?.approvedScopes,
+    };
+  };
+  const stored = async () => {
+    const entry = (await getPairedDevice(deviceId))?.tokens?.operator;
+    return { token: entry?.token, issuer: entry?.issuer, person: entry?.person };
+  };
+  const requested = READ_WRITE.toReversed();
+  await allow(["operator@example.com"]);
+  const { deviceToken } = await connect(requested);
+  expect(deviceToken).toMatch(/^person\./);
+  const savedToken = String(deviceToken);
+
+  await allow(["operator@example.com", "added@example.com"]);
+  const beforeRetry = await stored();
+  const outdated = await connect(WITH_APPROVALS, savedToken);
+  expect(outdated).toMatchObject({ ok: false, retryable: true, approvedScopes: READ_WRITE });
+  const someoneElse = await connect(WITH_APPROVALS, savedToken, undefined, "added@example.com");
+  expect(someoneElse).toMatchObject({ ok: false, approvedScopes: undefined });
+  expect(await stored()).toEqual(beforeRetry);
+  expect(await connect(READ_WRITE)).toMatchObject({ ok: true, deviceToken });
+  expect(await connect(WITH_APPROVALS, savedToken)).toMatchObject({ ok: true, deviceToken });
+
+  const beforeProxyChange = await stored();
+  const throughRemovedProxy = await connect(WITH_APPROVALS, savedToken, () =>
+    configure(["operator@example.com"], ["192.0.2.1"]),
+  );
+  expect(throughRemovedProxy.ok).toBe(false);
+  expect(await stored()).toEqual(beforeProxyChange);
+
+  await allow(["added@example.com"]);
+  expect((await connect(requested)).ok).toBe(false);
+  const removed = await connect(WITH_APPROVALS, savedToken);
+  expect(removed).toMatchObject({ ok: false, approvedScopes: undefined });
+  expect(await stored()).toEqual(beforeProxyChange);
+
+  await allow(["operator@example.com", "another@example.com"]);
+  expect(await connect(requested)).toMatchObject({ ok: true, deviceToken });
 });
 
 test("caps personal proxy replays without replacing their approved grant", async () => {

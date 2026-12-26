@@ -1,7 +1,11 @@
+import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
-import { formatRoleOrderingError } from "../../../shared/assistant-error-format.js";
+import {
+  captureApiRejection,
+  formatRoleOrderingError,
+} from "../../../shared/assistant-error-format.js";
 import {
   buildAgentRunTerminalOutcomeFromAttempt,
   projectAgentRunAttemptTerminal,
@@ -23,6 +27,7 @@ import { classifyRateLimitWindow, readErrorRetrySignal } from "../../failover/re
 import type { FailoverReason } from "../../failover/signal.js";
 import { resolveSessionSuspensionReason } from "../../session-suspension.js";
 import { log } from "../logger.js";
+import { markRejectedThinkingRequest } from "../provider-prompt-state.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
@@ -42,6 +47,27 @@ type PromptFailureOutcome =
   | { action: "complete"; result: EmbeddedAgentRunResult };
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
+
+export async function rotateAuthProfileOrDecide<Decision extends { action: string }>(params: {
+  failover: Pick<EmbeddedRunFailoverRetryController, "advanceAuthProfile">;
+  preparedRuntime: Pick<PreparedRuntime, "provider" | "modelId">;
+  failoverReason: FailoverReason | null;
+  resolveDecision: (profileRotated: boolean) => Decision;
+  logFailoverDecision: Parameters<
+    EmbeddedRunFailoverRetryController["advanceAuthProfile"]
+  >[1]["logFallbackDecision"];
+}): Promise<{ decision: Decision; rotated: boolean }> {
+  const decision = params.resolveDecision(false);
+  if (decision.action !== "rotate_profile") {
+    return { decision, rotated: false };
+  }
+  const rotated = await params.failover.advanceAuthProfile(params.failoverReason, {
+    failoverProvider: params.preparedRuntime.provider,
+    failoverModel: params.preparedRuntime.modelId,
+    logFallbackDecision: params.logFailoverDecision,
+  });
+  return { decision: rotated ? decision : params.resolveDecision(true), rotated };
+}
 
 export async function handleEmbeddedPromptFailure(input: {
   runInput: Pick<
@@ -229,18 +255,13 @@ export async function handleEmbeddedPromptFailure(input: {
       timedOutByRunBudget: terminal.timedOutByRunBudget,
       profileRotated,
     });
-  let failoverDecision = resolveDecision(false);
-  let rotated = false;
-  if (failoverDecision.action === "rotate_profile") {
-    rotated = await input.failover.advanceAuthProfile(promptFailoverReason, {
-      failoverProvider: preparedRuntime.provider,
-      failoverModel: preparedRuntime.modelId,
-      logFallbackDecision: logFailoverDecision,
-    });
-    if (!rotated) {
-      failoverDecision = resolveDecision(true);
-    }
-  }
+  const { decision: failoverDecision, rotated } = await rotateAuthProfileOrDecide({
+    failover: input.failover,
+    preparedRuntime,
+    failoverReason: promptFailoverReason,
+    resolveDecision,
+    logFailoverDecision,
+  });
   const markFailedProfilePromise = promptProfileFailureReason
     ? input.failover
         .maybeMarkAuthProfileFailure({
@@ -273,30 +294,40 @@ export async function handleEmbeddedPromptFailure(input: {
   if (markFailedProfilePromise) {
     await markFailedProfilePromise;
   }
-  const fallbackThinking =
-    recordedTerminalStop || runtime.thinking?.kind === "native"
-      ? undefined
-      : pickFallbackThinkingLevel({
-          message: errorText,
-          thinkingExplicit: runInput.runParams.thinkingExplicit,
-          attempted: runtime.attemptedThinking,
-          model: runtime.effectiveModel,
-          canRetry: runtime.canRetryThinkingLevel,
-          retryOnLevel: runtime.retryOnLevel,
-        });
-  if (fallbackThinking) {
-    log.warn(
-      `unsupported thinking level for ${preparedRuntime.provider}/${preparedRuntime.modelId}; retrying with ${fallbackThinking}`,
-    );
-    logFailoverDecision("retry_thinking_level", {
-      retryCount: input.failover.transientRetryCount,
+  if (!recordedTerminalStop && runtime.thinking?.kind !== "native") {
+    // Use the same bounded provider projection for field matching and replay.
+    const projection = projectProviderError(terminal.promptError);
+    const rejection = captureApiRejection(errorText, terminal.promptError, projection);
+    const fallbackThinking = pickFallbackThinkingLevel({
+      ...rejection,
+      thinkingExplicit: runInput.runParams.thinkingExplicit,
+      attempted: runtime.attemptedThinking,
+      model: runtime.effectiveModel,
+      canRetry: runtime.canRetryThinkingLevel,
+      retryOnLevel: runtime.retryOnLevel,
     });
-    return {
-      action: "retry",
-      thinkLevel: fallbackThinking,
-      authRetryPending: false,
-      lastRetryFailoverReason: input.previousRetryFailoverReason,
-    };
+    if (fallbackThinking) {
+      markRejectedThinkingRequest({
+        errorBody: projection.errorBody,
+        ...rejection,
+        message: projection.errorMessage,
+        runId: runInput.runParams.runId,
+        level: fallbackThinking,
+        route: runtime.attemptedThinking,
+      });
+      log.warn(
+        `unsupported thinking level for ${preparedRuntime.provider}/${preparedRuntime.modelId}; retrying with ${fallbackThinking}`,
+      );
+      logFailoverDecision("retry_thinking_level", {
+        retryCount: input.failover.transientRetryCount,
+      });
+      return {
+        action: "retry",
+        thinkLevel: fallbackThinking,
+        authRetryPending: false,
+        lastRetryFailoverReason: input.previousRetryFailoverReason,
+      };
+    }
   }
   const retryExhaustionFailure =
     input.rateLimitRetriesExhausted !== undefined && promptFailoverReason === "rate_limit"

@@ -1,6 +1,8 @@
+import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
+import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
@@ -12,10 +14,11 @@ import {
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { captureApiRejection } from "../../shared/assistant-error-format.js";
 import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
-import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
+import { resolveThinkingRetry } from "../embedded-agent-helpers/thinking.js";
 import { supportsModelTools } from "../model-tool-support.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
@@ -69,7 +72,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     agentDir,
     provider,
     modelId,
-    attemptedThinking,
     fail,
     modelRegistry,
     sandboxSessionKey,
@@ -86,8 +88,19 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     resolvedMessageProvider,
     sessionAgentId,
   } = runtime;
-  let thinkLevel = runtime.thinkLevel;
-  let retryPolicy: ReturnType<typeof prepareThinkingPolicy> | undefined;
+  const { policy, initial } = runtime.thinking;
+  const attemptedThinking = new Set<ThinkLevel>();
+  type RequestFailure = CheckpointSummaryError["requestFailures"][number];
+  const rejected = new Map<string, [RequestFailure, ...RequestFailure[]]>();
+  const resolveRetry = (request: RequestFailure) =>
+    resolveThinkingRetry({
+      ...request,
+      model: effectiveModel,
+      attempted: attemptedThinking,
+      canRetry: policy.canRetry,
+      retryOnLevel: policy.retryOnLevel,
+    });
+  let thinking = initial;
   let compactionSessionManager: unknown = null;
 
   try {
@@ -208,8 +221,14 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     );
 
     while (true) {
-      const thinking = prepareEmbeddedThinking(thinkLevel, effectiveModel);
       attemptedThinking.add(thinking.providerThinkingLevel ?? "off");
+      const rejectedCompactionRequests = new Map<string, Error>();
+      // Two cold attempts can reject the same bytes with different offers.
+      // Replay the first still usable offer, or the original failure if spent.
+      for (const [key, failures] of rejected) {
+        const offer = failures.find((request) => resolveRetry(request)?.level) ?? failures[0];
+        rejectedCompactionRequests.set(key, rejectedModelRequestError(offer.message, offer));
+      }
       const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
       let session: AgentSession | undefined;
@@ -229,6 +248,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           modelRegistry,
           model: effectiveModel,
           thinkingLevel: thinking.agentCoreThinkingLevel,
+          rejectedCompactionRequests,
           tools: sessionToolAllowlist,
           customTools,
           sessionManager,
@@ -261,7 +281,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           runtime,
           settingsManager,
           assertActive,
-          thinkLevel,
+          thinking.providerThinkingLevel,
           providerStreamFn,
           session,
         );
@@ -314,11 +334,13 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           });
           return { ok: true, compacted: false, reason };
         };
-        await runCompactionHooks({
-          ...hookContext(),
-          phase: "before",
-          metrics: beforeHookMetrics,
-        });
+        if (!accountingRecorder?.primaryFailure) {
+          await runCompactionHooks({
+            ...hookContext(),
+            phase: "before",
+            metrics: beforeHookMetrics,
+          });
+        }
         const { messageCountOriginal, tokenCountBefore: limitedTranscriptTokensBefore } =
           beforeHookMetrics;
 
@@ -440,37 +462,42 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       } catch (err) {
         const failure = resolveCompactionFailure({ error: err, abortSignal: params.abortSignal });
         assertActive();
-        const requests =
+        const requests: CheckpointSummaryError["requestFailures"] =
           failure.error instanceof CheckpointSummaryError
             ? failure.error.requestFailures
-            : [{ message: formatErrorMessage(failure.error) }];
-        let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
-        const policy = () =>
-          (retryPolicy ??= prepareThinkingPolicy({
-            provider: effectiveModel.provider,
-            model: effectiveModel.id,
-            catalogResolver: () => effectiveModel,
-            agentRuntime: runtime.preparedHarnessRuntime,
-          }));
+            : [
+                captureApiRejection(
+                  formatErrorMessage(failure.error),
+                  failure.error,
+                  projectProviderError(failure.error),
+                ),
+              ];
+        let fallbackThinking: ThinkLevel | undefined;
         for (const request of requests) {
-          fallbackThinking = pickFallbackThinkingLevel({
-            ...request,
-            model: effectiveModel,
-            attempted: attemptedThinking,
-            canRetry: (level) => policy().canRetry(level),
-            get retryOnLevel() {
-              return policy().retryOnLevel;
-            },
-          });
-          if (fallbackThinking) {
-            break;
+          if (request.aborted) {
+            continue;
+          }
+          const rejection = resolveRetry(request);
+          if (!rejection) {
+            continue;
+          }
+          // Select one next level, but remember every actual rejection.
+          // Suppressed attempts have no request key and never grow the list.
+          fallbackThinking ??= rejection.level;
+          if (request.requestKey) {
+            const prior = rejected.get(request.requestKey);
+            if (prior) {
+              prior.push(request);
+            } else {
+              rejected.set(request.requestKey, [request]);
+            }
           }
         }
         if (fallbackThinking) {
           log.warn(
             `[compaction] request rejected for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
           );
-          thinkLevel = fallbackThinking;
+          thinking = prepareEmbeddedThinking(fallbackThinking, policy.providerLevel);
           refreshCompactionWatchdogs();
           continue;
         }

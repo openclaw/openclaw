@@ -152,7 +152,7 @@ The bundled `skill-workshop` plugin is on by default. Until Doctor runs, old Wor
 
 ### Group allowlist fallback
 
-For channels where group access used to follow the DM list, Doctor copies `allowFrom` into an absent `groupAllowFrom`. Explicit lists, including `[]`, are kept. Nothing is copied when `groupPolicy` disables groups.
+For channels where group access used to follow the DM list, Doctor copies `allowFrom` into an absent `groupAllowFrom`. Explicit lists, including `[]`, are kept. Nothing is copied when `groupPolicy` disables groups, or for an account that uses `dmPolicy: "open"` with an `allowFrom` list that names senders but has no `"*"`. Doctor only warns about that list. If the list is empty or missing, Doctor still sets it to `["*"]` where `dmPolicy: "open"` is set directly. An account that only inherits `open` keeps its empty list. For a Telegram account, an `"*"` that Telegram ignores because `channels.telegram.allowFrom` names senders is not copied either.
 
 ### Copied model allowlists
 
