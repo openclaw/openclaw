@@ -719,7 +719,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
     if (suppressLifecycle) {
       return;
     }
-    if (params.isAgentRunStarted()) {
+    if (
+      params.isAgentRunStarted() ||
+      activeRunAbort.entry.adapter.projectSessionTerminalPersisted
+    ) {
       return recordCommittedFailure();
     }
     await persistLifecycleError({
