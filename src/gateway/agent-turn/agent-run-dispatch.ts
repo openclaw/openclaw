@@ -39,7 +39,10 @@ import {
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { readSessionWatchdogExecStopMessage } from "../../sessions/session-controller.watchdog-error.js";
+import {
+  readSessionStallFields,
+  readSessionWatchdogExecStopMessage,
+} from "../../sessions/session-controller.watchdog-error.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -516,7 +519,10 @@ export function dispatchAgentRunFromGateway(params: {
         isGatewayAgentAbortRejection(abortCause, params.abortController.signal);
       const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
       const watchdogExecStop = readWatchdogExecStop() ?? readSessionWatchdogExecStopMessage(cause);
-      const renderedErr = watchdogExecStop ?? error.message;
+      const renderedErr =
+        watchdogExecStop ??
+        readSessionStallFields(operation?.abortSignal.reason ?? cause).error ??
+        error.message;
       const stopReason = aborted
         ? resolveGatewayAgentAbortStopReason(params.abortController.signal, abortCause)
         : isAbortError(cause)

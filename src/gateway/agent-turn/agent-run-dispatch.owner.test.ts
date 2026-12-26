@@ -11,7 +11,10 @@ import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
+import {
+  describeWatchdogStop,
+  SessionWatchdogError,
+} from "../../sessions/session-controller.watchdog-error.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import * as transcript from "../../sessions/user-turn-transcript-admission.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
@@ -231,6 +234,32 @@ describe("Gateway dispatch run ownership", () => {
         }),
       }),
     );
+  });
+
+  it.each([
+    {
+      name: "stall",
+      reason: describeWatchdogStop([], undefined, undefined, false),
+      expected: "the agent made no progress, so OpenClaw stopped it",
+    },
+    {
+      name: "execution deadline",
+      reason: describeWatchdogStop([], undefined, undefined, true),
+      expected: undefined,
+    },
+  ])("gives waiters the plain reason only for a watchdog stall ($name)", async (testCase) => {
+    const { params } = createDispatch(true);
+    mocks.agentCommand.mockRejectedValueOnce(testCase.reason);
+    const onSettled = vi.fn((_settlement: { terminalOutcome: { error?: string } }) => true);
+
+    await dispatchAgentRunFromGateway({ ...params, onSettled });
+
+    const error = onSettled.mock.calls[0]?.[0].terminalOutcome.error;
+    if (testCase.expected) {
+      expect(error).toBe(testCase.expected);
+    } else {
+      expect(error).toContain(testCase.reason.message);
+    }
   });
 
   it.each(["rpc", "timeout", "late-timeout"] as const)(
