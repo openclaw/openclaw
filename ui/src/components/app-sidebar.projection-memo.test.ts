@@ -995,7 +995,12 @@ describe("sidebar projection memo", () => {
 
   async function restoreClosedSection(
     id: "category:Alpha" | "work",
-    options: { visibleLimit?: number; selected?: number; attention?: number } = {},
+    options: {
+      visibleLimit?: number;
+      selected?: number;
+      attention?: number;
+      nestedUnder?: number;
+    } = {},
   ) {
     const rows = Array.from({ length: 20 }, (_, index) =>
       session(`alpha-${index}`, { category: "Alpha" }),
@@ -1012,6 +1017,10 @@ describe("sidebar projection memo", () => {
     if (options.attention !== undefined) {
       const row = saved[options.attention]!;
       saved[options.attention] = { ...row, state: { ...row.state, attention: "error" } };
+    }
+    if (options.nestedUnder !== undefined) {
+      const [child] = snapshotSessions([navigation.toSidebarSession(session("nested"), true)]);
+      saved[options.nestedUnder] = { ...saved[options.nestedUnder]!, children: [child!] };
     }
     vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
     owner.restoreSidebarSnapshot({
@@ -1090,6 +1099,17 @@ describe("sidebar projection memo", () => {
     await update(sidebar, { sessionKey: keys[19]! });
     expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
     expect(visibleRows()[0]).toBe(firstPage[0]);
+  });
+
+  it("shows the off-page parent of a nested chat once that chat is selected", async () => {
+    const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 0,
+      nestedUnder: 19,
+    });
+    expect(shown()).not.toContain(keys[19]);
+
+    await update(sidebar, { sessionKey: key("nested") });
+    expect(shown()).toContain(keys[19]);
   });
 
   it("keeps every saved row of a reopened Coding section", async () => {

@@ -362,7 +362,7 @@ export function pageSnapshotNavigation(
   routedRow?: SidebarRecentSession,
 ): ReturnType<typeof restoreSnapshotNavigation> {
   const sections = saved.sections.map((section) => {
-    // Coding has no paging controls, so it keeps every row.
+    // Older snapshots can hold a Coding section, which has no paging controls.
     if (section.id === "work" || section.visibleRowCount > 0 || collapsedSections.has(section.id)) {
       return section;
     }
