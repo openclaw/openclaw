@@ -4,6 +4,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import chalk from "chalk";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
 import { SESSION_LIST_SOURCES } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { isVerbose } from "../globals.js";
@@ -28,7 +29,7 @@ const wsInflightSince = new Map<string, number>();
 const MAX_WS_INFLIGHT_TIMINGS = 2000;
 const wsLog = createSubsystemLogger("gateway/ws");
 
-const WS_META_SKIP_KEYS = new Set(["connId", "id", "method", "ok", "event"]);
+const WS_META_SKIP_KEYS = new Set(["connId", "id", "method", "ok", "event", "failureLogged"]);
 const SESSION_LIST_FILTERS = [
   "activeMinutes",
   "activeOnly",
@@ -98,15 +99,10 @@ function collectWsRestMeta(meta?: Record<string, unknown>, durationMs?: number):
 }
 
 function shouldLogWs(direction: "in" | "out", kind: string): boolean {
-  if (isVerbose()) {
-    return wsLog.isEnabled("info");
-  }
-  if (kind === "parse-error") {
+  if (kind === "parse-error" || (direction === "out" && kind === "res")) {
     return wsLog.isEnabled("warn");
   }
-  const recordsTiming = direction === "in" && kind === "req";
-  const readsTiming = direction === "out" && kind === "res";
-  return (recordsTiming || readsTiming) && wsLog.isEnabled("info");
+  return (isVerbose() || (direction === "in" && kind === "req")) && wsLog.isEnabled("info");
 }
 
 function shortId(value: string): string {
@@ -337,9 +333,13 @@ export function logWs(
   }
 
   const level =
-    !verbose && ok === true && !(typeof durationMs === "number" && durationMs >= DEFAULT_WS_SLOW_MS)
-      ? "debug"
-      : "info";
+    ok === false && meta?.errorCode === ErrorCodes.UNAVAILABLE && meta.failureLogged !== true
+      ? "warn"
+      : !verbose &&
+          ok === true &&
+          !(typeof durationMs === "number" && durationMs >= DEFAULT_WS_SLOW_MS)
+        ? "debug"
+        : "info";
   if (!wsLog.isEnabled(level)) {
     return;
   }
