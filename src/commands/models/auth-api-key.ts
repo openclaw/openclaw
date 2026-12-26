@@ -116,22 +116,16 @@ export async function saveModelProviderApiKey(params: {
     throw new Error(validationError);
   }
   const config = params.config ?? (await loadValidConfigSnapshotOrThrow()).runtimeConfig;
+  const matchesProvider = (credential: AuthProfileCredential) =>
+    normalizeProviderId(credential.provider) === provider ||
+    isStoredCredentialCompatibleWithAuthProvider({ cfg: config, provider, credential });
   const validateCurrentCredential = (existing: AuthProfileCredential | undefined) => {
     if (existing?.type === "api_key" && existing.keyRef) {
       throw new Error(
         "This API-key profile uses an external secret reference. Remove that saved sign-in before storing an inline key.",
       );
     }
-    if (
-      existing &&
-      (existing.type !== "api_key" ||
-        (normalizeProviderId(existing.provider) !== provider &&
-          !isStoredCredentialCompatibleWithAuthProvider({
-            cfg: config,
-            provider,
-            credential: existing,
-          })))
-    ) {
+    if (existing && (existing.type !== "api_key" || !matchesProvider(existing))) {
       throw new Error(
         "The API-key profile belongs to another sign-in. Manage that saved sign-in first.",
       );
@@ -181,9 +175,7 @@ export async function saveModelProviderApiKey(params: {
   const agentKeyId =
     forOneAgent && !connectionId
       ? Object.keys(store.profiles).find(
-          (id) =>
-            isAgentKeyProfileId(id) &&
-            normalizeProviderId(store.profiles[id]!.provider) === provider,
+          (id) => isAgentKeyProfileId(id) && matchesProvider(store.profiles[id]!),
         )
       : undefined;
   let replacementId = agentKeyId ?? replaceableIds[0];
@@ -237,7 +229,8 @@ export async function saveModelProviderApiKey(params: {
         (saved !== undefined && accounts.profileIds.every((id) => id === existingId)));
   const profileId = agentKey && !keepsId ? `${provider}:agent-key-${randomUUID()}` : existingId;
   const authProvider =
-    store.profiles[profileId]?.provider ?? resolveProviderIdForAuth(provider, { config });
+    store.profiles[profileId]?.provider ??
+    resolveProviderIdForAuth(provider, { config, storedCredential: true });
   const agentDir = agentKey ? params.agentDir : ownerDir;
   const replacesOwnKey = hasOwnStore && saved !== undefined && ownerDir !== undefined;
   const listProfile = (cfg: OpenClawConfig) =>

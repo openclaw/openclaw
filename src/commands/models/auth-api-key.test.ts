@@ -375,6 +375,44 @@ describe("provider alias API-key updates", () => {
     },
   );
 
+  it("keeps the first Arcee key out of the OpenRouter account order", async () => {
+    writeConfig({
+      plugins: { allow: ["arcee", "openrouter"] },
+      models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+    });
+    const { profileId } = await save("arcee-key", undefined, { provider: "arcee" });
+
+    const cfg = await readConfig();
+    const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir("writer"));
+    expect(resolveAuthProfileOrder({ cfg, store, provider: "openrouter" })).toEqual([]);
+    expect(
+      resolveProviderEntryApiKeyProfileReference({ cfg, store, provider: "arcee" }),
+    ).toMatchObject({
+      kind: "profile",
+      profileId: "arcee:manual",
+    });
+    expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: "arcee", mode: "api_key" });
+    expect(savedProfile(profileId, null)).toEqual(keyCredential("arcee-key", "arcee"));
+  });
+
+  it("rotates a generated agent key omitted from the alias order", async () => {
+    severalAgents({ plugins: { allow: ["minimax"] } });
+    const options = { provider: "minimax-cn", keepSharedKey: true };
+    const { profileId } = await save("first-key", undefined, options);
+    expect(profileId).toMatch(/^minimax-cn:agent-key-/);
+    const sharedId = "minimax:shared";
+    await replaceCredential(sharedId, keyCredential("shared-key", "minimax"));
+    const target = { agentDir: agentDir("writer"), provider: options.provider };
+    await setAuthProfileOrder({ ...target, order: [sharedId] });
+
+    const rotated = await save("second-key", undefined, options);
+    expect(rotated.profileId).toBe(profileId);
+    expect(rotated.warning).toContain("auth order leaves out this key");
+    expect(profiles()).toEqual({ [profileId]: keyCredential("second-key", "minimax") });
+    expect(loadPersistedAuthProfileStore(target.agentDir)?.order).toEqual({ minimax: [sharedId] });
+    expect(savedProfile(sharedId, null)).toEqual(keyCredential("shared-key", "minimax"));
+  });
+
   const ownershipError =
     "The API-key profile belongs to another sign-in. Manage that saved sign-in first.";
   it.each([
