@@ -309,6 +309,25 @@ describe("searchMemoryWiki", () => {
     }
   });
 
+  it("prefers literal compiled claim IDs from search over claim aliases", async () => {
+    const { config, search, writeNote } = await createQueryVault();
+    const release = "entities/release.md";
+    const other = "entities/other.md";
+    await writeNote(release, "Release", "Release notes", {
+      claims: [claim("claim:release:42", "Copperleaf")],
+    });
+    await writeNote(other, "Other", "Other notes", {
+      claims: [claim("release:42", "Other release")],
+    });
+    await compileMemoryWikiVault(config);
+
+    const lookup = (await search("Copperleaf"))[0]?.matchedClaimId ?? "";
+    expect(lookup).toBe("claim:release:42");
+    expect((await readWiki(config, lookup))?.path).toBe(release);
+    expect((await readWiki(config, "claim:claim:release:42"))?.path).toBe(release);
+    expect((await readWiki(config, "CLAIM:release:42"))?.path).toBe(other);
+  });
+
   it("routes people through cards and compiled relationships and exposes claim evidence", async () => {
     const { config, search, writeNote } = await createQueryVault();
     await writeNote("entities/brad.md", "Brad Groux", "Agent card summary.", {

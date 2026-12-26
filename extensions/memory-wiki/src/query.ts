@@ -296,8 +296,14 @@ export async function getMemoryWikiPage(
     const rootDir = effectiveConfig.vault.path;
     const visibility = resolveWikiPageVisibility(params);
     const digest = await loadMemoryWikiCompiledCache(effectiveConfig);
-    const claimId = params.lookup.trim().replace(/^claim:/i, "");
-    const digestClaimPagePath = digest?.claims.find((claim) => claim.id === claimId)?.pagePath;
+    const trimmedLookup = params.lookup.trim();
+    const strippedClaimId = trimmedLookup.replace(/^claim:/i, "");
+    const digestClaim =
+      digest?.claims.find((claim) => claim.id === trimmedLookup) ??
+      (strippedClaimId && strippedClaimId !== trimmedLookup
+        ? digest?.claims.find((claim) => claim.id === strippedClaimId)
+        : undefined);
+    const digestClaimPagePath = digestClaim?.pagePath;
     const digestLookupPage = digestClaimPagePath
       ? await readWikiPage(rootDir, digestClaimPagePath, visibility, params.signal)
       : null;
