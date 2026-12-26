@@ -68,14 +68,24 @@ it("shows a chat countdown while Claude waits to retry an unavailable provider",
     dispose();
   }
 
-  expect(statuses.map((event) => event.data.message)).toEqual([
-    "Provider temporarily unavailable. Retrying in 3s (3/10).",
-    "Waiting for rate limit. Retrying in 30s (12/15).",
+  expect(statuses.map((event) => event.data)).toMatchObject([
+    {
+      message: "Provider temporarily unavailable. Retrying in 3s (3/10).",
+      attempt: 3,
+      maxAttempts: 10,
+      retryAt: NOW + 2_326,
+    },
+    {
+      message: "Waiting for rate limit. Retrying in 30s (12/15).",
+      attempt: 12,
+      maxAttempts: 15,
+      retryAt: NOW + 30_000,
+    },
   ]);
   expect(
     statuses.map((event) => projectChatStatusEvent(event, { runId, sessionKey })?.retry),
   ).toEqual([
     { attempt: 3, maxAttempts: 10, reason: "server_error", retryAt: NOW + 2_326 },
-    { attempt: 10, maxAttempts: 10, reason: "rate_limit", retryAt: NOW + 30_000 },
+    undefined,
   ]);
 });

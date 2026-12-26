@@ -47,8 +47,6 @@ import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-const MAX_CHAT_RETRY_COUNT = 10;
-
 function resolveCliToolSource(name: string, kind?: CliToolUseStartDelta["kind"]): "core" | "mcp" {
   return kind === "mcp_tool_use" || name.startsWith("mcp__") ? "mcp" : "core";
 }
@@ -529,8 +527,8 @@ export function createCliEventHandlers(params: {
       message: `${reason === "rate_limit" ? "Waiting for rate limit" : "Provider temporarily unavailable"}. Retrying in ${Math.ceil(delayMs / 1_000)}s (${attempt}/${maxRetries}).`,
       delayMs,
       retryAt: Date.now() + delayMs,
-      attempt: Math.min(attempt, MAX_CHAT_RETRY_COUNT),
-      maxAttempts: Math.min(maxRetries, MAX_CHAT_RETRY_COUNT),
+      attempt,
+      maxAttempts: maxRetries,
       reason,
     }));
   };

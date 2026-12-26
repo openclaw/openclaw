@@ -390,11 +390,11 @@ of treating a refresh lock as an expired login.
 
 ### `parseJsonlLifecycleEvent`: provider-native lifecycle records
 
-Set `parseJsonlLifecycleEvent` for native compaction start and end records. It
-receives the same input as `parseJsonlEvent` and runs first. Returning an event
-consumes the line; `null` passes it on. An end record includes `completed`.
-Set `parseJsonlRetryEvent` the same way for provider retries, shown as a chat
-countdown. Return `null` for failures that waiting cannot fix.
+`parseJsonlLifecycleEvent` receives the same input as `parseJsonlEvent`, runs first,
+and reports native compaction start and end; an end includes `completed`.
+`parseJsonlRetryEvent` runs next and shows provider retries as a chat countdown;
+return `null` for failures that waiting cannot fix. For both, a returned event
+consumes the line and `null` passes it on.
 
 ### `ownsNativeCompaction`: opting out of OpenClaw compaction
 
