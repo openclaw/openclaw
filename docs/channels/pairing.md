@@ -27,15 +27,17 @@ ID format and exceptions. Group access is separate; see [Groups](/channels/group
 Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
 `channels.<channel>.allowFrom` is the DM allowlist.
 
-| `dmPolicy`          | Behavior                                                                                         |
-| ------------------- | ------------------------------------------------------------------------------------------------ |
-| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code. |
-| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.    |
-| `open`              | Anyone can DM if the effective `allowFrom` includes `"*"`. Otherwise only listed senders can.    |
-| `disabled`          | Inbound DMs are ignored.                                                                         |
+| `dmPolicy`          | Behavior                                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.   |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.      |
+| `open`              | Anyone can DM if the effective `allowFrom` includes `"*"`. Otherwise that list decides who can DM. |
+| `disabled`          | Inbound DMs are ignored.                                                                           |
 
 Shared rules:
 
+- QQBot is an exception to the `open` row: its `allowFrom` list can also limit only
+  approvals. See [QQBot](/channels/qqbot).
 - `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
   for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
   handles, or display names, which can change.
