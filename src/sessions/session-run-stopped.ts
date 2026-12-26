@@ -62,7 +62,7 @@ export function notifySessionRunStopped(params: {
   const listenerEvent = {
     ...event,
     wholeChat: params.wholeChat ?? params.source !== "client-run",
-    keptQueued: params.keptQueued === true,
+    keptQueued: params.keptQueued ?? params.source === "client-run",
   };
   notifyListeners(SESSION_RUN_STOPPED_LISTENERS, listenerEvent, (error) => {
     log.warn(`run stopped listener failed: ${formatErrorMessage(error)}`);
