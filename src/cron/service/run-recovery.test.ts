@@ -9,8 +9,8 @@ import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-st
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronRunLogEntryToDetail } from "../run-history-detail.js";
-import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { projectCronRunHistoryPage } from "../run-history.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
@@ -684,7 +684,13 @@ describe("worker-owned startup recovery", () => {
     ["of a finished one-shot after a save", "oneShot", ["finish", "save", "send"], undefined, true],
     ["of a changed task", "recurring", ["recover", "send"], "message", false],
     ["of a changed task, sent first", "recurring", ["send", "recover"], "message", false],
-    ["of a task changed after the update", "recurring", ["recover", "edit", "send"], undefined, false],
+    [
+      "of a task changed after the update",
+      "recurring",
+      ["recover", "edit", "send"],
+      undefined,
+      false,
+    ],
   ] as const)(
     "sends an announcement queued by 2026.12.21 once: %s",
     async (_name, kind, steps, change, delivered) => {
@@ -730,6 +736,7 @@ describe("worker-owned startup recovery", () => {
             jobId: entry.id,
             startedAtMs: receipt.startedAtMs,
             configRevision: stable.config,
+            scheduleActivatedAtMs: null,
           },
         },
         `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${createCronExecutionId(entry.id, receipt.startedAtMs)}:telegram::123:`,
