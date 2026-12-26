@@ -90,6 +90,25 @@ export default definePluginEntry({
 
     const runtimeCoordinator = getVoiceCallRuntimeCoordinator();
     let runtimePromise: Promise<VoiceCallRuntime> | undefined;
+    let markPublished = () => {};
+    const published = new Promise<void>((resolve) => {
+      markPublished = resolve;
+    });
+    let publicationWait: AbortController | undefined;
+    const waitForPublication = (signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        const abort = () =>
+          reject(new VoiceCallRuntimeLifecycleError("Voice call service is no longer running"));
+        if (signal.aborted) {
+          abort();
+          return;
+        }
+        signal.addEventListener("abort", abort, { once: true });
+        void published.then(() => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        });
+      });
     const runtimeRegistration: VoiceCallRuntimeRegistration = {
       ensureRuntime: async () => {
         if (!config.enabled) {
@@ -122,6 +141,9 @@ export default definePluginEntry({
             ttsRuntime: api.runtime.tts,
             deliveryRuntime: api.runtime,
             runInServiceContext: runtimeRegistration.runInServiceContext,
+            whenPublished: publicationWait
+              ? waitForPublication.bind(undefined, publicationWait.signal)
+              : undefined,
             logger: api.logger,
           });
           const runtime = await runtimePromise;
@@ -585,6 +607,8 @@ export default definePluginEntry({
       { commands: ["voicecall"], descriptors: [VOICE_CALL_CLI_DESCRIPTOR] },
     );
 
+    api.on("gateway_start", () => markPublished());
+
     api.registerService({
       id: "voicecall",
       apiVersion: 2,
@@ -596,36 +620,44 @@ export default definePluginEntry({
         const serviceContext = AsyncLocalStorage.snapshot();
         runtimeRegistration.runInServiceContext = (run) => serviceContext(run);
         runtimeRegistration.serviceHealth = ctx.serviceHealth;
+        publicationWait = new AbortController();
         runtimeCoordinator.current = runtimeRegistration;
-        if (config.enabled && !validation.valid) {
+        if (!config.enabled) {
+          return;
+        }
+        if (!validation.valid) {
           const error = new Error(`setup incomplete: ${validation.errors.join("; ")}`);
           ctx.serviceHealth?.reportFailure(error);
           api.logger.error(`[voice-call] Runtime not started: ${error.message}`);
+          return;
         }
+        void runtimeRegistration.ensureRuntime().catch((err: unknown) => {
+          if (err instanceof VoiceCallRuntimeLifecycleError) {
+            return;
+          }
+          ctx.serviceHealth?.reportFailure(err);
+          api.logger.error(`[voice-call] Failed to start runtime: ${formatErrorMessage(err)}`);
+        });
       },
       stop: async () => {
         const pending = runtimePromise;
         runtimeRegistration.scheduler = undefined;
+        publicationWait?.abort();
+        publicationWait = undefined;
         try {
-          await (await pending)?.stop();
+          const runtime = await pending?.catch((error: unknown) => {
+            if (error instanceof VoiceCallRuntimeLifecycleError) {
+              return undefined;
+            }
+            throw error;
+          });
+          await runtime?.stop();
         } finally {
           runtimePromise = undefined;
           runtimeRegistration.runInServiceContext = undefined;
           runtimeRegistration.serviceHealth = undefined;
         }
       },
-    });
-
-    api.on("gateway_start", () => {
-      const runInServiceContext = runtimeRegistration.runInServiceContext;
-      if (!config.enabled || !validation.valid || !runInServiceContext) {
-        return;
-      }
-      void runInServiceContext(() => runtimeRegistration.ensureRuntime()).catch((err: unknown) => {
-        if (!(err instanceof VoiceCallRuntimeLifecycleError)) {
-          api.logger.error(`[voice-call] Failed to start runtime: ${formatErrorMessage(err)}`);
-        }
-      });
     });
   },
 });

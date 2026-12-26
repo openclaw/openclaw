@@ -93,7 +93,6 @@ function setup(config: Record<string, unknown> = { provider: "mock" }) {
 async function setupActive(config: Record<string, unknown> = { provider: "mock" }) {
   const registered = setup(config);
   await registered.service.start(createServiceContext());
-  registered.gatewayStart();
   return registered;
 }
 
@@ -223,12 +222,18 @@ it("defaults canonical plugin config to an enabled mock runtime", async () => {
   });
 });
 
-it("starts the runtime when the Gateway publishes the plugin, not during service startup", async () => {
-  const registered = setup();
-  await registered.service.start(createServiceContext());
-  expect(createVoiceCallRuntime).not.toHaveBeenCalled();
-  registered.gatewayStart();
-  expect(createVoiceCallRuntime).toHaveBeenCalledOnce();
+it("restores calls after gateway_start and stops waiting when the service stops first", async () => {
+  const published = setup();
+  await published.service.start(createServiceContext());
+  const publication = vi.mocked(createVoiceCallRuntime).mock.calls[0]?.[0].whenPublished?.();
+  published.gatewayStart();
+  await expect(publication).resolves.toBeUndefined();
+
+  const rejected = setup();
+  await rejected.service.start(createServiceContext());
+  const abandoned = vi.mocked(createVoiceCallRuntime).mock.calls[1]?.[0].whenPublished?.();
+  await rejected.service.stop?.(createServiceContext());
+  await expect(abandoned).rejects.toThrow("no longer running");
 });
 
 it("does not start the webhook runtime for CLI-only plugin loading", async () => {
@@ -952,7 +957,6 @@ describe("runtime lifecycle", () => {
     createRuntime.mockReturnValue(ready.promise);
     const full = registerVoiceCall({ logger });
     expect(full.service.start(serviceContext)).toBeUndefined();
-    full.gatewayStart();
     if (stopping) {
       const stopped = full.service.stop?.(serviceContext);
       ready.resolve(fixture.value);
@@ -996,7 +1000,6 @@ describe("runtime lifecycle", () => {
       .mockResolvedValueOnce(fixture.value);
     const service = registerVoiceCall({ logger: createVoiceCallLogger(logged.resolve) });
     void service.service.start(serviceContext);
-    service.gatewayStart();
     await expect(logged.promise).resolves.toContain("Failed to start runtime: provider boom");
     expect(serviceHealth.reportFailure).toHaveBeenCalledWith(
       expect.objectContaining({ message: "provider boom" }),
