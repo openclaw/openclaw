@@ -14,6 +14,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
+  canRequestEnrollment,
   completeClientRecovery,
   prepareClientRecovery,
   type EnrollmentSelection,
@@ -567,8 +568,9 @@ export function createClientRecoveryOperations(owner: {
     decide(
       connection: object,
       pair: BrowserDeviceKeys,
-      { peerKey, method, askOwner }: EnrollmentSelection,
+      selection: EnrollmentSelection,
     ): Promise<{ request: ClientRecoveryRequest } | { refusal: EnrollmentRefusal | null }> {
+      const { peerKey, method } = selection;
       const keys = { ed25519: pair.ed25519, mlDsa87: pair.mlDsa87 };
       return serialize(async () => {
         const current = await load();
@@ -593,10 +595,7 @@ export function createClientRecoveryOperations(owner: {
         ) {
           return { refusal: "already_set_up" };
         }
-        if (
-          !subject ||
-          (askOwner && (method !== "approval" || subject.registration.role !== "member"))
-        ) {
+        if (!subject || !canRequestEnrollment(subject.registration.role, selection)) {
           return { refusal: "not_available" };
         }
         if (deviceLimitReached(subject)) {
@@ -612,7 +611,7 @@ export function createClientRecoveryOperations(owner: {
         const pending = prepareClientRecovery(
           readAttempt(trust, connection, subject).authority,
           keys,
-          { peerKey, method, askOwner },
+          selection,
         );
         if (!pending) {
           return { refusal: null };

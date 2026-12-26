@@ -323,7 +323,12 @@ struct OpenClawIDV2Relay: Sendable {
                 }
                 if let result = state["result"] { return result }
             } else {
-                guard state["result"] == nil else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+                if let result = state["result"] {
+                    // The Gateway can refuse a request instead of challenging it.
+                    let answer = try result.fields(["ok"], optional: ["reason"])
+                    guard answer["ok"] == .bool(false) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+                    throw OpenClawIDOwnerEnrollmentError.denied
+                }
                 if let request = state["request"] {
                     let key = try MLDSA87.PublicKey(rawRepresentation: OpenClawIDNodeIdentity.decodeBase64URL(
                         gateway, count: 2592))
