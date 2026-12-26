@@ -217,6 +217,38 @@ describe("persistent chat session snapshots", () => {
     writer = makeStore();
   });
 
+  it("round trips background command activity in Details and reads older snapshots", async () => {
+    const progress = {
+      revision: 1,
+      updatedAt: 100,
+      sessionStatus: "done" as const,
+      hasActiveRun: false,
+      runtime: {
+        known: true,
+        connected: true,
+        backgroundProcessCount: 2,
+        waitingForBackgroundProcess: true,
+      },
+    };
+    await seed({ ...snapshot(), details: { locale: "en", progress } });
+    expect((await readSnapshot())?.details?.progress?.runtime).toEqual(progress.runtime);
+    const oldKey = key("agent:main:legacy");
+    await seed(
+      {
+        ...snapshot(),
+        details: {
+          locale: "en",
+          progress: { ...progress, runtime: { known: true, connected: true } },
+        },
+      },
+      oldKey,
+    );
+    expect((await readSnapshot(oldKey))?.details?.progress?.runtime).toEqual({
+      known: true,
+      connected: true,
+    });
+  });
+
   it("releases one read scope without retiring another reader or its replacement", () => {
     const first = writer.captureReadScope(sessionKey);
     const second = writer.captureReadScope(sessionKey);

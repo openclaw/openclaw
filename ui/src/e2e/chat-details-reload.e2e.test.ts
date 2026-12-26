@@ -10,7 +10,7 @@ import {
   controlUiBundledSettingsStorageKey,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiTeamScaleFixture } from "../test-helpers/control-ui-team-scale-fixture.ts";
-import { openChatDetails } from "./chat-details.test-support.ts";
+import { openChatDetails, openChatTaskProgress } from "./chat-details.test-support.ts";
 import { dashboardLayout } from "./chat-layout-fixtures.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -21,6 +21,85 @@ import { sessionsListResponse } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Details progress warm reload" });
 suite.define(() => {
+  it.each([
+    { name: "desktop", width: 1600 },
+    { name: "mobile", width: 390 },
+  ])("shows an awaited background command in $name progress", async ({ name, width }) => {
+    await suite.withPage(
+      { viewport: { width, height: 900 }, locale: "en-US", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const sessionKey = "agent:main:background-progress";
+        const now = Date.now();
+        const selected = {
+          key: sessionKey,
+          sessionId: "background-progress",
+          kind: "direct" as const,
+          updatedAt: now,
+          startedAt: now - 1_000,
+          status: "done" as const,
+          hasActiveRun: false,
+          backgroundProcessCount: 1,
+          waitingForBackgroundProcess: true,
+        };
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessions: [selected],
+          featureMethods: ["chat.history", "chat.metadata", "chat.startup", "progressCard.get"],
+          methodResponses: {
+            "progressCard.get": {
+              card: {
+                sessionKey,
+                revision: 1,
+                updatedAt: now,
+                markdown: "Synthetic project verification is in progress.",
+                steps: [{ step: "Copy files off-site", status: "in_progress" }],
+              },
+            },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const progress = await openChatTaskProgress(page);
+        await progress.getByText("Synthetic project verification is in progress.").waitFor();
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const capture = await takeControlUiScreenshotFrame(page, progress, [], {
+            elements: [progress],
+          });
+          await writeFile(path.join(suite.artifactDir, `background-${name}.png`), capture.png);
+        }
+        await progress.getByText("1 background command running").waitFor();
+        expect(
+          await progress
+            .locator(
+              '.session-progress-card__step-marker[data-status="in_progress"] .session-run-spinner',
+            )
+            .count(),
+        ).toBe(1);
+        const detached = {
+          ...selected,
+          updatedAt: Date.now() + 1,
+          backgroundProcessCount: 2,
+          waitingForBackgroundProcess: false,
+        };
+        await gateway.setSessionRow(detached);
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey,
+          sessionId: selected.sessionId,
+          agentId: "main",
+          reason: "update",
+          ts: detached.updatedAt,
+          session: detached,
+          ancestorSessions: [],
+        });
+        await progress.getByText("2 background commands running").waitFor();
+        expect(
+          await progress
+            .locator('.session-progress-card__step-marker[data-status="paused"]')
+            .count(),
+        ).toBe(1);
+      },
+    );
+  });
+
   it("discovers a running process before opening Details without mounting another reader", async () => {
     await suite.withPage({ viewport: { width: 1120, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:details-process-discovery";
@@ -92,6 +171,14 @@ suite.define(() => {
           });
           const sessionKey = fixture.selectedSessionKey;
           const selectedSession = fixture.scenario.sessions!.find((row) => row.key === sessionKey)!;
+          const backgroundWait =
+            face === "chat" && !archived && !delayedEnvironment && !closedDetails;
+          if (backgroundWait) {
+            Object.assign(selectedSession, {
+              backgroundProcessCount: 1,
+              waitingForBackgroundProcess: true,
+            });
+          }
           await page.addInitScript(
             ({ key, settings }) => {
               for (const [name, value] of Object.entries(settings.sidebarPrefs)) {
@@ -156,6 +243,9 @@ suite.define(() => {
           const details = await openChatDetails(page);
           const progress = details.locator('[data-progress-card-placement="details"]');
           await progress.getByText("Synthetic project verification is in progress.").waitFor();
+          if (backgroundWait) {
+            await progress.getByText("1 background command running", { exact: false }).waitFor();
+          }
           await page.waitForFunction(
             ({ sessionKey: targetKey, wide }) => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
