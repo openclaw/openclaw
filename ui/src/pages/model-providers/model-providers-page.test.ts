@@ -163,6 +163,37 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.querySelector("openclaw-model-setup-page")).toBeNull();
   });
 
+  it("places saved providers before the catalog when config arrives after auth", async () => {
+    const { context, request } = createHarness("main");
+    const config = deferred<unknown>();
+    const original = request.getMockImplementation()!;
+    request.mockImplementation((method) =>
+      method === "config.get" ? config.promise : original(method),
+    );
+    const page = appendPage(context);
+    await waitForSolid(() => expect(page.view.props.authStatus).not.toBeNull());
+    expect(page.querySelector(".model-providers__loading")).not.toBeNull();
+    expect(page.querySelector("[data-models-catalog-search]")).toBeNull();
+
+    config.resolve({
+      config: {
+        models: {
+          providers: {
+            lmstudio: { baseUrl: "https://example.test/v1", api: "openai-completions" },
+          },
+        },
+      },
+      hash: "saved",
+      valid: true,
+    });
+    await waitForProviders(page);
+    const row = page.querySelector('[data-provider-id="lmstudio"]');
+    const search = page.querySelector("[data-models-catalog-search]");
+    expect(row).not.toBeNull();
+    expect(search).not.toBeNull();
+    expect(row!.compareDocumentPosition(search!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("does not readopt an old route snapshot when only loader pending changes", async () => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);

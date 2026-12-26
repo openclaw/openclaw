@@ -17,6 +17,33 @@ const profile = {
 };
 
 suite.define(() => {
+  it("keeps the GitHub action in place as personal accounts finish loading", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        presenceUsers: [{ self: true, id: profile.id, name: profile.displayName }],
+        heldMethods: ["users.listModelAccounts", "users.github.status"],
+        methodResponses: { "users.self": { profile } },
+      });
+      await page.goto(new URL("/settings/profile", suite.server.baseUrl).href);
+      await gateway.waitForRequest("users.listModelAccounts");
+      await gateway.waitForRequest("users.github.status");
+      const accounts = page.locator("openclaw-model-accounts");
+      const action = page.locator('[data-github-connection="personal"] button');
+      await expect(accounts.getByRole("status")).toBeVisible();
+      await expect(action).toHaveAccessibleName("Manage accounts");
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const pending = await action.boundingBox();
+      expect(pending).not.toBeNull();
+
+      await gateway.resolveDeferred("users.listModelAccounts");
+      await expect(accounts).toContainText("No personal default selected.");
+      expect(await action.boundingBox()).toEqual(pending);
+      await gateway.resolveDeferred("users.github.status");
+      await expect(action).toHaveAccessibleName("Connect My GitHub");
+      expect(await action.boundingBox()).toEqual(pending);
+    });
+  });
+
   it.each([
     { name: "unavailable", accounts: [] },
     {
