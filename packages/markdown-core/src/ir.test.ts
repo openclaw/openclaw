@@ -37,6 +37,15 @@ it("keeps document references and changed options local to each parse", () => {
   expect(hrefs("[ref] example.org")).toEqual([]);
 });
 
+it("substitutes empty image labels only on request and preserves visible alternatives", () => {
+  const source = "![<u>&nbsp;</u>](a) ![&#x200B;](b) ![**Plot**](c)";
+  const options = { enableHtmlUnderline: true };
+  expect(markdownToIR(source, { ...options, emptyImageText: "[Image]" }).text).toBe(
+    "[Image] [Image] Plot",
+  );
+  expect(markdownToIR(source, options).text).toBe("<u>\u00a0</u> \u200b Plot");
+});
+
 it("expands a slice starting inside the first of consecutive surrogate pairs", () => {
   expect(sliceMarkdownIR(markdownToIR("😀🐱"), 1, 4).text).toBe("😀🐱");
 });

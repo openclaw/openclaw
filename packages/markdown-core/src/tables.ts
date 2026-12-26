@@ -246,7 +246,11 @@ function renderRowLabel(markdown: string, parser: MarkdownItParser, env: Env): s
   return fallback;
 }
 
-export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode): string {
+export function convertMarkdownTables(
+  markdown: string,
+  mode: MarkdownTableMode,
+  options: { preserveImageMarkdown?: boolean } = {},
+): string {
   if (!markdown || mode === "off" || !markdown.includes("|")) {
     return markdown;
   }
@@ -254,6 +258,7 @@ export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode)
     linkify: false,
     autolink: false,
     tableMode: "block",
+    emptyImageText: mode === "bullets" && options.preserveImageMarkdown ? "[Image]" : undefined,
   });
   let references: Env | undefined;
   let cursor = 0;

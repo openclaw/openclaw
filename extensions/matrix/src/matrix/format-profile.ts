@@ -54,5 +54,7 @@ export function projectMatrixMarkdown(markdown: string): string {
 export function renderMatrixMarkdownTables(markdown: string, mode: MarkdownTableMode): string {
   const useNativeTable =
     MATRIX_FORMAT_PROFILE.constructs.table === "native" && (mode === "off" || mode === "block");
-  return useNativeTable ? markdown : convertMarkdownTables(markdown, mode);
+  return useNativeTable
+    ? markdown
+    : convertMarkdownTables(markdown, mode, { preserveImageMarkdown: true });
 }
