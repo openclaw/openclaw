@@ -846,6 +846,11 @@ describe.each([
       ).rejects.toThrow("local workspace projection");
       expect(await fs.readFile(uniqueFile!, "utf8")).toBe("unique projection bytes\n");
       await fs.rename(`${created.worktree.path}-held`, created.worktree.path);
+      expect(await sendChannelMessage(sessionKey, "Continue after recovery.")).toEqual([
+        "Continued the saved task.",
+      ]);
+      expect(requests).toHaveLength(requestsBeforeRemoval + 1);
+      expect(restore).toHaveBeenCalledOnce();
       await client.request("worktrees.restore", { id: created.worktree.id });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
         session: { worktreeState: "ready" },
