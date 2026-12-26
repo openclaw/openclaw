@@ -153,6 +153,7 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
         ranges.delete(key);
       }
     }
+    let insertionPoint = parent.firstChild;
     const ordered = parts.map((value) => {
       const key = `${value.kind}:${value.key}`;
       const resume = resumes.get(key);
@@ -169,12 +170,13 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
           existing.dependencies = dependencies;
           existing.write(input);
         }
+        insertionPoint = existing.end.nextSibling;
         return existing;
       }
       const start = document.createComment("frame-part");
       const end = document.createComment("/frame-part");
-      parent.insertBefore(start, anchor);
-      parent.insertBefore(end, anchor);
+      parent.insertBefore(start, insertionPoint);
+      parent.insertBefore(end, insertionPoint);
       const range = runWithOwner(owner, () =>
         createRoot((dispose): PartRange => {
           const [readInput, write] = createSignal<PartInput>(input, { ownedWrite: true });

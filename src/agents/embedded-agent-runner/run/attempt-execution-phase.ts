@@ -217,6 +217,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     onBlockReply,
     onBlockReplyFlush,
     runtimeChannel: systemPrompt.runtimeChannel,
+    offersReminders: systemPrompt.offersReminders,
     hookAgentId: input.setup.sessionAgentId,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
     nestedToolActivityState: toolBase.nestedToolActivityState,

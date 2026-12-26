@@ -712,6 +712,8 @@ it.each([
         sessionInfo: row,
       };
     });
+    const writerCache: ChatMessageCache = new Map();
+    const { replayInvalidation } = observeSnapshotBroadcasts(writerCache);
     const mounted = createMountedPanes(rows, "main", undefined, {
       "chat.history": readHistory,
       "chat.startup": readHistory,
@@ -728,8 +730,7 @@ it.each([
     await follower.loadOlderMessages();
     expect(follower.state.chatMessages).toHaveLength(6);
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
-    writer.state.chatMessagesBySession = new Map();
-    const { replayInvalidation } = observeSnapshotBroadcasts(writer.state.chatMessagesBySession);
+    writer.state.chatMessagesBySession = writerCache;
     const emitChange = async () => {
       await mounted.sessions.refresh({ agentId: "main", force: true });
       mounted.emitGatewayEvent("sessions.changed", {

@@ -15,9 +15,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2026.12.20</string>
+    <string>2026.12.21</string>
     <key>CFBundleVersion</key>
-    <string>2026122000</string>
+    <string>2026122100</string>
     <key>CFBundleIconFile</key>
     <string>OpenClaw</string>
     <key>CFBundleIconName</key>

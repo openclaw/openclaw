@@ -4,7 +4,11 @@ import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions
 import type { OpenClawConfig } from "../../../config/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
-import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSourceForGateway,
+  isRpcSourceQueued,
+  listRpcSourceEntriesForTarget,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import type { BoundedSerialQueue } from "../../../shared/bounded-serial-queue.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
 import type {
@@ -107,8 +111,12 @@ export class TalkRealtimeRelayOutputOwnership {
   outputGeneration = 0;
   turnId?: string;
   responseId?: string;
+  heardTurnId?: string;
+  stoppedResponse = false;
+  readonly unplayedMarks = new Set<string>();
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
+  onIdle?: () => void;
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -187,10 +195,19 @@ export class TalkRealtimeRelayOutputOwnership {
       (this.mode === "exact-response" &&
         (this.phase === "unowned" || this.responseId !== responseId))
     ) {
+      if (!cancellationEvent && this.phase === "unowned" && !responseId) {
+        queueMicrotask(() => this.onIdle?.());
+      }
       return "ignore";
     }
     this.drain?.resolve();
-    Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    Object.assign(this, {
+      phase: "unowned" as const,
+      turnId: undefined,
+      responseId: undefined,
+      stoppedResponse: false,
+    });
+    queueMicrotask(() => this.onIdle?.());
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -205,9 +222,15 @@ export class TalkRealtimeRelayOutputOwnership {
 
   resetContinuity(): void {
     this.outputGeneration += 1;
+    this.unplayedMarks.clear();
     this.cancelledTerminal = undefined;
     this.drain?.resolve();
-    Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    Object.assign(this, {
+      phase: "unowned" as const,
+      turnId: undefined,
+      responseId: undefined,
+      stoppedResponse: false,
+    });
   }
 
   bind(
@@ -267,6 +290,8 @@ export type RelayAgentRunRegistration = {
   run: RelayAgentRun;
   onSessionIdChanged?: (sessionId: string) => void;
   isCurrent: (phase?: "active" | "completion") => boolean;
+  isRunning: () => boolean;
+  onEnded: (report: () => void) => void;
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
@@ -301,6 +326,17 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
+  keptQueuedRunIds?: ReadonlySet<string>;
+  lateResults: {
+    follow: (runId: string) => void;
+    settle: (
+      registration: RelayAgentRunRegistration | undefined,
+      result: unknown,
+    ) => { result: unknown; onAccepted?: () => void };
+    discard: () => void;
+    resume: () => void;
+    close: () => void;
+  };
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;
@@ -432,6 +468,52 @@ export function ensureRelayTurn(session: RelaySession): string {
   return turn.turnId;
 }
 
+export function openRelayToolCallIds(session: RelaySession): Set<string> {
+  const { forcedConsults } = session.harness;
+  const forcedNativeCallIds = new Set(
+    forcedConsults.handles().flatMap((handle) => forcedConsults.nativeCallIds(handle)),
+  );
+  const callIds = new Set([
+    ...session.activeAgentToolCalls.keys(),
+    ...forcedConsults.handles().map((handle) => handle.id),
+  ]);
+  for (const [callId, providerCallId] of session.providerToolCallIds) {
+    if (
+      !forcedNativeCallIds.has(providerCallId) &&
+      !session.toolCalls.isAgentCompleted(callId) &&
+      !session.toolCalls.isProviderCompleted(providerCallId)
+    ) {
+      callIds.add(callId);
+    }
+  }
+  return callIds;
+}
+
+export function stopRelayToolCalls(session: RelaySession, keptQueued = false): void {
+  session.keptQueuedRunIds = keptQueued
+    ? new Set(
+        listRpcSourceEntriesForTarget(
+          captureSessionTarget({
+            storeScope: session.sessionTarget.storePath,
+            sessionKey: session.sessionTarget.canonicalKey,
+            agentId: session.sessionTarget.agentId,
+          }),
+        )
+          .filter(([, entry]) => isRpcSourceQueued(entry))
+          .map(([runId]) => runId),
+      )
+    : undefined;
+  session.harness.forcedConsults.clearPending();
+  session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
+  session.toolCalls.markStopped(openRelayToolCallIds(session));
+  if (session.outputOwnership.stoppedResponse || session.outputOwnership.unplayedMarks.size > 0) {
+    session.harness.handleBargeIn(
+      { audioPlaybackActive: true, force: true },
+      noFallbackRelayOutputFlush,
+    );
+  }
+}
+
 export function hasRelayAgentRunRegistrations(
   session: RelaySession,
   run: RelayAgentRun,
@@ -514,6 +596,7 @@ export function resetTalkRealtimeRelayContinuity(
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
+  session.lateResults.discard();
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),

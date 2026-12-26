@@ -1,7 +1,6 @@
 /** @vitest-environment node */
 import { webcrypto } from "node:crypto";
 import {
-  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   GATEWAY_CLIENT_CAPS,
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -232,12 +231,56 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(wsInstances).toHaveLength(5);
   });
 
+  it("finishes a slow Control UI handshake on the original socket", async () => {
+    const onHello = vi.fn();
+    client = createClient({ clientName: "openclaw-control-ui", onHello });
+    client.start();
+    const ws = getLatestWebSocket();
+    await vi.advanceTimersByTimeAsync(62_250);
+    expect(ws.lastClose).toBeNull();
+    ws.emitOpen();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ws.lastClose).toBeNull();
+    ws.emitConnectChallenge({ nonce: "slow", ts: Date.now() });
+    await client.connectSent;
+    expect(ws.sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage(
+      gatewaySuccessFrame(JSON.parse(ws.sent[0]!).id, {
+        type: "hello-ok",
+        protocol: PROTOCOL_VERSION,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onHello).toHaveBeenCalledOnce();
+    expect(wsInstances).toHaveLength(1);
+  });
+
+  it.each([
+    { clientName: "openclaw-control-ui", native: false, deadline: 65_000 },
+    { clientName: "openclaw-ios", native: false, deadline: 30_000 },
+    { clientName: "openclaw-control-ui", native: true, deadline: 30_000 },
+  ] as const)(
+    "bounds the challenge wait for $clientName with native auth $native",
+    async ({ clientName, native, deadline }) => {
+      client = createClient({ clientName, nativeConnectAuth: native ? vi.fn() : undefined });
+      client.start();
+      const ws = getLatestWebSocket();
+      ws.emitOpen();
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose?.reason).toBe("connect challenge timeout");
+    },
+  );
+
   it("retries after an error-only opening when native close throws", async () => {
     const onClose = vi.fn();
     const onReconnectScheduled = vi.fn();
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    client = createClient({ onClose, onReconnectScheduled });
+    client = createClient({ clientName: "openclaw-control-ui", onClose, onReconnectScheduled });
     client.start();
     const ws = getLatestWebSocket();
     const close = vi.spyOn(ws, "close").mockImplementationOnce(() => {
@@ -248,7 +291,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     }
 
     try {
-      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(65_000);
     } finally {
       close.mockRestore();
     }

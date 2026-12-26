@@ -7,9 +7,6 @@ import {
 } from "../../../src/gateway/http-authorization-contract.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { t } from "../i18n/index.ts";
-import { registerConnectionRecoveryEnglish } from "../i18n/locales/en-connection-recovery.ts";
-
-registerConnectionRecoveryEnglish();
 
 type HttpAuthorization = {
   root: URL;
@@ -115,6 +112,7 @@ let browserAuth:
     }
   | undefined;
 const restoredListeners = createChangeListeners({ snapshot: true });
+export const browserSignIn = { refused: false };
 
 export function bindBrowserHttpFailures(
   reportFailure: (url: string | null) => void,

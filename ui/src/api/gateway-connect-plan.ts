@@ -94,6 +94,10 @@ type GatewayBrowserConnectOptions = {
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
 
+export function browserGatewayClientName(options: GatewayBrowserConnectOptions): GatewayClientName {
+  return options.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI;
+}
+
 export type ConnectPlan = {
   generation: number;
   params: ConnectParams;
@@ -203,7 +207,7 @@ export async function buildBrowserGatewayConnectPlan({
   }
   const client: ConnectParams["client"] = {
     ...(nativeAuth?.client ?? {
-      id: opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      id: browserGatewayClientName(opts),
       version: opts.clientVersion ?? "control-ui",
       platform: opts.platform ?? navigator.platform ?? "web",
       deviceFamily:

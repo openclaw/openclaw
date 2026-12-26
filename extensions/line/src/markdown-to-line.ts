@@ -1,6 +1,8 @@
 import type { messagingApi } from "@line/bot-sdk";
 import {
   chunkTextRanges,
+  findCodeRegions,
+  isInsideCode,
   markdownToIRWithMeta,
   stripMarkdown,
   type MarkdownIR,
@@ -18,46 +20,113 @@ type FlexMessage = messagingApi.FlexMessage;
 type FlexComponent = messagingApi.FlexComponent;
 type FlexSpan = messagingApi.FlexSpan;
 
-type LineTextPart = { text: string; table?: boolean };
+type LineTextPart = { text: string; literal?: boolean };
 type LineTextSegment = { type: "text"; text: string; parts?: LineTextPart[] };
 type LineMessageSegment = LineTextSegment | { type: "flex"; message: FlexMessage };
+
+function linePushText(text: string, firstLiteral = text.length, lastLiteral = 0): string {
+  const start = Math.min(text.length - text.replace(/^[ \t\r\n]+/u, "").length, firstLiteral);
+  const end = Math.max(text.replace(/[ \t\r\n]+$/u, "").length, lastLiteral);
+  return text.slice(start, end);
+}
+
+function chunkRenderedParagraphs(segment: LineTextSegment, limit: number) {
+  const groups: Array<{ start: number; end: number }> = [];
+  const literals: Array<{ start: number; end: number }> = [];
+  let paragraphStart = 0;
+  let offset = 0;
+  const packParagraph = (end: number) => {
+    if (end <= paragraphStart) {
+      return;
+    }
+    const previous = groups.at(-1);
+    if (previous && end - previous.start <= limit) {
+      previous.end = end;
+    } else {
+      groups.push({ start: paragraphStart, end });
+    }
+  };
+  for (const part of segment.parts ?? [{ text: segment.text }]) {
+    if (part.literal) {
+      literals.push({ start: offset, end: offset + part.text.length });
+    } else {
+      for (const match of part.text.matchAll(/\n[\t ]*\n+/gu)) {
+        const end = offset + match.index;
+        packParagraph(end);
+        paragraphStart = end + match[0].length;
+      }
+    }
+    offset += part.text.length;
+  }
+  packParagraph(offset);
+
+  let literalIndex = 0;
+  return groups.flatMap((group) => {
+    const paragraph = segment.text.slice(group.start, group.end);
+    return chunkTextRanges(paragraph, { limit, mode: "preferred" }).map(({ start, end }) => {
+      const text = paragraph.slice(start, end);
+      const lo = group.start + start;
+      const hi = group.start + end;
+      let first = text.length;
+      let last = 0;
+      while (literalIndex < literals.length) {
+        const span = literals[literalIndex]!;
+        if (span.start >= hi) {
+          break;
+        }
+        if (span.end > lo) {
+          first = Math.min(first, Math.max(0, span.start - lo));
+          last = Math.min(text.length, span.end - lo);
+        }
+        if (span.end > hi) {
+          break;
+        }
+        literalIndex++;
+      }
+      return { text, pushText: linePushText(text, first, last) };
+    });
+  });
+}
 
 export function chunkLineText(
   segment: LineTextSegment,
   limit: number,
-  chunkMarkdown: (text: string, limit: number) => string[],
-): Array<{ text: string; pushText?: string }> {
-  if (!segment.parts) {
-    return chunkMarkdown(segment.text, limit).map((text) => ({ text }));
+  chunkPlainText: (text: string, limit: number) => string[],
+  mode: "length" | "newline" = "length",
+): Array<{ text: string; pushText: string }> {
+  if (mode === "newline") {
+    return chunkRenderedParagraphs(segment, limit);
   }
-  const chunks: Array<{ text: string; pushText?: string }> = [];
+  if (!segment.parts) {
+    return chunkPlainText(segment.text, limit).map((text) => ({
+      text,
+      pushText: linePushText(text),
+    }));
+  }
+  const chunks: Array<{ text: string; pushText: string }> = [];
   let text = "";
-  let firstTable = Infinity;
-  let lastTable = 0;
+  let firstLiteral = Infinity;
+  let lastLiteral = 0;
   const flush = () => {
-    const start = Math.min(text.length - text.trimStart().length, firstTable);
-    const end = Math.max(text.trimEnd().length, lastTable);
-    const pushText = text.slice(start, end);
+    const pushText = linePushText(text, firstLiteral, lastLiteral);
     if (pushText) {
-      chunks.push(pushText === text.trim() ? { text } : { text, pushText });
+      chunks.push({ text, pushText });
     }
     text = "";
-    firstTable = Infinity;
-    lastTable = 0;
+    firstLiteral = Infinity;
+    lastLiteral = 0;
   };
   for (const part of segment.parts) {
-    const pieces = part.table
-      ? chunkTextRanges(part.text, { limit, mode: "preferred" }).map(({ start, end }) =>
-          part.text.slice(start, end),
-        )
-      : chunkMarkdown(part.text, limit);
+    const pieces = chunkTextRanges(part.text, { limit, mode: "preferred" }).map(({ start, end }) =>
+      part.text.slice(start, end),
+    );
     for (const [index, piece] of pieces.entries()) {
-      if ((!part.table && index > 0) || (limit > 0 && text.length + piece.length > limit)) {
+      if ((!part.literal && index > 0) || (limit > 0 && text.length + piece.length > limit)) {
         flush();
       }
-      if (part.table) {
-        firstTable = Math.min(firstTable, text.length);
-        lastTable = text.length + piece.length;
+      if (part.literal) {
+        firstLiteral = Math.min(firstLiteral, text.length);
+        lastLiteral = text.length + piece.length;
       }
       text += piece;
     }
@@ -84,7 +153,8 @@ function parseLineMarkdown(text: string, tableMode: "block" | "bullets" = "block
 
 type PlainTextInsertion =
   | { position: number; text: string }
-  | { position: number; tableText: string; preserveTableSpaces: boolean }
+  | { position: number; blockText: string; literal: boolean; sourceEnd?: number }
+  | { position: number; literalText: string }
   | { position: number; message: FlexMessage };
 
 function rangesOverlap(
@@ -156,6 +226,12 @@ function projectPlainText(
       insertions.push({ position: span.start, text: TRANSCRIPT_ROLE_PREFIX });
     }
   }
+  const literalSpans = onSegment
+    ? inlineCodeSpans.filter(({ start, end }) => /\s/u.test(ir.text.slice(start, end)))
+    : [];
+  for (const span of literalSpans) {
+    insertions.push({ position: span.start, literalText: ir.text.slice(span.start, span.end) });
+  }
   insertions.sort((left, right) => left.position - right.position);
 
   const underlineTags = [...ir.text.matchAll(/<\/?u>/gi)]
@@ -165,7 +241,7 @@ function projectPlainText(
         !inlineCodeSpans.some((span) => rangesOverlap(tag, span)) &&
         !omitted.some((span) => rangesOverlap(tag, span)),
     );
-  const removed = [...omitted, ...underlineTags].toSorted(
+  const removed = [...omitted, ...literalSpans, ...underlineTags].toSorted(
     (left, right) => left.start - right.start,
   );
 
@@ -178,7 +254,7 @@ function projectPlainText(
     }
     const text = parts.length ? parts.map((part) => part.text).join("") : tail;
     if (text) {
-      onSegment?.({ type: "text", text, ...(parts.some((part) => part.table) ? { parts } : {}) });
+      onSegment?.({ type: "text", text, ...(parts.some((part) => part.literal) ? { parts } : {}) });
     }
     output = "";
     parts = [];
@@ -195,16 +271,22 @@ function projectPlainText(
         output += ir.text.slice(cursor, insertion.position);
         if ("text" in insertion) {
           output += insertion.text;
-        } else if ("tableText" in insertion) {
-          output += "\n\n";
-          const preceding = parts.length ? output : output.trimStart();
+        } else if ("blockText" in insertion || "literalText" in insertion) {
+          const block = "blockText" in insertion;
+          const padding = block ? "\n\n" : "";
+          const prefix = output + padding;
+          const preceding = parts.length ? prefix : prefix.trimStart();
           if (preceding) {
             parts.push({ text: preceding });
           }
-          if (insertion.tableText) {
-            parts.push({ text: insertion.tableText, table: insertion.preserveTableSpaces });
+          const value = block ? insertion.blockText : insertion.literalText;
+          if (value) {
+            parts.push({ text: value, literal: !block || insertion.literal });
           }
-          output = "\n\n";
+          output =
+            block && insertion.sourceEnd !== undefined && ir.text[insertion.sourceEnd] === "\n"
+              ? "\n"
+              : padding;
         } else if (onSegment) {
           flushText();
           onSegment({ type: "flex", message: insertion.message });
@@ -415,8 +497,23 @@ function convertTableToFlexBubble(table: MarkdownTableMeta): FlexBubble | undefi
   };
 }
 
-export function processLineMessage(text: string): LineMessageSegment[] {
-  const { ir, tables } = parseLineMarkdown(text);
+function normalizeLineParagraphSeparators(text: string): string {
+  if (!/[\u2028\u2029]/u.test(text)) {
+    return text;
+  }
+  const code = findCodeRegions(text);
+  return text.replace(/[\u2028\u2029]/gu, (separator, index: number) =>
+    isInsideCode(index, code) ? separator : separator === "\u2029" ? "\n\n" : "\n",
+  );
+}
+
+export function processLineMessage(
+  text: string,
+  mode: "length" | "newline" = "length",
+): LineMessageSegment[] {
+  const { ir, tables } = parseLineMarkdown(
+    mode === "newline" ? normalizeLineParagraphSeparators(text) : text,
+  );
   const codeSpans = ir.styles.filter((span) => span.style === "code_block");
   const plainTextInsertions: PlainTextInsertion[] = [];
 
@@ -446,8 +543,8 @@ export function processLineMessage(text: string): LineMessageSegment[] {
 
       plainTextInsertions.push({
         position: table.placeholderOffset,
-        tableText: projectPlainText(parseLineMarkdown(markdown, "bullets").ir),
-        preserveTableSpaces:
+        blockText: projectPlainText(parseLineMarkdown(markdown, "bullets").ir),
+        literal:
           table.headerCells.some(hasPaddedCode) ||
           table.rowCells.some((row) => row.some(hasPaddedCode)),
       });
@@ -458,18 +555,21 @@ export function processLineMessage(text: string): LineMessageSegment[] {
   }
 
   for (const span of codeSpans) {
-    const block = {
-      ...(span.language ? { language: span.language } : {}),
-      code: ir.text.slice(span.start, span.end).trimEnd(),
-    };
-    if (!block.code.trim()) {
+    const code = ir.text.slice(span.start, span.end);
+    const cardCode = code.trimEnd();
+    if (!cardCode) {
       continue;
     }
-    if (block.code.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
-      plainTextInsertions.push({ position: span.start, text: `\n\n${block.code}\n\n` });
+    if (cardCode.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
+      plainTextInsertions.push({
+        position: span.start,
+        sourceEnd: span.end,
+        blockText: code.replace(/\n$/u, ""),
+        literal: true,
+      });
       continue;
     }
-    const titleText = block.language ? `Code (${block.language})` : "Code";
+    const titleText = span.language ? `Code (${span.language})` : "Code";
     plainTextInsertions.push({
       position: span.start,
       message: toFlexMessage("Code", {
@@ -480,7 +580,7 @@ export function processLineMessage(text: string): LineMessageSegment[] {
             cardText(titleText, { weight: "bold", size: "sm", color: "#666666" }),
             cardBox(
               "vertical",
-              [cardText(block.code, { size: "xs", color: "#333333", wrap: true })],
+              [cardText(cardCode, { size: "xs", color: "#333333", wrap: true })],
               {
                 backgroundColor: "#F5F5F5",
                 paddingAll: "md",

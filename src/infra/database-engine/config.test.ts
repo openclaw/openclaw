@@ -109,6 +109,22 @@ describe("host database engine selection", () => {
     },
   );
 
+  it("keeps Doctor retention out of the shared engine input", async () => {
+    const database = {
+      engine: "postgres" as const,
+      postgres: {
+        connection,
+        recoveryCaptures: "server" as const,
+        recoveryCaptureRetention: { maxEntries: 3 },
+      },
+    };
+    await expect(input(database)).resolves.toEqual({
+      connection,
+      schemaPrefix: "openclaw",
+      serverRecoveryCaptures: true,
+    });
+  });
+
   it.each([undefined, "state-directory", "installation"] as const)(
     "keeps server captures independent of ownership: %s",
     async (ownership) => {

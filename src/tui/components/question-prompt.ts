@@ -6,6 +6,7 @@ import {
   decodeKittyPrintable,
   isKeyRelease,
   matchesKey,
+  truncateToWidth,
   type Component,
   type Focusable,
 } from "@earendil-works/pi-tui";
@@ -14,6 +15,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { hasTerminalControl } from "../../../packages/terminal-core/src/safe-text.js";
 import { tuiTheme as theme } from "../theme/theme.js";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
+import { stableWindowStart } from "./list-window.js";
+
+export function describeQuestionExpiry(expiresAtMs: number): string {
+  const clock = `at ${new Date(expiresAtMs).toLocaleTimeString()}`;
+  return expiresAtMs - Date.now() <= 30_000 ? `${clock}, under 30 seconds left` : clock;
+}
 
 function safeText(value: string): string {
   return sanitizeRenderableLine(
@@ -93,6 +100,9 @@ export class QuestionPrompt implements Component, Focusable {
   focused = false;
   private step = 0;
   private selectedRow = 0;
+  private windowStart = 0;
+  private viewport?: { height: number; total: number; activeRow: number };
+  private readingRow?: number;
   private editing = false;
   private closed = false;
   private message = "";
@@ -107,6 +117,7 @@ export class QuestionPrompt implements Component, Focusable {
   constructor(
     private readonly record: QuestionRecord,
     private readonly actions: QuestionPromptActions,
+    private readonly screenReaderRows?: () => number,
   ) {
     this.enterStep();
   }
@@ -133,6 +144,9 @@ export class QuestionPrompt implements Component, Focusable {
   }
 
   private enterStep(): void {
+    this.windowStart = 0;
+    this.viewport = undefined;
+    this.readingRow = undefined;
     this.input = new Input();
     this.secretInput.clear();
     const draft = this.freeText.get(this.step) ?? "";
@@ -224,8 +238,51 @@ export class QuestionPrompt implements Component, Focusable {
     }
   }
 
+  private handleReadingKey(data: string): boolean {
+    const view = this.viewport;
+    if (!view) {
+      return false;
+    }
+    const pageUp = matchesKey(data, Key.pageUp);
+    const pageDown = matchesKey(data, Key.pageDown);
+    if (this.readingRow === undefined) {
+      if (!pageUp && !pageDown) {
+        return false;
+      }
+      this.readingRow = view.activeRow;
+    } else if (matchesKey(data, Key.escape)) {
+      this.readingRow = undefined;
+    } else {
+      const page = Math.max(1, view.height - 1);
+      const step = pageUp
+        ? -page
+        : pageDown
+          ? page
+          : matchesKey(data, Key.up)
+            ? -1
+            : matchesKey(data, Key.down)
+              ? 1
+              : 0;
+      const row = matchesKey(data, Key.home)
+        ? 0
+        : matchesKey(data, Key.end)
+          ? view.total - 1
+          : this.readingRow + step;
+      const next = Math.max(0, Math.min(view.total - 1, row));
+      if (next === this.readingRow) {
+        return true;
+      }
+      this.readingRow = next;
+    }
+    this.actions.requestRender();
+    return true;
+  }
+
   handleInput(data: string): void {
     if (this.closed || isKeyRelease(data)) {
+      return;
+    }
+    if (this.pasteBuffer === null && this.handleReadingKey(data)) {
       return;
     }
     if (this.editing && (this.pasteBuffer !== null || data.includes("\x1b[200~"))) {
@@ -329,7 +386,11 @@ export class QuestionPrompt implements Component, Focusable {
         ? [safeText(this.record.message)]
         : []),
       safeText(question.question),
-      theme.dim(`Expires in ${seconds}s`),
+      theme.dim(
+        this.screenReaderRows
+          ? `Expires ${describeQuestionExpiry(this.record.expiresAtMs)}`
+          : `Expires in ${seconds}s`,
+      ),
     ];
     const binding = question.secretStore;
     if (binding) {
@@ -345,13 +406,20 @@ export class QuestionPrompt implements Component, Focusable {
       }
     }
     appendText(lines.join("\n"));
+    const headerEnd = rendered.length;
+    let cursorRow = -1;
     for (const [index, row] of this.rows().entries()) {
       const selected = !this.editing && index === this.selectedRow;
+      if (selected) {
+        cursorRow = rendered.length;
+      }
       const checked = row.kind === "option" && this.selections.get(this.step)?.has(row.index);
       const marker =
         row.kind === "option" && question.multiSelect ? `[${checked ? "x" : " "}] ` : "";
       appendText(
-        (selected ? theme.accent : theme.fg)(`${selected ? "›" : " "} ${marker}${row.label}`),
+        (selected ? theme.accent : theme.fg)(
+          `${selected && !this.screenReaderRows ? "›" : " "} ${marker}${row.label}`,
+        ),
       );
       if (row.kind === "option") {
         const description = question.options[row.index]?.description;
@@ -361,13 +429,17 @@ export class QuestionPrompt implements Component, Focusable {
       }
       if (row.kind === "other" && (this.editing || this.draft())) {
         this.input.focused = this.focused && this.editing;
-        rendered.push(
-          ...(question.isSecret
-            ? this.secretInput.render(width, this.focused && this.editing)
-            : this.input.render(width)),
-        );
+        const inputRows = question.isSecret
+          ? this.secretInput.render(width, this.focused && this.editing)
+          : this.input.render(width);
+        if (this.editing) {
+          const markerRow = inputRows.findIndex((line) => line.includes(CURSOR_MARKER));
+          cursorRow = rendered.length + Math.max(0, markerRow);
+        }
+        rendered.push(...inputRows);
       }
     }
+    const footerStart = rendered.length;
     appendText(
       theme.dim(
         this.editing
@@ -381,7 +453,47 @@ export class QuestionPrompt implements Component, Focusable {
     if (this.message) {
       appendText(theme.error(this.message));
     }
-    return rendered;
+    if (!this.screenReaderRows || cursorRow < 0) {
+      return rendered;
+    }
+    if (this.focused && !rendered[cursorRow]?.includes(CURSOR_MARKER)) {
+      rendered[cursorRow] = CURSOR_MARKER + rendered[cursorRow];
+    }
+    const height = Math.max(1, this.screenReaderRows());
+    if (rendered.length <= height && this.readingRow === undefined) {
+      this.windowStart = 0;
+      this.viewport = undefined;
+      return rendered;
+    }
+    this.viewport = { height, total: rendered.length, activeRow: cursorRow };
+    if (this.readingRow !== undefined) {
+      this.readingRow = Math.min(this.readingRow, rendered.length - 1);
+      const size = Math.max(1, height - 1);
+      const start = stableWindowStart(undefined, this.readingRow, rendered.length, size);
+      const page = rendered.slice(start, start + size).map((line, index) => {
+        const text = line.replaceAll(CURSOR_MARKER, "");
+        return this.focused && start + index === this.readingRow ? CURSOR_MARKER + text : text;
+      });
+      if (height > 1) {
+        page.push(truncateToWidth("Esc: back · ↑/↓ read lines · PgUp/PgDn pages", width, ""));
+      }
+      return page;
+    }
+    const hint = height > 1 ? [truncateToWidth("PgUp/PgDn: read full question", width, "")] : [];
+    const footer = [
+      ...rendered.slice(Math.max(footerStart, rendered.length - height + 1 + hint.length)),
+      ...hint,
+    ];
+    const contextRows = Math.min(headerEnd, height - footer.length - 1);
+    const size = height - footer.length - contextRows;
+    this.windowStart = stableWindowStart(
+      this.windowStart,
+      cursorRow - headerEnd,
+      footerStart - headerEnd,
+      size,
+    );
+    const from = headerEnd + this.windowStart;
+    return [...rendered.slice(0, contextRows), ...rendered.slice(from, from + size), ...footer];
   }
 
   dispose(): void {

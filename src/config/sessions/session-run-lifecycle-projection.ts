@@ -12,6 +12,7 @@ import {
   isSubagentSessionKey,
 } from "../../routing/session-key.js";
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
+import { STALLED_TURN_NOTICE_TEXT } from "../../sessions/session-controller.watchdog-error.js";
 import {
   createLiveRestartResumeMarker,
   createRestartResumeMarker,
@@ -214,7 +215,8 @@ export function projectLifecycleFailure(
   status: SessionEntry["status"],
   terminal: AgentRunTerminalOutcome | undefined,
 ): SessionLifecyclePatchEffects["failedRun"] {
-  if (!runId || (status !== "failed" && status !== "timeout")) {
+  const stalled = status === "killed" && data?.errorNotice === STALLED_TURN_NOTICE_TEXT;
+  if (!runId || (status !== "failed" && status !== "timeout" && !stalled)) {
     return undefined;
   }
   return {
