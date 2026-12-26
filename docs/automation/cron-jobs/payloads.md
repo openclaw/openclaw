@@ -110,7 +110,12 @@ Model precedence for isolated jobs, highest first:
 1. Per-job payload `model`
 2. Gmail hook model override, when the run came from Gmail and that override is allowed
 3. User-selected stored automation-session model
-4. Agent/default model
+4. Per-agent `agents.entries.*.subagents.model`
+5. Global `agents.defaults.subagents.model`
+6. The agent's `model`
+7. `agents.defaults.model` (no built-in default; unresolved selection fails the run)
+
+Steps 4-5 also set fallbacks: a per-agent `subagents.model.fallbacks` override wins, even fallback-only, else the selected entry's.
 
 A job with `--model` but no explicit or configured fallback list runs with no fallbacks. A user-selected session model is an [exact selection](/concepts/model-failover#selection-source-policy) in every session style: if it fails, the run fails instead of using configured fallbacks, but per-job `--fallbacks` still apply.
 
