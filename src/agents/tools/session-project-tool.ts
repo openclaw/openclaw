@@ -150,7 +150,7 @@ export function createSessionProjectTool(
         retainRequester: true,
         resumeInMovedWorkspace: true,
         fenceSuccessors: true,
-        run: async ({ assertCurrent, signal: handoffSignal }) => {
+        run: async ({ assertCurrent, signal: handoffSignal, retainedPermissionMode }) => {
           const requester = await currentProjectRequester(context.getRuntimeConfig());
           return await moveSessionIntoProject({
             context,
@@ -159,6 +159,7 @@ export function createSessionProjectTool(
             channel: caller.turnSourceChannel,
             accountId: caller.turnSourceAccountId,
             operatorAuthority: currentOperator(),
+            retainedPermissionMode,
             carrySource: carrySandbox
               ? async ({ assertCurrent: assertCarryCurrent, skillsSnapshot }) => {
                   const { resolveSandboxContext } = await import("../sandbox/context.js");

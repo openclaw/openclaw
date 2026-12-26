@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../agents/session-permission-exec-mode.js";
@@ -62,6 +65,40 @@ function attachmentDisplayName(fact: MediaFact): string {
   return candidate ? candidate.slice(0, 120) : "attachment";
 }
 
+// Only an already-staged copy on a plain filesystem path can be reused directly by the
+// continuation; inbound URIs and relative references still go through the stager.
+function resolveStagedAttachmentPath(value?: string): string | undefined {
+  const raw = value?.trim();
+  if (!raw || raw.startsWith("media://")) {
+    return undefined;
+  }
+  let resolved = raw;
+  if (/^file:/iu.test(resolved)) {
+    try {
+      resolved = fileURLToPath(resolved);
+    } catch {
+      return undefined;
+    }
+  }
+  return path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
+}
+
+async function isReadableRegularFile(candidate: string): Promise<boolean> {
+  try {
+    return (await fs.stat(candidate)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isPathInside(root: string | undefined, candidate: string): boolean {
+  if (!root) {
+    return false;
+  }
+  const relative = path.relative(path.resolve(root), candidate);
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
@@ -70,6 +107,8 @@ export async function moveSessionIntoProject(params: {
   accountId?: string;
   /** The admitted operator ceiling from the current turn; restricts staging inside the workspace. */
   operatorAuthority?: Pick<AdmittedRunOperatorAuthority, "participationCeiling">;
+  /** The permission mode retained by the continuation for this turn; defaults to the stored row. */
+  retainedPermissionMode?: InternalSessionEntry["permissionMode"];
   carrySource:
     | CarrySource
     | ((scope: {
@@ -294,11 +333,14 @@ export async function moveSessionIntoProject(params: {
                 workspaceDir: nextWorkspaceDir,
                 abortSignal: signal,
               });
+              // The continuation keeps the admitted turn's narrower mode; a stored row that
+              // widened during the turn must not let staging escape its workspace.
+              const continuationMode = params.retainedPermissionMode ?? entry.permissionMode;
               const requireWorkspaceOnly =
                 params.operatorAuthority?.participationCeiling !== undefined ||
-                (entry.permissionMode !== undefined &&
-                  resolveSessionPermissionCoreToolPolicy({ mode: entry.permissionMode })
-                    .workspaceOnly);
+                (continuationMode !== undefined &&
+                  resolveSessionPermissionCoreToolPolicy({ mode: continuationMode }).workspaceOnly);
+              const oldWorkspaceRoots = [workspaceDir, fileRoot];
               for (const fact of transferInputs) {
                 if (signal?.aborted) {
                   failedNames.push(attachmentDisplayName(fact));
@@ -306,6 +348,23 @@ export async function moveSessionIntoProject(params: {
                   break;
                 }
                 try {
+                  // A host upload already staged outside any workspace stays readable from
+                  // the continuation; keep it instead of reopening an inbound source that
+                  // may have expired. Workspace-scoped copies still need restaging.
+                  const stagedSource = resolveStagedAttachmentPath(fact.path);
+                  if (
+                    stagedSource &&
+                    !requireWorkspaceOnly &&
+                    !oldWorkspaceRoots.some((root) => isPathInside(root, stagedSource)) &&
+                    (await isReadableRegularFile(stagedSource))
+                  ) {
+                    next.push({
+                      fileName: fact.fileName,
+                      path: stagedSource,
+                      previousPath: stagedSource,
+                    });
+                    continue;
+                  }
                   const ctx = {
                     media: [{ ...fact, path: fact.url }],
                     Provider: params.channel,

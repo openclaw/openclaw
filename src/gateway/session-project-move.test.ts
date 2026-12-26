@@ -540,3 +540,124 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
     expect(await fs.readFile(kept.path, "utf8")).toBe("VALID_REPORT");
   });
 });
+
+it("keeps host uploads already staged outside any workspace when the continuation may read them", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const repoRoot = path.join(state.root, "host-keep-project");
+    await fs.mkdir(repoRoot);
+    await requireGit(repoRoot, ["init", "-b", "main"]);
+    await requireGit(repoRoot, [...commit, "--allow-empty", "-m", "Project base"]);
+    const project = await registerProjectRegistry({ path: repoRoot, name: "host-keep-project" });
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:chat:host-keep",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    await upsertSessionEntryCore(target, {
+      sessionId: "host-keep",
+      updatedAt: 1,
+      sessionRoot: state.workspaceDir,
+    });
+    const manager = await SessionManager.openAsync(
+      { ...target, sessionId: "host-keep" },
+      state.workspaceDir,
+    );
+    await manager.appendMessageAsync(makeUserMessage("Move with host upload", 1));
+    const inputs = await stageUploadFixture(
+      cfg,
+      { ...target, workspaceDir: state.workspaceDir },
+      "host-keep",
+      [["report.txt", "HOST_REPORT"]],
+    );
+    const [input] = inputs;
+    assert(input?.path);
+    expect(input.path.startsWith(state.workspaceDir)).toBe(false);
+    const ref = await resolveInboundMediaReference(input.url ?? "");
+    assert(ref);
+    await fs.unlink(ref.physicalPath);
+
+    const moved = await moveSessionIntoProject({
+      context,
+      session: target,
+      inputs,
+      carrySource: { kind: "host", workspaceDir: state.workspaceDir },
+      projectId: project.id,
+      requester: { kind: "operator", scopes: ["operator.admin"] },
+      assertCurrent() {},
+    });
+    const [kept] = moved.attachments ?? [];
+    assert(kept);
+    expect(moved.attachmentError).toBeUndefined();
+    expect(kept.path).toBe(input.path);
+    expect(await fs.readFile(kept.path, "utf8")).toBe("HOST_REPORT");
+  });
+});
+
+it("caps attachment staging by the retained permission mode, not the stored mode", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const repoRoot = path.join(state.root, "retained-mode-project");
+    await fs.mkdir(repoRoot);
+    await requireGit(repoRoot, ["init", "-b", "main"]);
+    await requireGit(repoRoot, [...commit, "--allow-empty", "-m", "Project base"]);
+    const project = await registerProjectRegistry({
+      path: repoRoot,
+      name: "retained-mode-project",
+    });
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:chat:retained-mode",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    await upsertSessionEntryCore(target, {
+      sessionId: "retained-mode",
+      updatedAt: 1,
+      sessionRoot: state.workspaceDir,
+      permissionMode: "full",
+    });
+    const manager = await SessionManager.openAsync(
+      { ...target, sessionId: "retained-mode" },
+      state.workspaceDir,
+    );
+    await manager.appendMessageAsync(makeUserMessage("Move with retained mode", 1));
+    const inputs = await stageUploadFixture(
+      cfg,
+      { ...target, workspaceDir: state.workspaceDir },
+      "retained-mode",
+      [["report.txt", "RETAINED_REPORT"]],
+    );
+    const [input] = inputs;
+    assert(input?.path);
+    expect(input.path.startsWith(state.workspaceDir)).toBe(false);
+
+    const moved = await moveSessionIntoProject({
+      context,
+      session: target,
+      inputs,
+      carrySource: { kind: "host", workspaceDir: state.workspaceDir },
+      projectId: project.id,
+      requester: { kind: "operator", scopes: ["operator.admin"] },
+      retainedPermissionMode: "workspace",
+      assertCurrent() {},
+    });
+    const worktree = await managedWorktrees.findLiveByOwner(
+      "session",
+      "agent:main:chat:retained-mode",
+    );
+    assert(worktree);
+    const [staged] = moved.attachments ?? [];
+    assert(staged);
+    expect(staged.path.startsWith(worktree.path)).toBe(true);
+    expect(staged.path).not.toBe(input.path);
+    expect(await fs.readFile(staged.path, "utf8")).toBe("RETAINED_REPORT");
+  });
+});
