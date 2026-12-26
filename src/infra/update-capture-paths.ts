@@ -19,6 +19,9 @@ function hasPrivacyMarker(directory: string): boolean {
     if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
       return false;
     }
+    if (hasErrnoCode(error, "EACCES")) {
+      throw error;
+    }
     throw new Error("Private update capture marker is unreadable; export refused.", {
       cause: error,
     });
@@ -92,6 +95,9 @@ function resolveCapturePath(
       } catch (error) {
         if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasErrnoCode(error, code))) {
           return undefined;
+        }
+        if (hasErrnoCode(error, "EACCES")) {
+          throw error;
         }
         throw new Error("Private update capture marker is unreadable; export refused.", {
           cause: error,
