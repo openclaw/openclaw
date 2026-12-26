@@ -641,27 +641,34 @@ it.each([
     );
   } else {
     const binding = await readCodexAppServerBinding(params.sessionFile);
-    await writeCodexAppServerBinding(params.sessionFile, {
-      ...binding!,
-      dynamicToolsFingerprint: JSON.stringify([{ name: "retired-tool" }]),
-    });
+    await writeCodexAppServerBinding(
+      params.sessionFile,
+      why === "after its first history read failed"
+        ? { ...binding!, networkProxyConfigFingerprint: "retired-proxy" }
+        : { ...binding!, dynamicToolsFingerprint: JSON.stringify([{ name: "retired-tool" }]) },
+    );
   }
   replacing = true;
   if (why === "after its first history read failed") {
     fullRead.fails = true;
-    await runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }).catch(() => undefined);
+    await expect(
+      runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }),
+    ).rejects.toThrow("FULL_READ_FAILED");
     fullRead.fails = false;
-    expect((await readCodexAppServerBinding(params.sessionFile))?.threadId).toBe(
-      "thread-selected-1",
-    );
+    const offset = harness.requests.length;
+    const next = runCodexAppServerAttempt({ ...params, runId: "codex-after-failure" });
+    await next.waitForTurnAccepted();
+    const sent = harness.requests.slice(offset);
+    const turn = sent.find(({ method }) => method === "turn/start");
+    const threadId = isJsonObject(turn?.params) ? turn.params.threadId : undefined;
+    await harness.completeTurn("completed", String(threadId));
+    await next;
+    expect(JSON.stringify(sent)).toContain("ORIGINAL_GOAL");
+    expect(threadId).not.toBe("thread-selected-2");
+    return;
   }
   params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
-  const replaced = await runTurn(
-    params,
-    harness,
-    "codex-replaced",
-    why === "after its first history read failed" ? "thread-selected-3" : "thread-selected-2",
-  );
+  const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
   const threadStart = replaced.find(({ method }) => method === "thread/start");
   expect(threadStart).toBeDefined();
   expect(JSON.stringify(replaced)).toContain("ORIGINAL_GOAL");
