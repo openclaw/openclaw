@@ -45,9 +45,15 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-it.each(["allowed", "revoked", "replaced"] as const)(
-  "finishes delayed ACP results under admitted policy and fences replaced requesters: %s",
-  async (boundary) => {
+it.each(
+  (["oneshot", "persistent"] as const).flatMap((mode) =>
+    (["allowed", "revoked", "replaced", "blocking"] as const).map(
+      (boundary) => [mode, boundary] as const,
+    ),
+  ),
+)(
+  "finishes delayed %s ACP results under admitted policy and fences replaced requesters: %s",
+  async (mode, boundary) => {
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true },
       async (state) => {
@@ -125,7 +131,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
             backend: "acpx",
             agent: "fixture",
             runtimeSessionName: "completed-child",
-            mode: "oneshot",
+            mode,
             state: "idle",
             lastActivityAt: 1,
           }),
@@ -169,15 +175,18 @@ it.each(["allowed", "revoked", "replaced"] as const)(
         let completion: FollowupCompletionOwner | undefined;
         let invocationOpen = true;
         const resultText = "Synthetic completed ACP follow-up result";
+        const blocking = boundary === "blocking";
         inference.mockImplementation(async (options) => {
           options.abortSignal?.throwIfAborted();
           if (options.sessionKey === childKey) {
             const request = readFollowupRequest(options.runId ?? "", childKey);
             completion = request?.completion;
-            if (!completion) {
+            if (!completion && !blocking) {
               throw new Error("ACP follow-up has no production completion custody");
             }
-            completion.signal.addEventListener("abort", () => finished.resolve(), { once: true });
+            completion?.signal.addEventListener("abort", () => finished.resolve(), {
+              once: true,
+            });
             await childGate.hold();
           } else {
             expect(options.sessionKey).toBe(parentKey);
@@ -189,6 +198,9 @@ it.each(["allowed", "revoked", "replaced"] as const)(
           };
         });
         try {
+          if (blocking) {
+            childGate.release();
+          }
           const sent = await withPluginRuntimeGatewayRequestScope(
             {
               client,
@@ -221,11 +233,19 @@ it.each(["allowed", "revoked", "replaced"] as const)(
                     }).execute("acp-followup", {
                       sessionKey: childKey,
                       message: "Continue the completed run",
-                      timeoutSeconds: 0,
+                      timeoutSeconds: blocking ? 30 : 0,
                     }),
                 ),
               ),
           );
+          if (blocking) {
+            // A blocking follow-up returns its reply inline and sends no second completion.
+            expect(sent.details, JSON.stringify(sent.details)).toMatchObject({ status: "ok" });
+            expect(JSON.stringify(sent.details)).toContain(resultText);
+            await work.drain();
+            expect(admissions).toEqual([]);
+            return;
+          }
           expect(sent.details, JSON.stringify(sent.details)).toMatchObject({
             status: "accepted",
             delivery: { status: "pending" },

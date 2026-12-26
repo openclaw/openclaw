@@ -777,10 +777,7 @@ export async function executeSessionsSend(
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
           targetIsSubagent,
-          targetAcpMode: targetAcpMeta?.mode,
-          requesterSessionKey: requesterSession.canonicalKey,
           sameSession,
-          targetSession: targetSessionEntry,
           context: {
             callGateway: gatewayCall,
             targetSessionKey: deliveryKey,

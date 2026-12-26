@@ -41,6 +41,10 @@ An ACP session is either interactive, in a chat you can see, or background work 
     sessions exchange a limited number of turns, and posts an announcement to the visible
     chat. It skips this for delegated work that already reports back to its parent.
 
+    When a parent queues a new follow-up to its persistent ACP session or a completed
+    one-shot session with `timeoutSeconds: 0`, it gets the result once when the turn
+    finishes. If the send returns the reply inline, there is no second notice.
+
     An accepted result has two fields:
 
     | Field | Values |
