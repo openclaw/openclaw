@@ -14,6 +14,7 @@ import { startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as hostMemory from "../infra/host-memory.js";
@@ -475,4 +476,32 @@ it("keeps the normal notes timing when the early summary fails", async () => {
   await sleep(2_000);
   expect(requests).not.toContain("notes");
   expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
+}, 180_000);
+
+it("saves notes that are already due while the summary is still being written", async () => {
+  await start("memory");
+  await fill("agent:main:due-notes", ABOVE_TRIGGER);
+  await until(() => expect(requests).toContain("notes"));
+  expect(held).toHaveLength(1);
+}, 180_000);
+
+it("sends no queued summary after background summaries are turned off", async () => {
+  await start();
+  await fill("agent:main:first-in-line", ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  await fill("agent:main:second-in-line", ABOVE_EARLY_MARK);
+  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
+  requests.length = 0;
+  const config = getRuntimeConfig();
+  setRuntimeConfigSnapshot({
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: { ...config.agents?.defaults, compaction: { idle: false } },
+    },
+  });
+  held.shift()?.();
+  await settled();
+  expect(requests).toEqual([]);
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
 }, 180_000);

@@ -69,6 +69,8 @@ export type SessionMaintenanceRequest = {
   startedAt: number;
   oneShotCliRun?: boolean;
   compactionPending?: true;
+  /** An early compaction summary is ready, so the notes of the history it replaces are due. */
+  earlySummaryReady?: true;
 };
 
 export async function prepareSessionMaintenanceRequest(
@@ -255,10 +257,9 @@ export function scheduleSessionMaintenance(
           );
           return;
         }
-        let earlySummary = false;
-        if (!request.compactionPending) {
+        if (!request.compactionPending && !request.earlySummaryReady) {
           const { startEarlySummary } = await import("../prompt-cache-keep-warm.js");
-          const planned = runOutsideAsyncWorkScope(() =>
+          void runOutsideAsyncWorkScope(() =>
             startEarlySummary(
               {
                 agentId: sourceTarget.agentId ?? followupRun.run.agentId,
@@ -266,12 +267,20 @@ export function scheduleSessionMaintenance(
                 storePath: prepared.storePath,
               },
               getGatewayRestartDrainSignal(),
-            ).catch((error: unknown) => {
-              log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
-              return false;
-            }),
+            )
+              .then((ready) => {
+                if (ready) {
+                  scheduleSessionMaintenance({
+                    ...request,
+                    startedAt: Date.now(),
+                    earlySummaryReady: true,
+                  });
+                }
+              })
+              .catch((error: unknown) => {
+                log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
+              }),
           );
-          earlySummary = await racePromiseWithAbortSignal(planned, owner.signal);
         }
         const currentRegistry = gatewayOwner ? gatewayOwner.current() : pluginRegistry;
         if (!currentRegistry) {
@@ -401,7 +410,7 @@ export function scheduleSessionMaintenance(
                                 followupRun,
                                 promptForEstimate: "",
                                 compactionPending: request.compactionPending,
-                                beforeEarlySummary: earlySummary,
+                                earlySummaryReady: request.earlySummaryReady,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,

@@ -758,6 +758,10 @@ function guardWarmRequest(
       if (kind === "idle summary" && started) {
         return;
       }
+      if (kind === "idle summary" && isIdleSummaryDisabled(getRuntimeConfig())) {
+        expired = true;
+        throw new Error("Background summaries were turned off before sending.");
+      }
       if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
         expired = true;
         throw new Error(`Prompt cache ${kind} reached the cache expiry before sending.`);
