@@ -520,40 +520,31 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
   });
 
-  it("restarts inactivity at a late CI failure, not the original handoff", () => {
+  it("keeps review ownership through CI failures until the actual handoff release", () => {
     const pr = handOff(snapshot(), WAITING);
     pr.comments[0] = comment(1, noticeBody(pr.pr), "2026-09-16T00:00:00Z");
     assert.equal(evaluateItem(pr, NOW).reason, "maintainer-handoff");
     pr.checkRollup = "FAILURE";
-    const check = {
-      head_sha: HEAD,
-      status: "completed",
-      conclusion: "failure",
-      completed_at: RECENT,
-    };
-    pr.runs = [check];
+    const check = { head_sha: HEAD, name: "optional", status: "completed", conclusion: "failure" };
+    for (const completed_at of [RECENT, WARNING, null]) {
+      pr.runs = [{ ...check, completed_at }];
+      assert.equal(evaluateItem(pr, NOW).reason, "maintainer-handoff");
+    }
+    pr.statuses = [{ context: "other", state: "error", updated_at: RECENT }];
+    assert.equal(evaluateItem(pr, NOW).reason, "maintainer-handoff");
+    pr.pr.labels = ["stale"];
+    pr.timeline.push(statusEvent(WAITING, RECENT, "unlabeled"));
     assert.equal(evaluateItem(pr, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
     assert.equal(evaluateItem(pr, NOW + 7 * DAY).action, "warn");
-    check.completed_at = null;
-    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
-    check.head_sha = "b".repeat(40);
-    check.completed_at = OLD;
-    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
-    pr.statuses = [{ context: "test", state: "error", updated_at: RECENT }];
-    assert.equal(evaluateItem(pr, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
-    pr.statuses.unshift({ context: "test", state: "success", updated_at: RECENT });
-    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
   });
 
   it("does not queue ordinary failures or a reporter request as maintainer work", () => {
-    const pr = handOff(snapshot(), WAITING);
+    const pr = snapshot();
     pr.checkRollup = "FAILURE";
     pr.runs = [
-      { head_sha: HEAD, status: "completed", conclusion: "failure", completed_at: WARNING },
+      { head_sha: HEAD, status: "completed", conclusion: "failure", completed_at: RECENT },
     ];
-    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
-    pr.runs[0].completed_at = "2026-09-08T10:00:00Z";
-    assert.equal(evaluateItem(pr, NOW).action, "warn");
+    assert.equal(evaluateItem(pr, NOW).action, "close");
     const issue = handOff(issueSnapshot(), WAITING);
     issue.pr.labels.push("clawsweeper:needs-info");
     issue.timeline.push(statusEvent("clawsweeper:needs-info", RECENT));
