@@ -581,43 +581,15 @@ class OpenShellSandboxBackendImpl {
   async syncLocalPathToRemote(
     localPath: string,
     remotePath: string,
-    context?: OpenShellMirrorSyncContext,
+    context: OpenShellMirrorSyncContext,
   ): Promise<void> {
     await this.ensureSandboxExists();
     await this.maybeSeedRemoteWorkspace();
     const target = this.resolveRemoteTarget(remotePath);
-    if (context) {
-      const localRelative = path.relative(context.localRoot, localPath);
-      const localParts = localRelative ? localRelative.split(path.sep) : [];
-      if (await isMirrorHostOnlyPath(context.localRoot, localParts, context.depthOffset)) {
-        throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
-      }
-    } else {
-      const absoluteLocalPath = path.resolve(localPath);
-      const localUploadRoot = this.workspaceUploadRoots()
-        .map((root) => ({ root, localRoot: path.resolve(root.local) }))
-        .filter(({ localRoot }) => {
-          const relative = path.relative(localRoot, absoluteLocalPath);
-          return (
-            relative === "" ||
-            (relative !== ".." &&
-              !relative.startsWith(`..${path.sep}`) &&
-              !path.isAbsolute(relative))
-          );
-        })
-        .toSorted((a, b) => b.localRoot.length - a.localRoot.length)[0]?.root;
-      const uploadRoot =
-        localUploadRoot ??
-        this.workspaceUploadRoots().find(
-          (root) => normalizeRemotePath(root.remote) === target.root,
-        );
-      if (uploadRoot) {
-        const localRelative = path.relative(uploadRoot.local, localPath);
-        const localParts = localRelative ? localRelative.split(path.sep) : [];
-        if (await isMirrorHostOnlyPath(uploadRoot.local, localParts)) {
-          throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
-        }
-      }
+    const localRelative = path.relative(context.localRoot, localPath);
+    const localParts = localRelative ? localRelative.split(path.sep) : [];
+    if (await isMirrorHostOnlyPath(context.localRoot, localParts, context.depthOffset)) {
+      throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
     }
     const stats = await lstatIfExists(localPath, "ENOENT");
     if (!stats || stats.isSymbolicLink()) {

@@ -453,12 +453,44 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     await fs.mkdir(blocked, { mode: 0o000 });
     try {
       await expectDirectory(".", { "README.md": false });
+      let statError: unknown;
+      try {
+        await bridge.stat({ filePath: "blocked" });
+      } catch (err) {
+        statError = err;
+      }
+      expect(statError).toBeInstanceOf(Error);
+      expect((statError as Error).message).toContain(
+        "Sandbox boundary checks failed; cannot inspect files: /sandbox/blocked (EACCES)",
+      );
+      expect((statError as Error).message).not.toContain(workspaceDir);
       await expect(bridge.readFile({ filePath: "blocked/secret.txt" })).rejects.toThrow();
     } finally {
       await fs.chmod(blocked, 0o700);
     }
   },
 );
+
+it("keeps nested hooks in an agent-owned protected skill mount readable", async () => {
+  const agentSkillRoot = path.join(agentDir(), "skills");
+  await fs.mkdir(path.join(agentSkillRoot, "hooks"), { recursive: true });
+  await fs.writeFile(path.join(agentSkillRoot, "hooks", "allowed.txt"), "allowed");
+  bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
+  await expectDirectory("/agent/skills/hooks", { "allowed.txt": false });
+  await expectRead("/agent/skills/hooks/allowed.txt", "allowed");
+});
+
+it("preserves fs-safe not-file cause when reading a directory", async () => {
+  await fs.mkdir(local("dir"));
+  let error: unknown;
+  try {
+    await bridge.readFile({ filePath: "dir" });
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as { cause?: unknown }).cause).toMatchObject({ code: "not-file" });
+});
 
 it("treats a path through a regular file as absent during stat", async () => {
   await seedLocal("README.md", "readme");

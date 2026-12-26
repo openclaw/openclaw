@@ -64,7 +64,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         allowFinalSymlinkForUnlink: false,
       });
     } catch (err) {
-      throw toSandboxReadError(err, target.containerPath);
+      throw toSandboxReadError(err, target.containerPath, true);
     }
     try {
       await this.assertNotMirrorExcluded(target, "read files");
@@ -273,12 +273,26 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     includeDescendants = false,
   ): Promise<void> {
     const parts = this.mirrorHostRelativeParts(target);
-    if (
-      (await isMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)) ||
-      (includeDescendants &&
-        (await containsMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)))
-    ) {
-      throw new Error(`${MIRROR_HOST_ONLY_PREFIX}${action}: ${target.containerPath}`);
+    try {
+      if (
+        (await isMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)) ||
+        (includeDescendants &&
+          (await containsMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)))
+      ) {
+        throw new Error(`${MIRROR_HOST_ONLY_PREFIX}${action}: ${target.containerPath}`);
+      }
+    } catch (error) {
+      if (isMirrorHostOnlyError(error)) {
+        throw error;
+      }
+      if (hasNativeFsPath(error)) {
+        const reason = extractErrorCode(error) ?? "error";
+        throw new Error(
+          `Sandbox boundary checks failed; cannot ${action}: ${target.containerPath} (${reason})`,
+          { cause: error },
+        );
+      }
+      throw error;
     }
   }
 
@@ -365,6 +379,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private resolveTarget(params: { filePath: string; cwd?: string }): ResolvedMountPath {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
     const workspaceContainerRoot = this.sandbox.containerWorkdir.replace(/\\/g, "/");
+    const agentContainerRoot = (this.backend.remoteAgentWorkspaceDir || "/agent").replace(
+      /\\/g,
+      "/",
+    );
     const input = params.filePath;
 
     const containerMounts = this.containerMounts();
@@ -391,10 +409,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         containerPath: relative
           ? path.posix.join(containerMount.remote, relative)
           : containerMount.remote,
-        mirrorDepthOffset:
-          containerMount.owner === "agent"
-            ? 0
-            : workspaceMirrorDepthOffset(containerMount.remote, workspaceContainerRoot),
+        mirrorDepthOffset: mirrorDepthOffsetForMount(
+          containerMount.remote,
+          containerMount.owner === "agent" ? agentContainerRoot : workspaceContainerRoot,
+        ),
         mountHostRoot: containerMount.value.hostRoot,
         owner: containerMount.owner,
         writable: containerMount.value.writable,
@@ -541,10 +559,11 @@ function isMirrorHostOnlyError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith(MIRROR_HOST_ONLY_PREFIX);
 }
 
-function toSandboxReadError(error: unknown, containerPath: string): Error {
-  const cause = isOptionalReadAbsentError(error)
-    ? new FsSafeError("not-found", "file not found", { cause: error })
-    : error;
+function toSandboxReadError(error: unknown, containerPath: string, normalizeAbsent = false): Error {
+  const cause =
+    normalizeAbsent && isOptionalReadAbsentError(error)
+      ? new FsSafeError("not-found", "file not found", { cause: error })
+      : error;
   return new Error(`Sandbox boundary checks failed; cannot read files: ${containerPath}`, {
     cause,
   });
@@ -555,9 +574,17 @@ function isOptionalReadAbsentError(error: unknown): boolean {
   return code === "not-file" || code === "not-found" || code === "ENOTDIR";
 }
 
-function workspaceMirrorDepthOffset(mountRemote: string, workspaceContainerRoot: string): number {
+function hasNativeFsPath(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    typeof (error as { path?: unknown }).path === "string" &&
+    (error as { path: string }).path.length > 0
+  );
+}
+
+function mirrorDepthOffsetForMount(mountRemote: string, ownerRoot: string): number {
   const relative = path.posix.relative(
-    path.posix.resolve(workspaceContainerRoot),
+    path.posix.resolve(ownerRoot),
     path.posix.resolve(mountRemote),
   );
   if (
