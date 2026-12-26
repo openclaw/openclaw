@@ -1,11 +1,7 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
-import {
-  ensureSidebarConversation,
-  openSlot,
-  toggleSidebarPanelExpanded,
-} from "../pages/chat/sidebar-layout.ts";
+import { openSlot, toggleSidebarPanelExpanded } from "../pages/chat/sidebar-layout.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import {
   controlUiBundledSettingsStorageKey,
@@ -96,10 +92,7 @@ suite.define(() => {
       });
       const expanded = viewport.name === "expanded-side";
       const dashboardLayout = expanded
-        ? toggleSidebarPanelExpanded(
-            openSlot(ensureSidebarConversation({ columns: [] }), "dashboard"),
-            "dashboard",
-          )
+        ? toggleSidebarPanelExpanded(openSlot({ columns: [] }, "dashboard"), "dashboard")
         : openSlot({ columns: [] }, "dashboard");
       const split = viewport.routeKey !== sessionKey || expanded;
       await seedDashboard(

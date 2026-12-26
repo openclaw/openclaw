@@ -20,10 +20,8 @@ import {
   isSidebarSlotVisible,
   openSlot,
   presentNarrowSidebarLayout,
-  promoteSidebarPanel,
   setSidebarOpen,
   SIDEBAR_NARROW_BREAKPOINT_PX,
-  sidebarMainPanel,
 } from "./sidebar-layout.ts";
 
 export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
@@ -240,9 +238,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.syncMobilePresentationSession();
     const open =
       this.mobilePresentation.open ??
-      ((this.routeFace === "dashboard" || this.dashboardExpanded) &&
-        (layout.open === true ||
-          (sidebarMainPanel(layout)?.slot ?? "conversation") !== "conversation"));
+      ((this.routeFace === "dashboard" || this.dashboardExpanded) && layout.open === true);
     return {
       scopeKey: this.mobilePresentation.session,
       open,
@@ -469,9 +465,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     ) {
       return layout;
     }
-    const conversation = layout.columns[0]?.panels.find((panel) => panel.slot === "conversation");
-    const restored = conversation ? promoteSidebarPanel(layout, conversation.id) : layout;
-    return { ...restored, open: false, expanded: false };
+    return { ...setSidebarOpen(layout, false), expanded: false };
   }
 
   protected setChatSidePanelOpen(open: boolean, layout?: SidebarLayout): void {
@@ -492,19 +486,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       return;
     }
     const renderedLayout = layout ?? state.sidebarLayout;
-    const nextLayout = setSidebarOpen(renderedLayout, open);
-    this.commitSidebarLayout(
-      nextLayout,
-      sidebarMainPanel(renderedLayout)?.slot === "dashboard"
-        ? { dashboardPresentation: "personal" }
-        : undefined,
-    );
-  }
-
-  protected toggleConversationPanel(layout: SidebarLayout): void {
-    const changeSlot = isSidebarSlotVisible(layout, "conversation") ? closeSlot : openSlot;
-    const nextLayout = changeSlot(layout, "conversation");
-    this.commitSidebarLayout(nextLayout, { dashboardPresentation: "personal" });
+    this.commitSidebarLayout(setSidebarOpen(renderedLayout, open), {
+      dashboardPresentation: "personal",
+    });
   }
 
   private sideChatLoading = false;

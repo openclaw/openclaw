@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import type { IconName } from "../../../components/solid/icon.tsx";
 import type { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
-import type { AgentIdentity } from "../../../lib/identity-avatar-view.ts";
 import type { KeyboardShortcutCombo } from "../../../lib/keyboard-shortcut-contract.ts";
 import type { PresentationBinding } from "../../../lib/presentation.ts";
 import type { SolidBridgeElement } from "../../../lib/solid-bridge.ts";
@@ -43,7 +42,6 @@ export type SidebarRegionCallbacks = {
     finishCloseAll: () => boolean;
   };
   activatePanel: (panelId: string) => void;
-  promotePanel?: (panelId: string) => void;
   togglePanelExpanded: (panelId?: string) => void;
   setDock: (dock: SidebarDock) => void;
   closeSlot: (slot: SidebarSlotId) => void;
@@ -65,9 +63,6 @@ export type RegionProps = {
   onScrollPortRef?: SidebarPanelDefinitionParams["onScrollPortRef"];
   presentation?: "desktop" | "mobile";
   panelIdPrefix: string;
-  conversationTab?: Pick<SidebarPanelDefinition, "label"> & {
-    avatar: AgentIdentity;
-  };
   layout: SidebarLayout;
   panelDefinitions: SidebarPanelDefinition[];
   fetchFavicon?: LinkFaviconFetcher;
@@ -99,7 +94,6 @@ export type SidebarRegionParams = {
   presentationId: string;
   presentation?: "desktop" | "mobile";
   externalPanelsToggle?: boolean;
-  conversationTab?: RegionProps["conversationTab"];
   fetchFavicon?: LinkFaviconFetcher;
   availableWidth: number;
   callbacks: SidebarRegionCallbacks;
@@ -111,6 +105,8 @@ export type SidebarRegionParams = {
   sideFocusOrigin?: () => HTMLElement | null;
   panelDefinitions?: SidebarPanelDefinition[];
   header?: JSX.Element;
+  headerLabel?: string;
+  notice?: JSX.Element;
   background?: JSX.Element;
   primary?: JSX.Element;
 };

@@ -61,7 +61,7 @@ function TerminalPanel(props: Props) {
       data-sidebar-panel-host
       ref={[elementRef(props.registerPanelHost)]}
       embedded={true}
-      tabsInHeader={props.terminalTabsInHeader}
+      tabsInHeader={true}
       onClose={props.onCloseTerminal}
       client={props.state.client}
       gatewayConnected={props.state.connected}
@@ -89,7 +89,7 @@ function BrowserPanel(props: Props) {
         hello: props.state.hello,
       })}
       presented={presented()}
-      tabsInHeader={props.browserTabsInHeader}
+      tabsInHeader={true}
       mobilePresentation={props.presentation === "mobile"}
       fetchFavicon={resolveChatLinkFaviconFetcher(props.state)}
       refreshOnPresentation={props.browserRefreshOnPresentation}
@@ -235,7 +235,7 @@ function LinkReaderPanel(props: Props) {
       agentId={props.agentId ?? undefined}
       sessionKey={props.state.sessionKey}
       presented={presented()}
-      tabsInHeader={props.linkReaderTabsInHeader ?? true}
+      tabsInHeader={true}
       onClose={props.onCloseLinkReader}
     />
   );

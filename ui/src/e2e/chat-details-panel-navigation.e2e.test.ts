@@ -253,13 +253,12 @@ suite.define(() => {
     );
   });
 
-  it("opens Files from View all and dismisses Details in Chat and Dashboard", async () => {
+  it("opens Files from View all and dismisses Details with and without Dashboard selected", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await setup(page);
       for (const main of ["Chat", "Dashboard"]) {
         if (main === "Dashboard") {
           await openChatSidePanelType(page, "Dashboard");
-          await selectChatLayoutAction(page, /^Swap /);
         }
         const details = await openChatDetails(page);
         await openOutputs(details);
@@ -310,24 +309,23 @@ suite.define(() => {
     });
   });
 
-  it("keeps Dashboard Details inside the main region across side panel types and resizing", async () => {
+  it("keeps Details inside the main region across side panel types and resizing", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await setup(page);
-      await selectChatLayoutAction(page, /^Swap /);
-      const dashboard = page.locator('[data-panel-slot="dashboard"][data-region="main"]');
+      const dashboard = page.locator('[data-panel-slot="dashboard"][data-region="side"]');
       await dashboard.waitFor();
       const details = await openChatDetails(page);
       await expectBesidePanel(page, details);
-      await selectChatLayoutAction(page, "Expand Side panel");
-      await dashboard.waitFor({ state: "hidden" });
-      await expect.poll(() => details.isVisible()).toBe(false);
       const composer = page.locator(".agent-chat__composer-combobox textarea");
-      await composer.fill("Keep this draft in the expanded chat.");
+      await composer.fill("Keep this draft while the panel is expanded.");
+      await selectChatLayoutAction(page, "Expand Side panel");
+      await composer.waitFor({ state: "hidden" });
+      await expect.poll(() => details.isVisible()).toBe(false);
       await selectChatLayoutAction(page, "Restore split");
-      await dashboard.waitFor();
+      await composer.waitFor();
       expect(await details.isVisible()).toBe(false);
       await expectBesidePanel(page, await openChatDetails(page));
-      expect(await composer.inputValue()).toBe("Keep this draft in the expanded chat.");
+      expect(await composer.inputValue()).toBe("Keep this draft while the panel is expanded.");
       for (const side of ["Files", "Terminal", "Review"]) {
         await openChatSidePanelType(page, side);
         await expectBesidePanel(page, await openChatDetails(page));

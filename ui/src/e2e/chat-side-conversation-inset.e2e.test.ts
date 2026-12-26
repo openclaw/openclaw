@@ -1,8 +1,6 @@
-import photon from "@silvia-odwyer/photon-node";
-import type { Locator, Page } from "playwright";
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.js";
-import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
@@ -73,21 +71,8 @@ function avatarGutter(conversation: Locator) {
   });
 }
 
-async function luminanceRow(page: Page, x: number, y: number, width: number) {
-  const png = await page.screenshot({ clip: { x, y, width, height: 1 }, animations: "disabled" });
-  const image = photon.PhotonImage.new_from_byteslice(png);
-  try {
-    const raw = image.get_raw_pixels();
-    return Array.from({ length: raw.length / 4 }, (_, index) =>
-      Math.round((raw[index * 4]! + raw[index * 4 + 1]! + raw[index * 4 + 2]!) / 3),
-    );
-  } finally {
-    image.free();
-  }
-}
-
 suite.define(() => {
-  it("starts a docked group conversation at the panel's own inset", async () => {
+  it("keeps the group conversation avatar gutter beside a dashboard", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", colorScheme: "dark" },
       async ({ page }) => {
@@ -108,34 +93,6 @@ suite.define(() => {
         const main = page.locator('.sidebar-region__primary[data-region="main"]');
         await main.locator(".chat-group:not(.user) .chat-group-messages").first().waitFor();
         expect(await avatarGutter(main)).toBeGreaterThan(0);
-
-        await composer.click();
-        await selectChatLayoutAction(page, /^Swap /);
-        const side = page.locator('.sidebar-region__primary[data-region="side"]');
-        await side.locator(".chat-group:not(.user) .chat-group-messages").first().waitFor();
-        await waitForPanelGeometry(page);
-        expect(await avatarGutter(side)).toBeCloseTo(0, 0);
-        await expect
-          .poll(() =>
-            side
-              .locator(
-                ".chat-group > .chat-avatar, .chat-group > .chat-avatar-slot, .chat-message--reply > .chat-avatar, .chat-message--reply > .chat-avatar-slot, .chat-message-avatar-anchor > .chat-avatar, .chat-message-avatar-anchor > .chat-avatar-slot, .chat-reply-connector",
-              )
-              .filter({ visible: true })
-              .count(),
-          )
-          .toBe(0);
-
-        const divider = page.getByRole("separator", { name: "Resize side panel" });
-        const grip = (await divider.boundingBox())!;
-        const composerBox = (await side.locator(".agent-chat__composer-shell").boundingBox())!;
-        const row = await luminanceRow(
-          page,
-          Math.round(grip.x) + 1,
-          Math.round(composerBox.y + composerBox.height) + 4,
-          Math.round(grip.width) + 12,
-        );
-        expect(Math.max(...row) - Math.min(...row)).toBeLessThanOrEqual(1);
       },
     );
   });

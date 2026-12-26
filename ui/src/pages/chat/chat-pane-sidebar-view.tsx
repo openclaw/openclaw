@@ -23,7 +23,6 @@ import {
   SIDEBAR_NARROW_BREAKPOINT_PX,
   isSidebarSlotVisible,
   sidebarDock,
-  sidebarMainPanel,
 } from "./sidebar-layout.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -113,11 +112,13 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   const detailsChild = () => Boolean(props.mobileHost?.destination.page);
   const column = () => props.layout.columns[0];
   const visiblePanels = () =>
-    column()?.panels.filter(
-      (panel) => panel.slot !== "conversation" && isSidebarSlotVisible(props.layout, panel.slot),
-    ) ?? [];
+    column()?.panels.filter((panel) => isSidebarSlotVisible(props.layout, panel.slot)) ?? [];
   const sideVisible = () =>
     props.layout.open === true && (!props.layout.expanded || props.layout.expandedSide === true);
+  const headerCovered = () =>
+    props.presentation === "desktop" &&
+    props.layout.expanded === true &&
+    props.layout.expandedSide === true;
   const panelsIcon = () => {
     if (sidebarDock(props.layout) === "bottom") {
       return sideVisible() ? "panelBottomOpen" : "panelBottomClose";
@@ -127,8 +128,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     }
     return sideVisible() ? "sessionPanelsActive" : "sessionPanels";
   };
-  const chatMain = () =>
-    !sidebarMainPanel(props.layout) || sidebarMainPanel(props.layout)?.slot === "conversation";
   const collapsed = () =>
     props.narrow ||
     (props.availableWidth > 0 && props.availableWidth < SIDEBAR_NARROW_BREAKPOINT_PX);
@@ -145,7 +144,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
                   "side-panel__panel",
                   { "sidebar-region__failed-panel": Boolean(status.retry) },
                 ]}
-                data-region={panel().id === props.layout.mainPanelId ? "main" : "side"}
+                data-region="side"
               >
                 <Show
                   when={status.retry}
@@ -205,7 +204,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
             mobileHost={props.mobileHost}
             onScrollPortRef={props.mobileScrollFades?.register}
             presentation={props.presentation}
-            conversationTab={props.conversationTab}
             layout={props.layout}
             fetchFavicon={props.fetchFavicon}
             panelDefinitions={props.panelDefinitions}
@@ -223,6 +221,9 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   return (
     <div
       ref={[(element) => (region = element), elementRef(props.onRegionElementRef)]}
+      role={headerCovered() ? "group" : undefined}
+      aria-label={headerCovered() ? props.headerLabel : undefined}
+      tabindex={headerCovered() ? -1 : undefined}
       onKeyDown={(event) => {
         if (
           event.key !== "Escape" ||
@@ -306,9 +307,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
           class="sidebar-region__background"
           hidden={!isSidebarSlotVisible(props.layout, "conversation")}
           style={{
-            "grid-area": chatMain()
-              ? "main-header / main-header / main / main"
-              : "side-header / side-header / side / side",
+            "grid-area": "main-header / main-header / main / main",
           }}
         >
           {props.background}
@@ -318,14 +317,11 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
         class="sidebar-region__header"
         tabindex={-1}
         ref={[(element) => (header = element), elementRef(props.onHeaderElementRef)]}
-        inert={
-          props.presentation === "desktop" &&
-          props.layout.expanded === true &&
-          props.layout.expandedSide === true
-        }
+        inert={headerCovered()}
       >
         {props.header}
       </div>
+      {props.notice}
       <Show when={props.externalPanelsToggle}>
         <div class="sidebar-region__panels-toggle">
           <IconButton
@@ -344,7 +340,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
         ref={(element) => (primary = element)}
         role="region"
         aria-label={t("chat.sidePanel.conversation")}
-        data-region={chatMain() ? "main" : "side"}
+        data-region="main"
         hidden={!isSidebarSlotVisible(props.layout, "conversation")}
         inert={!isSidebarSlotVisible(props.layout, "conversation")}
       >

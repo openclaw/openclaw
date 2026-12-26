@@ -125,7 +125,14 @@ async function assertNoProvisioning(gateway: MockGatewayControls) {
 }
 
 suite.define(() => {
-  it.each(["mobile", "reclaim", "swap", "explicit-target", "stale-roster", "unavailable"] as const)(
+  it.each([
+    "mobile",
+    "reclaim",
+    "reload",
+    "explicit-target",
+    "stale-roster",
+    "unavailable",
+  ] as const)(
     "reveals a running desktop on direct entry and respects reload (%s)",
     async (scenario) => {
       const width = scenario === "mobile" || scenario === "unavailable" ? 390 : 1280;
@@ -220,7 +227,6 @@ suite.define(() => {
           await expect.poll(restoredRfb.events).toEqual(["authenticated:1"]);
           expect(await desktopTab(page).count()).toBe(1);
         } else if (scenario === "stale-roster") {
-          await selectChatLayoutAction(pane(page), /^Swap /);
           await pane(page).locator(".desktop-surface canvas").waitFor();
           await openChatSidePanelType(page, "Browser");
           const reads = (await gateway.getRequests("desktop.observe")).length;
@@ -230,8 +236,7 @@ suite.define(() => {
           expect(await pane(page).getByRole("tab", { name: "Browser", exact: true }).count()).toBe(
             0,
           );
-        } else if (scenario === "swap") {
-          await selectChatLayoutAction(pane(page), /^Swap /);
+        } else if (scenario === "reload") {
           await page.reload();
           await ready(page);
           await desktopTab(page).waitFor();

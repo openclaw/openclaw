@@ -18,12 +18,10 @@ import {
   closeSlot,
   isSidebarSlotVisible,
   openSlot,
-  promoteSidebarPanel,
   setSidebarDock,
-  setSidebarExpanded,
+  toggleSidebarPanelExpanded,
   setSidebarOpen,
   sidebarActivePanel,
-  sidebarMainPanel,
   type SidebarLayout,
   type SidebarSlotId,
 } from "./sidebar-layout.ts";
@@ -312,14 +310,14 @@ describe("chat pane sidebar layout", () => {
     expect(container.querySelector("[data-detail]")).toBe(detail);
     expect(checkbox.checked).toBe(true);
 
-    await renderLayout(container, promoteSidebarPanel(layout, "detail"));
+    await renderLayout(container, toggleSidebarPanelExpanded(layout, "detail"));
     expect(container.querySelector("[data-primary]")).toBe(primary);
     expect(
       container
         .querySelector("[data-detail]")
         ?.closest("[data-region]")
         ?.getAttribute("data-region"),
-    ).toBe("main");
+    ).toBe("side");
   });
 
   it("keeps tab targets within split and retained conversation presentations", async () => {
@@ -337,16 +335,15 @@ describe("chat pane sidebar layout", () => {
       await renderLayout(container, layout, { presentationId });
       const detail = container.querySelector("[data-detail]")!;
       const primary = container.querySelector("[data-primary]")!;
-      for (const next of [layout, promoteSidebarPanel(layout, "detail"), layout]) {
+      for (const next of [layout, toggleSidebarPanelExpanded(layout, "detail"), layout]) {
         await renderLayout(container, next, { presentationId });
         const tab = container.querySelector(".tabstrip-tab[active]")!;
         const targetId = tab.getAttribute("aria-controls")!;
         const target = document.getElementById(targetId);
-        const chatSelected = tab.getAttribute("data-tab-value") === "conversation";
-        expect(target).toBe((chatSelected ? primary : detail).closest("[data-region]"));
+        expect(target).toBe(detail.closest("[data-region]"));
         expect(target?.getAttribute("role")).toBe("region");
-        expect(target?.getAttribute("aria-label")).toBe(chatSelected ? "Chat" : "Review");
-        expect(target?.contains(chatSelected ? detail : primary)).toBe(false);
+        expect(target?.getAttribute("aria-label")).toBe("Review");
+        expect(target?.contains(primary)).toBe(false);
         expect(container.querySelector("[data-primary]")).toBe(primary);
         expect(container.querySelector("[data-detail]")).toBe(detail);
         if (next !== layout) {
@@ -379,7 +376,7 @@ describe("chat pane sidebar layout", () => {
     expect(document.activeElement).toBe(nextTab);
   });
 
-  it("preserves drafts and panel state across swapping, docking, focus, minimize, and mobile", async () => {
+  it("preserves drafts and panel state across docking, focus, minimize, and mobile", async () => {
     const container = createContainer();
     const open = singleSlot("detail");
 
@@ -398,27 +395,23 @@ describe("chat pane sidebar layout", () => {
       "side",
     );
     expect(container.querySelector("resizable-divider")?.orientation).toBe("horizontal");
-    const promoted = promoteSidebarPanel(open, "detail");
     for (const dock of ["left", "right", "bottom"] as const) {
-      await renderLayout(container, setSidebarDock(promoted, dock));
-      expect(detail.closest("[data-region]")?.getAttribute("data-region")).toBe("main");
-      expect(primary?.closest("[data-region]")?.getAttribute("data-region")).toBe("side");
+      await renderLayout(container, setSidebarDock(open, dock));
+      expect(detail.closest("[data-region]")?.getAttribute("data-region")).toBe("side");
+      expect(primary?.closest("[data-region]")?.getAttribute("data-region")).toBe("main");
       expect(primary?.closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
       expect(container.querySelector("[data-detail]")).toBe(detail);
       expect(container.querySelector("[data-primary]")).toBe(primary);
     }
-    await renderLayout(container, setSidebarExpanded(promoted, true));
+    await renderLayout(container, toggleSidebarPanelExpanded(open));
     expect(primary?.closest("[data-region]")?.hasAttribute("hidden")).toBe(true);
     expect(detail.closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
-    await renderLayout(container, setSidebarOpen(promoted, false));
-    expect(primary?.closest("[data-region]")?.hasAttribute("hidden")).toBe(true);
-    await renderLayout(container, setSidebarOpen(promoted, true), { narrow: true });
+    await renderLayout(container, setSidebarOpen(open, false));
+    expect(primary?.closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
+    await renderLayout(container, open, { narrow: true });
     expect(primary?.closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
     expect(container.querySelector(".sidebar-region--narrow")).not.toBeNull();
-    const conversation = promoted.columns[0]!.panels.find(
-      (panel) => panel.slot === "conversation",
-    )!;
-    await renderLayout(container, promoteSidebarPanel(promoted, conversation.id));
+    await renderLayout(container, open);
     expect(primary?.closest("[data-region]")?.getAttribute("data-region")).toBe("main");
     expect(container.querySelector("[data-detail]")).toBe(detail);
     expect(container.querySelector("[data-primary]")).toBe(primary);
@@ -471,11 +464,11 @@ describe("chat pane sidebar layout", () => {
   });
 
   it("keeps an empty dashboard open and only removes it when dashboard support is unavailable", () => {
-    const layout = promoteSidebarPanel(openSlot(singleSlot("dashboard"), "detail"), "dashboard");
+    const layout = openSlot(singleSlot("detail"), "dashboard");
     const loading = { ...board(), hasBoard: false };
     expect(resolveBoard(layout, loading)).toEqual(layout);
     const removed = resolveBoard(layout, { ...loading, available: false });
-    expect(sidebarMainPanel(removed)?.slot).toBe("conversation");
+    expect(isSidebarSlotVisible(removed, "conversation")).toBe(true);
     expect(sidebarActivePanel(removed)?.slot).toBe("detail");
   });
 

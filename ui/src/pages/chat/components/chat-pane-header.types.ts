@@ -59,12 +59,10 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   runningSubagentCount?: number;
   dashboardWidgetMenu?: Parameters<typeof ChatDashboardMenu>[0]["widgetMenu"];
   setDashboardControls?: (action: Element | undefined) => void;
-  panelActionDestinations?: { main: boolean; side: boolean };
+  panelActionDestinations?: { side: boolean };
   externalPanelsToggle?: boolean;
   detailsControl?: ChatDetailsViewProps;
   onOpenDetails?: (source: HTMLElement) => void;
-  conversationVisible?: boolean;
-  onToggleConversation?: () => void;
   runAction?: Parameters<typeof PaneSubagentStop>[0];
   presence?: Parameters<typeof PaneHeaderPresence>[0];
   sharingControl?: ChatSessionSharingProps;

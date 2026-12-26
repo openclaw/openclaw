@@ -11,7 +11,7 @@ import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { SidebarPanel } from "./chat-pane-embedded-view.tsx";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
-import { closeSlot, openSlot, promoteSidebarPanel } from "./sidebar-layout.ts";
+import { closeSlot, openSlot } from "./sidebar-layout.ts";
 
 const lazyMocks = vi.hoisted(() => ({
   boardImportAttempts: 0,
@@ -137,10 +137,7 @@ describe("chat pane lazy sidebar failures", () => {
   it("keeps failed panels dismissible in their final regions without losing the conversation", async () => {
     const container = document.createElement("div");
     document.body.append(container);
-    const initialLayout = promoteSidebarPanel(
-      openSlot(openSlot({ columns: [] }, "dashboard"), "detail"),
-      "dashboard",
-    );
+    const initialLayout = openSlot(openSlot({ columns: [] }, "detail"), "dashboard");
     const primary = document.createElement("main");
     primary.dataset.primary = "";
     primary.textContent = "Primary chat";
@@ -176,26 +173,18 @@ describe("chat pane lazy sidebar failures", () => {
     flush();
 
     const placeholders = [...container.querySelectorAll(".side-panel__panel")];
-    expect(placeholders.map((panel) => panel.getAttribute("data-region"))).toEqual(["main"]);
+    expect(placeholders.map((panel) => panel.getAttribute("data-region"))).toEqual(["side"]);
     expect(
       placeholders[0]
         ?.querySelector("openclaw-panel-loading-skeleton")
         ?.getAttribute("data-panel-skeleton"),
     ).toBe("board");
     expect(container.querySelector(".sidebar-region__primary")?.getAttribute("data-region")).toBe(
-      "side",
+      "main",
     );
     expect(container.querySelector(".sidebar-region__primary")?.hasAttribute("hidden")).toBe(false);
-    openDetail();
-    flush();
-    expect(
-      [...container.querySelectorAll(".side-panel__panel")].map((panel) =>
-        panel.getAttribute("data-region"),
-      ),
-    ).toEqual(["main", "side"]);
-
     await vi.waitFor(() => expect(container.querySelector('[role="alert"]')).not.toBeNull());
-    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(2);
+    expect(container.querySelector('button[aria-label="Close Dashboard"]')).not.toBeNull();
     expect(container.querySelector("[data-primary]")?.textContent).toContain("Primary chat");
     expect(container.querySelector(".lazy-view-error__detail")?.textContent).toContain(
       "Synthetic sidebar module export failure",
@@ -206,7 +195,11 @@ describe("chat pane lazy sidebar failures", () => {
     await vi.waitFor(() => expect(lazyMocks.retryDocument).toHaveBeenCalledOnce());
     expect(lazyMocks.importAttempts).toBe(1);
     container.querySelector<HTMLButtonElement>('button[aria-label="Close Dashboard"]')?.click();
-    await waitForSolid(() => expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1));
+    openDetail();
+    await waitForSolid(() =>
+      expect(container.querySelector('button[aria-label="Close Review"]')).not.toBeNull(),
+    );
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(container.querySelector(".sidebar-region__primary")?.getAttribute("data-region")).toBe(
       "main",
     );

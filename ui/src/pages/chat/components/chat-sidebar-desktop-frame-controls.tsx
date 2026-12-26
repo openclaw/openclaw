@@ -7,20 +7,14 @@ import {
   type MenuItem,
 } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
-import {
-  sidebarActivePanel,
-  sidebarMainPanel,
-  sidebarDock,
-  isSidebarNewTabActive,
-} from "../sidebar-layout.ts";
+import { sidebarDock } from "../sidebar-layout.ts";
 import type { RegionProps } from "./chat-sidebar-region-types.ts";
 
 export function DesktopFrameControls(
-  props: Pick<RegionProps, "layout" | "panelDefinitions" | "callbacks"> & {
+  props: Pick<RegionProps, "layout" | "callbacks"> & {
     onCloseAll: () => Promise<void>;
     closing: boolean;
     closable: boolean;
-    hasConversation: boolean;
   },
 ) {
   const id = createUniqueId();
@@ -35,31 +29,6 @@ export function DesktopFrameControls(
     expanded()
       ? t("chat.sidePanel.restore")
       : t("chat.sidePanel.expandPanel", { panel: t("chat.sidePanel.label") });
-  const swap = createMemo(() => {
-    const side = sidebarActivePanel(props.layout);
-    const mainSlot = sidebarMainPanel(props.layout)?.slot ?? "conversation";
-    if (
-      !props.callbacks?.promotePanel ||
-      !props.layout.open ||
-      props.layout.expanded ||
-      isSidebarNewTabActive(props.layout) ||
-      !side ||
-      !(
-        (mainSlot === "conversation" && side.slot === "desktop") ||
-        (mainSlot === "desktop" && side.slot === "conversation")
-      )
-    ) {
-      return undefined;
-    }
-    const main = props.panelDefinitions.find((definition) => definition.slot === mainSlot);
-    const active = props.panelDefinitions.find((definition) => definition.slot === side.slot);
-    return main && active
-      ? {
-          panelId: side.id,
-          label: t("chat.sidePanel.swap", { main: main.label, side: active.label }),
-        }
-      : undefined;
-  });
   const positionEntries: MenuEntry[] = [
     {
       kind: "content",
@@ -95,13 +64,6 @@ export function DesktopFrameControls(
       })),
     },
   ];
-  const swapItem: MenuItem = {
-    id: "swap",
-    get label() {
-      return swap()?.label ?? "";
-    },
-    icon: <Icon name="arrowLeftRight" />,
-  };
   const closeEntries: MenuEntry[] = [
     {
       kind: "content",
@@ -111,9 +73,7 @@ export function DesktopFrameControls(
     {
       id: "close-all",
       get label() {
-        return props.hasConversation
-          ? t("chat.sidePanel.closeOtherTabs")
-          : t("chat.sidePanel.closeAllTabs");
+        return t("chat.sidePanel.closeAllTabs");
       },
       icon: <Icon name="x" />,
       get disabled() {
@@ -123,7 +83,6 @@ export function DesktopFrameControls(
   ];
   const items = createMemo<MenuEntry[]>(() => [
     ...positionEntries,
-    ...(swap() ? [swapItem] : []),
     ...(props.closable && props.callbacks?.newTab ? closeEntries : []),
   ]);
   return (
@@ -143,15 +102,6 @@ export function DesktopFrameControls(
         }}
         items={items()}
         onSelect={(item, event) => {
-          if (item.id === "swap") {
-            const action = swap();
-            if (action) {
-              event.preventDefault();
-              menu?.close();
-              props.callbacks?.promotePanel?.(action.panelId);
-            }
-            return;
-          }
           if (item.id === "close-all") {
             event.preventDefault();
             menu?.close();

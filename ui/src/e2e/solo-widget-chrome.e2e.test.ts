@@ -240,7 +240,7 @@ suite.define(() => {
             await splitMenu.locator('[data-value="resize:xl"]').waitFor();
             await page.keyboard.press("Escape");
 
-            await selectChatLayoutAction(page, "Focus");
+            await selectChatLayoutAction(page, "Expand Dashboard");
             await expect.poll(() => widget.locator(chrome).count()).toBe(0);
             const multiple = {
               ...board,

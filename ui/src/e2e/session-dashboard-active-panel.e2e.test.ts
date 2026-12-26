@@ -23,7 +23,7 @@ const sessionKey = "agent:main:dashboard";
 const boardSnapshot = board(sessionKey);
 
 suite.define(() => {
-  it("uses Panels for the main Dashboard conversation without replacing its content", async () => {
+  it("uses Panels for Dashboard beside the conversation without replacing its content", async () => {
     await suite.withPage(
       { viewport: { height: 900, width: 1440 }, colorScheme: "light" },
       async ({ page }) => {
@@ -99,12 +99,10 @@ suite.define(() => {
         const frame = page.locator('[data-widget-name="status"] iframe');
         const frameHandle = await frame.elementHandle();
         const composerHandle = await composer.elementHandle();
-        await selectChatLayoutAction(page, /^Swap /);
-        const dashboard = page.locator('[data-panel-slot="dashboard"][data-region="main"]');
-        const conversation = page.locator('.sidebar-region__primary[data-region="side"]');
+        const dashboard = page.locator('[data-panel-slot="dashboard"][data-region="side"]');
+        const conversation = page.locator('.sidebar-region__primary[data-region="main"]');
         await dashboard.waitFor();
         await conversation.waitFor();
-        const duplicateControls = await page.locator(".chat-pane__chat-toggle").count();
         const panels = page.locator('.sidebar-region__panels-toggle button[aria-label="Panels"]');
         expect(await panels.count()).toBe(1);
         const thread = page.locator(".chat-thread");
@@ -137,17 +135,17 @@ suite.define(() => {
           }
         };
         await panels.click();
-        await conversation.waitFor({ state: "hidden" });
+        await dashboard.waitFor({ state: "hidden" });
         expect(await panels.getAttribute("aria-expanded")).toBe("false");
-        await capture("dashboard-main-closed");
+        await capture("dashboard-closed");
         await panels.focus();
         await page.keyboard.press("Enter");
-        await conversation.waitFor();
+        await dashboard.waitFor();
         expect(await panels.getAttribute("aria-expanded")).toBe("true");
         expect(await panels.evaluate((element) => element === document.activeElement)).toBe(true);
-        await capture("dashboard-main-chat");
+        await capture("dashboard-split");
         await panels.dblclick();
-        await conversation.waitFor();
+        await dashboard.waitFor();
         expect(await panels.getAttribute("aria-expanded")).toBe("true");
         expect(await composer.inputValue()).toBe(draft);
         expect(await note.inputValue()).toBe("Documentation review next");
@@ -164,16 +162,16 @@ suite.define(() => {
         expect(Math.abs(restoredAnchor!.viewportTop - anchor.viewportTop)).toBeLessThanOrEqual(1);
         await selectChatLayoutAction(page, "Focus");
         await conversation.waitFor({ state: "hidden" });
-        await panels.click();
+        await selectChatLayoutAction(page, "Restore split");
         await conversation.waitFor();
         expect(await composer.inputValue()).toBe(draft);
         await panels.click();
         await page.reload();
-        await dashboard.waitFor();
-        await conversation.waitFor({ state: "hidden" });
+        await conversation.waitFor();
+        await dashboard.waitFor({ state: "hidden" });
         expect(await panels.getAttribute("aria-expanded")).toBe("false");
         await panels.click();
-        await conversation.waitFor();
+        await dashboard.waitFor();
         expect(await composer.inputValue()).toBe(draft);
         await page.setViewportSize({ width: 390, height: 844 });
         await page.locator(".agent-chat__header--mobile").waitFor();
@@ -191,16 +189,11 @@ suite.define(() => {
         await dashboard.waitFor();
         await conversation.waitFor();
         expect(await composer.inputValue()).toBe(draft);
-        await selectChatLayoutAction(page, /^Swap /);
-        await page.locator('.sidebar-region__primary[data-region="main"]').waitFor();
-        await page.locator('[data-panel-slot="dashboard"][data-region="side"]').waitFor();
-        expect(await composer.inputValue()).toBe(draft);
-        expect(duplicateControls).toBe(0);
       },
     );
   });
 
-  it("retains main and side selections across six dashboard reloads", async () => {
+  it("retains side selections across four dashboard reloads", async () => {
     await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
       await installMockGateway(page, {
         sessionKey,
@@ -223,25 +216,13 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"));
       await page.locator(".board-session-surface").waitFor();
-      for (const { main, side, view } of [
-        { main: "Chat", side: "Review", view: "split" },
-        { main: "Chat", side: "Files", view: "split" },
-        { main: "Dashboard", side: "Review", view: "split" },
-        { main: "Dashboard", side: "Files", view: "split" },
-        { main: "Chat", side: "Files", view: "closed side" },
-        { main: "Chat", side: "Files", view: "focused Files" },
+      for (const { side, view } of [
+        { side: "Review", view: "split" },
+        { side: "Files", view: "split" },
+        { side: "Files", view: "closed side" },
+        { side: "Files", view: "focused Files" },
       ]) {
-        const mainPanel = page.locator(
-          main === "Dashboard"
-            ? '[data-panel-slot="dashboard"][data-region="main"]'
-            : '.sidebar-region__primary[data-region="main"]',
-        );
-        if (!(await mainPanel.isVisible())) {
-          if (main === "Dashboard") {
-            await openChatSidePanelType(page, "Dashboard");
-          }
-          await selectChatLayoutAction(page, /^Swap /);
-        }
+        const mainPanel = page.locator('.sidebar-region__primary[data-region="main"]');
         await mainPanel.waitFor();
         await openChatSidePanelType(page, side);
         const selectedTab = page.getByRole("tab", { name: side, exact: true });
@@ -280,7 +261,7 @@ suite.define(() => {
     });
   });
 
-  it("restores the saved main and side selection on ordinary dashboard revisits", async () => {
+  it("restores a former main Terminal as the active side tab on ordinary dashboard revisits", async () => {
     await suite.withPage({ viewport: { height: 900, width: 1280 } }, async ({ page }) => {
       const settingsKey = controlUiBundledSettingsStorageKey(suite.server.baseUrl);
       await page.addInitScript(
@@ -328,16 +309,14 @@ suite.define(() => {
       });
 
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"));
-      await page.locator(".board-session-surface").waitFor();
-      const terminal = page.locator('[data-panel-slot="terminal"][data-region="main"]');
+      const terminal = page.locator('[data-panel-slot="terminal"][data-region="side"]');
       const dashboard = page.getByRole("tab", { name: "Dashboard", exact: true });
-      await expect.poll(() => dashboard.getAttribute("aria-selected")).toBe("true");
+      await expect.poll(() => dashboard.getAttribute("aria-selected")).toBe("false");
       await terminal.waitFor();
       await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(0);
 
       await page.reload();
-      await page.locator(".board-session-surface").waitFor();
-      await expect.poll(() => dashboard.getAttribute("aria-selected")).toBe("true");
+      await expect.poll(() => dashboard.getAttribute("aria-selected")).toBe("false");
       await terminal.waitFor();
     });
   });

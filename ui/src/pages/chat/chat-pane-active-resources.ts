@@ -21,7 +21,6 @@ import {
   isSidebarNewTabActive,
   openSlot,
   sidebarActivePanel,
-  sidebarMainPanel,
   sidebarSidePanels,
   type SidebarLayout,
 } from "./sidebar-layout.ts";
@@ -308,8 +307,7 @@ export class ChatPaneActiveResources {
   private dismissed(layout: SidebarLayout): boolean {
     return (
       layout.resourceAutoOpenDismissed === true ||
-      (layout.open === false &&
-        sidebarSidePanels(layout).some((panel) => panel.slot !== "conversation"))
+      (layout.open === false && sidebarSidePanels(layout).length > 0)
     );
   }
 
@@ -353,12 +351,6 @@ export class ChatPaneActiveResources {
     const next = openSlot(layout, slot);
     if (layout.open && (sidebarActivePanel(layout) || isSidebarNewTabActive(layout))) {
       next.columns[0]!.activePanelId = layout.columns[0]!.activePanelId;
-    }
-    if (
-      sidebarMainPanel(layout)?.slot !== undefined &&
-      sidebarMainPanel(layout)?.slot !== "conversation"
-    ) {
-      next.open = layout.open;
     }
     next.expanded = layout.expanded;
     next.expandedSide = layout.expandedSide;

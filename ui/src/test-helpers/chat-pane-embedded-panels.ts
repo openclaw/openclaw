@@ -126,8 +126,6 @@ export function sidebarPanelFixtureParams(
     themeMode: "dark",
     agentId: "main",
     browserPresented: false,
-    browserTabsInHeader: true,
-    terminalTabsInHeader: true,
     browserRefreshOnPresentation: false,
     desktopPresented: false,
     desktopRefreshOnPresentation: false,

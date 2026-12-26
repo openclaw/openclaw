@@ -57,7 +57,6 @@ import {
 } from "./components/chat-transcript.test-support.ts";
 import {
   closeSlot,
-  ensureSidebarConversation,
   isSidebarSlotVisible,
   openSlot,
   setSidebarExpanded,
@@ -690,7 +689,7 @@ it("retains default Review content and collapsed files while switching tabs, foc
   toggle.click();
   await vi.waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
 
-  const focused = setSidebarExpanded(ensureSidebarConversation(review), true);
+  const focused = setSidebarExpanded(review, true);
   for (const layout of [
     openSlot(review, "workspace"),
     review,

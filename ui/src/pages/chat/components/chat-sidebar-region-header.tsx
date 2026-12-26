@@ -11,13 +11,11 @@ import {
   TERMINAL_PANEL_TOGGLE_EVENT,
 } from "../../../components/panel-toggle-contract.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
-import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
 import { KeyboardShortcut } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuItem } from "../../../components/solid/menu.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import "../../../components/tooltip.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import type { AgentIdentity } from "../../../lib/identity-avatar-view.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { TabFocus } from "../../../lib/tabs.ts";
@@ -70,7 +68,6 @@ type SidebarRegionHeaderProps = RegionProps & {
 type RegionTab = SolidPanelTabStripTab & {
   contentId: string;
   hostedTab?: PanelHostedTab;
-  conversationAvatar?: AgentIdentity;
   iconName?: IconName;
   iconSvg?: string;
 };
@@ -125,8 +122,7 @@ export function SidebarPanelLauncher(props: {
     "desktop",
     "portal",
   ];
-  const available = () =>
-    props.definitions.filter((type) => type.available && type.slot !== "conversation");
+  const available = () => props.definitions.filter((type) => type.available);
   const quick = () =>
     quickSlots.flatMap((slot) =>
       props.definitions.filter(
@@ -292,13 +288,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
   const state = createMemo(() => {
     props.hostedRevision();
     const column = props.layout.columns[0];
-    const sidePanels = sidebarSidePanels(props.layout);
-    const panels = desktop()
-      ? [
-          ...sidePanels.filter((panel) => panel.slot === "conversation"),
-          ...sidePanels.filter((panel) => panel.slot !== "conversation"),
-        ]
-      : sidePanels;
+    const panels = sidebarSidePanels(props.layout);
     const hostedPanels = panels.flatMap((panel) => {
       const element = readRegionHostedTabs(props.host, panel);
       return element ? [{ panel, element, tabs: element.hostedTabs }] : [];
@@ -315,10 +305,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
       }
       return null;
     };
-    const order = sidebarSideTabIds(props.layout);
-    const chat = panels.find((panel) => panel.slot === "conversation");
-    const tabIds = desktop() && chat ? [chat.id, ...order.filter((id) => id !== chat.id)] : order;
-    const tabs = tabIds.flatMap((id): RegionTab[] => {
+    const tabs = sidebarSideTabIds(props.layout).flatMap((id): RegionTab[] => {
       if (id === props.layout.newTab?.id) {
         return [
           {
@@ -374,18 +361,13 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
         }));
       }
       const type = sidebarPanelType(props.panelDefinitions, panel.slot);
-      const conversation =
-        panel.slot === "conversation" && props.conversationTab?.label
-          ? props.conversationTab
-          : undefined;
-      const tab = conversation ?? type;
       const activatesExpansion = !desktop() && (panel.slot === "dashboard" || canRestore);
       return [
         {
           id: panel.id,
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(panel.id)}`,
           contentId,
-          label: tab.label,
+          label: type.label,
           title: activatesExpansion
             ? t(
                 props.layout.expanded &&
@@ -395,16 +377,13 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
                   : "chat.sidePanel.expandPanel",
                 { panel: type.label },
               )
-            : tab.label,
+            : type.label,
           onActivate: activatesExpansion
             ? () => props.callbacks?.togglePanelExpanded(panel.id)
             : undefined,
-          conversationAvatar: conversation?.avatar,
-          iconName: conversation ? undefined : type.icon,
-          iconSvg: conversation ? undefined : type.iconSvg,
+          iconName: type.icon,
+          iconSvg: type.iconSvg,
           closeLabel: t("chat.sidebarColumns.close", { panel: type.label }),
-          closable: !(desktop() && panel.slot === "conversation"),
-          draggable: !(desktop() && panel.slot === "conversation"),
         },
       ];
     });
@@ -477,9 +456,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     if (!panel) {
       return true;
     }
-    if (desktop() && panel.slot === "conversation") {
-      return false;
-    }
     props.callbacks?.closeSlot(panel.slot);
     await settle();
     return !hasPanel(panel.id);
@@ -493,9 +469,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     view.setClosing(true);
     const current = view.current;
     try {
-      const panels = sidebarSidePanels(props.layout).filter(
-        (panel) => panel.slot !== "conversation",
-      );
+      const panels = sidebarSidePanels(props.layout);
       for (const panel of panels) {
         if (!current()) {
           return;
@@ -573,15 +547,8 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
             <Show
               when={tab().hostedTab}
               fallback={
-                <Show
-                  when={tab().conversationAvatar}
-                  fallback={
-                    <Show when={tab().iconName}>
-                      {(name) => <PanelIcon icon={name()} iconSvg={tab().iconSvg} />}
-                    </Show>
-                  }
-                >
-                  {(agent) => <AgentIdentityAvatar agent={agent()} />}
+                <Show when={tab().iconName}>
+                  {(name) => <PanelIcon icon={name()} iconSvg={tab().iconSvg} />}
                 </Show>
               }
             >
@@ -614,12 +581,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           newControl={null}
           separateTabs
           onReorder={(source, target, placement) => {
-            const chatId = state().column?.panels.find(
-              (panel) => panel.slot === "conversation",
-            )?.id;
-            if (desktop() && (source === chatId || (target === chatId && placement === "before"))) {
-              return;
-            }
             props.callbacks?.reorderPanel(source, target, placement);
           }}
         />
@@ -671,10 +632,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
               {...props}
               onCloseAll={closeAll}
               closing={closing()}
-              closable={state().tabs.some((tab) => tab.closable !== false)}
-              hasConversation={sidebarSidePanels(props.layout).some(
-                (panel) => panel.slot === "conversation",
-              )}
+              closable={state().tabs.length > 0}
             />
           </Show>
         </div>

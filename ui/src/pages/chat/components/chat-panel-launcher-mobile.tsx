@@ -56,9 +56,7 @@ function LauncherOption(props: {
 
 export function MobilePanelLauncher(props: MobilePanelLauncherProps) {
   const available = createMemo(() =>
-    props.definitions.filter(
-      (definition) => definition.available && definition.slot !== "conversation",
-    ),
+    props.definitions.filter((definition) => definition.available),
   );
   const quick = createMemo(() =>
     quickSlots.flatMap((slot) =>

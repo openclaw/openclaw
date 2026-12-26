@@ -220,7 +220,7 @@ suite.define(() => {
       expect(
         await page
           .getByRole("menuitem", {
-            name: /^(Swap Chat and Dashboard|Expand Dashboard|Restore split)$/,
+            name: /^(Expand Dashboard|Restore split)$/,
           })
           .count(),
       ).toBe(0);

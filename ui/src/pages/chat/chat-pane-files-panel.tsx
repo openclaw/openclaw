@@ -17,7 +17,6 @@ import {
 import { selectSessionWorkspacePreview } from "./components/chat-session-workspace-state.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
-import { sidebarMainPanel } from "./sidebar-layout.ts";
 
 export function WorkspacePanel(
   props: SidebarPanelData & { registerPanelHost?: SidebarPanelHostRegistration },
@@ -114,7 +113,6 @@ export function WorkspacePanel(
       data-sidebar-panel-host
       ref={[elementRef(props.registerPanelHost)]}
       sessionKey={props.state.sessionKey}
-      tabsInHeader={sidebarMainPanel(props.state.sidebarLayout)?.slot !== "workspace"}
       previews={presented() ? props.workspaceState.previews : []}
       activeId={presented() ? props.workspaceState.activePreviewId : null}
       presentation={props.workspace?.presentation}

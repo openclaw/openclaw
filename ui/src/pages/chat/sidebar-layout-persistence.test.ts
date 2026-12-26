@@ -9,7 +9,6 @@ import {
 } from "./sidebar-layout-persistence.ts";
 import {
   activatePanel,
-  ensureSidebarConversation,
   openSlot,
   resizeSidebarPanel,
   setSidebarExpanded,
@@ -94,7 +93,7 @@ describe("sidebar session layout settings", () => {
     let layout = openSlot(openSlot({ columns: [] }, "workspace"), "terminal");
     layout = activatePanel(layout, layout.columns[0]!.panels[0]!.id);
     layout = resizeSidebarPanel(layout, layout.columns[0]!.id, 512);
-    layout = setSidebarExpanded(ensureSidebarConversation(layout), true);
+    layout = setSidebarExpanded(layout, true);
     layout = setSidebarOpen(layout, false);
 
     const persisted = updateSidebarSessionLayout({}, "main", layout).main;
@@ -102,7 +101,6 @@ describe("sidebar session layout settings", () => {
     expect(persisted?.columns[0]?.panels.map((panel) => panel.slot)).toEqual([
       "workspace",
       "terminal",
-      "conversation",
     ]);
     expect(persisted?.columns[0]?.activePanelId).toBe("workspace");
     expect(persisted?.columns[0]?.width).toBe(512);

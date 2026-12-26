@@ -34,7 +34,7 @@ export function sidebarPanelDefinitions(
     dashboardAvailable: () => params.dashboard !== null,
   };
   const definePanel = (
-    slot: Exclude<SidebarSlotId, `plugin:${string}` | "link-reader">,
+    slot: Exclude<SidebarSlotId, `plugin:${string}` | "link-reader" | "conversation">,
     icon: IconName,
     hasContent = true,
     actions?: Pick<SidebarPanelDefinition, "headerLink">,
@@ -65,7 +65,7 @@ export function sidebarPanelDefinitions(
       view: hasContent ? data : undefined,
       loading: {
         variant:
-          textKey === "conversation" || textKey === "companion"
+          textKey === "companion"
             ? "chat"
             : textKey === "subagents" || textKey === "processes" || textKey === "context"
               ? "file-list"
@@ -96,7 +96,6 @@ export function sidebarPanelDefinitions(
     }
   }
   return [
-    definePanel("conversation", "messageSquare", false),
     definePanel("subagents", "bot"),
     definePanel("processes", "listTree"),
     definePanel("context", "layers"),

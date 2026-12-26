@@ -110,7 +110,6 @@ suite.define(() => {
         await dashboard.locator('[data-test-id="board-empty"]').waitFor();
         expect(await composer.inputValue()).toBe(draft);
       }
-      await selectChatLayoutAction(page, /^Swap /);
       await selectChatLayoutAction(page, "Focus");
       await composer.waitFor({ state: "hidden" });
       await gateway.setMethodResponse("board.get", dashboardSnapshot(alphaKey, "alpha"));

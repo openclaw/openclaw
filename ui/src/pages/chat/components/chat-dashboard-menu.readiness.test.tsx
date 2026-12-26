@@ -20,18 +20,15 @@ it.each([
         narrow={false}
         mobile={false}
         sidebarLayout={{
-          mainPanelId: "dashboard",
+          expandedSide: expanded,
           open: true,
           expanded,
           columns: [
             {
               id: "column",
               side: "right",
-              panels: [
-                { id: "dashboard", slot: "dashboard" },
-                { id: "conversation", slot: "conversation" },
-              ],
-              activePanelId: "conversation",
+              panels: [{ id: "dashboard", slot: "dashboard" }],
+              activePanelId: "dashboard",
               width: 480,
               height: 360,
             },

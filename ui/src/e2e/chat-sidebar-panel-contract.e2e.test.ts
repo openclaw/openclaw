@@ -230,7 +230,6 @@ async function seedSidebar(
   sessionKey: string,
   panels: string[],
   activePanelId: string,
-  mainPanelId?: string,
 ) {
   const layout = {
     columns: [
@@ -243,7 +242,6 @@ async function seedSidebar(
         width: 480,
       },
     ],
-    ...(mainPanelId ? { mainPanelId } : {}),
     dock: "right",
     open: true,
     expanded: false,
@@ -255,18 +253,8 @@ async function seedSidebar(
 }
 const seedHiddenBoardSlot = (page: Page) =>
   seedSidebar(page, HIDDEN_BOARD_SESSION_KEY, ["dashboard"], "dashboard");
-async function seedRetainedDesktopSlot(
-  page: Page,
-  activePanel: "workspace" | "conversation" = "workspace",
-) {
-  const conversation = activePanel === "conversation";
-  await seedSidebar(
-    page,
-    RETAINED_DESKTOP_SESSION_KEY,
-    ["workspace", ...(conversation ? ["conversation"] : []), "desktop"],
-    activePanel,
-    conversation ? "workspace" : undefined,
-  );
+async function seedRetainedDesktopSlot(page: Page) {
+  await seedSidebar(page, RETAINED_DESKTOP_SESSION_KEY, ["workspace", "desktop"], "workspace");
   await page.addInitScript(() => {
     localStorage.setItem(
       "openclaw.desktopPanel",
@@ -275,11 +263,8 @@ async function seedRetainedDesktopSlot(
   });
 }
 
-async function openRetainedDesktop(
-  page: Page,
-  activePanel: "workspace" | "conversation" = "workspace",
-) {
-  await seedRetainedDesktopSlot(page, activePanel);
+async function openRetainedDesktop(page: Page) {
+  await seedRetainedDesktopSlot(page);
   const gateway = await installMockGateway(page, retainedDesktopScenario(coldOpenScenario()));
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, RETAINED_DESKTOP_SESSION_KEY));
   await waitForControlUiGatewayReady(page);
@@ -562,11 +547,11 @@ suite.define(() => {
     },
   );
 
-  it("reuses the Desktop connection across quick Chat switches and releases it after 30 seconds", async () => {
+  it("reuses the Desktop connection across quick Files switches and releases it after 30 seconds", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       const artifactDir = createControlUiE2eArtifactDir("desktop-tab-retention");
       await page.clock.install();
-      const { gateway, desktop, canvas } = await openRetainedDesktop(page, "conversation");
+      const { gateway, desktop, canvas } = await openRetainedDesktop(page);
       const rfb = await installScriptedRfbServer(page);
       await gateway.deferNext(INVENTORY);
       await clickSidebarTab(page, "Desktop");
@@ -595,7 +580,7 @@ suite.define(() => {
       const inventoryCount = (await gateway.getRequests(INVENTORY)).length;
       const observeCount = (await gateway.getRequests(OBSERVE)).length;
 
-      await clickSidebarTab(page, "OpenClaw");
+      await clickSidebarTab(page, "Files");
       await canvas.waitFor({ state: "hidden" });
       await page.clock.fastForward(20_000);
       expect(await rfb.events()).toEqual(["authenticated:1"]);
@@ -611,7 +596,7 @@ suite.define(() => {
       await page.clock.fastForward(30_001);
       expect(await rfb.events()).toEqual(["authenticated:1"]);
       expect(await canvas.isVisible()).toBe(true);
-      await clickSidebarTab(page, "OpenClaw");
+      await clickSidebarTab(page, "Files");
       await canvas.waitFor({ state: "hidden" });
       await page.clock.fastForward(30_001);
       await expect.poll(rfb.events).toEqual(["authenticated:1", "closed:1"]);
@@ -628,7 +613,7 @@ suite.define(() => {
       await desktop.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
       await expect.poll(rfb.events).toContain("closed:2");
       await desktop.getByRole("button", { name: "Reconnect", exact: true }).waitFor();
-      await clickSidebarTab(page, "OpenClaw");
+      await clickSidebarTab(page, "Files");
       await clickSidebarTab(page, "Desktop");
       await desktop.getByRole("button", { name: "Reconnect", exact: true }).waitFor();
       expect(await gateway.getRequests(OBSERVE)).toHaveLength(observeCount + 1);
@@ -647,7 +632,7 @@ suite.define(() => {
       await page.addInitScript(() => {
         Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
       });
-      const { gateway, desktop, canvas } = await openRetainedDesktop(page, "conversation");
+      const { gateway, desktop, canvas } = await openRetainedDesktop(page);
       const rfb = await installScriptedRfbServer(page);
       await clickSidebarTab(page, "Desktop");
       await expect.poll(rfb.events).toEqual(["authenticated:1"]);
@@ -669,7 +654,7 @@ suite.define(() => {
         { down: true, keysym: 0xff51 },
       ];
       await expect.poll(rfb.keyEvents).toEqual([...capsLock, ...pressed]);
-      await clickSidebarTab(page, "OpenClaw");
+      await clickSidebarTab(page, "Files");
       await canvas.waitFor({ state: "hidden" });
       const released = [
         ...capsLock,
@@ -691,7 +676,7 @@ suite.define(() => {
       await page.mouse.down();
       await page
         .locator(".side-panel__header .tabstrip-tab")
-        .filter({ hasText: "OpenClaw" })
+        .filter({ hasText: "Files" })
         .press("Enter");
       await expect.poll(rfb.events).toContain("closed:2");
       expect(await canvas.count()).toBe(0);

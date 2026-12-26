@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { requestMcpAppOpen } from "../../components/mcp-app-launch.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
-import { isSidebarSlotVisible, openSlot, promoteSidebarPanel } from "./sidebar-layout.ts";
+import { isSidebarSlotVisible, openSlot } from "./sidebar-layout.ts";
 
 it("reveals the app's workspace tab when opened from a mobile conversation", () => {
   const { pane, state } = createMountedPanes([]);
@@ -129,10 +129,7 @@ it("consumes suspension facts without discarding navigation, and scopes retained
 it("enters each session closed on mobile while desktop keeps the saved open panels", () => {
   const { pane, state } = createMountedPanes([]);
   const runtime = getPaneTestRuntime(pane);
-  state.sidebarLayout = {
-    ...promoteSidebarPanel(openSlot({ columns: [] }, "workspace"), "workspace"),
-    open: true,
-  };
+  state.sidebarLayout = openSlot({ columns: [] }, "workspace");
   const saved = structuredClone(state.sidebarLayout);
   const read = () => pane.render().layout!;
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
@@ -161,17 +158,13 @@ it("enters each session closed on mobile while desktop keeps the saved open pane
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
 });
 
-it("selects a desktop-main Files panel on mobile without persisting the presentation", () => {
+it("selects a desktop Files panel on mobile without persisting the presentation", () => {
   const { pane, state } = createMountedPanes([]);
   const runtime = getPaneTestRuntime(pane);
   state.sidebarLayout = {
-    ...promoteSidebarPanel(
-      openSlot(openSlot({ columns: [] }, "workspace"), "terminal"),
-      "workspace",
-    ),
+    ...openSlot(openSlot({ columns: [] }, "workspace"), "terminal"),
     expanded: true,
   };
-  state.sidebarLayout.columns[0]!.activePanelId = "terminal";
   const saved = structuredClone(state.sidebarLayout);
   runtime.viewport = { mergedChrome: true };
   const read = () => pane.render().layout!;
@@ -183,11 +176,10 @@ it("selects a desktop-main Files panel on mobile without persisting the presenta
   expect(isSidebarSlotVisible(read().region.layout, "terminal")).toBe(true);
   expect(state.sidebarLayout).toEqual(saved);
   read().region.callbacks.reorderPanel("terminal", "workspace", "before");
-  expect(state.sidebarLayout.mainPanelId).toBe(saved.mainPanelId);
+  expect(state.sidebarLayout.columns[0]?.activePanelId).toBe("terminal");
   expect(state.sidebarLayout.expanded).toBe(true);
   expect(state.sidebarLayout.columns[0]!.panels.map((panel) => panel.id)).toEqual([
     "terminal",
     "workspace",
-    "conversation",
   ]);
 });

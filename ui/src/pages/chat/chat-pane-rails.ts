@@ -85,7 +85,12 @@ export function createChatPaneRails(params: {
       void state.openSessionCompanion?.("");
       return;
     }
-    params.updateSidebarLayout(openPreferredSidebarPanel(state, sidebarLayout, slot));
+    if (
+      !params.visibleLayout ||
+      !sidebarLayout.columns[0]?.panels.some((panel) => panel.slot === slot)
+    ) {
+      params.updateSidebarLayout(openPreferredSidebarPanel(state, sidebarLayout, slot));
+    }
     params.onOpenPanel?.(slot);
   };
   const closePanelSlot = (slot: SidebarSlotId) => {

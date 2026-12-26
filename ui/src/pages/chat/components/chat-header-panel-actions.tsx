@@ -27,13 +27,10 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { ExternalPanelLink } from "../chat-panel-header-actions.tsx";
 import type { ChatPageHost } from "../chat-state-host.ts";
 import {
-  ensureSidebarConversation,
-  promoteSidebarPanel,
   setSidebarDock,
   setSidebarExpanded,
   sidebarActivePanel,
   sidebarDock,
-  sidebarMainPanel,
   toggleSidebarPanelExpanded,
   type SidebarLayout,
   type SidebarSlotId,
@@ -74,8 +71,6 @@ export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
   const layout = props.sidebarLayout;
   const definitions = props.panelDefinitions ?? [];
   const side = layout ? sidebarActivePanel(layout) : undefined;
-  const mainSlot = layout ? (sidebarMainPanel(layout)?.slot ?? "conversation") : "conversation";
-  const mainDefinition = definitions.find((definition) => definition.slot === mainSlot);
   const sideDefinition = definitions.find((definition) => definition.slot === side?.slot);
   const split = layout?.open === true && !layout.expanded;
   const actions: ChatQuickAction[] = [];
@@ -87,19 +82,9 @@ export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
       icon: layout.expanded ? "minimize" : "maximize",
       active: layout.expanded === true,
       onActivate: () =>
-        props.onLayoutChange?.(
-          setSidebarExpanded(ensureSidebarConversation(layout), layout.expanded !== true),
-          { dashboardPresentation: "personal" },
-        ),
-    });
-  }
-  if (layout && props.onLayoutChange && split && side && mainDefinition && sideDefinition) {
-    actions.push({
-      id: "swap",
-      className: "chat-panel-swap",
-      label: t("chat.sidePanel.swap", { main: mainDefinition.label, side: sideDefinition.label }),
-      icon: "arrowLeftRight",
-      onActivate: () => props.onLayoutChange?.(promoteSidebarPanel(layout, side.id)),
+        props.onLayoutChange?.(setSidebarExpanded(layout, layout.expanded !== true), {
+          dashboardPresentation: "personal",
+        }),
     });
   }
   if (
@@ -180,7 +165,6 @@ export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
     actions,
     panelActions,
     allActions,
-    mainHeaderLink: mainDefinition?.headerLink,
     sideHeaderLink: sideDefinition?.headerLink,
   };
 }
@@ -345,14 +329,10 @@ export function ChatDashboardMenu(
 export function ChatPaneLayoutHeaderActions(props: {
   model: ReturnType<typeof chatPaneLayoutModel>;
   controls?: MenuControls;
-  omitMain?: boolean;
   omitSide?: boolean;
 }) {
   return (
     <>
-      <Show when={!props.omitMain}>
-        <ChatPanelHeaderActions controls={props.controls} headerLink={props.model.mainHeaderLink} />
-      </Show>
       <Show when={!props.omitSide}>
         <ChatPanelHeaderActions controls={props.controls} headerLink={props.model.sideHeaderLink} />
       </Show>
@@ -368,7 +348,7 @@ export function ChatPaneLayoutMenu(props: ChatPaneLayoutMenuProps) {
   const model = createMemo(() => chatPaneLayoutModel(props));
 
   return (
-    <Show when={model().allActions.length > 0 || model().mainHeaderLink}>
+    <Show when={model().allActions.length > 0}>
       <Menu
         controls={menu.controls}
         lazy

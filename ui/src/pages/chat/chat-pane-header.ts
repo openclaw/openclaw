@@ -47,12 +47,7 @@ import type {
 import type { HeaderMenuQuickAction } from "./components/chat-quick-action.tsx";
 import { canManageChatSessionSharing } from "./components/chat-session-sharing-shared.tsx";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
-import {
-  isSidebarSlotVisible,
-  sidebarMainPanel,
-  type SidebarLayout,
-  type SidebarSlotId,
-} from "./sidebar-layout.ts";
+import { isSidebarSlotVisible, type SidebarLayout, type SidebarSlotId } from "./sidebar-layout.ts";
 
 registerChatSessionEnglish();
 
@@ -329,8 +324,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           if (
             !panelControlsAvailable ||
             !definition.available ||
-            represented.has(definition.slot) ||
-            definition.slot === "conversation"
+            represented.has(definition.slot)
           ) {
             continue;
           }
@@ -572,18 +566,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onLayoutChange: (layout, options) => this.state?.updateSidebarLayout(layout, options),
       onToggleSidePanel: toggleSidePanel,
       onCloseSidePanel: (slot) => panelControls?.closePanelSlot(slot),
-      detailsControl:
-        detailsControl && this.sessionPresentation === "desktop"
-          ? { ...detailsControl, externalTrigger: false }
-          : detailsControl,
+      detailsControl,
       onOpenDetails: detailsControl ? this.onHeaderDetails : undefined,
-      conversationVisible: detailsControl?.conversationVisible,
-      onToggleConversation:
-        currentLayout &&
-        detailsControl?.externalTrigger &&
-        sidebarMainPanel(currentLayout)?.slot !== "dashboard"
-          ? () => this.toggleConversationPanel(currentLayout)
-          : undefined,
       runAction: subagentStop,
       mobilePeopleMentions: { ...this.headerPeopleMentions },
       mobilePeople,

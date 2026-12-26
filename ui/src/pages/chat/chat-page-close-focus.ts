@@ -73,7 +73,8 @@ export class ChatPageCloseFocus {
           );
     if (target) {
       this.clear();
-      target.focus({ preventScroll: true });
+      const region = target.closest(".sidebar-region__header[inert]")?.parentElement;
+      (region ?? target).focus({ preventScroll: true });
     }
   }
 }
