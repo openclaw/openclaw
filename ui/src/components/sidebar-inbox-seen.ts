@@ -5,11 +5,12 @@ import { invalidateUserPreferences, saveUserPreferences } from "../app/user-pref
 import { loadUserPreferences } from "../app/user-prefs-request.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import { isIncognitoInboxEntry } from "./sidebar-snapshot-model.ts";
 
 const INBOX_SEEN_PREFERENCE_KEY = "ui.inbox.seen";
 const MAX_SEEN_IDS = 300;
 
-export type InboxSeenRecord = { ids: readonly string[] };
+export type InboxSeenRecord = { readonly ids: ReadonlySet<string> };
 
 function inboxSeenId(parts: readonly string[]): string {
   let hash = 0x811c9dc5;
@@ -20,7 +21,7 @@ function inboxSeenId(parts: readonly string[]): string {
   return hash.toString(36);
 }
 
-export function inboxEntrySeenId(entry: SidebarInboxEntry): string {
+function inboxEntrySeenId(entry: SidebarInboxEntry): string | null {
   switch (entry.type) {
     case "approval":
       return inboxSeenId(["approval", entry.approval.id]);
@@ -31,39 +32,35 @@ export function inboxEntrySeenId(entry: SidebarInboxEntry): string {
     case "outbox":
       return inboxSeenId(["outbox", entry.id, entry.sessionKey]);
     case "update":
-      return inboxSeenId(["update"]);
+      return null;
   }
   return entry satisfies never;
 }
 
-function readInboxSeenRecord(value: unknown): InboxSeenRecord | null {
-  const record = asNullableRecord(value);
-  if (!record || !Array.isArray(record.ids)) {
-    return null;
+function readStoredIds(value: unknown): string[] {
+  const ids = asNullableRecord(value)?.ids;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+}
+
+export function isNewInboxEntry(
+  entry: SidebarInboxEntry,
+  record: InboxSeenRecord | null | undefined,
+): boolean {
+  if (record === undefined) {
+    return false;
   }
-  return { ids: record.ids.filter((id): id is string => typeof id === "string") };
-}
-
-export function newInboxEntryIds(
-  entries: readonly SidebarInboxEntry[],
-  record: InboxSeenRecord | null,
-): ReadonlySet<string> {
-  const seen = new Set(record?.ids);
-  return new Set(entries.map(inboxEntrySeenId).filter((id) => !seen.has(id)));
-}
-
-export function newInboxEntries(
-  entries: readonly SidebarInboxEntry[],
-  record: InboxSeenRecord | null,
-): SidebarInboxEntry[] {
-  const fresh = newInboxEntryIds(entries, record);
-  return entries.filter((entry) => fresh.has(inboxEntrySeenId(entry)));
+  const id = inboxEntrySeenId(entry);
+  return id === null || !record?.ids.has(id);
 }
 
 export class SidebarInboxSeen {
-  #record: InboxSeenRecord | null | undefined = null;
+  #record: InboxSeenRecord | null | undefined = undefined;
+  #stored: string[] = [];
+  #raw: unknown = null;
+  readonly #memory = new Set<string>();
   #client: GatewayBrowserClient | null = null;
   #profileId: string | null = null;
+  #available = false;
   #generation = 0;
   readonly #stop: Array<() => void>;
 
@@ -74,15 +71,14 @@ export class SidebarInboxSeen {
     this.#stop = [
       gateway.subscribe(() => this.#synchronize()),
       gateway.subscribeEvents((event) => {
-        const payload = asNullableRecord(event.payload);
+        const keys = asNullableRecord(event.payload)?.keys;
         if (
           event.event === "users.prefs.changed" &&
           this.#client &&
-          Array.isArray(payload?.keys) &&
-          payload.keys.includes(INBOX_SEEN_PREFERENCE_KEY)
+          Array.isArray(keys) &&
+          keys.includes(INBOX_SEEN_PREFERENCE_KEY)
         ) {
           invalidateUserPreferences(this.#client);
-          this.#generation += 1;
           void this.#load();
         }
       }),
@@ -95,30 +91,75 @@ export class SidebarInboxSeen {
   }
 
   markSeen(entries: readonly SidebarInboxEntry[]): void {
-    const ids = [...new Set(entries.map(inboxEntrySeenId))].slice(0, MAX_SEEN_IDS);
-    const current = this.#record;
-    if (current?.ids.length === ids.length && ids.every((id, i) => current.ids[i] === id)) {
-      return;
-    }
-    const record = { ids };
-    this.#record = record;
-    this.#generation += 1;
-    this.onChange();
-    if (
-      this.#client &&
-      this.#profileId &&
-      canCallGatewayMethod(this.gateway.snapshot, "users.prefs.set", "operator.write")
-    ) {
-      void saveUserPreferences(this.#client, {
-        entries: { [INBOX_SEEN_PREFERENCE_KEY]: record },
-      }).catch(() => undefined);
+    if (this.#available && this.#record) {
+      this.#merge(entries, true);
     }
   }
 
   dispose(): void {
     this.#generation += 1;
+    this.#client = null;
     for (const stop of this.#stop) {
       stop();
+    }
+  }
+
+  #publish(): void {
+    this.#record = this.#available ? { ids: new Set([...this.#stored, ...this.#memory]) } : null;
+    this.onChange();
+  }
+
+  #merge(entries: readonly SidebarInboxEntry[], retry: boolean): void {
+    const visible: string[] = [];
+    for (const entry of entries) {
+      const id = inboxEntrySeenId(entry);
+      if (id !== null && isIncognitoInboxEntry(entry)) {
+        this.#memory.add(id);
+      } else if (id !== null) {
+        visible.push(id);
+      }
+    }
+    const previous = this.#stored;
+    const next = [...new Set([...visible, ...previous])].slice(0, MAX_SEEN_IDS);
+    const changed = next.length !== previous.length || next.some((id, i) => previous[i] !== id);
+    this.#stored = changed ? next : previous;
+    this.#publish();
+    if (changed) {
+      void this.#save(entries, previous, retry);
+    }
+  }
+
+  async #save(
+    entries: readonly SidebarInboxEntry[],
+    previous: string[],
+    retry: boolean,
+  ): Promise<void> {
+    const client = this.#client;
+    const ids = this.#stored;
+    let status = "failed";
+    try {
+      if (client) {
+        status = (
+          await saveUserPreferences(client, {
+            entries: { [INBOX_SEEN_PREFERENCE_KEY]: { ids } },
+            expectedEntries: { [INBOX_SEEN_PREFERENCE_KEY]: this.#raw },
+          })
+        ).status;
+      }
+    } catch {}
+    if (this.#stored !== ids || client !== this.#client) {
+      return;
+    }
+    if (status === "ok") {
+      this.#raw = { ids };
+    } else if (status === "conflict" && retry) {
+      await this.#load();
+      if (this.#record) {
+        this.#merge(entries, false);
+      }
+    } else {
+      this.#stored = previous;
+      this.#publish();
     }
   }
 
@@ -134,37 +175,50 @@ export class SidebarInboxSeen {
       return;
     }
     if (profileId !== this.#profileId) {
-      this.#record = profileId ? undefined : null;
+      this.#stored = [];
+      this.#raw = null;
+      this.#memory.clear();
+      this.#record = undefined;
     }
     this.#client = client;
     this.#profileId = profileId;
-    this.#generation += 1;
-    this.onChange();
+    this.#available =
+      profileId !== null &&
+      canCallGatewayMethod(snapshot, "users.prefs.get", "operator.read") &&
+      canCallGatewayMethod(snapshot, "users.prefs.set", "operator.read");
     void this.#load();
   }
 
   async #load(): Promise<void> {
     const client = this.#client;
     const profileId = this.#profileId;
-    const generation = this.#generation;
-    if (!client || !profileId) {
+    const generation = ++this.#generation;
+    if (!client || !profileId || !this.#available) {
+      this.#publish();
       return;
     }
-    let record: InboxSeenRecord | null | undefined;
-    if (canCallGatewayMethod(this.gateway.snapshot, "users.prefs.get", "operator.read")) {
-      try {
-        const result = await loadUserPreferences(client, profileId, {
-          keys: [INBOX_SEEN_PREFERENCE_KEY],
-        });
-        if (result.status === "ok") {
-          record = readInboxSeenRecord(result.entries[INBOX_SEEN_PREFERENCE_KEY]);
-        }
-      } catch {}
-    } else {
-      record = null;
+    let raw: unknown;
+    try {
+      const result = await loadUserPreferences(client, profileId, {
+        keys: [INBOX_SEEN_PREFERENCE_KEY],
+      });
+      if (result.status === "ok") {
+        raw = result.entries[INBOX_SEEN_PREFERENCE_KEY] ?? null;
+      } else if (result.status === "no_durable_identity") {
+        this.#available = false;
+      }
+    } catch {}
+    if (generation !== this.#generation) {
+      return;
     }
-    if (generation === this.#generation) {
-      this.#record = record === undefined ? (this.#record ?? null) : record;
+    if (raw !== undefined) {
+      this.#raw = raw;
+      this.#stored = readStoredIds(raw);
+      this.#publish();
+    } else if (!this.#available) {
+      this.#publish();
+    } else if (this.#record === undefined) {
+      this.#record = null;
       this.onChange();
     }
   }

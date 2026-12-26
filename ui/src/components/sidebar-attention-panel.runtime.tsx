@@ -47,7 +47,6 @@ import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
 import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
-import { inboxEntrySeenId } from "./sidebar-inbox-seen.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
   SidebarIssueItem,
@@ -198,7 +197,7 @@ export async function openSidebarAttentionItem(
 
 export type SidebarAttentionPanelParams = {
   entries: readonly SidebarInboxEntry[];
-  newIds?: ReadonlySet<string>;
+  isNew?: (entry: SidebarInboxEntry) => boolean;
   onClose: () => void;
   onDismiss: (dismissal: SidebarAttentionDismissal) => void;
   onNavigate: ApplicationContext["navigate"];
@@ -353,7 +352,7 @@ export function SidebarAttentionPanel(
   mentionSource: MentionsCapability = context.sidebarAttention.activate(SidebarAttentionStoreOwner),
 ) {
   const [selectedTab, setSelectedTab] = createSignal<IssueTab>("all");
-  const isNew = (entry: SidebarInboxEntry) => props.newIds?.has(inboxEntrySeenId(entry)) ?? false;
+  const isNew = (entry: SidebarInboxEntry) => props.isNew?.(entry) ?? false;
   const [overflowAbove, setOverflowAbove] = createSignal(false);
   const [overflowBelow, setOverflowBelow] = createSignal(false);
   let list: HTMLDivElement | null = null;

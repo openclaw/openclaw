@@ -12,18 +12,20 @@ export {
 
 export type SidebarPluginTab = Omit<SidebarSnapshotModel["plugins"][number], "key">;
 
+export function isIncognitoInboxEntry(entry: SidebarInboxEntry): boolean {
+  const keys =
+    entry.type === "outbox"
+      ? [entry.sessionKey]
+      : entry.type === "approval"
+        ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
+        : entry.type === "mention"
+          ? [entry.mention.sessionKey]
+          : [];
+  return keys.some((key) => isIncognitoSessionKey(key));
+}
+
 export function snapshotIssuesCount(entries: readonly SidebarInboxEntry[]): number {
-  return entries.filter((entry) => {
-    const keys =
-      entry.type === "outbox"
-        ? [entry.sessionKey]
-        : entry.type === "approval"
-          ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
-          : entry.type === "mention"
-            ? [entry.mention.sessionKey]
-            : [];
-    return entry.requiresAction && !keys.some((key) => isIncognitoSessionKey(key));
-  }).length;
+  return entries.filter((entry) => entry.requiresAction && !isIncognitoInboxEntry(entry)).length;
 }
 
 function containsIncognito(rows: readonly SidebarRecentSession[]): boolean {

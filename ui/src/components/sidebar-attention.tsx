@@ -15,16 +15,21 @@ import { listen } from "../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { showToast } from "../lib/toast.ts";
 import "../styles/sidebar-attention-floating.css";
-import { sidebarInboxTabCounts, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
+import {
+  sidebarInboxTabCounts,
+  type SidebarAttentionItem,
+  type SidebarInboxEntry,
+} from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
-import { inboxEntrySeenId, newInboxEntryIds } from "./sidebar-inbox-seen.ts";
+import type { InboxSeenRecord } from "./sidebar-inbox-seen.ts";
 import { Icon } from "./solid/icon.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
 
 type SidebarAttentionProps = {
   cachedCount?: number;
+  cachedNewCount?: number;
   activeRouteId?: NavigationRouteId;
   onNavigate?: ApplicationContext["navigate"];
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
@@ -64,28 +69,22 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   let panelGeneration = 0;
   let disposed = false;
   const seen = projectSidebarAttentionSeen(context.sidebarAttention);
-  const newIds = createMemo(() => newInboxEntryIds(attention.read(), seen.read() ?? null));
-  const outstanding = createMemo(() => sidebarInboxTabCounts(attention.read()).all);
-  const count = createMemo(() => {
-    if (props.cachedCount !== undefined) {
-      return props.cachedCount;
-    }
-    if (seen.read() === undefined) {
-      return 0;
-    }
-    return attention
-      .read()
-      .filter((entry) => entry.requiresAction && newIds().has(inboxEntrySeenId(entry))).length;
-  });
-  const waiting = createMemo(
-    () =>
-      props.cachedCount === undefined &&
-      seen.read() !== undefined &&
-      count() === 0 &&
-      outstanding() > 0,
+  const [visit, setVisit] = createSignal<InboxSeenRecord | null | undefined>(undefined);
+  const isNew = (entry: SidebarInboxEntry, record = seen.read()) =>
+    context.sidebarAttention.isNew(entry, record);
+  const outstanding = createMemo(
+    () => props.cachedCount ?? sidebarInboxTabCounts(attention.read()).all,
   );
+  const count = createMemo(() =>
+    props.cachedCount === undefined
+      ? attention.read().filter((entry) => entry.requiresAction && isNew(entry)).length
+      : (props.cachedNewCount ?? props.cachedCount),
+  );
+  const tracked = () =>
+    props.cachedCount === undefined ? Boolean(seen.read()) : props.cachedNewCount !== undefined;
+  const waiting = createMemo(() => tracked() && count() === 0 && outstanding() > 0);
   const label = createMemo(() =>
-    count() > 0
+    tracked() && count() > 0
       ? t(count() === 1 ? "attention.newCount" : "attention.newCountPlural", {
           count: String(count()),
         })
@@ -141,6 +140,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     }
     panelRuntime = runtime;
     setPanelPosition(runtime.sidebarAttentionPanelPosition(trigger));
+    setVisit(seen.read());
     setPanelOpen(true);
     queueMicrotask(() => {
       if (isCurrentPanel(generation, scope)) {
@@ -243,7 +243,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
         <Loading>
           <Panel
             entries={attention.read()}
-            newIds={newIds()}
+            isNew={(entry) => isNew(entry, visit())}
             onClose={() => closePanel(true)}
             onDismiss={(dismissal) => context.sidebarAttention.dismiss(dismissal)}
             onNavigate={(route, options) => {
@@ -268,6 +268,7 @@ export const SidebarAttention = defineSolidBridge<SidebarAttentionProps, Sidebar
   {
     properties: {
       cachedCount: { default: undefined, attribute: false },
+      cachedNewCount: { default: undefined, attribute: false },
       activeRouteId: { default: undefined, attribute: false },
       onNavigate: { default: undefined, attribute: false },
       watchUpdateProgress: { default: undefined, attribute: false },

@@ -59,7 +59,7 @@ import {
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
 import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
-import { SidebarInboxSeen, type InboxSeenRecord } from "./sidebar-inbox-seen.ts";
+import type { InboxSeenRecord, isNewInboxEntry, SidebarInboxSeen } from "./sidebar-inbox-seen.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -117,7 +117,8 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
-  readonly #seen: SidebarInboxSeen;
+  #seen: SidebarInboxSeen | null = null;
+  #isNewInboxEntry: typeof isNewInboxEntry | null = null;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
@@ -157,7 +158,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
     });
-    this.#seen = new SidebarInboxSeen(sources.gateway, onChange);
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
@@ -214,6 +214,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
+    void import("./sidebar-inbox-seen.ts")
+      .then((seen) => {
+        if (!this.#disposed) {
+          this.#isNewInboxEntry = seen.isNewInboxEntry;
+          this.#seen = new seen.SidebarInboxSeen(sources.gateway, onChange);
+        }
+      })
+      .catch(() => {});
     this.#requestAutomationRecovery();
     this.#synchronizeGateway();
   }
@@ -254,11 +262,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   get seen(): InboxSeenRecord | null | undefined {
-    return this.#seen.record;
+    return this.#seen?.record;
+  }
+
+  isNew(entry: SidebarInboxEntry, record: InboxSeenRecord | null | undefined): boolean {
+    return this.#isNewInboxEntry?.(entry, record) ?? false;
   }
 
   markSeen(entries: readonly SidebarInboxEntry[]): void {
-    this.#seen.markSeen(entries);
+    this.#seen?.markSeen(entries);
   }
 
   get reefReviews() {
@@ -979,6 +991,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
-    this.#seen.dispose();
+    this.#seen?.dispose();
   }
 }

@@ -752,7 +752,6 @@ footer.sidebar-issues-panel__mentions-note {
 .sidebar-issues-panel__row {
   position: relative;
   display: flex;
-  min-width: 0;
   flex-direction: column;
 }
 
