@@ -628,6 +628,14 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           ? undefined
           : await selectAuth(jobProfileId ?? legacyProfileId ?? selectedProfileId).catch(
               (error: unknown) => {
+                const backup = preflight.configuredFallbackProfileId;
+                if (
+                  backup &&
+                  preflight.modelFallbacksOverride?.length &&
+                  isMissingCronPinnedProfile(error, backup)
+                ) {
+                  return { profileId: backup, source: "user" as const };
+                }
                 if (isMissingCronPinnedProfile(error, legacyProfileId)) {
                   logWarn(
                     `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,

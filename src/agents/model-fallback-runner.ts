@@ -691,7 +691,7 @@ async function runWithModelFallbackInternal<T>(
     };
   }
 
-  if (isAgentHarnessPreflightError(lastError)) {
+  if (!stopped && isAgentHarnessPreflightError(lastError)) {
     throw lastError;
   }
   if (operatorAuthority?.modelPolicy && attempts.length === 0) {

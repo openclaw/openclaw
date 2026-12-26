@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
+import { createSelectedAuthProfileUnavailableError } from "../agents/auth-profiles/selection-error.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "../agents/auth-profiles/source-check.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
@@ -258,6 +259,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["provider change", subscriptionId, "anthropic:work", subscriptionId],
     ["backup skip", subscriptionId, platformId, backupId],
     ["preflight", backupId, platformId, backupId],
+    ["removed backup", "openai:removed", platformId, backupId],
     ["unnamed fallback", backupId, subscriptionId, backupId],
   ])("uses the named backup after %s", async (cause, first, second, skipped) => {
     await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth(), [backupId]: apiKey() });
@@ -267,12 +269,13 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     const cfg = config();
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: "api_key" };
-    const local = cause === "preflight" || cause === "unnamed fallback";
+    const local =
+      cause === "preflight" || cause === "unnamed fallback" || cause === "removed backup";
     const next = cause === "unnamed fallback" ? "gpt-4o" : "gpt-4.1-mini";
     cfg.agents!.defaults!.model = {
       primary: local ? "ollama/local" : "openai/gpt-4.1",
       fallbacks: [
-        `openai/gpt-4o@${backupId}`,
+        `openai/gpt-4o@${local ? first : backupId}`,
         cause === "unnamed fallback" ? `openai/${next}` : `openai/${next}@${platformId}`,
       ],
     };
@@ -308,7 +311,13 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     });
     h.runWithModelFallbackMock.mockImplementationOnce(runWithModelFallback);
     h.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new FailoverError("Busy", { reason: "overloaded", profileId: first }),
+      cause === "removed backup"
+        ? createSelectedAuthProfileUnavailableError({
+            provider: "openai",
+            modelId: "gpt-4o",
+            profileId: first,
+          })
+        : new FailoverError("Busy", { reason: "overloaded", profileId: first }),
     );
     const result = await runWithConfig(
       cfg,

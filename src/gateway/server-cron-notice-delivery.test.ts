@@ -120,6 +120,19 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   expect(handoff).not.toHaveBeenCalled();
 });
 
+it("posts a plain notice in an unopened main chat without starting a turn", async () => {
+  const { job, resolver } = await createNoticeFixture();
+  using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+  await resolver.enqueueSessionEvent(NOTICE, {
+    agentId: "main",
+    jobId: job.id,
+    createIfMissing: true,
+    plainOnly: true,
+  });
+  expect(await shownNoticeRoles("agent:main:main")).toEqual(["assistant"]);
+  expect(handoff).not.toHaveBeenCalled();
+});
+
 it.each(["failed", "no exact session"] as const)(
   "keeps a possible-write notice visible without a model turn when direct posting has %s",
   async (outcome) => {

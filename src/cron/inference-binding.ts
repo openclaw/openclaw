@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { classifyOAuthRefreshFailureError } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import { FailoverError } from "../agents/failover/error.js";
 import type { FallbackAttempt, ModelFallbackCandidate } from "../agents/model-fallback.types.js";
+import { isDetachedCronSessionTarget } from "./session-target.js";
 import type { CronStoredJob } from "./types.js";
 
 export type CronInferenceBinding = Readonly<Record<string, unknown>>;
@@ -46,7 +47,11 @@ export function resolveCronFallbackAuth(
   provider: string,
   fallbackProfileId?: string,
 ) {
-  if (provider === current.provider && !fallbackProfileId) {
+  if (
+    provider === current.provider &&
+    (!fallbackProfileId ||
+      (job?.inferenceBinding?.source === "user" && !isDetachedCronSessionTarget(job.sessionTarget)))
+  ) {
     return undefined;
   }
   const saved = resolveCronSubscriptionPin(job, fallbackProfileId ? undefined : provider);
