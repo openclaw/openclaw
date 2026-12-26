@@ -390,17 +390,27 @@ function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | nu
   return asSafeIntegerInRange(start, { min: 1 }) ?? null;
 }
 
-function findHistoryTailEdge(messages: unknown[], previousMessages: unknown[], sameLeaf: boolean) {
+function findHistoryTailEdge(
+  messages: unknown[],
+  previousMessages: unknown[],
+  sameLeaf: boolean,
+  refilled = false,
+) {
   const edge = oldestPositionedHistoryMessage(messages);
   const previousEdge = oldestPositionedHistoryMessage(previousMessages);
-  const firstImport = isImportedHistoryMessage(messages[0])
-    ? nativeHistoryMessageSourceIdentity(messages[0])
-    : null;
-  const first = firstImport
-    ? previousMessages.findIndex(
-        (message) => nativeHistoryMessageSourceIdentity(message) === firstImport,
-      )
-    : -1;
+  // An import that arrived late can lead a refill, so join at the first leading
+  // import that is already held.
+  let first = -1;
+  if (isImportedHistoryMessage(messages[0])) {
+    const held = previousMessages.map(nativeHistoryMessageSourceIdentity);
+    for (const message of refilled ? messages : messages.slice(0, 1)) {
+      if (first >= 0 || !isImportedHistoryMessage(message)) {
+        break;
+      }
+      const source = nativeHistoryMessageSourceIdentity(message);
+      first = source ? held.indexOf(source) : -1;
+    }
+  }
   if (
     (!sameLeaf && !edge && first < 0) ||
     (edge && previousEdge && edge.position.source !== previousEdge.position.source)
@@ -485,6 +495,26 @@ function reconcileHistoryTail(options: {
     const identity = nativeHistoryMessageIdentity(message);
     return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
   });
+  // An import dated above the held rows moves the count, so a refill can start
+  // too early. Rows above the oldest held one would push the view down: leave
+  // them to the next scroll up.
+  if (options.refilled && options.previousPagination.hasMore) {
+    const oldest = previousMessages.map(nativeHistoryMessageSourceIdentity).find(Boolean);
+    const lead = oldest
+      ? messages.findIndex((message) => nativeHistoryMessageSourceIdentity(message) === oldest)
+      : -1;
+    if (lead > 0) {
+      const { totalMessages } = options.nextPagination;
+      return {
+        messages: messages.slice(lead),
+        pagination: {
+          hasMore: true,
+          needsBoundary: true,
+          ...(totalMessages !== undefined ? { totalMessages } : {}),
+        },
+      };
+    }
+  }
   const reconciled = { messages, pagination: options.nextPagination };
   if (!options.nextPagination.hasMore) {
     return reconciled;
@@ -494,7 +524,12 @@ function reconcileHistoryTail(options: {
   if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
     return reconciled;
   }
-  const matched = findHistoryTailEdge(messages, previousMessages, options.sameLeaf);
+  const matched = findHistoryTailEdge(
+    messages,
+    previousMessages,
+    options.sameLeaf,
+    options.refilled,
+  );
   if (!matched) {
     return reconciled;
   }
@@ -543,9 +578,20 @@ function reconcileHistoryTail(options: {
   // marked complete when the Gateway page still reports earlier rows before it.
   const useRefillContinuation = options.refilled && prefix.length === 0;
   const reconcilesRefillPrefix = options.refilled && prefix.length > 0;
+  const joined = [...prefix, ...messages];
+  // A chat that was loaded to its first row stays complete when every row the
+  // Gateway counts is here. A row that is still missing keeps the re-anchor.
+  const complete =
+    reconcilesRefillPrefix &&
+    !options.previousPagination.hasMore &&
+    nextTotal !== undefined &&
+    new Set(joined.map(nativeHistoryMessageSourceIdentity).filter(Boolean)).size >= nextTotal;
+  if (complete) {
+    return { messages: joined, pagination: { hasMore: false, totalMessages: nextTotal } };
+  }
   return {
     ...(useRefillContinuation || reconcilesRefillPrefix ? {} : { retainedBoundary: true as const }),
-    messages: [...prefix, ...messages],
+    messages: joined,
     pagination: useRefillContinuation
       ? {
           ...options.nextPagination,
@@ -627,10 +673,9 @@ function heldHistoryGap(options: {
       0,
       previous.totalMessages - Math.min(HELD_HISTORY_OVERLAP, heldDepth),
     );
-    const limit = pageStart - overlapBase;
-    return limit > 0 && limit <= CHAT_HISTORY_OLDER_PAGE_LIMIT
-      ? { cursor: next.olderCursor, limit }
-      : null;
+    // Close to the page limit, a shorter overlap still joins; one held row is enough.
+    const limit = Math.min(pageStart - overlapBase, CHAT_HISTORY_OLDER_PAGE_LIMIT);
+    return limit > pageStart - previous.totalMessages ? { cursor: next.olderCursor, limit } : null;
   }
   const edge = oldestPositionedHistoryMessage(options.result.messages ?? []);
   const firstId = nativeHistoryMessageSourceId(edge?.message ?? options.result.messages?.[0]);
