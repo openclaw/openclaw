@@ -3549,6 +3549,18 @@ it("refuses a member device past the grant limit without changing durable author
     expect(
       await recovery.prepare(connection, signer.keys, { method, peerKey: peer(73) }),
     ).toBeNull();
+    const why = (accountId: string, peerKey = peer(73), keys = signer.keys) =>
+      recovery.refusal(accountId, keys, { method, peerKey });
+    const member = before!.client_trust!.subjects[1]!;
+    const { peerKey, keys } = member.devices[0]!;
+    expect(why("member")).toBe("device_limit");
+    expect(why("member", peerKey)).toBe("already_set_up");
+    expect(why("member", peer(73), keys)).toBe("already_set_up");
+    // Another account learns nothing about the device that holds this key.
+    expect(why("owner", peerKey)).toBe("not_available");
+    expect(why("stranger", peerKey)).toBe("not_available");
+    expect(why("stranger")).toBe("not_available");
+    expect(why("owner")).toBeNull();
   }
   expect(await readStoredClaw()).toEqual(before);
   await closeOpenClawStateDatabaseAsync();

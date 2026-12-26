@@ -91,6 +91,7 @@ function fixture() {
       }),
       account: (connection, id) => members.set(connection, id),
       recovery: {
+        refusal: () => null,
         async prepare(connection, keys, selection) {
           const accountId = members.get(connection)!;
           const target = trust.subjects.find((s) => s.registration.accountId === accountId)!;

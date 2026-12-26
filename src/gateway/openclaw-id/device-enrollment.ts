@@ -6,6 +6,7 @@ import {
   enrollmentChallengeBytes,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
@@ -37,6 +38,10 @@ type DeviceApproval =
 /** Owner approval may arrive before the new device confirms; poll on the relay's cadence. */
 const PROOF_POLL_MS = 1_000;
 const APPROVAL_WAIT_MS = 2 * 60_000;
+/** A cause that usually passes is refused after this long. The browser stops waiting after a minute. */
+const NOT_READY_MS = 45_000;
+
+const log = createSubsystemLogger("gateway/openclaw-id");
 
 type Enrollment = {
   id: string;
@@ -45,6 +50,7 @@ type Enrollment = {
   code?: string;
   completing?: boolean;
   result?: boolean;
+  refusal?: string;
 };
 
 export function createDeviceEnrollment(inputs: {
@@ -53,11 +59,24 @@ export function createDeviceEnrollment(inputs: {
   signer(): V2GatewaySigner | undefined;
   holder(): string | null;
   trust(): ClientTrust | undefined;
-  recovery: Pick<OpenClawIdAuthority["clientRecovery"], "prepare" | "complete" | "deny">;
+  recovery: Pick<
+    OpenClawIdAuthority["clientRecovery"],
+    "prepare" | "refusal" | "complete" | "deny"
+  >;
   notify(): void;
 }) {
   const listeners = new Set<() => void>();
   const open = new Map<string, Enrollment>();
+  /** When each request first met a cause that usually passes. */
+  const waiting = new Map<string, number>();
+  /** What was already logged for each request, which Discovery lists again every second. */
+  const logged = new Map<string, string>();
+  function note(requestId: string, message: string) {
+    if (logged.get(requestId) !== message) {
+      logged.set(requestId, message);
+      log.warn(message);
+    }
+  }
   function current(entry: Enrollment) {
     const trust = inputs.trust();
     return (
@@ -113,6 +132,7 @@ export function createDeviceEnrollment(inputs: {
         });
         if (denied) {
           entry.result = false;
+          entry.refusal = "denied";
         }
         return denied;
       } finally {
@@ -193,6 +213,9 @@ export function createDeviceEnrollment(inputs: {
             }
           },
         });
+        if (!entry.result) {
+          entry.refusal = "not_committed";
+        }
         return entry.result ? { ok: true } : { ok: false, refused: "not_committed" };
       } catch (error) {
         if (error instanceof MembershipApprovalExpired) {
@@ -211,11 +234,18 @@ export function createDeviceEnrollment(inputs: {
       const holder = inputs.holder();
       const trust = inputs.trust();
       const signer = inputs.signer();
-      if (!relay || !holder || !trust || trust.pendingReset || !signer) {
+      if (!relay || !holder || !trust) {
         return;
       }
       const { clawId } = trust.binding;
       const items = await relay.listEnrollments(clawId, holder, signal);
+      for (const seen of [waiting, logged]) {
+        for (const id of seen.keys()) {
+          if (!items.some((item) => item.requestId === id)) {
+            seen.delete(id);
+          }
+        }
+      }
       const assertHolder = () => {
         signal.throwIfAborted();
         if (
@@ -226,6 +256,12 @@ export function createDeviceEnrollment(inputs: {
         }
       };
       assertHolder();
+      if (trust.pendingReset || !signer) {
+        for (const item of items) {
+          await notReady(item);
+        }
+        return;
+      }
       for (const [account, entry] of open) {
         if (
           !items.some((i) => i.accountId === account && i.requestId === entry.id) ||
@@ -245,13 +281,53 @@ export function createDeviceEnrollment(inputs: {
       }
       for (const item of items) {
         assertHolder();
+        try {
+          if (await serveItem(item)) {
+            waiting.delete(item.requestId);
+          }
+        } catch (error) {
+          assertHolder();
+          note(item.requestId, `openclaw-id: a browser setup request failed: ${String(error)}`);
+          await notReady(item);
+        }
+      }
+      async function refuse({ requestId, accountId }: (typeof items)[number], reason: string) {
+        if (!relay || !holder) {
+          return;
+        }
+        note(requestId, `openclaw-id: refused a browser setup request: ${reason}`);
+        try {
+          await relay.postResult(clawId, holder, requestId, { ok: false, reason }, signal);
+          open.delete(accountId);
+        } catch {
+          // Discovery takes no refusal for a kit request that was challenged and has no proof yet.
+          assertHolder();
+        }
+      }
+      /** A challenged request keeps its own expiry, so a passing cause ends it only during a reset. */
+      async function notReady(item: (typeof items)[number]) {
+        if (item.operationId && !inputs.trust()?.pendingReset) {
+          return;
+        }
+        const since = waiting.get(item.requestId) ?? Date.now();
+        waiting.set(item.requestId, since);
+        if (Date.now() - since >= NOT_READY_MS) {
+          await refuse(item, "gateway_not_ready");
+        }
+      }
+      /** Returns whether the request met no passing cause. */
+      async function serveItem(item: (typeof items)[number]): Promise<boolean> {
+        if (!relay || !holder) {
+          return false;
+        }
         const latest = inputs.trust();
         if (!latest || latest.pendingReset) {
-          return;
+          await notReady(item);
+          return false;
         }
         const entry = open.get(item.accountId);
         if (entry?.completing) {
-          continue;
+          return true;
         }
         const subject = latest.subjects.find((s) => s.registration.accountId === item.accountId);
         const operationId = item.operationId ?? entry?.request.operationId;
@@ -263,20 +339,35 @@ export function createDeviceEnrollment(inputs: {
               isDeepStrictEqual(device.keys, item.keys),
           ) ?? false;
         if (committed && !publishedAtRevision(latest)) {
-          continue;
+          return true;
         }
-        if (committed || (operationId && subject?.pending?.operationId !== operationId)) {
-          await relay.postResult(clawId, holder, item.requestId, { ok: committed }, signal);
-          open.delete(item.accountId);
-          continue;
+        if (committed) {
+          try {
+            await relay.postResult(clawId, holder, item.requestId, { ok: true }, signal);
+            open.delete(item.accountId);
+          } catch (error) {
+            // The device is enrolled, so this answer is sent again on the next poll, never a refusal.
+            assertHolder();
+            note(
+              item.requestId,
+              `openclaw-id: could not confirm a browser setup: ${String(error)}`,
+            );
+          }
+          return true;
         }
-        if (subject) {
-          await serveOne(item);
+        if (operationId && subject?.pending?.operationId !== operationId) {
+          await refuse(item, entry?.refusal ?? "request_changed");
+          return true;
         }
+        if (!subject) {
+          await refuse(item, "not_available");
+          return true;
+        }
+        return serveOne(item);
       }
-      async function serveOne(item: (typeof items)[number]) {
+      async function serveOne(item: (typeof items)[number]): Promise<boolean> {
         if (!relay || !holder || !signer) {
-          return;
+          return false;
         }
         let entry = open.get(item.accountId);
         const id = item.requestId;
@@ -287,6 +378,11 @@ export function createDeviceEnrollment(inputs: {
             ? inputs.trust()?.subjects.find((s) => s.registration.accountId === item.accountId)
                 ?.pending
             : await recovery.prepare(connection, item.keys, item);
+          if (!request && !item.operationId) {
+            const reason = recovery.refusal(item.accountId, item.keys, item);
+            await (reason ? refuse(item, reason) : notReady(item));
+            return false;
+          }
           if (
             !request ||
             request.accountId !== item.accountId ||
@@ -296,7 +392,8 @@ export function createDeviceEnrollment(inputs: {
             request.keys.mlDsa87 !== item.keys.mlDsa87 ||
             (item.operationId && request.operationId !== item.operationId)
           ) {
-            return;
+            await refuse(item, "request_changed");
+            return true;
           }
           if (!item.operationId) {
             const signature = bytesToBase64url(
@@ -313,15 +410,15 @@ export function createDeviceEnrollment(inputs: {
           }
         }
         if (!current(entry) || entry.completing) {
-          return;
+          return true;
         }
         if (entry.result === undefined) {
           if (entry.request.method === "approval") {
-            return;
+            return true;
           }
           const proof = await relay.readProof(clawId, holder, id, signal);
           if (proof === null || !current(entry)) {
-            return;
+            return true;
           }
           entry.result = await recovery.complete(
             entry.connection,
@@ -330,14 +427,21 @@ export function createDeviceEnrollment(inputs: {
           );
           if (entry.result) {
             inputs.notify();
+          } else {
+            entry.refusal = recovery.refusal(item.accountId, item.keys, item) ?? "not_committed";
           }
         }
         const settled = inputs.trust();
         if (!current(entry) || !settled || (entry.result && !publishedAtRevision(settled))) {
-          return;
+          return true;
         }
-        await relay.postResult(clawId, holder, id, { ok: entry.result }, signal);
+        if (!entry.result) {
+          await refuse(item, entry.refusal ?? "not_committed");
+          return true;
+        }
+        await relay.postResult(clawId, holder, id, { ok: true }, signal);
         open.delete(item.accountId);
+        return true;
       }
     },
   };

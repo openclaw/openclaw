@@ -68,6 +68,13 @@ export function scheduleLineageOfBinding({ clawId, generation }: Binding): Gener
   return { v: 2, clawId, generation };
 }
 
+/** Sent to the browser that asked, so none of these describes another account or device. */
+export type EnrollmentRefusal =
+  | "already_set_up"
+  | "device_limit"
+  | "no_recovery_kit"
+  | "not_available";
+
 function bindingOf({ clawId, generation, rootPin, bindingDigest }: Binding): Binding {
   return { clawId, generation, rootPin, bindingDigest };
 }
@@ -608,6 +615,40 @@ export function createClientRecoveryOperations(owner: {
         });
         return structuredClone(pending);
       });
+    },
+    /** Why `prepare` returned nothing. Null when it can still succeed without a change to access. */
+    refusal(
+      accountId: string,
+      keys: BrowserDeviceKeys,
+      { peerKey, method, askOwner }: EnrollmentSelection,
+    ): EnrollmentRefusal | null {
+      const trust = owner.current()?.client_trust;
+      if (!trust || trust.pendingReset || !registrationFor(trust.binding)) {
+        return null;
+      }
+      const subject = trust.subjects.find((s) => s.registration.accountId === accountId);
+      if (
+        subject?.devices.some(
+          (device) =>
+            device.peerKey === peerKey ||
+            device.keys.ed25519 === keys.ed25519 ||
+            device.keys.mlDsa87 === keys.mlDsa87,
+        )
+      ) {
+        return "already_set_up";
+      }
+      if (
+        !subject ||
+        !availablePeer(trust, peerKey) ||
+        !available(trust, keys.mlDsa87, keys.ed25519) ||
+        (askOwner && (method !== "approval" || subject.registration.role !== "member"))
+      ) {
+        return "not_available";
+      }
+      if (deviceLimitReached(subject)) {
+        return "device_limit";
+      }
+      return method === "kit" && !subject.registration.recoveryKey ? "no_recovery_kit" : null;
     },
     deny(request: ClientRecoveryRequest, guard: () => void) {
       return serialize(async () => {

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   bytesToBase64url,
   formatIrohEndpointKey,
@@ -6,11 +6,14 @@ import {
   type ClawBinding,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
+import type { EnrollmentRefusal } from "./client-recovery-operations.js";
 import type { ClientTrust, DeliveryHead } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 
 const binary = (length = 32) => bytesToBase64url(randomBytes(length));
 const signal = new AbortController().signal;
+
+afterEach(() => vi.useRealTimers());
 
 function restartedAfterCommit() {
   const binding = { clawId: "claw", generation: "g1", bindingDigest: binary(), rootPin: binary() };
@@ -91,6 +94,7 @@ function restartedAfterCommit() {
     postResult,
   };
   const prepare = vi.fn(async () => null);
+  const refusal = vi.fn<() => EnrollmentRefusal | null>(() => null);
   const state = { trust };
   const enrollment = createDeviceEnrollment({
     relay,
@@ -102,10 +106,10 @@ function restartedAfterCommit() {
     }),
     holder: () => "holder",
     trust: () => state.trust,
-    recovery: { prepare, complete: async () => false, deny: async () => false },
+    recovery: { prepare, refusal, complete: async () => false, deny: async () => false },
     notify() {},
   });
-  return { enrollment, trust, state, relay, postResult, prepare, head, item };
+  return { enrollment, trust, state, relay, postResult, prepare, refusal, head, item };
 }
 
 it("delivers completion for a device committed before a restart once publication settles", async () => {
@@ -155,4 +159,79 @@ it("does not report completion when a reset retires the device during the relay 
   };
   await enrollment.serve(signal);
   expect(postResult).not.toHaveBeenCalled();
+});
+
+const answers = (postResult: { mock: { calls: unknown[][] } }) =>
+  postResult.mock.calls.map((call) => call.slice(2, 4));
+
+it("answers a setup request it cannot start with the reason, and still serves the next one", async () => {
+  const { enrollment, trust, relay, postResult, refusal, item } = restartedAfterCommit();
+  trust.subjects[0]!.devices = [];
+  refusal.mockReturnValue("device_limit");
+  const stranger = { ...item, requestId: "stranger", accountId: "stranger" };
+  relay.listEnrollments = async () => [stranger, item];
+  await enrollment.serve(signal);
+  expect(answers(postResult)).toEqual([
+    ["stranger", { ok: false, reason: "not_available" }],
+    [item.requestId, { ok: false, reason: "device_limit" }],
+  ]);
+});
+
+it("refuses a passing cause only after it has lasted, and starts again once it has passed", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { enrollment, trust, relay, postResult, prepare } = restartedAfterCommit();
+  trust.subjects[0]!.devices = [];
+  const later = async (ms: number) => {
+    vi.setSystemTime(Date.now() + ms);
+    await enrollment.serve(signal);
+  };
+  await enrollment.serve(signal);
+  await later(44_000);
+  expect(postResult).not.toHaveBeenCalled();
+  prepare.mockRejectedValueOnce(new Error("busy"));
+  await later(2_000);
+  expect(answers(postResult)).toEqual([
+    ["relay-request", { ok: false, reason: "gateway_not_ready" }],
+  ]);
+  postResult.mockClear();
+  const list = relay.listEnrollments;
+  relay.listEnrollments = async () => [];
+  await enrollment.serve(signal);
+  relay.listEnrollments = list;
+  await later(60_000);
+  expect(postResult).not.toHaveBeenCalled();
+});
+
+it("never refuses an enrolled device because its result could not be delivered", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { enrollment, trust, postResult, head } = restartedAfterCommit();
+  trust.delivery = { accepted: head(2), pending: null };
+  postResult.mockRejectedValue(new Error("offline"));
+  await enrollment.serve(signal);
+  vi.setSystemTime(Date.now() + 60_000);
+  await enrollment.serve(signal);
+  postResult.mockResolvedValue();
+  await enrollment.serve(signal);
+  expect(answers(postResult).every(([, result]) => (result as { ok: boolean }).ok)).toBe(true);
+});
+
+it("answers during a reset that does not finish", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { enrollment, trust, postResult } = restartedAfterCommit();
+  const { binding, revision, digest } = trust;
+  trust.pendingReset = {
+    operationId: "reset",
+    predecessor: binding,
+    predecessorRevision: revision,
+    predecessorDigest: digest,
+    lineage: { v: 2, clawId: binding.clawId, generation: binding.generation },
+    storeKey: "store",
+  };
+  await enrollment.serve(signal);
+  expect(postResult).not.toHaveBeenCalled();
+  vi.setSystemTime(Date.now() + 45_000);
+  await enrollment.serve(signal);
+  expect(answers(postResult)).toEqual([
+    ["relay-request", { ok: false, reason: "gateway_not_ready" }],
+  ]);
 });

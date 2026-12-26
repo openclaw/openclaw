@@ -48,7 +48,7 @@ export type EnrollRelay = {
     clawId: string,
     holder: string,
     requestId: string,
-    result: { ok: boolean; route?: string },
+    result: { ok: boolean; route?: string; reason?: string },
     signal: AbortSignal,
   ): Promise<void>;
 };
