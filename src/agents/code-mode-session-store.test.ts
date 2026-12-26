@@ -170,7 +170,6 @@ it("keeps a longer chat's replay while shorter chats replay, until it ages out",
     const replayShortChats = async (count: number) => {
       for (const end = shortChats + count; shortChats < end; shortChats++) {
         const short = sessionScope(scope.storePath, `short-${shortChats}`);
-        await upsertSessionEntryCore(short, { sessionId: short.sessionId, updatedAt: 1 });
         await writeStore(short, { key: shortChats });
         await loadDurableStore(short);
       }
@@ -191,18 +190,20 @@ it("keeps a longer chat's replay while shorter chats replay, until it ages out",
     expect(await replayLongChat()).toBe(1);
   }));
 
-it("keeps cached replays when a larger replay cannot fit beside them", () =>
+it("keeps cached replays when a larger replay cannot fit beside them, and lets it in later", () =>
   withSessionState("store-replay-fit", async ({ scope }) => {
     const value = "x".repeat(256 * 1024 - 2);
     const large = { a: value, b: value, c: value, d: value };
     const chat = (name: string) => sessionScope(scope.storePath, name);
     await writeStore(chat("small"), { key: "small chat value" });
+    await writeStore(chat("low"), { a: value });
     for (const name of ["large-0", "large-1", "large-2"]) {
       await writeStore(chat(name), large, 8);
       await loadDurableStore(chat(name));
     }
     await loadDurableStore(chat("small"));
-    await writeStore(chat("candidate"), large, 2);
+    await loadDurableStore(chat("low"));
+    await writeStore(chat("candidate"), large, 5);
     await loadDurableStore(chat("candidate"));
 
     const stringify = vi.spyOn(codeModeJson, "stringifyCodeModeJsonSafe");
@@ -211,6 +212,13 @@ it("keeps cached replays when a larger replay cannot fit beside them", () =>
       networkContent: false,
     });
     await loadDurableStore(chat("large-0"));
+    expect(stringify).not.toHaveBeenCalled();
+
+    await writeStore(chat("medium"), { a: value, b: value, c: value });
+    await loadDurableStore(chat("medium"));
+    await loadDurableStore(chat("candidate"));
+    stringify.mockClear();
+    await loadDurableStore(chat("candidate"));
     expect(stringify).not.toHaveBeenCalled();
   }));
 
