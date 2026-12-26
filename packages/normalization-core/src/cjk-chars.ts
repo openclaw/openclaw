@@ -2,7 +2,7 @@ export const CHARS_PER_TOKEN_ESTIMATE = 4;
 
 export type StringCharBudgetOptions = { minimumRawWeight?: number };
 const DEFAULT_BUDGET_OPTIONS: StringCharBudgetOptions = {};
-const TOKEN_PRESSURE_RUN_RE = /[A-Za-z0-9+/_=-]{16,}|\b[0-9]+\b|[{}[\]:,]/g;
+const TOKEN_PRESSURE_RUN_RE = /[{}[\]:,]|(?:\b\w|[+/=-])[\w+/=-]{15,}|\b\d+\b/g;
 const TOKEN_PRESSURE_PART_RE = /[A-Za-z]+|[0-9]{1,3}|[^A-Za-z0-9]/y;
 const ASCII_RUN_OR_NON_ASCII_CODE_POINT_RE = /[\p{ASCII}]+|[^\p{ASCII}]/gu;
 

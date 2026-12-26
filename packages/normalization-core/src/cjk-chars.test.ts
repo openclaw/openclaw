@@ -99,6 +99,16 @@ describe("normalization-core/cjk-chars", () => {
   });
 });
 
+it.each([
+  ["a1b2c3d4e5f6g7h", 4],
+  ["_a1b2c3d4e5f6g7h", 16],
+  ["+a1b2c3d4e5f6g7h", 16],
+  ["汉a1b2c3d4e5f6g7h8", 17],
+  [":abc0_1x2x3x4x5x6,", 16],
+])("counts dense runs at the 16-character boundary in %j", (text, expected) => {
+  expect(estimateStringTokenPressure(text)).toBe(expected);
+});
+
 it("preserves token-pressure estimates across a deterministic lexical corpus", () => {
   const corpus = [
     "",
