@@ -353,6 +353,19 @@ export async function getDelegateRecord(
   return (await listDelegateRecords({ recordIds: [recordId] }))[0];
 }
 
+/** True while a delegate elected by this run waits to start: its child run does not exist yet. */
+export async function hasUnstartedDelegateForRun(
+  sessionKey: string,
+  originRunId: string,
+): Promise<boolean> {
+  const live = await listLiveDelegateRecords({ ownerSessionKey: sessionKey, kinds: ["delegate"] });
+  return live.some(
+    (record) =>
+      record.cancelRequestedAt === undefined &&
+      decodeDelegateState(record)?.originRunId === originRunId,
+  );
+}
+
 export async function listQueuedPendingFlows(sessionKey: string): Promise<DelegateCustodyRecord[]> {
   return (
     await listDelegateRecords({

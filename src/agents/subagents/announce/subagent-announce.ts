@@ -1,3 +1,4 @@
+import { hasUnstartedDelegateForRun } from "../../../auto-reply/continuation/delegate-flow-store.js";
 import { matchesContinuationRequesterSession } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
@@ -605,6 +606,8 @@ async function runSubagentAnnounceFlowBound(
     if (
       continuation.originDelegateFlowStatus === "queued" ||
       continuation.originDelegateFlowStatus === "running" ||
+      (continuationCustodyApplicable &&
+        (await hasUnstartedDelegateForRun(params.childSessionKey, params.childRunId))) ||
       ((await prepareChildSessionEffects()) &&
         childSessionEffectsAllowed() &&
         !reviewedFinal &&
