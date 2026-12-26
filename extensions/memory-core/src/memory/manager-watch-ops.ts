@@ -88,6 +88,14 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
     });
   }
 
+  protected markMemoryWatcherStartupDelayed(timeoutMs: number): void {
+    this.dirty = true;
+    const extraPaths = this.settings.extraPaths;
+    log.warn(
+      `memory workspace watcher did not report ready within ${timeoutMs}ms; continuing with the published index (workspace: ${this.workspaceDir}, extra paths: ${extraPaths.length > 0 ? extraPaths.join(", ") : "none"})`,
+    );
+  }
+
   protected async closeWatchResources(): Promise<void> {
     if (this.sessionWatchTimer) {
       clearTimeout(this.sessionWatchTimer);

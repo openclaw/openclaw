@@ -51,6 +51,30 @@ import type { MemorySyncOutcome } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
 
 const log = createSubsystemLogger("memory");
+// A local watcher that never reports readiness (for example a watch root the OS will not
+// let us observe) must not hold every default memory search hostage. Wait this long, then
+// keep serving the published index and let the watcher report readiness whenever it can.
+const MEMORY_WATCHER_READY_TIMEOUT_MS = 5_000;
+
+async function waitForMemoryWatcherReady(
+  ready: Promise<void>,
+  timeoutMs: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      ready.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 export class MemoryIndexManager extends MemorySearchOrchestration implements MemorySearchManager {
   private readonly managerRegistry: MemoryManagerRegistry<MemoryIndexManager>;
@@ -183,7 +207,14 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   publishedDatabase,
                 });
                 managerRegistry.track(manager, key);
-                await manager.memoryWatcherReady;
+                if (
+                  !(await waitForMemoryWatcherReady(
+                    manager.memoryWatcherReady,
+                    MEMORY_WATCHER_READY_TIMEOUT_MS,
+                  ))
+                ) {
+                  manager.markMemoryWatcherStartupDelayed(MEMORY_WATCHER_READY_TIMEOUT_MS);
+                }
                 params.signal?.throwIfAborted();
                 if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
