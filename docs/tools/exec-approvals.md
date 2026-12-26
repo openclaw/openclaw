@@ -518,9 +518,20 @@ still work, but they do not notice changes to the script. Revoke them if you wan
 
 Grants last **until you revoke them** by default.
 
-- `tools.exec.grantExpiryDays` (unset) sets the lifetime of **future** grants.
-- To set it for one grant, use `openclaw approvals resolve <id> allow-always --expires-in-days <n>`, or `grantExpiresInDays`
-  on `approval.resolve` / `exec.approval.resolve`.
+- `tools.exec.grantExpiryDays` (unset by default) sets the default lifetime,
+  in days, for **future** grants. Existing grants keep the terms they were
+  minted with. Use revocation to retire them early. This is the fleet-policy
+  knob for managed deployments that require periodic re-approval.
+- A resolving surface may override the default per grant with the
+  `grantExpiresInDays` field on `approval.resolve` /
+  `exec.approval.resolve`, or `openclaw approvals resolve <id> allow-always
+  --expires-in-days <n>`. The override wins over the config default.
+- Expired grants fall back to prompting and are pruned opportunistically.
+- Resolved approval rows are deleted 30 days after they resolve. That cleanup
+  keeps the row while an unrevoked standing grant names it and the grant has
+  no expiry, or an expiry still in the future. Revoking the grant, or reaching
+  its expiry, lets the next cleanup delete the approval. A missing approval
+  still stops the grant.
 
 ### Listing and revoking
 
