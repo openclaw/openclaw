@@ -40,7 +40,7 @@ import {
   onSessionIdentityMutation,
   type SessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
-import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
+import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
@@ -635,7 +635,12 @@ export function createSessionActivitySummaries(deps: {
         })
         .finally(() => {
           running.delete(work);
-          pump();
+          // A closed work scope refuses new work, so it would drop every queued recap.
+          if (getAsyncWorkSignal()?.aborted) {
+            runInDetachedAsyncContext(pump);
+          } else {
+            pump();
+          }
         });
       running.add(work);
     }

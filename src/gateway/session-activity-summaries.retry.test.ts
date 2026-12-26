@@ -770,6 +770,80 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     }
   });
 
+  const holdRecap = (settled: Promise<typeof result>) => {
+    const started = createDeferred();
+    complete.mockImplementationOnce(() => {
+      started.resolve();
+      return settled;
+    });
+    return started.promise;
+  };
+
+  it.for([
+    ["finished", undefined],
+    ["was cancelled", new Error("client disconnected")],
+  ] as const)(
+    "runs queued recaps after the request that held the slot %s",
+    async (row, { signal }) => {
+      const reason = row[1];
+      const targets = [await addSession(1), await addSession(2), await addSession(3)];
+      const held = createDeferred<typeof result>();
+      const slotsOccupied = Promise.all([holdRecap(held.promise), holdRecap(held.promise)]);
+      const closed: Promise<void>[] = [];
+      try {
+        for (const target of targets) {
+          const request = new AsyncWorkScope();
+          await request.track(() => ensureRecap(target));
+          request.beginClose(reason);
+          closed.push(request.drain());
+        }
+        await withinTest(slotsOccupied, signal);
+        expect(complete).toHaveBeenCalledTimes(2);
+        held.resolve(result);
+        await withinTest(Promise.all(closed), signal);
+        await vi.waitFor(() =>
+          expect(targets.map((target) => view(target)?.state)).toEqual([
+            "current",
+            "current",
+            "current",
+          ]),
+        );
+        expect(complete).toHaveBeenCalledTimes(3);
+      } finally {
+        held.resolve(result);
+      }
+    },
+  );
+
+  it("keeps a queued recap in the connection work that is still open", async ({ signal }) => {
+    const targets = [await addSession(1), await addSession(2), await addSession(3)];
+    const held = createDeferred<typeof result>();
+    const queued = createDeferred<typeof result>();
+    const slotsOccupied = Promise.all([holdRecap(held.promise), holdRecap(held.promise)]);
+    const queuedStarted = holdRecap(queued.promise);
+    const connection = new AsyncWorkScope();
+    let drained = false;
+    try {
+      for (const target of targets) {
+        await connection.track(() => ensureRecap(target));
+      }
+      await withinTest(slotsOccupied, signal);
+      held.resolve(result);
+      await withinTest(queuedStarted, signal);
+      const draining = connection.drain().then(() => {
+        drained = true;
+      });
+      await nextTurn();
+      expect(drained).toBe(false);
+      queued.resolve(result);
+      await withinTest(draining, signal);
+      expect(view(targets[2]!)?.state).toBe("current");
+    } finally {
+      held.resolve(result);
+      queued.resolve(result);
+    }
+  });
+
   const busyRegistration = () =>
     new PluginStateStoreError("Failed to register plugin state entry.", {
       code: "PLUGIN_STATE_WRITE_FAILED",
