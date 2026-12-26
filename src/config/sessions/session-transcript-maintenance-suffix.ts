@@ -13,8 +13,7 @@ export function selectTranscriptMaintenanceSuffix(
   let bytes = 0;
   const events: Record<string, unknown>[] = [];
   for (const row of rows) {
-    bytes += row.bytes;
-    if (++count > 256 || bytes > 1024 * 1024) {
+    if (++count > 256) {
       return undefined;
     }
     const facts = projectSessionTranscriptReportFacts(row.event);
@@ -32,6 +31,8 @@ export function selectTranscriptMaintenanceSuffix(
     const event = asOptionalRecord(row.event)!;
     if (facts.entry.type === "custom" && event.customType === customType) {
       events.push(event);
+    } else if ((bytes += row.bytes) > 1024 * 1024) {
+      return undefined;
     }
   }
   return parent === leafEntryId ? events : undefined;

@@ -368,6 +368,31 @@ it("returns compact Code Mode replay across new turns instead of retransferring 
     }
   }));
 
+it("keeps Code Mode replay incremental after a turn saves large values", () =>
+  withSessionState("maintenance-checkpoint-large-write", async ({ scope }) => {
+    const manager = await SessionManager.openAsync(scope);
+    const previous = await manager.appendCustomEntryAsync(customType, storeWrite("previous"));
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const read = (leafEntryId: string, saved?: SessionTranscriptMaintenanceCheckpoint) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId,
+        checkpoint: saved,
+      });
+    const saved = checkpoint(read(previous), previous);
+    const values = Object.fromEntries(["a", "b", "c"].map((key) => [key, key.repeat(200 * 1024)]));
+    await manager.appendCustomEntryAsync(customType, {
+      set: values,
+      delete: [],
+      networkContent: { a: false, b: false, c: false },
+    });
+    const leaf = await manager.appendMessageAsync(makeUserMessage("Next scheduled turn", 2));
+    assert(leaf);
+    const result = read(leaf, saved).store;
+    expect(result?.incremental).toBe(true);
+    expect(result?.writes.get(null)?.get("c")).toEqual({ value: values.c, networkContent: false });
+  }));
+
 it("reads only append work and rejects later checkpoints across branches and admission fences", () =>
   withSessionState("maintenance-checkpoint", async ({ scope }) => {
     const manager = await SessionManager.openAsync(scope);
