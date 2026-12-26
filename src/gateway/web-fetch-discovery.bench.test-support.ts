@@ -22,7 +22,6 @@ const clock = () => Number(process.hrtime.bigint()) / 1e6;
 type Sample = { start: number; end: number };
 
 export async function addSourceFanout(root: string, entry: string) {
-  // Include real dependencies in capture without timing their evaluation.
   const imports: string[] = [];
   for (let i = 0; i < sourceFiles; i++) {
     const name = `part-${i}.cjs`;
@@ -53,7 +52,6 @@ export async function measureDiscovery(
     }
     return artifact;
   });
-  // HTTP dispatch has its own async context. Enter the counters at discovery.
   const resolveSync = providers.resolvePluginWebFetchProviders;
   const resolveAsync = providers.resolvePluginWebFetchProvidersAsync;
   const providerCounts: number[] = [];

@@ -82,8 +82,6 @@ async function runColdFetches(
       return prepareArtifact(params);
     });
 
-  // Distinct URLs bypass response sharing. Hold the first preparation until
-  // the second request enters the loader so a warm hit cannot pass as a join.
   const first = invoke("cold-first");
   const cold = [first];
   try {
@@ -126,7 +124,6 @@ describe("gateway web fetch discovery", () => {
 
   afterEach(async () => {
     try {
-      // Vitest starts hooks on timeout without joining the body's async finally.
       await workspacePluginCleanup;
     } finally {
       workspacePluginCleanup = undefined;
@@ -176,8 +173,6 @@ describe("gateway web fetch discovery", () => {
         path.join(pluginDir, "openclaw.plugin.json"),
         JSON.stringify({
           id: pluginId,
-          // Legacy providers can register without a webFetchProviders contract.
-          // No explicit startup activation or manifest provider hint is available.
           activation: { onStartup: false },
           configSchema: { type: "object", additionalProperties: false },
         }),
@@ -243,7 +238,6 @@ ${benchmark ? "" : legacyRegistration}
         });
         const body = await response.json();
         if (benchmark) {
-          // The reported stall had no provider. The local 503 must remain a tool error.
           expect(response.status, JSON.stringify(body)).toBe(500);
           expect(body).toMatchObject({ ok: false, error: { type: "tool_error" } });
           return;
@@ -266,7 +260,6 @@ ${benchmark ? "" : legacyRegistration}
         expect(await fs.readFile(registeredPath, "utf8")).toBe(`${registeredBefore}registered\n`);
         return;
       }
-      // Observe the real loader without replacing its discovery or registration.
       const syncCapture = vi.spyOn(pluginGeneration, "capturePluginGenerationArtifactSteps");
       const sourceVisit = vi.spyOn(pluginSourceReferences, "visitPluginSourceReferences");
       const prepare = await runColdFetches(invoke, pluginDir, signal);
@@ -281,7 +274,6 @@ ${benchmark ? "" : legacyRegistration}
       });
       expect(registeredAfter, observation).toBe(`${registeredBefore}registered\n`);
       expect(syncCapture, observation).not.toHaveBeenCalled();
-      // Bun may inspect the prepared CJS entry once when binding it for execution.
       expect(sourceVisits, observation).toEqual(
         process.versions.bun && sourceVisits.length ? [pluginEntry] : [],
       );

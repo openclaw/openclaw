@@ -1,7 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { parentPort, workerData } from "node:worker_threads";
 
-// The Gateway's event loop can stall. Schedule and time requests outside it.
 if (!parentPort || !Number.isInteger(workerData) || workerData < 1 || workerData > 65535) {
   throw new Error("Expected the loopback Gateway port");
 }
