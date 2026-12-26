@@ -201,14 +201,79 @@ describe("status-runtime-shared", () => {
     mocks.loadProviderUsageSummary
       .mockResolvedValueOnce(usageSummary(1, [wham]))
       .mockResolvedValueOnce(
-        usageSummary(2, [{ ...openaiUsage(), resetCredits: { availableCount: 1 } }]),
+        usageSummary(2, [
+          { ...openaiUsage(), authProfileId: "openai:work", resetCredits: { availableCount: 1 } },
+        ]),
       );
     const result = await resolveStatusUsageSummary(usageParams());
     expect(mocks.loadProviderUsageSummary).toHaveBeenCalledTimes(2);
+    expect(mocks.loadProviderUsageSummary).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        auth: [
+          {
+            provider: "openai",
+            token: "codex-app-server",
+            authProfileId: "openai:work",
+            hookProvider: "codex",
+          },
+        ],
+      }),
+    );
     expect(result.providers[0]).toMatchObject({
       windows: [{ label: "5h", usedPercent: 22 }],
       resetCredits: { availableCount: 2 },
     });
+  });
+
+  it("preserves WHAM balance for a single saved login and isolates user-home Codex logins", async () => {
+    const wham = {
+      ...openaiUsage(22),
+      authProfileId: "openai:work",
+      accountEmail: "saved@example.com",
+      plan: "pro",
+      billing: [{ type: "balance" as const, amount: 42.5, unit: "credits" }],
+      resetCredits: { availableCount: 2 },
+    };
+    mocks.loadProviderUsageSummary
+      .mockResolvedValueOnce(usageSummary(1, [wham]))
+      .mockResolvedValueOnce(
+        usageSummary(2, [
+          { ...openaiUsage(10), authProfileId: "openai:work", resetCredits: { availableCount: 1 } },
+        ]),
+      );
+    const sameLogin = await resolveStatusUsageSummary(usageParams());
+    expect(sameLogin.providers[0]).toMatchObject({
+      plan: "pro",
+      billing: [{ type: "balance", amount: 42.5, unit: "credits" }],
+      windows: [{ label: "5h", usedPercent: 10 }],
+      resetCredits: { availableCount: 1 },
+    });
+
+    mocks.loadProviderUsageSummary
+      .mockResolvedValueOnce(usageSummary(1, [wham]))
+      .mockResolvedValueOnce(
+        usageSummary(2, [{ ...openaiUsage(10), resetCredits: { availableCount: 1 } }]),
+      );
+    const baseParams = usageParams();
+    const distinctLogin = await resolveStatusUsageSummary({
+      ...baseParams,
+      config: {
+        ...baseParams.config,
+        plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
+      },
+    });
+    expect(mocks.loadProviderUsageSummary).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        auth: [{ provider: "openai", token: "codex-app-server", hookProvider: "codex" }],
+      }),
+    );
+    expect(distinctLogin.providers[0]).toMatchObject({
+      windows: [{ label: "5h", usedPercent: 10 }],
+      resetCredits: { availableCount: 1 },
+    });
+    expect(distinctLogin.providers[0]).not.toHaveProperty("billing");
+    expect(distinctLogin.providers[0]).not.toHaveProperty("accountEmail");
   });
 
   it.each(["openclaw", "codex"] as const)(

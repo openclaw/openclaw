@@ -243,6 +243,31 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     );
     expect(result.windows).toEqual([{ label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 }]);
   });
+
+  it("keeps Luna Reserve grouped when the ordinary codex bucket has no measured windows", () => {
+    const result = buildCodexAppServerUsageSnapshot(
+      byLimitId(bucket({ planType: "pro", credits: { hasCredits: true, balance: "12.5" } }), {
+        base_model_inference: bucket({
+          limitId: "base_model_inference",
+          limitName: "gpt-reserve",
+          secondary: window(0, 1_900_000_000, 10_080),
+        }),
+      }),
+      { accountDetails: true },
+    );
+    expect(result).toMatchObject({
+      plan: "pro",
+      billing: [{ type: "balance", amount: 12.5, unit: "credits" }],
+      windows: [
+        {
+          label: "Week",
+          groupLabel: "Luna Reserve (separate route)",
+          usedPercent: 0,
+          resetAt: 1_900_000_000_000,
+        },
+      ],
+    });
+  });
 });
 
 describe("summarizeCodexRateLimits", () => {

@@ -322,13 +322,11 @@ export function isCodexBlockingLimitConfirmedAvailable(
   if (limitId === CODEX_LIMIT_ID) {
     return ordinaryUsageAllowed === true;
   }
-  return (
-    ordinaryUsageAllowed === true &&
-    !collectCodexRateLimitSnapshots(value).some(
-      (snapshot) =>
-        (snapshot.limitId ?? CODEX_LIMIT_ID) === limitId && snapshotHasLimitBlock(snapshot),
-    )
+  const matching = collectCodexRateLimitSnapshots(value).filter(
+    (snapshot) =>
+      (snapshot.limitId ?? CODEX_LIMIT_ID) === limitId && snapshotHasDisplayableData(snapshot),
   );
+  return matching.length > 0 && matching.every((snapshot) => !snapshotHasLimitBlock(snapshot));
 }
 
 export function readCodexRateLimitReachedType(value: JsonValue | undefined): string | undefined {
@@ -398,11 +396,14 @@ export function buildCodexAppServerUsageSnapshot(
   options: { accountDetails?: boolean } = {},
 ): ProviderUsageSnapshot {
   const snapshots = collectCodexRateLimitSnapshots(value);
-  const displayableSnapshots = snapshots.filter(snapshotHasDisplayableData);
+  const nonReserveSnapshots = snapshots.filter((entry) => !isReserveSnapshot(entry));
+  const displayableNonReserve = nonReserveSnapshots.filter(snapshotHasDisplayableData);
   const snapshot =
-    displayableSnapshots.find(isCodexLimitSnapshot) ??
-    displayableSnapshots[0] ??
+    displayableNonReserve.find(isCodexLimitSnapshot) ??
+    displayableNonReserve[0] ??
+    nonReserveSnapshots.find(isCodexLimitSnapshot) ??
     snapshots.find(isCodexLimitSnapshot) ??
+    nonReserveSnapshots[0] ??
     snapshots[0];
   const entries = snapshot ? readWindowEntries(snapshot) : [];
   const windows = entries
