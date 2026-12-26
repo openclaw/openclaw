@@ -11,6 +11,7 @@ import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
+import { displayPath } from "../utils.js";
 import { setupCommand } from "./setup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -243,6 +244,54 @@ describe("setupCommand", () => {
           message: expect.stringContaining("Invalid --workspace"),
         });
         expect(await readConfig()).toBe(original);
+      });
+    },
+  );
+
+  it.each(["implicit", "configured", "requested", "gateway"])(
+    "prepares the system agent's workspace (root: %s)",
+    async (root) => {
+      await withSetupHome(async (home, { runtime, configPath, writeConfig, readConfig }) => {
+        const shared = path.join(home, "team");
+        const dir = path.join(home, root === "implicit" ? ".openclaw/workspace-ops" : "team/ops");
+        const workspace = root === "configured" || root === "gateway" ? shared : undefined;
+        const original = await writeConfig({
+          agents: {
+            ownership: "explicit",
+            defaults: { systemAgent: { agentId: "ops" }, workspace },
+            entries: { support: {}, ops: {} },
+          },
+          gateway: { mode: "local" },
+        });
+        if (root === "gateway") {
+          const { signal } = new AbortController();
+          const requestOwner = async <R>(method: string) =>
+            method === "config.get"
+              ? ({ path: configPath } as R)
+              : Promise.reject(new Error(`unexpected owner request: ${method}`));
+          vi.spyOn(stateOwner, "runWithLocalStateOwner").mockImplementationOnce((p) =>
+            typeof p.onForeignOwner === "function"
+              ? p.onForeignOwner({ env: process.env, signal, assertCurrent() {}, requestOwner })
+              : Promise.reject(new Error("no foreign owner")),
+          );
+          await setupCommand(undefined, runtime);
+          const out = runtime.log.mock.calls.join("\n");
+          expect(out).toContain(`Workspace: ${displayPath(dir)} (owned by the running Gateway;`);
+          expect(out).toContain(
+            "The running Gateway prepares the workspace on the first agent run.",
+          );
+          await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+          return;
+        }
+        const opts = root === "requested" ? { json: true, workspace: shared } : { json: true };
+        await setupCommand(opts, runtime);
+        const parsed = JSON.parse(String(runtime.log.mock.calls[0]?.[0]));
+        expect(parsed).toMatchObject({ ok: true, workspaceDir: dir });
+        expect(await fs.readdir(dir)).toEqual([]);
+        const saved = await readConfig();
+        expect(root === "requested" ? JSON.parse(saved).agents.defaults.workspace : saved).toBe(
+          root === "requested" ? shared : original,
+        );
       });
     },
   );

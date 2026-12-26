@@ -107,6 +107,8 @@ Gateway, auth, reset, and daemon options.
 
 - It works with the local Gateway running or stopped. Stop the Gateway to create
   the first config, or to override a value that comes from an included config file.
+  With the Gateway running, baseline setup creates the sessions folder and the
+  running Gateway prepares the workspace on the first agent run.
 - It does not write files into the workspace. The agent's first conversation
   creates `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, and `BOOTSTRAP.md`.
   Existing files are never replaced. `openclaw agent --local` does not create them.
@@ -115,7 +117,9 @@ Gateway, auth, reset, and daemon options.
   value or the workspace comes from an `$include`, edit the included file instead.
 - If the existing config is invalid, run `openclaw doctor --fix`, then retry.
 
-`--json` reports `"starterFiles": "first-conversation"` or `"skipped"`.
+`--json` reports the selected agent's directory in `workspaceDir` and
+`"starterFiles": "first-conversation"` or `"skipped"`. With multiple agents, a
+system agent named `ops` that inherits a shared workspace root uses `<root>/ops`.
 
 Afterwards, run `openclaw onboard` for the full guided setup,
 `openclaw configure` for targeted changes, or `openclaw channels add` to add
