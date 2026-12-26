@@ -22,7 +22,7 @@ import { formatMSTeamsMarkdown } from "./format.js";
 import { buildTeamsFileInfoCard } from "./graph-chat.js";
 import {
   getDriveItemProperties,
-  resolveMSTeamsSharePointSiteId,
+  resolveMSTeamsSharePointDrive,
   uploadAndShareSharePoint,
 } from "./graph-upload.js";
 import { extractFilename, extractMessageId, MSTEAMS_MAX_MEDIA_BYTES } from "./media-helpers.js";
@@ -246,7 +246,7 @@ export async function sendMessageMSTeams(
     }
 
     try {
-      const siteId = await resolveMSTeamsSharePointSiteId({
+      const uploadDrive = await resolveMSTeamsSharePointDrive({
         siteId: sharePointSiteId,
         accountId: ctx.accountId,
         app: ctx.app,
@@ -261,14 +261,14 @@ export async function sendMessageMSTeams(
         filename: fileName,
         contentType: media.contentType,
         tokenProvider,
-        siteId,
+        ...uploadDrive,
         chatId: conversationId,
         usePerUserSharing: conversationType === "groupChat",
       });
 
       const driveItem = await getDriveItemProperties({
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-        siteId,
+        ...uploadDrive,
         itemId: uploaded.itemId,
         tokenProvider,
       });

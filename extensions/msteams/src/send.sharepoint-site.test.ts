@@ -55,10 +55,18 @@ function fixture() {
   const tokenProvider = { getAccessToken: vi.fn(async () => "graph-token") };
   const requests: string[] = [];
   let membershipType = "standard";
+  let filesFolder: Record<string, unknown> = {
+    id: "channel-root",
+    parentReference: { driveId: "b!channel-drive" },
+  };
+  let filesFolderStatus = 200;
   const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     requests.push(url);
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer graph-token");
+    if (url.includes("/filesFolder")) {
+      return Response.json(filesFolder, { status: filesFolderStatus });
+    }
     if (url.includes("/channels/")) {
       return Response.json({ membershipType });
     }
@@ -90,6 +98,10 @@ function fixture() {
     requests,
     setMembership: (value: string) => {
       membershipType = value;
+    },
+    setFilesFolder: (value: Record<string, unknown>, status = 200) => {
+      filesFolder = value;
+      filesFolderStatus = status;
     },
   };
 }
@@ -190,16 +202,69 @@ describe.each(["proactive", "reply"])("%s channel file sends", (lane) => {
     expect(f.activities).toEqual([]);
   });
 
-  it("retains explicit sites and rejects private/shared discovery before uploading", async () => {
+  it("uploads private/shared channel files to the channel drive without an organization link", async () => {
+    const filesFolder =
+      "https://graph.microsoft.com/v1.0/teams/group-a/channels/19%3Achannel-a%40thread.tacv2/filesFolder";
+    const uploads = (drive: string) => [
+      `https://graph.microsoft.com/v1.0/drives/${drive}/root:/OpenClawShared/report.txt:/content?@microsoft.graph.conflictBehavior=rename`,
+      `https://graph.microsoft.com/v1.0/drives/${drive}/items/item-a?$select=eTag,webDavUrl,name`,
+    ];
+    for (const membership of ["private", "shared"]) {
+      const f = fixture();
+      f.setMembership(membership);
+      await sendFile(lane, f);
+      expect(f.requests.slice(1)).toEqual([filesFolder, ...uploads("b!channel-drive")]);
+      expect(f.activities).toHaveLength(1);
+
+      f.requests.length = 0;
+      f.setFilesFolder({ id: "channel-root", parentReference: { driveId: "b!replacement-drive" } });
+      await sendFile(lane, f);
+      expect(f.requests.slice(1)).toEqual([filesFolder, ...uploads("b!replacement-drive")]);
+      expect(f.activities).toHaveLength(2);
+      expect(
+        f.requests.some((url) => /\/groups\/|\/sites\/|createLink|sharePointIds/.test(url)),
+      ).toBe(false);
+    }
+  });
+
+  const incomplete =
+    "(missing id or driveId), so the file was not sent. Check that the channel's Files tab opens in Teams; for a shared channel, send from the team that hosts it.";
+  const rejected = (advice: string, status: number) =>
+    `Resolve Teams channel files folder failed; ${advice}, and for a shared channel send from the team that hosts it (${status})`;
+  const denied = (code: string) => ({ error: { code, message: "synthetic" } });
+  it.each([
+    ["has no id", { parentReference: { driveId: "b!channel-drive" } }, 200, incomplete],
+    ["has no driveId", { id: "channel-root", parentReference: {} }, 200, incomplete],
+    [
+      "is forbidden",
+      denied("accessDenied"),
+      403,
+      rejected("grant the app admin-consented Sites.ReadWrite.All", 403),
+    ],
+    [
+      "is not found",
+      denied("itemNotFound"),
+      404,
+      rejected("check that the channel's Files tab opens in Teams", 404),
+    ],
+  ])(
+    "fails closed with advice when the channel files folder %s",
+    async (_case, folder, status, advice) => {
+      const f = fixture();
+      f.setMembership("private");
+      f.setFilesFolder(folder, status);
+      await expect(sendFile(lane, f)).rejects.toThrow(advice);
+      expect(f.requests.some((url) => url.includes("/content") || url.includes("/items/"))).toBe(
+        false,
+      );
+      expect(f.activities).toEqual([]);
+    },
+  );
+
+  it("retains explicit sites", async () => {
     const f = fixture();
     await expect(sendFile(lane, f, { siteId: "  " })).rejects.toThrow("sharePointSiteId");
     expect(f.requests).toEqual([]);
-    for (const membership of ["private", "shared"]) {
-      f.setMembership(membership);
-      await expect(sendFile(lane, f)).rejects.toThrow("standard channels only");
-    }
-    expect(f.requests.every((url) => url.includes("/channels/"))).toBe(true);
-    f.requests.length = 0;
     await sendFile(lane, f, { siteId: " configured-site " });
     expect(f.requests.every((url) => url.includes("/sites/configured-site/"))).toBe(true);
     expect(f.activities).toHaveLength(1);
