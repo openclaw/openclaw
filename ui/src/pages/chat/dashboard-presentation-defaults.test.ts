@@ -525,7 +525,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
   it.each([
     "read only",
     "restricted viewer",
-    "not shown",
+    "chat already default",
     "disconnected",
     "missing session id",
   ] as const)("does not offer a shared default for %s", async (reason) => {
@@ -533,6 +533,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       scopes: reason === "read only" ? ["operator.read"] : undefined,
       row: session({
         boardPresentation: "split",
+        boardFace: reason === "chat already default" ? "chat" : "dashboard",
         ...(reason === "restricted viewer"
           ? { visibility: "read-only", sharingRole: "viewer" }
           : {}),
@@ -540,8 +541,13 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       }),
     });
     h.state.sidebarLayout = openDashboardPresentation(h.state.sidebarLayout, "expanded");
-    if (reason === "not shown") {
+    if (reason === "chat already default") {
       h.state.sidebarLayout = closeSlot(h.state.sidebarLayout, "dashboard");
+      expect(h.layoutDefault()).toMatchObject({
+        kind: "status",
+        label: t("chat.sidePanel.chatIsDefault"),
+      });
+      expect(h.layoutDefault()).not.toHaveProperty("onActivate");
     }
     if (reason === "disconnected") {
       h.state.connected = false;
@@ -549,6 +555,40 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     const menu = await h.header();
     expect(menu.querySelector(defaultAction)).toBeNull();
     expect(menu.querySelector(defaultStatus)).toBeNull();
+  });
+
+  it("can make Chat the default after closing Dashboard without changing its presentation", async () => {
+    const h = createDashboardHarness({ row: session({ boardPresentation: "expanded" }) });
+    h.sync();
+    h.state.sidebarLayout = closeSlot(h.state.sidebarLayout, "dashboard");
+    const layout = structuredClone(h.state.sidebarLayout);
+    const action = h.layoutDefault();
+    if (!action || action.kind === "status") {
+      throw new Error("Expected the Layout menu to offer opening in Chat");
+    }
+    expect(action.label).toBe(t("chat.sidePanel.openInChatByDefault"));
+    const patch = vi.spyOn(h.sessions, "patch");
+    const save = vi.spyOn(h.pane, "saveDashboardDefault");
+    const reply = pendingSave(h);
+    void action.onActivate();
+    expect(patch).toHaveBeenCalledExactlyOnceWith(
+      key,
+      { boardFace: "chat" },
+      { agentId: "main", expectedSessionId: "dashboard-session" },
+    );
+    reply.resolve({
+      ok: true,
+      key,
+      path: "(multiple)",
+      entry: { sessionId: "dashboard-session", updatedAt: 20, boardFace: "chat" },
+    });
+    await save.mock.results[0]?.value;
+    expect(h.state.sidebarLayout).toEqual(layout);
+    expect(showToast).toHaveBeenCalledWith({
+      severity: "success",
+      message: t("chat.sidePanel.chatDefaultSaved"),
+      anchor: h.pane.element,
+    });
   });
 
   it("saves the opening face when presentation already matches, without rearranging or duplicate writes", async () => {

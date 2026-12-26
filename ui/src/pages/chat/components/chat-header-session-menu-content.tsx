@@ -321,6 +321,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     content(id, <div class="session-menu__separator" role="separator" />);
   const paletteDivider = separator("palette-divider");
   const boardDivider = separator("board-divider");
+  const sharedViewDivider = separator("shared-view-divider");
   const viewDivider = separator("view-divider");
   const primaryDivider = separator("primary-divider");
   const organizationDivider = separator("organization-divider");
@@ -388,9 +389,12 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         closeOnSelect: false,
       })),
       ...bubbleOptions(),
+      ...(props.preferencesBrowserOnly ? [browserOnlyInfo] : []),
+      ...(viewActions().some((item) => item.id === "layout:chat-default")
+        ? [sharedViewDivider]
+        : []),
       ...viewActions(),
       ...(props.viewContent ? [content("native-header-actions", props.viewContent)] : []),
-      ...(props.preferencesBrowserOnly ? [browserOnlyInfo] : []),
     ];
   }
   function groupItems(viewName: "view" | "sharing" | "versions"): readonly MenuEntry[] {

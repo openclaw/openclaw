@@ -41,6 +41,12 @@ menu to open this session with the current dashboard view, for everyone. A perso
 **Focus** or **Restore split** choice takes precedence. A link with
 `?dashboard=expanded` opens the dashboard fullscreen for that visit only.
 
+To open the session in Chat by default again, close the Dashboard panel. In the
+session menu, choose **View → Open in Chat by default** on desktop or
+**Advanced → Open in Chat by default** on a phone. This changes the opening view
+for everyone and keeps the saved dashboard layout. Closing the panel alone only
+changes your view.
+
 ## Build a dashboard by asking
 
 For text, metrics, tables, charts, or links, ask for a **native report**. The agent

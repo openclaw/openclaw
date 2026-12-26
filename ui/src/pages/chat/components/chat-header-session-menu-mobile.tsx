@@ -91,7 +91,7 @@ export function createHeaderMenuPresentation(
       return {
         viewActions: phone
           ? layout.allActions
-          : layout.actions.filter((x) => x.id === "close-pane"),
+          : layout.actions.filter((x) => x.id === "close-pane" || x.id === "chat-default"),
         viewContent: phone ? headerActions : undefined,
         versions:
           phone || h.catalog
@@ -310,6 +310,8 @@ export function createMobileHeaderSessionMenu(options: {
           entry.id !== "back-divider" &&
           entry.id !== "groups-search",
       );
+  const chatDefault = () =>
+    options.viewOptions().filter((entry) => entry.id === "layout:chat-default");
   const select = (item: MenuItem) => {
     const closeBeforeAction = item.id === "open-command-palette" || item.id === "layout:close-pane";
     if (closeBeforeAction) {
@@ -425,6 +427,14 @@ export function createMobileHeaderSessionMenu(options: {
                   />
                 </div>
               </section>
+              <Show when={chatDefault().length > 0}>
+                <section>
+                  <h3>{t("chat.sidePanel.sharedOpeningView")}</h3>
+                  <div class="session-actions-page__group">
+                    <PageEntries entries={chatDefault()} select={select} />
+                  </div>
+                </section>
+              </Show>
               <section>
                 <h3>{t("sessionsView.session")}</h3>
                 <div class="session-actions-page__group">
