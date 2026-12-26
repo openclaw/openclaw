@@ -272,7 +272,7 @@ The Wear OS companion uses the paired phone's Gateway connection; the watch neve
 - **Reply not sent** on a notification offers **Send again**. If the phone could not confirm delivery, the first reply may still arrive.
 - An unconfirmed message stays in its original chat; reconnect, reopen it, and tap **Send again**. If the chat confirms that it failed, the text stays in an editable draft; tap **Send** to try again. A retry that confirms failure or cancellation starts a fresh attempt; otherwise the original request is retried and may still arrive. Pressing Stop during the retry prevents a replacement.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
-- **Background Live** requires an ongoing microphone notification.
+- [Background Live](/nodes/talk/client-ui#wear-os) requires an ongoing microphone notification.
 
 ## Assistant entrypoints
 

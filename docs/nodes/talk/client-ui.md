@@ -50,6 +50,16 @@ the agent or stock Codex runtime locally.
 Keep the app in the foreground until connected. Established calls use
 background audio; an unfinished startup stops if backgrounded. See [Watch setup and limits](/platforms/ios#standalone-voice).
 
+## Wear OS
+
+To keep talking when the watch screen turns off, open **Controls** and turn on
+**Background Live** before starting a call. It’s off by default. The watch remembers
+your choice for future calls. Turning it on doesn’t start the microphone.
+
+The call needs an ongoing microphone notification. Tap **End Live** in the
+notification to stop the call. Dismissing the notification also ends a background
+call.
+
 ## Android UI
 
 For camera sharing, configure OpenAI WebRTC Talk with `gpt-live-1.2` and a
