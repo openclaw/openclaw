@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createCliTtyMock } from "../../cli/test-runtime-capture.js";
 import type { OpenClawConfig, TransformConfigFileParams } from "../../config/config.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import type { RuntimeEnv } from "../../runtime.js";
+import type { OutputRuntimeEnv } from "../../runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 const mocks = vi.hoisted(() => ({
@@ -70,7 +71,13 @@ vi.mock("../../wizard/clack-prompter.js", () => ({ createClackPrompter: vi.fn(()
 
 const { ClawHubRequestError } = await import("../../infra/clawhub-client.js");
 const { promosClaimCommand } = await import("./claim.js");
-const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() } satisfies RuntimeEnv;
+const runtime = {
+  log: vi.fn(),
+  error: vi.fn(),
+  writeStdout: vi.fn(),
+  writeJson: vi.fn(),
+  exit: vi.fn(),
+} satisfies OutputRuntimeEnv;
 const runClaim = (opts: Parameters<typeof promosClaimCommand>[1] = {}) =>
   promosClaimCommand("spring-models", opts, runtime);
 const writtenModels = () => mocks.write.mock.calls[0]?.[0]?.sourceConfig.agents.defaults;
@@ -158,6 +165,58 @@ it("sets the suggested model as default with --set-default", async () => {
   await runClaim({ setDefault: true });
   expect(writtenModels().model.primary).toBe(modelRef);
   expect(mocks.repair).toHaveBeenCalledWith(expect.objectContaining({ model: modelRef }));
+});
+
+it("requires credentials instead of starting interactive setup with --json", async () => {
+  mocks.auth.mockResolvedValueOnce(false);
+  await rejectClaim(/Pass --api-key/, { json: true });
+});
+
+it("writes one JSON result after claiming and setting the suggested default", async () => {
+  await runClaim({ json: true, setDefault: true });
+  expect(runtime.writeJson).toHaveBeenCalledOnce();
+  expect(runtime.writeJson.mock.calls[0]?.[0]).toEqual({
+    ok: true,
+    slug: "spring-models",
+    provider: "openrouter",
+    models: [modelRef],
+    defaultModel: modelRef,
+  });
+  expect(runtime.log).not.toHaveBeenCalled();
+  expect(writtenModels().model.primary).toBe(modelRef);
+});
+
+it("keeps interactive confirmation and signup hints off JSON stdout", async () => {
+  const isTTY = createCliTtyMock([process.stdin]);
+  isTTY.set(true);
+  try {
+    mocks.applyAuth.mockResolvedValueOnce({ config: {} });
+    await runClaim({ apiKey: "sk-test", json: true });
+    expect(mocks.prompt).not.toHaveBeenCalled();
+    expect(runtime.writeJson).toHaveBeenCalledOnce();
+    expect(runtime.log).not.toHaveBeenCalled();
+    expect(runtime.error).toHaveBeenCalledWith(
+      `Get a free key for this promotion: ${promotion.signupUrl}`,
+    );
+  } finally {
+    isTTY.restore();
+  }
+});
+
+it("does not bypass plugin consent to preserve JSON output", async () => {
+  const isTTY = createCliTtyMock([process.stdin]);
+  isTTY.set(true);
+  mocks.enable.mockReturnValue({ enabled: false, reason: "consent-required" });
+  try {
+    await rejectClaim(/plugin policy/, { json: true });
+    expect(mocks.enable).toHaveBeenCalledWith(
+      expect.anything(),
+      "openrouter",
+      expect.objectContaining({ onCapabilityConsent: undefined }),
+    );
+  } finally {
+    isTTY.restore();
+  }
 });
 
 it.each([

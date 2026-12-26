@@ -15,6 +15,7 @@ models. Your default model changes only if you agree.
 openclaw promos list
 openclaw promos claim <slug>
 openclaw promos claim <slug> --api-key <key> --set-default
+openclaw promos claim <slug> --api-key <key> --set-default --json
 ```
 
 ## `openclaw promos list`
@@ -34,6 +35,7 @@ provider credentials, or signs you in and shows where to get a free key. Existin
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `--api-key <key>` | Provide the key without a prompt. To keep it out of your shell history, set the provider's variable, such as `OPENROUTER_API_KEY`. |
 | `--set-default`   | Make the offer's suggested model your default without asking.                                                                      |
+| `--json`          | Print the claim result as one JSON object. Combine with `--api-key` when provider credentials are not configured.                  |
 
 When the offer ends, the provider stops serving the free models. Your settings and credentials stay. Switch
 models with `openclaw models set <model>`.

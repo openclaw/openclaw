@@ -26,10 +26,13 @@ export function registerPromosCli(program: Command) {
     .argument("<slug>", "Promotion slug from `openclaw promos list`")
     .option("--api-key <key>", "Provider API key for non-interactive setup")
     .option("--set-default", "Set the promotion's suggested model as default without asking", false)
-    .action(async (slug: string, opts: { apiKey?: string; setDefault?: boolean }) => {
-      await runCommandWithRuntime(defaultRuntime, async () => {
-        const { promosClaimCommand } = await import("../commands/promos/claim.js");
-        await promosClaimCommand(slug, opts, defaultRuntime);
-      });
-    });
+    .option("--json", "Output JSON", false)
+    .action(
+      async (slug: string, opts: { apiKey?: string; setDefault?: boolean; json?: boolean }) => {
+        await runCommandWithRuntime(defaultRuntime, async () => {
+          const { promosClaimCommand } = await import("../commands/promos/claim.js");
+          await promosClaimCommand(slug, opts, defaultRuntime);
+        });
+      },
+    );
 }
