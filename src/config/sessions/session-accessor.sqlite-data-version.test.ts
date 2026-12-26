@@ -198,6 +198,46 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
   expect(continued!.updatedAt).toBeGreaterThanOrEqual(previousEntry.updatedAt);
   expect(continued?.deviceFolder).toBeUndefined();
 });
+it("reads archived and pinned windows with a single scan of session nodes", () => {
+  const { scope, put } = createFixture("agent:main:archived");
+  const database = openOpenClawAgentDatabase(scope);
+  for (const name of ["archived", "pinned", "active", "excluded"]) {
+    const key = `agent:main:${name}`;
+    put(key, { sessionId: name, previousSessionId: `previous-${name}` });
+    database.db
+      .prepare(
+        "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
+      )
+      .run(`history-${name}`, key);
+  }
+  database.db
+    .prepare("UPDATE session_nodes SET archived_at = 1 WHERE session_key IN (?, ?)")
+    .run(scope.sessionKey, "agent:main:excluded");
+  database.db
+    .prepare("UPDATE session_nodes SET pinned_at = 1 WHERE session_key = ?")
+    .run("agent:main:pinned");
+  const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+  using _ = { [Symbol.dispose]: observe.restore };
+  expect(readReferencedSessionIds(database, new Set(["agent:main:excluded"]))).toEqual(
+    new Set([
+      "archived",
+      "pinned",
+      "active",
+      "previous-archived",
+      "previous-pinned",
+      "previous-active",
+      "history-archived",
+      "history-pinned",
+    ]),
+  );
+  const reads = observe.queries.filter((sql) => sql.includes("session_nodes"));
+  expect(reads).toHaveLength(1);
+  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${reads[0]}`).all();
+  expect(plan.filter((row) => /SCAN session_nodes\b/i.test(String(row.detail)))).toHaveLength(1);
+  expect(plan).toContainEqual(
+    expect.objectContaining({ detail: expect.stringMatching(/SEARCH session_windows\b/i) }),
+  );
+});
 it("reads retained candidate windows freshly and honors owner exclusions", () => {
   const scope = createSessionScope("reference-window-candidates");
   const database = openOpenClawAgentDatabase(scope);
@@ -301,7 +341,11 @@ it("looks up a plugin cleanup target and folded session IDs before reading plugi
   const pluginExtensions = { fixture: { state: { active: true } } };
   put(scope.sessionKey, { sessionId: "selected", pluginExtensions });
   put("agent:main:alias", { sessionId: "AGENT:MAIN:\u212Aey", pluginExtensions });
-  put("agent:main:unrelated", { sessionId: "other", pluginExtensions });
+  put("agent:main:padded", { sessionId: "\u00a0Agent:MAIN:key ", pluginExtensions });
+  put("agent:main:unrelated", {
+    sessionId: "a0000000-0000-4000-8000-000000000001",
+    pluginExtensions,
+  });
   const database = openOpenClawAgentDatabase(scope);
   const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
   using _ = { [Symbol.dispose]: observe.restore };
@@ -317,12 +361,15 @@ it("looks up a plugin cleanup target and folded session IDs before reading plugi
   expect(result.entries.map(({ sessionKey }) => sessionKey)).toEqual([
     "agent:main:alias",
     scope.sessionKey,
+    "agent:main:padded",
   ]);
   const discovery = observe.queries.find(
     (sql) => /json_type\(/i.test(sql) && sql.includes("session_nodes"),
   );
   expect(discovery).toBeDefined();
-  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${discovery}`).all();
+  const plan = observe.queries
+    .filter((sql) => /from "session_nodes"/i.test(sql))
+    .flatMap((sql) => database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all());
   expect(plan).not.toContainEqual(
     expect.objectContaining({ detail: expect.stringMatching(/^SCAN session_nodes\b/i) }),
   );

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { detectLlamaCppHardware } from "./hardware.js";
 
@@ -9,22 +10,20 @@ const probes = vi.hoisted(() => ({
   error: undefined as Error | undefined,
   diskContainers: {} as Record<string, string>,
 }));
-vi.mock("node:child_process", () => ({
-  execFile: (
-    file: string,
-    args: string[],
-    _options: unknown,
-    callback: (error: Error | null, stdout: string, stderr: string) => void,
-  ) =>
-    callback(
-      probes.error ?? null,
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
+  runExec: vi.fn(async (file: string, args: string[]) => {
+    if (probes.error) {
+      throw probes.error;
+    }
+    const stdout =
       file === "/bin/df"
         ? `/dev/${args[1] === "/models" ? "disk4s1" : "disk5s1"} 100 50 50 50% /volume`
         : file === "/usr/sbin/diskutil"
           ? (probes.diskContainers[args[2] ?? ""] ?? "")
-          : probes.output,
-      "",
-    ),
+          : probes.output;
+    return { stdout, stderr: "" };
+  }),
 }));
 
 const GIB = 1024 ** 3;
@@ -172,6 +171,16 @@ it("keeps unreadable disk capacity unknown", async () => {
   vi.mocked(fs.statfs).mockRejectedValue(Object.assign(new Error("denied"), { code: "EACCES" }));
 
   expect((await detect()).availableDiskBytes).toBeUndefined();
+});
+
+it("bounds managed hardware probes and forwards setup cancellation", async () => {
+  const { signal } = new AbortController();
+  await detect({ signal });
+  expect(runExec).toHaveBeenCalledWith("nvidia-smi", expect.any(Array), {
+    timeoutMs: 3_000,
+    maxBuffer: 64 * 1024,
+    signal,
+  });
 });
 
 it("honors setup cancellation before probing", async () => {

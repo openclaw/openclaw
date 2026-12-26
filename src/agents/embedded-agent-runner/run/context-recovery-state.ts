@@ -3,6 +3,8 @@ import type { EmbeddedAgentMeta } from "../types.js";
 import type {
   EmbeddedContextAccountingEvent,
   ReadOverflowSystemPrompt,
+  SummaryFallback,
+  SummaryHandOff,
 } from "./internal-params.js";
 
 // Capture only these scalars, never the model's headers or the request history.
@@ -27,6 +29,8 @@ export function captureOverflowSystemPrompt(
 
 export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
   let settledToolEffects = initialSettledToolEffects;
+  let summaryHandOff: SummaryHandOff | undefined;
+  let summaryFallbackSpent = false;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
@@ -39,9 +43,22 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
     overflowRecoveryAttempted: false,
     rejectedHistoryCompactionAttempted: false,
+    requestTooLargeRecoveryAttempted: false,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
     repetitiveOutputContinueAttempted: false,
+    handOffSummary(next: SummaryHandOff | undefined, fallbacksFailed = false) {
+      summaryHandOff = next;
+      summaryFallbackSpent ||= fallbacksFailed;
+    },
+    takeSummaryFallback(): SummaryFallback | undefined {
+      const handOff = summaryHandOff;
+      summaryHandOff = undefined;
+      if (handOff) {
+        return { handOff };
+      }
+      return summaryFallbackSpent ? undefined : {};
+    },
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;
@@ -56,6 +73,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.requestTooLargeRecoveryAttempted = false;
         state.degenerateOutputRetryAttempted = false;
       }
     },

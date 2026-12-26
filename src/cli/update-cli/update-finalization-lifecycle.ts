@@ -213,6 +213,7 @@ export class UpdateFinalizationLifecycle {
     failureFacts?: UpdateFailureFact[],
     exitCode?: number | null,
     startedAtMs?: number,
+    configChange?: UpdateRunStep["configChange"],
   ): void {
     const recordedDetail = typeof detail === "string" ? detail : detail?.recorded;
     const terminalDetail = typeof detail === "string" ? detail : detail?.terminal;
@@ -228,6 +229,7 @@ export class UpdateFinalizationLifecycle {
       ...(status === "failed" ? { reason: failureReason ?? name } : {}),
       ...(status === "in_progress" ? { startedAtMs: at } : { endedAtMs: at }),
       ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+      ...(configChange ? { configChange } : {}),
     };
     if (status === "failed") {
       this.failureReason = failureReason;
@@ -317,6 +319,7 @@ export class UpdateFinalizationLifecycle {
         row.failureFacts,
         row.exitCode,
         Math.max(0, endedAtMs - step.durationMs),
+        row.configChange,
       );
     }
   }

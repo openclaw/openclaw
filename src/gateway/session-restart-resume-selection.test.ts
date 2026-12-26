@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -7,7 +9,11 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  releaseAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -26,7 +32,114 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import * as restartSelection from "./session-restart-resume-selection.js";
 import { persistRunningSessionsForRestart } from "./session-restart-resume.js";
+
+const helperRunId = "finishing-helper-run";
+it.for([
+  { name: "finished", update: undefined, marked: false },
+  { name: "same writer", update: { activeWriterRunId: helperRunId }, marked: false },
+  { name: "new writer", update: { activeWriterRunId: "new-writer" }, marked: true },
+  { name: "other run", update: { lastRunId: "other-run" }, marked: true },
+  { name: "active lifecycle", update: { lifecycleRunId: "new-run" }, marked: true },
+])("saves restart state after helper completion ($name)", ({ update, marked }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:finishing-helper",
+      sessionId: "finishing-helper",
+    };
+    const runId = helperRunId;
+    const startedAt = Date.now();
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: startedAt,
+      startedAt,
+      lifecycleRunId: runId,
+      activeWriterRunId: runId,
+    });
+    subagentRuns.set(
+      runId,
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: target.sessionKey,
+        childAgentId: target.agentId,
+        childSessionIdentity: { sessionId: target.sessionId },
+      }),
+    );
+    const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+    const select = restartSelection.selectLiveRestartResumeSessions;
+    using _ = vi
+      .spyOn(restartSelection, "selectLiveRestartResumeSessions")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await select(...args);
+        await persistGatewaySessionLifecycleEvent({
+          sessionKey: target.sessionKey,
+          agentId: target.agentId,
+          event: {
+            runId,
+            sessionId: target.sessionId,
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+            ts: startedAt + 1,
+            data: { phase: "end", startedAt, endedAt: startedAt + 1, stopReason: "stop" },
+          },
+        });
+        if (update) {
+          replaceSessionEntrySync(target, { ...loadExactSessionEntry(target)!.entry, ...update });
+        }
+        return selected;
+      });
+    try {
+      markGatewayRestartDraining();
+      await persistRunningSessionsForRestart({ cfg: {} });
+      const entry = loadExactSessionEntry(target)?.entry;
+      expect(entry).toMatchObject({ status: "done", lastRunId: runId, ...update });
+      expect(entry?.resumeAfterRestart).toEqual(marked ? expect.any(Object) : undefined);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+      subagentRuns.delete(runId);
+      resetGatewayWorkAdmission();
+    }
+  }),
+);
+
+it.for([
+  { name: "not started", startedAt: undefined, killed: false, marked: true },
+  { name: "started", startedAt: 1, killed: false, marked: false },
+  { name: "stopped", startedAt: undefined, killed: true, marked: false },
+])("saves an accepted subagent that nothing owns yet ($name)", ({ startedAt, killed, marked }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:accepted-helper",
+      sessionId: "accepted-helper",
+    };
+    const runId = "accepted-helper-run";
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    subagentRuns.set(
+      runId,
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: target.sessionKey,
+        childAgentId: target.agentId,
+        childSessionIdentity: { sessionId: target.sessionId },
+        ...(killed ? { killIntent: { requestedAt: 1, reason: "killed" } } : {}),
+      }),
+    );
+    claimAgentRunContext(runId, { ...target, lifecycleStartedAt: startedAt });
+    try {
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+        marked ? expect.any(Object) : undefined,
+      );
+    } finally {
+      clearAgentRunContext(runId);
+      subagentRuns.delete(runId);
+    }
+  }),
+);
 
 it("preserves accepted user work while an automation backend is detached between attempts", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

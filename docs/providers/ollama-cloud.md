@@ -6,15 +6,9 @@ read_when:
 title: "Ollama Cloud"
 ---
 
-Ollama Cloud is Ollama's hosted model API. The `ollama-cloud` provider calls it
-directly at `https://ollama.com` over Ollama's native `/api/chat` API, with no
-local Ollama server and no local Ollama app signed into cloud mode. Use model
-refs like `ollama-cloud/kimi-k2.6`.
-
-OpenClaw registers `ollama-cloud` as its own provider id so cloud-only
-credentials, live catalog discovery, and model selection do not get mixed with
-a local `ollama` host. For local Ollama, hybrid cloud-plus-local routing,
-embeddings, and custom host details, see [Ollama](/providers/ollama).
+Ollama Cloud is Ollama's hosted model API. The `ollama-cloud` provider calls
+`https://ollama.com` directly, so you do not need a local Ollama server. For local
+models, or local and cloud models through one host, see [Ollama](/providers/ollama).
 
 ## Setup
 
@@ -36,102 +30,48 @@ Non-interactive onboarding accepts the key directly:
 openclaw onboard --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
 ```
 
-Onboarding sets the default model to the first model in OpenClaw's
-recommended Ollama Cloud list that your key can use. If that lookup can't run
-(offline, or `models.catalogRefresh.enabled: false`), it uses
-`ollama-cloud/minimax-m3`. When `models.providers.ollama-cloud.baseUrl` points
-to a server outside `ollama.com`, onboarding doesn't contact `ollama.com`: it
-uses the first model configured for `ollama-cloud`, or the earlier default
-`ollama-cloud/minimax-m2.7` if none is.
+Onboarding selects the first recommended Ollama Cloud model your key can use, or
+`ollama-cloud/minimax-m3` if it cannot check. With a custom
+`models.providers.ollama-cloud.baseUrl`, it selects the first model you configured.
 
-Any model Ollama Cloud serves works as soon as it's selected, including on the
-first run before OpenClaw has listed the account's models.
-
-Ollama retired `minimax-m2.7`, `mistral-large-3:675b`, and
-`nemotron-3-nano:30b` on 2026-11-09. On `https://ollama.com`, a config that
-still names one fails with a message saying so. OpenClaw doesn't change the
-saved config; switch with `openclaw models set`. A custom `baseUrl` that still
-serves one keeps working.
-
-The setup flow rejects `ollama-local`, including when it comes from
-`OLLAMA_API_KEY` or a saved profile. That placeholder only enables local Ollama;
-it is not a hosted API key.
+`ollama-local` is a placeholder for local Ollama, not a hosted API key. Setup
+rejects it.
 
 ## Defaults
 
-- Provider: `ollama-cloud`
-- Base URL: `https://ollama.com`
-- Env var: `OLLAMA_API_KEY`
-- API style: Ollama native `/api/chat`
-- Onboarding default model: the first recommended model your key can use,
-  otherwise `ollama-cloud/minimax-m3`
+| Property | Value                     |
+| -------- | ------------------------- |
+| Provider | `ollama-cloud`            |
+| Base URL | `https://ollama.com`      |
+| Env var  | `OLLAMA_API_KEY`          |
+| API      | Ollama native `/api/chat` |
 
-## When to choose Ollama Cloud
-
-- You want hosted Ollama models without running `ollama serve` locally.
-- You want the same native Ollama chat API shape OpenClaw uses for local
-  Ollama, but pointed at `https://ollama.com`.
-- You want a simple cloud path for models that are already in Ollama's hosted
-  catalog.
-- You do not need local model pulls, local GPU control, or LAN-only inference.
-
-Use [Ollama](/providers/ollama) instead when you want local-only or
-cloud-plus-local routing through a signed-in Ollama host. Use an
-OpenAI-compatible provider instead when you need `/v1/chat/completions`
-semantics or provider-specific OpenAI-style features.
+If you need `/v1/chat/completions`, use an
+[OpenAI-compatible provider](/providers/openai-compatible) instead.
 
 ## Models
 
-The provider requires an API key; without one it stays inactive. With a key,
-OpenClaw discovers Ollama Cloud models live from the hosted catalog:
+The provider requires an API key. With a key, OpenClaw lists the current hosted models:
 
 ```bash
 openclaw models list --provider ollama-cloud
 openclaw models set ollama-cloud/kimi-k2.6
 ```
 
-Hosted ids in the live catalog include `deepseek-v4-pro`, `glm-5.2`,
-`gpt-oss:20b`, `kimi-k3`, and `minimax-m3`. Failed discovery keeps the last
-successful inventory for the same credentials. Without a prior inventory,
-OpenClaw offers bundled suggestions and records the discovery failure. A
-successful empty response clears discovered models; later failures preserve
-that empty result. Retired models are removed from bundled suggestions;
-existing configurations are not rewritten automatically.
+Hosted ids include `deepseek-v4-pro`, `glm-5.2`, `gpt-oss:20b`, `kimi-k3`, and
+`minimax-m3`. They can differ from local pull names.
 
-Model ids are cloud catalog ids, not local pull names. If a model name works in
-a local Ollama host but is absent from the hosted catalog, use the `ollama`
-provider with that local host instead.
-
-## Live test
-
-For Ollama Cloud API-key smoke tests, point the Ollama live test at the hosted
-endpoint and choose a model from your current catalog:
-
-```bash
-export OLLAMA_API_KEY="<your-ollama-cloud-api-key>" # pragma: allowlist secret
-
-OPENCLAW_LIVE_TEST=1 \
-OPENCLAW_LIVE_OLLAMA=1 \
-OPENCLAW_LIVE_OLLAMA_BASE_URL=https://ollama.com \
-OPENCLAW_LIVE_OLLAMA_MODEL=kimi-k2.6 \
-pnpm test:live -- extensions/ollama/ollama.live.test.ts
-```
-
-The cloud smoke runs text, native stream, and web search; set
-`OPENCLAW_LIVE_OLLAMA_WEB_SEARCH=0` to skip web search. It skips embeddings by
-default for `https://ollama.com` because Ollama Cloud API keys may not
-authorize `/api/embed`; force them with `OPENCLAW_LIVE_OLLAMA_EMBEDDINGS=1`.
+Ollama retired `minimax-m2.7`, `mistral-large-3:675b`, and `nemotron-3-nano:30b` on
+2026-11-09. A config that still names one fails on `https://ollama.com`. Switch with
+`openclaw models set`.
 
 ## Troubleshooting
 
-- `Ollama Cloud requires an API key` / `Set OLLAMA_API_KEY` errors: provide a
-  real cloud API key. The local `ollama-local` marker is only for local or
-  private Ollama hosts.
-- Unknown model errors: run `openclaw models list --provider ollama-cloud` and
-  copy the hosted model id exactly.
-- Tool-call or raw JSON issues on custom Ollama hosts: check whether you are
-  accidentally using an OpenAI-compatible `/v1` URL. Ollama routes should use
-  the native base URL with no `/v1` suffix.
+- `Ollama Cloud requires an API key` or `Set OLLAMA_API_KEY`: provide a real cloud
+  API key, not `ollama-local`.
+- Unknown model: run `openclaw models list --provider ollama-cloud` and copy the
+  hosted model id exactly.
+- Tool calls shown as raw JSON on a custom host: remove `/v1` from the base URL.
 
 ## Related
 

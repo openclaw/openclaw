@@ -10,6 +10,7 @@ import { listSqliteTargetCandidatePathsForSessionStorePath } from "./session-sql
 
 export type SessionPhysicalDiskUsage = {
   databaseWalBytes: number;
+  trajectoryDatabases?: { path: string; agentId: string }[];
   totalBytes: number;
 };
 
@@ -93,12 +94,13 @@ export async function readSessionPhysicalDiskUsage(
   const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
   const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
   const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
-  const databasePaths =
-    candidates.length === 1
-      ? candidates
-      : (
-          await import("./session-sqlite-target.js")
-        ).listDurableSqliteTargetPathsForSessionStorePath(storePath);
+  const trajectoryDatabases =
+    candidates.length > 1
+      ? (await import("./session-sqlite-target.js")).listOwnedSqliteTargets(candidates)
+      : undefined;
+  const databasePaths = trajectoryDatabases
+    ? [...new Set([candidates[0]!, ...trajectoryDatabases.map((target) => target.path)])]
+    : candidates;
   const databaseFiles = await readSqliteDatabaseFiles(databasePaths);
   const databaseMetadataPaths = new Set(
     databasePaths.flatMap((databasePath) =>
@@ -127,6 +129,7 @@ export async function readSessionPhysicalDiskUsage(
   return {
     databaseWalBytes,
     totalBytes,
+    ...(trajectoryDatabases && { trajectoryDatabases }),
   };
 }
 

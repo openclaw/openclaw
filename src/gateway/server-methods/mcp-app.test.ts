@@ -77,6 +77,7 @@ import type { RemoteControlUiIngressContext } from "../server/client-identity-ty
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { mcpAppHandlers } from "./mcp-app.js";
 import { appCatalog, runtime } from "./mcp-app.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 const view = {
   requesterId: undefined as string | undefined,
@@ -613,14 +614,10 @@ describe("MCP App gateway bridge", () => {
       { sessionKey: "global" },
       { config: explicitOwners },
     );
-    expect(missing).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("agent"),
-      }),
-    );
+    expectRpcError(missing, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("agent"),
+    });
 
     await invoke(
       "mcp.app.view",

@@ -2,8 +2,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type * as ts from "typescript/ast";
-import { loadCheckSources, reportCheckFailures } from "./lib/check-sources.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { loadRatchetSources, reportRatchetFailures } from "./lib/shrink-ratchet.mts";
 import { collectTypeScriptCommentRanges } from "./lib/ts-guard-utils.mts";
 
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
@@ -123,7 +123,7 @@ export function collectBlanketLintDisables(root = process.cwd(), staged = false)
     .filter(Boolean)
     .filter(isGovernedSourcePath)
     .filter((filePath) => staged || fs.existsSync(path.join(root, filePath)));
-  const stagedSources = staged ? loadCheckSources(root, governedPaths) : undefined;
+  const stagedSources = staged ? loadRatchetSources(root, governedPaths) : undefined;
   const allRules: string[] = [];
   const batchSize = 2;
   for (let offset = 0; offset < governedPaths.length; offset += batchSize) {
@@ -153,7 +153,7 @@ if (import.meta.main) {
     throw new Error("Usage: check:lint-disables [--staged]");
   }
   process.exitCode = Number(
-    reportCheckFailures([
+    reportRatchetFailures([
       {
         entries: collectBlanketLintDisables(process.cwd(), argv.includes("--staged")),
         title: "All-rule lint disables are forbidden; name only the required rules:",

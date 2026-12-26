@@ -4,6 +4,8 @@ scenario:
   id: group-scope-main-binding
   surface: channels
   coverage:
+    primary:
+      - session-memory.main-group-binding
     secondary:
       - channels.runtime-conversation-routing
       - channels.outbound-group-reply
@@ -29,7 +31,7 @@ scenario:
   docsRefs:
     - docs/channels/groups.md
     - docs/concepts/session.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/routing/resolve-route.ts
     - extensions/qa-channel/src/inbound.ts

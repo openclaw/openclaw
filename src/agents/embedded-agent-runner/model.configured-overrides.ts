@@ -1,3 +1,4 @@
+import { observesStreamedReasoning } from "@openclaw/ai/internal/openai-completions-compat";
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
@@ -15,6 +16,7 @@ import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import {
   authoredModelThinking,
+  hasDefaultedReasoning,
   materializeConfiguredProviderModelRows,
   projectModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
@@ -702,6 +704,10 @@ export function applyConfiguredProviderOverrides(params: {
           api: requestConfig.api ?? "openai-responses",
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
+          ...(!resolvedReasoning &&
+          (hasDefaultedReasoning(configuredModel) || observesStreamedReasoning(discoveredModel))
+            ? { reasoningSource: "default" }
+            : {}),
           input: normalizedInput,
           cost: normalizeResolvedPricing(
             mergeModelCost(

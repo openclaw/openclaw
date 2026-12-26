@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../llm/types.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { runtimeAuthMetadataState } from "./auth-profiles/runtime-snapshot-owner.js";
+import { retainFailedAudioScope } from "./model-catalog-account-outcomes.js";
 import { modelCatalogRouteVariantKey } from "./model-catalog-entry.js";
 import { compareModelCatalogEntries } from "./model-catalog-order.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -292,16 +293,18 @@ export function prepareModelCatalogPublication(
   const routeKeyOf = createModelCatalogIdentityKeyResolver();
   const providerOutcomes: NonNullable<ModelCatalogSnapshot["providerOutcomes"]>[number][] = [];
   for (const outcome of catalog.providerOutcomes ?? []) {
+    if (outcome.status === "ready" || !retainedProviders.has(normalizeProvider(outcome.provider))) {
+      providerOutcomes.push(outcome);
+      continue;
+    }
     const accepted = previous?.providerOutcomes?.find(
-      (candidate) => candidate.provider === outcome.provider,
+      (candidate) =>
+        candidate.provider === outcome.provider && candidate.profileId === outcome.profileId,
     );
-    providerOutcomes.push(
-      outcome.status !== "ready" &&
-        retainedProviders.has(normalizeProvider(outcome.provider)) &&
-        accepted?.listedModelIds !== undefined
-        ? { ...outcome, listedModelIds: accepted.listedModelIds }
-        : outcome,
-    );
+    providerOutcomes.push({
+      ...retainFailedAudioScope(outcome, previous?.providerOutcomes),
+      ...(accepted?.listedModelIds ? { listedModelIds: accepted.listedModelIds } : {}),
+    });
   }
   const published: ModelCatalogSnapshot = {
     ...catalog,

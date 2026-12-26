@@ -217,6 +217,7 @@ export async function retainGatewaySessionEntryReadOnly(
         projection: options.projection ?? "list",
         exactRead: options.exactRead,
         preserveQualifiedAddress: options.preserveQualifiedAddress,
+        pointRead: true,
       }));
     const source = selected.capturedReadSource;
     const selectedPath = captureSessionStoreReadCandidate(selected.storePath);

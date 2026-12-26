@@ -1,4 +1,9 @@
-import { expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, it, vi } from "vitest";
 import { captureAdaptiveModelRanking } from "../../scripts/lib/ci-adaptive-model.mts";
 import { planAdaptiveSelection } from "../../scripts/lib/ci-adaptive-selection.mjs";
 import {
@@ -6,15 +11,9 @@ import {
   compactTestObservations,
   decodeTestObservations,
 } from "../../scripts/lib/ci-test-observations.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
-const context = {
-  repository: "example/project",
-  revision: "a".repeat(40),
-  tree: "b".repeat(40),
-  configDigest: "c".repeat(64),
-  lockDigest: "d".repeat(64),
-  environmentDigest: "e".repeat(64),
-};
+const context = createObservationContext();
 const files = ["first", "second"].map((project) => ({
   file: "src/shared/string.test.ts",
   project,
@@ -105,6 +104,65 @@ it("does not search dependencies unused by the model", () => {
   expect(actual.modelSha256).toBe(expected.modelSha256);
   expect(searches).toBe(0);
 });
+
+it("validates repeated dependency strings once per ranking and rechecks later calls", () => {
+  const input = {
+    ...options(),
+    modelBytes: model({ feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
+  };
+  const dependency = "src/shared/string.ts";
+  for (const file of input.baseline.invocations[0]!.files) {
+    file.complete = true;
+    file.dependencies = [dependency, dependency];
+  }
+  const split = vi.spyOn(String.prototype, "split");
+  try {
+    const first = captureAdaptiveModelRanking(input);
+    const validations = split.mock.contexts.filter((value) => String(value) === dependency).length;
+    expect(first.rows.map((row) => row.score)).toEqual([1, 1]);
+    expect(validations).toBe(1);
+    input.baseline.invocations[0]!.files[0]!.dependencies!.push("../invalid.ts");
+    split.mockClear();
+    const next = captureAdaptiveModelRanking(input);
+    expect(split.mock.contexts.filter((value) => String(value) === dependency)).toHaveLength(1);
+    expect(next.rows.map((row) => [row.score, row.unknownReasons])).toEqual([
+      [null, ["missing-prior-dependencies"]],
+      [1, []],
+    ]);
+    expect(next.inputSha256).not.toBe(first.inputSha256);
+  } finally {
+    split.mockRestore();
+  }
+});
+
+it.each([
+  { file: "src/alpha/alpha.test.ts", changed: ["src/alpha/beta.ts"], threshold: 0.5, score: 0 },
+  { file: "src/alpha/beta.test.ts", changed: ["src/beta/gamma.ts"], threshold: 1 / 3, score: 0 },
+  { file: "src/test.ts", changed: ["src/tests.ts"], threshold: 0, score: 0 },
+  { file: "src/alpha.test.ts", changed: ["src/beta.ts"], threshold: 0, score: 0 },
+  {
+    file: "src/alpha.test.ts",
+    changed: ["src/beta.ts", "src/alpha/beta.ts"],
+    threshold: 0.49,
+    score: 1,
+  },
+])(
+  "scores distinct path tokens at threshold $threshold for $file",
+  ({ file, changed, threshold, score }) => {
+    const input = options();
+    for (const observation of [input.current, input.baseline]) {
+      for (const row of observation.invocations[0]!.files) {
+        row.file = file;
+      }
+    }
+    const ranked = captureAdaptiveModelRanking({
+      ...input,
+      changedFiles: changed,
+      modelBytes: model({ feature: 1, threshold, left: { score: 0 }, right: { score: 1 } }),
+    });
+    expect(ranked.rows.map((row) => row.score)).toEqual([score, score]);
+  },
+);
 
 it("preserves input digest bytes for escaped and Unicode dependency paths", () => {
   const input = options();
@@ -261,4 +319,75 @@ it.each([
     modelBytes: model({ feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
   });
   expect(ranking.rows.map((row) => row.score)).toEqual(hasCompleteFile ? [0, null] : [null, null]);
+});
+
+it("rejects failed model rankings in the benchmark while accepting capture unknowns", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "ci-ranking-benchmark-"));
+  try {
+    const scorer = path.join(directory, "scorer.mjs");
+    const input = path.join(directory, "observations.json");
+    writeFileSync(input, JSON.stringify(current));
+    const invoke = (capture: boolean) =>
+      spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(
+            new URL("../../scripts/perf/ci-adaptive-scoring-measure.mjs", import.meta.url),
+          ),
+          "--scorer",
+          scorer,
+          ...(capture ? ["--input", input] : []),
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+    const writeScorer = (bytes: Buffer, invalidScore = false) =>
+      writeFileSync(
+        scorer,
+        `import { captureAdaptiveModelRanking as rank } from ${JSON.stringify(new URL("../../scripts/lib/ci-adaptive-model.mts", import.meta.url).href)};
+` +
+          `export const captureAdaptiveModelRanking = input => {
+            const result = rank({ ...input, modelBytes: Buffer.from(${JSON.stringify(bytes.toString("base64"))}, "base64") });
+            ${invalidScore ? "for (const row of result.rows) row.score = NaN;" : ""}
+            return result;
+          };
+`,
+      );
+    writeScorer(Buffer.from("invalid model"));
+    for (const capture of [false, true]) {
+      const failed = invoke(capture);
+      expect(failed.error).toBeUndefined();
+      expect(failed.status).not.toBe(0);
+      expect(failed.stderr).toContain("Model ranking unavailable");
+    }
+    writeScorer(model({ feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }));
+    const unknown = invoke(true);
+    expect(unknown.error).toBeUndefined();
+    expect(unknown.status).toBe(0);
+    const report = JSON.parse(unknown.stdout);
+    expect(report.samples).toHaveLength(2);
+    expect(
+      report.samples.map((sample: { files: number; lookups: number | null }) => [
+        sample.files,
+        sample.lookups,
+      ]),
+    ).toEqual([
+      [2, null],
+      [2, null],
+    ]);
+    writeScorer(
+      model({ feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
+      true,
+    );
+    const invalid = invoke(true);
+    expect(invalid.error).toBeUndefined();
+    expect(invalid.status).not.toBe(0);
+    expect(invalid.stderr).toContain("Model ranking unavailable");
+    writeFileSync(input, JSON.stringify({ ...current, invocations: [] }));
+    const empty = invoke(true);
+    expect(empty.error).toBeUndefined();
+    expect(empty.status).not.toBe(0);
+    expect(empty.stderr).toContain("Empty ranking workload");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

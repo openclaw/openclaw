@@ -17,7 +17,10 @@ import {
   buildInterSessionPromptContext,
   readInterSessionPromptEnvelope,
 } from "../../../sessions/input-provenance.js";
-import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
+import {
+  isDispatchedUserTurnFallback,
+  readRecordingDestination,
+} from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { McpToolCatalogDiagnostic } from "../../agent-bundle-mcp-catalog.types.js";
@@ -396,10 +399,12 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
 
 type PromptContextAttempt = Pick<
   EmbeddedRunAttemptParams,
+  | "bashElevated"
   | "config"
   | "contextTokenBudget"
   | "currentInboundContext"
   | "currentInboundEventKind"
+  | "execOverrides"
   | "internalEvents"
   | "fallbackActive"
   | "runtimeContextFragments"
@@ -425,6 +430,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   executionHost?: boolean;
+  sandboxAvailable?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -482,6 +488,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     promptToolResultAggregateMaxChars,
     createToolResultPromptProjectionState(input.toolResultPromptProjectionState),
+    true,
   );
   const { aggregatePressureEngaged } = promptToolResultTruncation;
   sessionMessages = promptToolResultTruncation.messages;
@@ -522,7 +529,10 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     effectivePrompt: input.prompt.effectivePrompt,
     transcriptPrompt: input.prompt.effectiveTranscriptPrompt,
     fragments: eventFragments,
-    allowRuntimeOnly: !attempt.suppressNextUserMessagePersistence,
+    allowRuntimeOnly:
+      !attempt.suppressNextUserMessagePersistence &&
+      (attempt.skipPreparedUserTurnMessage ||
+        !readRecordingDestination(attempt.userTurnTranscriptRecorder)),
   });
   const promptForSession = promptSubmission.prompt;
   const promptForModel = isDispatchedCanonicalFallback
@@ -550,7 +560,10 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       : await buildRuntimeFactsContext({
           capabilityToolNames: input.capabilityToolNames,
           executionHost: input.executionHost,
+          sandboxAvailable: input.sandboxAvailable,
           cfg: attempt.config ?? {},
+          execOverrides: attempt.execOverrides,
+          bashElevated: attempt.bashElevated,
           userMessage: attempt.skipPreparedUserTurnMessage
             ? undefined
             : attempt.userTurnTranscriptRecorder?.message,
@@ -636,8 +649,6 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     ...(runtimeContextMessageForCurrentTurn ? { runtimeContextMessageForCurrentTurn } : {}),
     runtimeContextFragments: contextFragments,
-    runtimeContextForHistory: (history: readonly unknown[]) =>
-      contextFragmentsFor(omitCarriedSnapshots(history)),
     systemPromptForHook,
   };
 }

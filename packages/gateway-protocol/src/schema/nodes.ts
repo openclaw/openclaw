@@ -95,6 +95,24 @@ export const NodeRenameParamsSchema = closedObject({
   displayName: NonEmptyString,
 });
 
+export const NodeUpdateParamsSchema = closedObject({ nodeId: NonEmptyString });
+
+/** Latest known step of an update requested with `node.update`. */
+export const NodeUpdateStatusSchema = closedObject({
+  requestId: Type.String({ minLength: 1, maxLength: 128 }),
+  phase: Type.Union([
+    Type.Literal("preparing"),
+    Type.Literal("waiting"),
+    Type.Literal("restarting"),
+    Type.Literal("done"),
+    Type.Literal("failed"),
+  ]),
+  targetVersion: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  reason: Type.Optional(Type.String({ minLength: 1, maxLength: 2_048 })),
+});
+
+export type NodeUpdateStatus = Static<typeof NodeUpdateStatusSchema>;
+
 export const NodeListParamsSchema = closedObject({});
 
 export const NodePluginToolDescriptorSchema = closedObject({
@@ -246,6 +264,7 @@ export type NodePairApproveParams = Static<typeof NodePairApproveParamsSchema>;
 export type NodePairRejectParams = Static<typeof NodePairRejectParamsSchema>;
 export type NodePairRemoveParams = Static<typeof NodePairRemoveParamsSchema>;
 export type NodeRenameParams = Static<typeof NodeRenameParamsSchema>;
+export type NodeUpdateParams = Static<typeof NodeUpdateParamsSchema>;
 export type NodeListParams = Static<typeof NodeListParamsSchema>;
 export type NodePendingAckParams = Static<typeof NodePendingAckParamsSchema>;
 export type NodeDescribeParams = Static<typeof NodeDescribeParamsSchema>;

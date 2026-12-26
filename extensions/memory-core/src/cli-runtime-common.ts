@@ -36,6 +36,7 @@ export async function syncMemoryWithProgress(params: {
   sync: NonNullable<MemoryManager["sync"]>;
   options: Pick<MemoryCommandOptions, "force" | "verbose">;
   elapsed?: boolean;
+  signal?: AbortSignal;
   onError?: (error: unknown) => void;
 }): Promise<void> {
   const startedAt = params.elapsed ? Date.now() : 0;
@@ -88,7 +89,7 @@ export async function syncMemoryWithProgress(params: {
           },
         });
       } catch (error) {
-        if (!params.onError) {
+        if (params.signal?.aborted || !params.onError) {
           throw error;
         }
         params.onError(error);
@@ -136,6 +137,7 @@ export async function withMemoryCommand(params: {
   commandName: string;
   options: Pick<MemoryCommandOptions, "agent" | "json">;
   allAgents?: boolean;
+  signal?: AbortSignal;
   purpose?: MemoryManagerPurpose;
   inspectSources?: boolean;
   acquireLocalService?: AcquireConfiguredProviderLocalService;
@@ -149,6 +151,7 @@ export async function withMemoryCommand(params: {
     params.commandName,
     params.purpose === "status" ? "read_only_status" : undefined,
   );
+  params.signal?.throwIfAborted();
   for (const entry of diagnostics) {
     emitMemoryCommandWarning(`[secrets] ${entry}`, json === true);
   }
@@ -170,6 +173,9 @@ export async function withMemoryCommand(params: {
     ? resolveMemoryAgentIds(cfg, agent)
     : [resolveMemoryAgent(cfg, agent)];
   for (const agentId of agentIds) {
+    if (params.signal?.aborted) {
+      break;
+    }
     await withManager<MemoryManager>({
       getManager: () =>
         getMemorySearchManager({
@@ -177,11 +183,15 @@ export async function withMemoryCommand(params: {
           agentId,
           purpose: params.purpose,
           inspectSources: params.inspectSources,
+          signal: params.signal,
           acquireLocalService: params.acquireLocalService,
           runInBackgroundContext: params.runInBackgroundContext,
         }),
       onMissing: (error) => {
         if (!error?.trim()) {
+          if (params.signal?.aborted) {
+            return;
+          }
           defaultRuntime.log("Memory search disabled.");
           onUnavailable?.({ agentId, status: "disabled" });
           return;
@@ -196,7 +206,11 @@ export async function withMemoryCommand(params: {
       close: async (manager) => {
         await manager.close?.();
       },
-      run: async (manager) => params.run({ manager, cfg, agentId }),
+      run: async (manager) => {
+        if (!params.signal?.aborted) {
+          await params.run({ manager, cfg, agentId });
+        }
+      },
     });
   }
   return cfg;

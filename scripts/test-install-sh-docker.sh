@@ -84,6 +84,48 @@ console.log(
 ' "$label" "$pack_json_file"
 }
 
+assert_pack_unpacked_size_budget() {
+  local label="$1"
+  local pack_json_file="$2"
+  node --input-type=module - "$label" "$pack_json_file" "$HARNESS_ROOT" <<'NODE'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const harnessRoot = process.argv[4];
+const { collectPackUnpackedSizeFindings } = await import(
+  pathToFileURL(`${harnessRoot}/scripts/lib/npm-pack-budget.mts`).href
+);
+const { reportLimitViolations } = await import(
+  pathToFileURL(`${harnessRoot}/scripts/lib/check-limits.mts`).href
+);
+
+const label = process.argv[2];
+const packJsonFile = process.argv[3];
+const raw = readFileSync(packJsonFile, "utf8") || "[]";
+const parsed = JSON.parse(raw);
+const budgetOverride = process.env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES;
+const budgetBytes = budgetOverride ? Number(budgetOverride) : undefined;
+if (budgetBytes !== undefined && !Number.isFinite(budgetBytes)) {
+  throw new Error(
+    `OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES must be numeric, got ${JSON.stringify(
+      budgetOverride,
+    )}`,
+  );
+}
+const { errors, violations } = collectPackUnpackedSizeFindings(parsed, {
+  budgetBytes,
+  missingDataMessage: `${label} npm pack output did not include unpackedSize; install smoke cannot verify pack budget.`,
+});
+for (const error of errors) {
+  console.error(`ERROR: ${error}`);
+}
+const sizeFailed = reportLimitViolations(violations);
+if (errors.length > 0 || sizeFailed) {
+  process.exit(1);
+}
+NODE
+}
+
 print_pack_delta_audit() {
   local baseline_pack_json_file="$1"
   local update_pack_json_file="$2"
@@ -407,6 +449,7 @@ prepare_update_tarball() {
     fi
   fi
   print_pack_audit "update" "$pack_json_file"
+  assert_pack_unpacked_size_budget "update" "$pack_json_file"
   packed_update_version="$(read_pack_version "$pack_json_file")"
   if [[ -z "$UPDATE_EXPECT_VERSION" ]]; then
     UPDATE_EXPECT_VERSION="$packed_update_version"

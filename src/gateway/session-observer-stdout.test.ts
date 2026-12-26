@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as utilityModel from "../agents/utility-model.js";
 import * as observerRead from "./session-observer-read.js";
 import { useObserverSuite } from "./session-observer-suite.test-support.js";
@@ -46,8 +46,7 @@ it("does not admit observers from marked stdout or displace an existing run", as
 });
 
 it("adopts stdout after queued admission, refreshes the live state and drains before disposal", async () => {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const captureRead = observerRead.captureSessionObserverRead;
   const capture = vi
     .spyOn(observerRead, "captureSessionObserverRead")
@@ -56,8 +55,7 @@ it("adopts stdout after queued admission, refreshes the live state and drains be
       return {
         ...reader,
         async withRead(consume) {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           return reader.withRead(consume);
         },
       };
@@ -71,9 +69,9 @@ it("adopts stdout after queued admission, refreshes the live state and drains be
   );
   const output = harness.observer.handleEventAsync({ ...stdout(), ts: 500 });
   try {
-    await entered.promise;
+    await gate.entered;
     expect(states.size).toBe(0);
-    release.resolve();
+    gate.release();
     await Promise.all([start, output]);
     expect(capture).toHaveBeenCalledOnce();
     expect([...states.values()][0]).toMatchObject({ runId: "run-1", lastActivityAt: 500 });
@@ -104,7 +102,7 @@ it("adopts stdout after queued admission, refreshes the live state and drains be
     expect(capture).toHaveBeenCalledTimes(2);
     expect(harness.prepareModel).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([start, output]);
   }
 });

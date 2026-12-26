@@ -5,11 +5,12 @@ import {
   registerControlUiReloadGuard as registerGuard,
   canReloadControlUiDocument,
 } from "../../app/document-reload-guard.ts";
+import { chatQueueOrderKey } from "../../lib/chat/chat-queue-order.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
-import { enqueueChatMessage } from "./chat-queue.ts";
+import { enqueueChatMessage, readChatQueueForScope, updateQueuedMessage } from "./chat-queue.ts";
 import { chatOfflineQueueStorageError as storageError } from "./chat-send-support.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -199,5 +200,91 @@ it.each(["mention edit and undo", "goal edit and cancel"] as const)(
       ).toBe(true);
     }
     expect(state).toMatchObject({ chatMessage: text, chatMentions: [mention] });
+  },
+);
+
+it.each(["remove", "move source", "move target"] as const)(
+  "rejects a stale foreground queue %s from another opaque thread",
+  (action) => {
+    const { state } = createControllerFixture(true);
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    state.sessionKey = first;
+    const older = enqueueChatMessage(state, "First thread older")!;
+    const newer = enqueueChatMessage(state, "First thread newer")!;
+    state.sessionKey = second;
+    const own = enqueueChatMessage(state, "Second thread own")!;
+    const before = structuredClone(readChatQueueForScope(state, first));
+    if (action === "remove") {
+      state.removeQueuedMessage(older.id);
+    } else if (action === "move source") {
+      state.moveQueuedChatMessage(older.id, newer.id);
+    } else {
+      state.moveQueuedChatMessage(own.id, older.id);
+    }
+    expect(readChatQueueForScope(state, first)).toEqual(before);
+    state.removeQueuedMessage(own.id);
+    expect(readChatQueueForScope(state, first).map((item) => item.id)).toEqual([
+      older.id,
+      newer.id,
+    ]);
+  },
+);
+
+it.each([
+  { siblingState: "held", equalTime: false },
+  { siblingState: "waiting-reconnect", equalTime: false },
+  { siblingState: "held", equalTime: true },
+  { siblingState: "waiting-reconnect", equalTime: true },
+] as const)(
+  "reorders visible queued rows without rewriting a hidden sibling ($siblingState, equal time $equalTime)",
+  ({ siblingState, equalTime }) => {
+    const { state } = createControllerFixture(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    state.sessionKey = first;
+    const older = enqueueChatMessage(state, "First thread older")!;
+    clock.mockReturnValue(equalTime ? 1000 : 1001);
+    state.sessionKey = second;
+    const hidden = enqueueChatMessage(state, "Second thread hidden")!;
+    expect(
+      updateQueuedMessage(state, hidden.id, (entry) => ({ ...entry, sendState: siblingState })),
+    ).not.toBeNull();
+    clock.mockReturnValue(equalTime ? 1000 : 1002);
+    state.sessionKey = first;
+    const newer = enqueueChatMessage(state, "First thread newer")!;
+    if (equalTime) {
+      for (const id of [older.id, hidden.id, newer.id]) {
+        expect(
+          updateQueuedMessage(state, id, (entry) => ({
+            ...entry,
+            createdAt: 1000,
+            orderKey: 1000,
+          })),
+        ).not.toBeNull();
+      }
+      expect(readChatQueueForScope(state, first).map(chatQueueOrderKey)).toEqual([
+        1000, 1000, 1000,
+      ]);
+    }
+    const hiddenBefore = structuredClone(
+      readChatQueueForScope(state, first).find((item) => item.id === hidden.id),
+    );
+    expect(hiddenBefore).toBeDefined();
+    expect(state.chatQueue.map((item) => item.id)).toEqual([older.id, newer.id]);
+
+    state.moveQueuedChatMessage(newer.id, older.id);
+
+    const all = readChatQueueForScope(state, first);
+    expect(all.filter((item) => item.routingSessionKey === first).map((item) => item.id)).toEqual([
+      newer.id,
+      older.id,
+    ]);
+    expect(all.find((item) => item.id === hidden.id)).toEqual(hiddenBefore);
+    expect(state.chatQueue.map((item) => item.id)).toEqual([newer.id, older.id]);
   },
 );

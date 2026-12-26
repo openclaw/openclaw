@@ -14,6 +14,48 @@ import type {
 import { runPluginCleanup } from "./plugin-instance-scope.js";
 import type { MemoryBackendRegistration } from "./registry-contribution-types.js";
 
+const MEMORY_STORE_FIELD_NAMES = new Set([
+  "title",
+  "tags",
+  "excerpt",
+  "kind",
+  "subject",
+  "attribution",
+]);
+
+function isValidStoreFields(
+  fields: MemoryProviderCapabilities["storeFields"],
+  storeEnabled: boolean,
+): boolean {
+  if (fields === undefined) {
+    return true;
+  }
+  if (!storeEnabled || !Array.isArray(fields)) {
+    return false;
+  }
+  const seen = new Set<string>();
+  return fields.every((entry) => {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      typeof entry.field !== "string" ||
+      !MEMORY_STORE_FIELD_NAMES.has(entry.field) ||
+      seen.has(entry.field)
+    ) {
+      return false;
+    }
+    seen.add(entry.field);
+    return (
+      (entry.required === undefined || typeof entry.required === "boolean") &&
+      (entry.description === undefined || typeof entry.description === "string") &&
+      (entry.values === undefined ||
+        (Array.isArray(entry.values) &&
+          entry.values.length > 0 &&
+          entry.values.every((value: unknown) => typeof value === "string" && value.length > 0)))
+    );
+  });
+}
+
 function isValidMemoryProviderCapabilities(
   capabilities: MemoryProviderCapabilities | undefined,
 ): capabilities is MemoryProviderCapabilities {
@@ -25,7 +67,8 @@ function isValidMemoryProviderCapabilities(
     Array.isArray(capabilities.candidates) &&
     capabilities.candidates.every((kind) => kind === "trigger" || kind === "project") &&
     typeof capabilities.projectFilter === "boolean" &&
-    (capabilities.store === undefined || typeof capabilities.store === "boolean")
+    (capabilities.store === undefined || typeof capabilities.store === "boolean") &&
+    isValidStoreFields(capabilities.storeFields, capabilities.store === true)
   );
 }
 

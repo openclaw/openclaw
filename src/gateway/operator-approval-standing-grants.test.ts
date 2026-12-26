@@ -38,6 +38,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { ExecApprovalManager } from "./exec-approval-manager.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import {
   buildCronExecOperationBinding,
   parseCronExecOperationBinding,
@@ -310,13 +311,9 @@ describe("cron standing grant mint", () => {
     expect(readGrantRows(databaseOptions) ?? []).toEqual([]);
     expect(
       (
-        await resolveOperatorApproval({
-          id: "approval-1",
-          decision: "allow-once",
-          resolver: { kind: "device", id: "reviewer-1" },
-          nowMs: NOW_MS + 2_000,
-          databaseOptions,
-        })
+        await resolveOperatorApproval(
+          deviceDecision("approval-1", "allow-once", "reviewer-1", NOW_MS + 2_000, databaseOptions),
+        )
       ).outcome,
     ).toBe("resolved");
     expect(readGrantRows(databaseOptions) ?? []).toEqual([]);

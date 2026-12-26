@@ -19,6 +19,11 @@ type MemberRun = { runId: string; sessionKey: string };
 export type MemberDevice = {
   peerKey: string;
   deviceFp: KeyFingerprint | null;
+  enrolledAtMs?: number;
+  approvedByPeerKey?: string;
+  approval?: "kit" | "owner";
+  removable?: boolean;
+  current?: boolean;
   label: string;
   approvedBy: MemberDeviceApprover | null;
   lastSeen: number | null;
@@ -132,22 +137,26 @@ export type StatusResult = {
   link: Link;
   channel: "local_operator" | "tunnel" | null;
   owner?: boolean;
-  connection?: { kind: "member"; role: MemberRole } | { kind: "owner" | "local" | "none" };
+  connection?:
+    | { kind: "member"; role: MemberRole; accountId?: string }
+    | { kind: "owner" | "local" | "none" };
 };
 
 export type NodeRecord = {
   peerKey: IrohEndpointKey;
   label: string;
   description: NodeDescription;
-  addedBy: string;
-  lastSeen: number;
+  addedBy?: string;
+  lastSeen?: number;
   inviteId?: string;
   ownerDevice?: string;
+  parentPeerKey?: string;
 };
 export type NodeInvite = {
+  parentPeerKey?: string;
   inviteId: string;
   label: string;
-  createdAt: number;
+  createdAt?: number;
   expiresAt: number;
   status: "open" | "pending" | "approved" | "denied" | "expired";
   pending?: {

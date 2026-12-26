@@ -593,6 +593,7 @@ defineDiscordVoiceTests((harness) => {
 
   it("transcribes with media config hot-reloaded after the voice session started", async () => {
     const audioModel = (model: string): OpenClawConfig => ({
+      plugins: { enabled: false },
       tools: { media: { models: [{ provider: "openai", model, capabilities: ["audio"] }] } },
     });
     const owner: OpenClawConfig = { commands: { ownerAllowFrom: ["discord:100000000000000001"] } };

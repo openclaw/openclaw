@@ -1,7 +1,7 @@
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
-import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { getSkillDisplayName, SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
@@ -35,20 +35,41 @@ class SkillChip extends WidgetType {
 const noSkillDecorations = {
   ranges: Decoration.none,
   editing: undefined,
-  hasDollar: false,
+  hasSkillSyntax: false,
   plain: true,
   images: false,
   firstContent: -1,
+  leadingEnd: -1,
   maxCommandNameLength: 0,
 };
 
+export function readComposerSkillChips(
+  value: string,
+  editingAt?: number,
+): ComposerSkillReference[] {
+  const leading = /^\s*\/(s_[a-z0-9_]{1,9}_[a-f0-9]{20})(?=\s|$)/u.exec(value);
+  const start = value.search(/\S/u);
+  const end = leading?.[0].length ?? -1;
+  const command = leading
+    ? SLASH_COMMANDS.find(
+        (entry) =>
+          entry.name === leading[1] && entry.source === "skill" && entry.skillReferenceable,
+      )
+    : undefined;
+  return command && (editingAt === undefined || editingAt <= start || editingAt > end)
+    ? [{ start, end, name: command.name, label: getSkillDisplayName(command) }]
+    : readComposerSkillReferences(value, editingAt);
+}
+
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
-  if (!value.includes("$")) {
+  if (!value.includes("$") && !value.includes("/")) {
     return noSkillDecorations;
   }
+  const firstContent = value.search(/\S/u);
+  const leadingEnd = /^\s*\/\S*/u.exec(value)?.[0].length ?? -1;
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
-    readComposerSkillReferences(value).flatMap((reference) => {
+    readComposerSkillChips(value).flatMap((reference) => {
       const { start, end, name, label } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;
@@ -60,10 +81,11 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
   return {
     ranges,
     editing,
-    hasDollar: true,
+    hasSkillSyntax: true,
     plain: !/[`~\t]| {4}/u.test(value),
     images: value.includes("!["),
-    firstContent: value.search(/\S/u),
+    firstContent,
+    leadingEnd,
     maxCommandNameLength:
       maxCommandNameLength ??
       SLASH_COMMANDS.reduce((max, command) => Math.max(max, command.name.length), 0),
@@ -77,7 +99,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   update(value, transaction) {
     const refreshed = transaction.effects.find((effect) => effect.is(skillCatalogChanged));
     if (refreshed) {
-      if (!value.hasDollar && !transaction.docChanged) {
+      if (!value.hasSkillSyntax && !transaction.docChanged) {
         return value;
       }
       return decorations(transaction.newDoc.toString(), refreshed.value ?? value.editing?.end);
@@ -102,12 +124,26 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       }
       return value;
     }
-    let hasDollar = value.hasDollar;
-    if (!hasDollar) {
-      transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
-        hasDollar ||= inserted.toString().includes("$");
+    if (value.leadingEnd >= 0) {
+      let commandChanged = false;
+      transaction.changes.iterChangedRanges((from) => {
+        commandChanged ||= from <= value.leadingEnd;
       });
-      if (!hasDollar) {
+      return commandChanged
+        ? decorations(
+            transaction.newDoc.toString(),
+            transaction.isUserEvent("input.type")
+              ? transaction.state.selection.main.head
+              : undefined,
+          )
+        : value;
+    }
+    if (!value.hasSkillSyntax) {
+      let hasSkillSyntax = false;
+      transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
+        hasSkillSyntax ||= /[$/]/u.test(inserted.toString());
+      });
+      if (!hasSkillSyntax) {
         return value;
       }
     }
@@ -122,7 +158,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const line = !value.plain ? doc.lineAt(from) : undefined;
       reparse =
         from <= value.firstContent ||
-        /[$`~\t\\[\]!|]/u.test(removed + added) ||
+        /[$/`~\t\\[\]!|]/u.test(removed + added) ||
         (line !== undefined &&
           (from <= line.from + 4 ||
             /^[ \t]/u.test(line.text) ||
@@ -148,7 +184,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     return decorations(
       text,
       transaction.isUserEvent("input.type") ? transaction.state.selection.main.head : undefined,
-      value.hasDollar ? value.maxCommandNameLength : undefined,
+      value.hasSkillSyntax ? value.maxCommandNameLength : undefined,
     );
   },
   provide: (field) => [
@@ -172,7 +208,7 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
     composerAtomicEditing(
       (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
       undefined,
-      /^[-a-zA-Z0-9_:]/u,
+      (state, from) => (state.sliceDoc(from, from + 1) === "/" ? /^\S/u : /^[-a-zA-Z0-9_:]/u),
       () => !input.disabled && !input.readOnly,
     ),
   ];

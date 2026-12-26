@@ -109,6 +109,35 @@ struct OnboardingFirstRunTests {
         #expect(events == ["primary:claw.example", "complete", "close", "refresh", "dashboard"])
     }
 
+    @Test(arguments: [
+        (mode: "remote", transport: "direct", url: "wss://claw.example", clears: true),
+        (mode: "remote", transport: "direct", url: "wss://other.example", clears: false),
+        (mode: "remote", transport: "ssh", url: "wss://claw.example", clears: false),
+        (mode: "local", transport: "direct", url: "wss://claw.example", clears: false),
+    ])
+    func `removing a claw clears only its own primary connection`(
+        mode: String, transport: String, url: String, clears: Bool) async throws
+    {
+        let configPath = TestIsolation.tempConfigPath()
+        defer { try? FileManager.default.removeItem(atPath: configPath) }
+        try await TestIsolation.withIsolatedState(env: ["OPENCLAW_CONFIG_PATH": configPath]) {
+            let original: [String: Any] = ["gateway": ["mode": mode, "remote": [
+                "transport": transport, "url": url, "sshTarget": "me@other.example", "token": "existing-token",
+            ]]]
+            try JSONSerialization.data(withJSONObject: original).write(to: URL(fileURLWithPath: configPath))
+            var saved: [[String: Any]] = []
+            let state = AppState(preview: true, gatewayConfigSaver: { root, _ in
+                saved.append(root)
+                return true
+            })
+            state._testEnableGatewayConfigSync()
+            #expect(state.connectionMode == (mode == "local" ? .local : .remote))
+            try MacOpenClawIDJoinCompletion.deselectPrimary("Claw.example", state: state)
+            #expect(saved.count == (clears ? 1 : 0))
+            #expect(saved.allSatisfy { ($0["gateway"] as? [String: Any])?["remote"] == nil })
+        }
+    }
+
     @Test func `failed migration preserves credentials and leaves join incomplete`() async throws {
         let configPath = TestIsolation.tempConfigPath()
         defer { try? FileManager.default.removeItem(atPath: configPath) }

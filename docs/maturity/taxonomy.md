@@ -7,7 +7,7 @@ summary: "Reference for the product areas and categories behind the OpenClaw mat
 
 # Maturity taxonomy
 
-The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2035 capabilities.
+The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2072 capabilities.
 
 ## How to read this page
 
@@ -54,7 +54,7 @@ Categories: [Channel Actions Commands and Approvals](/channels/groups), [Channel
 
 **Observability**: M3 Beta. OTel, Prometheus, logging, and diagnostics docs exist. Needs a public "what operators should look at first" maturity pass.
 
-Categories: [Health and Repair](/gateway/health) (LTS), [Logging](/logging) (LTS), [Diagnostic Collection](/gateway/diagnostics), [Telemetry Export](/plugins/hooks), [Session Diagnostics](/gateway/opentelemetry) (LTS).
+Categories: [Health and Repair](/gateway/health) (LTS), [Logging](/gateway/logging) (LTS), [Diagnostic Collection](/gateway/diagnostics), [Telemetry Export](/plugins/hooks), [Session Diagnostics](/gateway/opentelemetry) (LTS).
 
 <a id="control-ui" />
 <a id="gateway-web-app" />
@@ -150,7 +150,7 @@ Categories: [Media and Sharing](/platforms/ios), [Chat and Sessions](/platforms/
 
 **Windows via WSL2**: M3 Beta. Recommended Windows path with systemd/user-service guidance and boot-chain docs. Promote after repeated install/update scorecards.
 
-Categories: [WSL Setup](/platforms/windows) (LTS), [CLI](/platforms/windows) (LTS), [Gateway Service Lifecycle](/platforms/windows) (LTS), [Gateway Access and Exposure](/gateway/authentication) (LTS), [Diagnostics and Repair](/platforms/windows) (LTS), [Browser and Control UI](/tools/browser-wsl2-windows-remote-cdp-troubleshooting).
+Categories: [WSL Setup](/platforms/windows) (LTS), [CLI](/platforms/windows) (LTS), [Gateway Service Lifecycle](/platforms/windows) (LTS), [Gateway Access and Exposure](/gateway/authentication) (LTS), [Diagnostics and Repair](/platforms/windows) (LTS), [Browser and Control UI](/tools/browser/troubleshooting).
 
 <a id="chromeos-raspberry-pi-and-small-linux-devices" />
 <a id="raspberry-pi-and-small-linux-devices" />
@@ -271,7 +271,7 @@ Categories: [Channel Setup and Operations](/channels/signal), [Access and Identi
 
 **Regional channel cohort**: M2 Alpha. Important regional coverage, but public support level should be calibrated per account type, upstream approval, and maintainer proof.
 
-Categories: [Channel Setup and Operations](/channels/index), Access and Identity, Conversation Routing and Delivery, Media and Rich Content.
+Categories: [Channel Setup and Operations](/channels/index), [Access and Identity](/channels/pairing), [Conversation Routing and Delivery](/channels/channel-routing), [Media and Rich Content](/channels/feishu).
 
 **Current catalog members:** [Feishu](/channels/feishu), [QQ bot](/channels/qqbot), [WeChat](/channels/wechat), [WeCom](/channels/wecom), [Yuanbao](/channels/yuanbao), [Zalo](/channels/zalo), [Zalo ClawBot](/channels/zaloclawbot), [Zalo personal](/channels/zalouser)
 
@@ -280,7 +280,7 @@ Categories: [Channel Setup and Operations](/channels/index), Access and Identity
 
 **Community channel cohort**: M2 Alpha. Supported surfaces exist, but maturity likely varies by upstream and maintainer coverage. Score individually later.
 
-Categories: Channel Setup and Operations, Access and Identity, Conversation Routing and Delivery, Media and Rich Content.
+Categories: [Channel Setup and Operations](/channels/index), [Access and Identity](/channels/pairing), [Conversation Routing and Delivery](/channels/channel-routing), [Media and Rich Content](/channels/mattermost).
 
 **Current catalog members:** [Buzz](/channels/buzz), [ClickClack](/channels/clickclack), [IRC](/channels/irc), [LINE](/channels/line), [Mattermost](/channels/mattermost), [Nextcloud Talk](/channels/nextcloud-talk), [Nostr](/channels/nostr), [Raft](/channels/raft), [Reef](/channels/reef), [SMS](/channels/sms), [Synology Chat](/channels/synology-chat), [Tlon](/channels/tlon), [Twitch](/channels/twitch)
 

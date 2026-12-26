@@ -84,3 +84,35 @@ it("shows the same rows live, in deltas, and in history for one transcript", () 
   expect(live.toSpliced(4, 1)).toEqual(history.toSpliced(4, 1));
   expect(live[4]).toEqual({ ...history[4], [META]: { id: "m8", seq: 8 } });
 });
+
+it("refreshes the chat when a silent ending retires earlier activity from its run", () => {
+  const run = { [META]: { runId: "wake" } };
+  const call = { ...transcript[1], ...run, stopReason: "toolUse" };
+  const result = { ...transcript[2], ...run, isError: true };
+  const final = { ...assistant(4, [text("NO_REPLY")]), ...run, stopReason: "stop" };
+  const request = { sessionKey: "agent:main:main" };
+  const live = projectSessionMessagePayload({ ...request, message: call });
+  expect(live.payload?.message).toMatchObject(run);
+  for (const historyDelta of [false, true]) {
+    const end = projectSessionMessagePayload({ ...request, message: final, historyDelta });
+    expect(end.requiresHistoryReset).toBe(true);
+  }
+  const project = (...messages: unknown[]) => {
+    const page = projectChatDisplayMessagesWithState([call, result, ...messages]);
+    return page.messages.map((row) => row[META]);
+  };
+  const hidden = { ...run[META], silentTurnActivity: true };
+  expect(project(final)).toEqual([hidden, hidden]);
+  const help = { ...final, content: [text("Which file should I use?")] };
+  expect(project(help, final)).toEqual([run[META], run[META], run[META]]);
+  const caption = {
+    ...assistant(3, [text("Release chart"), { type: "image", url: "/media/chart.png" }]),
+    [META]: { ...run[META], id: "chart" },
+    phase: "commentary",
+  };
+  const page = projectChatDisplayMessagesWithState([caption, final], {
+    includeCommentaryFallbacks: true,
+  });
+  expect(page.messages).toMatchObject([{ content: [text("Release chart"), { type: "image" }] }]);
+  expect(page.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
+});

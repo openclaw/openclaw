@@ -1,4 +1,5 @@
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
+import type { SessionMembershipSeed } from "./session-membership-facts.types.js";
 import type { StoredMessageReactionSummary } from "./session-reaction-store.types.js";
 import type { SessionSuggestionListParams } from "./session-sharing-store.types.js";
 
@@ -21,6 +22,7 @@ export type SessionSuggestionsWorkerInput = SharingInput<"session-suggestions"> 
 export type SessionMembershipFactsWorkerInput = SharingInput<"session-membership-facts"> & {
   sessionKeys?: readonly string[];
   continuation?: CanonicalSessionReaderContinuation;
+  seed?: SessionMembershipSeed;
 };
 
 export type SessionReactionsWorkerInput = SharingInput<"session-reactions"> & {

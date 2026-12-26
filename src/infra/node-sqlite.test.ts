@@ -460,7 +460,7 @@ const unloadable = () => {
   throw new Error("dlopen failed");
 };
 
-function fixture(overrides: Parameters<typeof mockBunSqliteNativeBoundary>[0] = {}) {
+function fixture(overrides: Parameters<typeof mockBunSqliteNativeBoundary>[0]) {
   const native = mockBunSqliteNativeBoundary(overrides);
   return { ...native, ensure: ensureSqliteLibrarySelected };
 }

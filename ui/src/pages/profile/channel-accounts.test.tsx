@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
@@ -32,11 +33,7 @@ it("disambiguates channel labels in linear work and updates retained rows", asyn
   expect(reads).toBeLessThan(10 * accounts.length);
   const retained = title();
   accounts = accounts.slice(0, 1);
-  fixture.emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: { reason: "profile-identity" },
-  });
+  fixture.emitEvent(gatewayEventFrame("sessions.changed", { reason: "profile-identity" }));
   await waitForSolid(() => expect(title()?.textContent).toBe("Slack"));
   expect(title()).toBe(retained);
 });

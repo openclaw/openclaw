@@ -76,11 +76,8 @@ describe("memory entry origins", () => {
   const revision = () => row("SELECT revision FROM memory_index_state WHERE id = 1");
   const seedTombstones = (sessionIds: string[], createdAt = 1_000, reason = "forgotten") =>
     seedMemoryForgetTombstones({ agentId: "main", sessionIds, createdAt, reason });
-  const prune = (
-    entryKeys: string[],
-    retainedEntryKeys = new Set<string>(),
-    workspaceDir = stateDir,
-  ) => pruneMemoryEntryOrigins({ workspaceDir, agentIds: ["main"], entryKeys, retainedEntryKeys });
+  const prune = (entryKeys: string[], retainedEntryKeys = new Set<string>()) =>
+    pruneMemoryEntryOrigins({ agentIds: ["main"], entryKeys, retainedEntryKeys });
   const remove = (
     filter: Omit<Parameters<typeof deleteMemoryEntryOriginsInDatabase>[1], "agentId">,
   ) =>
@@ -270,42 +267,21 @@ describe("memory entry origins", () => {
     expect(await list()).toEqual(original);
   });
 
-  it.each(["DREAMS.md"])(
-    "preserves %s, indexed and retained origins when retiring staged claims",
-    async (diaryName) => {
-      const workspaceDir = path.join(stateDir, "workspace");
-      await fs.mkdir(workspaceDir);
-      const diaryPath = path.join(workspaceDir, diaryName);
-      await fs.writeFile(diaryPath, `${promotionMarker("diary")}\n- Retained diary excerpt.\n`);
-      const retainedEntryKeys = new Set(["current", "staged"]);
-      await record(
-        ["current", "diary", "expired", "indexed", "shared", "staged"].map((key) =>
-          origin(key, key),
-        ),
-      );
-      const db = database();
-      db.prepare(
-        "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, ?, 'memory', 1, 2, ?, 'fts-only', ?, x'', 1000)",
-      ).run(
-        "older-memory",
-        "MEMORY.md",
-        "older-memory-hash",
-        `# Memory\n${promotionMarker("indexed")}`,
-      );
-      await prune(
-        ["diary", "expired", "indexed", "shared", "staged", "current"],
-        retainedEntryKeys,
-        workspaceDir,
-      );
-      expect((await list()).map((entry) => entry.entryKey)).toEqual([
-        "current",
-        "diary",
-        "indexed",
-        "staged",
-      ]);
-      await fs.unlink(diaryPath);
-      await prune(["diary"], retainedEntryKeys, workspaceDir);
-      expect(await list({ entryKeys: ["diary"] })).toEqual([]);
-    },
-  );
+  it("preserves indexed and retained origins when retiring staged claims", async () => {
+    const retainedEntryKeys = new Set(["current", "staged"]);
+    await record(
+      ["current", "expired", "indexed", "shared", "staged"].map((key) => origin(key, key)),
+    );
+    const db = database();
+    db.prepare(
+      "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, ?, 'memory', 1, 2, ?, 'fts-only', ?, x'', 1000)",
+    ).run(
+      "older-memory",
+      "MEMORY.md",
+      "older-memory-hash",
+      `# Memory\n${promotionMarker("indexed")}`,
+    );
+    await prune(["expired", "indexed", "shared", "staged", "current"], retainedEntryKeys);
+    expect((await list()).map((entry) => entry.entryKey)).toEqual(["current", "indexed", "staged"]);
+  });
 });

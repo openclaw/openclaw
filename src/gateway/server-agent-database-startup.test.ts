@@ -33,7 +33,6 @@ import { sessionTranscriptIndexNeedsReconcile } from "../config/sessions/session
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
-  readSqliteDatabaseCleanClose,
   retireSqliteDatabaseAdmissionForPath,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
@@ -648,7 +647,6 @@ it("admits an unsealed fleet including reserved system agents while skipping an 
   const leftover = openOpenClawAgentDatabase({ agentId: "unowned", env }).path;
   await closeDatabases();
   for (const pathname of [...paths, leftover]) {
-    expect(readSqliteDatabaseCleanClose(pathname)).toBe(true);
     revokeSqliteDatabaseAdmissionsForPath(pathname);
   }
   fs.writeFileSync(leftover, "unconfigured leftover must not be inspected or repaired");

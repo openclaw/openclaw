@@ -29,14 +29,14 @@ function navigationCandidatesSql(
   identitySeq: Expression<number | null>,
   event: Expression<string>,
   navigationValid: Expression<number>,
-  eventIds: readonly string[],
+  eventIds: readonly string[] | undefined,
 ): RawBuilder<SqlBool> {
   const member =
     /* kysely-allow-raw: fixed member alias in the candidate enumeration below. */ sql.ref<string>(
       "member.value",
     );
   const match =
-    eventIds.length > 32
+    eventIds === undefined || eventIds.length > 32
       ? /* kysely-allow-raw: keep the member guard; callers filter large sets without a quadratic scan. */ sql<SqlBool>`true`
       : /* kysely-allow-raw: bound substrings only narrow candidates before exact JavaScript matching. */ sql<SqlBool>`(${sql.join(
           eventIds.map((id) => sql`${engineStringPosition(database, member, sql.val(id))} > 0`),
@@ -49,10 +49,12 @@ function navigationCandidatesSql(
     ) ELSE true END`;
 }
 
+export function canFilterTranscriptEventId(id: string): boolean {
+  return toUSVString(id) === id && !id.includes("\0");
+}
+
 function canFilterEventIds(eventIds: readonly string[] | undefined): eventIds is readonly string[] {
-  return (
-    eventIds !== undefined && eventIds.every((id) => toUSVString(id) === id && !id.includes("\0"))
-  );
+  return eventIds !== undefined && eventIds.every(canFilterTranscriptEventId);
 }
 
 function unindexedNavigationQuery(
@@ -78,14 +80,14 @@ function unindexedNavigationQuery(
     ])
     .where("event.session_id", "=", projection.resolved.sessionId)
     .where("identity.seq", "is", null)
-    .$if(canFilterEventIds(eventIds), (filtered) =>
+    .$if(eventIds !== undefined, (filtered) =>
       filtered.where((eb) =>
         navigationCandidatesSql(
           projection.database.db,
           eb.ref("identity.seq"),
           event,
           eb.ref("event.navigation_valid"),
-          eventIds!,
+          canFilterEventIds(eventIds) ? eventIds : undefined,
         ),
       ),
     );

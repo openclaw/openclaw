@@ -25,15 +25,15 @@ it.each([
   ["force", undefined, FOUR_HOURS_MS, true, false, false],
   ["due", undefined, FOUR_HOURS_MS, false, false, false],
   ["due", "06:05", 5 * 60_000, true, false, true],
-  ["due", "06:05", FOUR_HOURS_MS, false, false, false],
-  ["due", "12:00", 5 * 60_000, false, false, false],
+  ["due", "06:05", FOUR_HOURS_MS, true, false, false],
+  ["due", "12:00", 5 * 60_000, true, false, false],
   ["due", "06:05", FOUR_HOURS_MS, true, true, false],
   ["due", "06:05", 5 * 60_000, true, false, false, "01:00"],
-  ["due", "12:00", 5 * 60_000, false, false, false, "01:00"],
+  ["due", "12:00", 5 * 60_000, true, false, false, "01:00"],
   ["due", "06:05", 5 * 60_000, true, false, false, undefined, true],
-  ["due", "12:00", 5 * 60_000, false, false, false, undefined, true],
+  ["due", "12:00", 5 * 60_000, true, false, false, undefined, true],
   ["due", "06:05", 5 * 60_000, true, false, false, "01:00", "before-due"],
-  ["due", "12:00", 5 * 60_000, false, false, false, "01:00", "before-due"],
+  ["due", "12:00", 5 * 60_000, true, false, false, "01:00", "before-due"],
 ] as const)(
   "delivers %s after edit %s and delay %s (delivered: %s, new window: %s, reload: %s, replacement: %s, paused: %s)",
   (
@@ -157,6 +157,10 @@ it.each([
                 : null,
             });
             if (paused === "before-due") {
+              const stored = await loadCronJobsStore(storePath);
+              expect(
+                stored.jobs.find((storedJob) => storedJob.id === job.id)?.state.admissionDeferred,
+              ).toBeUndefined();
               cron.stop();
               await cron.waitForIdle();
               cron = new CronService(deps);

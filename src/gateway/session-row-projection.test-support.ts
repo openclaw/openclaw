@@ -32,6 +32,7 @@ import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { createSessionRowChildActivity } from "./session-row-child-activity.js";
 import { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
+import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
@@ -278,13 +279,20 @@ export function createSessionRowProjectionFixture(params: {
         ? query.parentSessionKey
         : query.parentSessionKey?.key;
     const identities =
+      query.usageOwnerCandidates?.idsOrKeys ??
       query.candidateSessionIdsOrKeys ??
       (query.sessionIdOrKey ? new Set([query.sessionIdOrKey]) : undefined);
     const matchingKeys =
       identities &&
       new Set(
         [...rows.values()]
-          .filter((row) => identities.has(row.key) || identities.has(row.entry.sessionId))
+          .filter(
+            (row) =>
+              identities.has(row.key) ||
+              identities.has(row.entry.sessionId) ||
+              (query.usageOwnerCandidates?.includeHistory &&
+                row.entry.usageFamilySessionIds?.some((sessionId) => identities.has(sessionId))),
+          )
           .map((row) => row.key),
       );
     const selected = matching(query).filter(
@@ -295,6 +303,7 @@ export function createSessionRowProjectionFixture(params: {
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
+    configRefresh: false,
     readRestoredCompletion: () => undefined,
     readSidebarMoveAncestors: () =>
       readLinkedAncestorIds(
@@ -354,6 +363,8 @@ export function createSessionRowProjectionFixture(params: {
         : undefined;
     },
     capture: describe,
+    // This fixture excludes incognito entries from its durable row index.
+    captureIncognitoEvent: () => undefined,
     findBySessionId: (query) =>
       [...rows.values()].filter(
         (row) =>
@@ -373,9 +384,8 @@ export function createSessionRowProjectionFixture(params: {
     ancestorRows: () => undefined,
     setArchivePageSize: () => {},
     ...createSessionRowModelFactsReader({
-      rows: () => rows.values(),
+      rows,
       rowsForKey: (key) => matching({ key }),
-      lookup: describe,
       dirty: new Set(),
       onFactsChange: revisions.onFactsChange,
       readSourceEntry: (_row, key) => store[key],
@@ -413,8 +423,15 @@ export function createSessionRowProjectionFixture(params: {
     },
     ensureMaterialized: () => Promise.resolve(),
     prepareSelection: () => undefined,
-    withSelectionPreparation: (consume) => consume(),
+    withSelectionPreparation: (consume, environmentId) =>
+      environmentId
+        ? createSessionRowPlacementProjection(undefined, () => undefined).withDeviceFilter(
+            environmentId,
+            consume,
+          )
+        : consume(),
     needsSelectionPreparation: () => false,
+    needsEntryPreparation: () => false,
     prepareMembership: () => Promise.resolve(),
     needsMembershipPreparation: () => false,
     sessionGroupTargets: () => {
@@ -475,6 +492,7 @@ export function createSessionRowProjectionFixture(params: {
     needsMaterialization: false,
     membershipPublished: true,
     getPolicyConfig: () => cfg,
+    isConfirmedAbsent: () => false,
     exactSharingTarget(config, query) {
       return !disposed && config === cfg
         ? (projection.sharingTarget(query) ?? undefined)
@@ -486,6 +504,7 @@ export function createSessionRowProjectionFixture(params: {
     get disclosureRevision() {
       return disposed ? undefined : revisions.disclosure();
     },
+    selectedSessionStore: () => undefined,
     physicalPaths: (locator) => [locator],
     state: {
       get revision() {

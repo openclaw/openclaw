@@ -466,14 +466,8 @@ openclaw-chat-details[hidden],
     opacity: 0.5;
   }
   &[data-state="running"] {
-    background: linear-gradient(
-      90deg,
-      var(--info) 0%,
-      color-mix(in srgb, var(--info) 45%, transparent) 50%,
-      var(--info) 100%
-    );
-    background-size: 200% 100%;
-    animation: chat-details-flow 1.8s linear infinite;
+    background: var(--info);
+    animation: run-breathe 4.8s ease-in-out infinite;
   }
 }
 .chat-details__process,
@@ -511,11 +505,6 @@ button.chat-details__process:is(:hover, :focus-visible) {
 @keyframes chat-details-pulse {
   50% {
     opacity: 0.35;
-  }
-}
-@keyframes chat-details-flow {
-  to {
-    background-position: -200% 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

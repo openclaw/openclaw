@@ -125,11 +125,16 @@ export type ModelServiceTierObservation = {
 };
 
 export type PreparedAccountCatalogAccess = {
+  invalidateAt: (at: number) => void;
   reconcileAuth: (
     authStore: AuthProfileStore,
     includesProvider: (provider: string) => boolean,
     profileIds?: readonly string[],
   ) => void;
+  readPublishedOutcomes: (
+    profileId: string,
+    credential: AuthProfileCredential,
+  ) => readonly ProviderCatalogOutcome[] | undefined;
   readServiceTierObservations: (params: {
     identityKey: string;
     modelId: string;

@@ -75,6 +75,9 @@ export function createCausedAbortError(cause: ChatAbortDiagnosticReason): Caused
 }
 
 export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReason {
+  if (isAgentRunResetAbortReason(reason)) {
+    return "reset";
+  }
   if (isAgentRunRestartAbortReason(reason) || isGatewayRestartDrainError(reason)) {
     return "restart";
   }
@@ -87,6 +90,17 @@ export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReas
     return cause;
   }
   return isSignalTimeoutReason(reason) ? "timeout" : "external_signal";
+}
+
+const QUEUE_CLEARS_WITHOUT_STOP: ReadonlySet<ChatAbortDiagnosticReason> = new Set([
+  "reset",
+  "provider-review",
+  "placement-move",
+  "interrupt",
+]);
+
+export function isQueueClearedWithoutStop(reason: unknown): boolean {
+  return QUEUE_CLEARS_WITHOUT_STOP.has(readAgentRunAbortCause(reason));
 }
 
 export function createAgentRunToolAbortError(reason: unknown): Error {
@@ -117,6 +131,13 @@ export function describeStoppedRunToolResult(reason: unknown): string | undefine
 
 export function isAgentRunDirectAbortReason(value: unknown): boolean {
   return hasAgentRunAbortCode(value, AGENT_RUN_DIRECT_ABORT_ERROR_CODE);
+}
+
+export function isAgentRunResetAbortReason(value: unknown): boolean {
+  return (
+    (isAgentRunDirectAbortReason(value) || isAgentRunRestartAbortReason(value)) &&
+    asOptionalRecord(value)?.abortCause === "reset"
+  );
 }
 
 export function isUserInitiatedAgentRunAbortReason(value: unknown): boolean {
@@ -207,6 +228,9 @@ export function resolveAgentRunAbortLifecycleFields(signal: AbortSignal | undefi
   if (!signal?.aborted) {
     return {};
   }
+  if (isAgentRunResetAbortReason(signal.reason)) {
+    return { aborted: true, stopReason: AGENT_RUN_ABORTED_STOP_REASON };
+  }
   const stopReason =
     isAgentRunRestartAbortReason(signal.reason) || isGatewayRestartDrainError(signal.reason)
       ? AGENT_RUN_RESTART_ABORT_STOP_REASON
@@ -261,7 +285,7 @@ export function resolveAgentRunErrorLifecycleFields(
   if (abortFields.aborted) {
     return abortFields;
   }
-  if (isAgentRunDirectAbortReason(error)) {
+  if (isAgentRunDirectAbortReason(error) || isAgentRunResetAbortReason(error)) {
     return { aborted: true, stopReason: directAbortStopReason(error) };
   }
   if (isAgentRunRestartAbortReason(error)) {

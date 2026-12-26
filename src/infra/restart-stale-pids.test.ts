@@ -4,6 +4,7 @@ import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import * as sleep from "../utils/sleep.js";
 import { readGatewayLockProcessCmdline } from "./gateway-lock-process.js";
@@ -251,10 +252,7 @@ beforeEach(() => {
   vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe.skipIf(process.platform === "win32")("restart-stale-pids", () => {
   it.each(["none", "owner", "PID", "unknown PID"] as const)(

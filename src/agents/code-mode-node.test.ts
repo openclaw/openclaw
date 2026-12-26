@@ -2,8 +2,9 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import { symlink } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
@@ -117,8 +118,24 @@ async function runNodeProbe(
 ): Promise<unknown> {
   return withTempDir("code-mode-probe-", async (directory) => {
     const trace = path.join(directory, "threads");
-    const fixture = new URL(workerUrl);
+    let fixture = new URL(workerUrl);
     if (traceThreads) {
+      // Keep TypeScript loader work under strace out of the first cell's execution budget.
+      const { build } = await import("esbuild");
+      const outfile = path.join(directory, "watchdog.mjs");
+      await symlink(
+        fileURLToPath(new URL("../../node_modules", import.meta.url)),
+        path.join(directory, "node_modules"),
+      );
+      await build({
+        entryPoints: [fileURLToPath(workerUrl)],
+        outfile,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        packages: "external",
+      });
+      fixture = pathToFileURL(outfile);
       fixture.searchParams.set("threadTrace", trace);
     }
     const bootstrap = await writeSealedRuntimeProcessFixture(directory, "worker", {

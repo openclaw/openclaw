@@ -10,20 +10,22 @@ import type { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 
 export type DevicePolicyRead = { scope: Accessor<unknown>; value: Accessor<void> };
 
+export function savedDeviceConfig(config: RuntimeConfigState) {
+  return config.configSnapshot?.valid &&
+    !config.configReadFailed &&
+    !config.configRecoveryError &&
+    !config.configNeedsApply
+    ? currentSavedConfig(config)
+    : null;
+}
+
 export function devicePolicyViewProps(
   devices: DevicesPageDataState,
   config: RuntimeConfigState,
   connectedWithRead: boolean,
 ) {
   return {
-    savedConfig:
-      connectedWithRead &&
-      config.configSnapshot?.valid &&
-      !config.configReadFailed &&
-      !config.configRecoveryError &&
-      !config.configNeedsApply
-        ? currentSavedConfig(config)
-        : null,
+    savedConfig: connectedWithRead ? savedDeviceConfig(config) : null,
     configLoading: config.configLoading,
     configSaving: config.configSaving,
     configFormMode: config.configFormMode,
