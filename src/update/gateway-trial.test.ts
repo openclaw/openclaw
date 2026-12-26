@@ -48,7 +48,10 @@ import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
 import { recordUpdateRunOwedStep } from "../infra/update-run-ledger.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
-import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import {
+  createPluginMaintenanceRetry,
+  renderUpdateRunSummary,
+} from "../infra/update-run-notice.js";
 import { owesAutomaticPluginRetry, selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import {
   getUpdateRunAsync,
@@ -822,6 +825,57 @@ it.each([true, false])(
     expect(owesAutomaticPluginRetry([maintained!], VERSION)).toBe(!settled);
   },
 );
+
+it("keeps an earlier plugin update failure until a retry confirms recovery", async () => {
+  await useState("openclaw-trial-plugin-earlier-failure-");
+  openOpenClawStateDatabase({ env: process.env });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  await writes.recordUpdateRunStepAsync(run.runId, {
+    step: "plugins",
+    status: "failed",
+    endedAtMs: Date.now(),
+    failureFacts: [createPluginMaintenanceRetry("update", ["earlier-plugin"]).fact],
+    detail: "Registry unavailable.",
+  });
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(
+    createPluginRecord({ id: "my-plugin", status: "error", activated: true, enabled: true }),
+  );
+  setActivePluginRegistry(registry, "unloaded", "default");
+  onTestFinished(resetPluginRuntimeStateForTest);
+  const maintenance = (warnings: { reason: string; message: string }[]) => ({
+    stdout: JSON.stringify(
+      createPostCorePluginUpdateResult({ status: warnings.length ? "warning" : "ok", warnings }),
+    ),
+    stderr: "",
+    code: 0,
+    signal: null,
+    killed: false,
+    termination: "exit" as const,
+  });
+  const command = Promise.withResolvers<SpawnResult>();
+  vi.mocked(runCommandWithTimeout).mockImplementationOnce(() => command.promise);
+  await writeTrial({
+    ...trialFor(run.runId, "committed"),
+    version: VERSION,
+    outcome: { status: "succeeded", at: Date.now() },
+  });
+  const summary = async () => renderUpdateRunSummary((await getUpdateRunAsync(run.runId))!);
+
+  await bootReady();
+  expect(await getUpdateRunAsync(run.runId)).toMatchObject({ status: "succeeded" });
+  expect(await summary()).toContain("earlier-plugin");
+
+  setActivePluginRegistry(createEmptyPluginRegistry(), "loaded", "default");
+  command.resolve(maintenance([{ reason: "plugin-config-conflict", message: "Deferred." }]));
+  await Promise.all(backgroundWork);
+  expect(await summary()).toContain("earlier-plugin");
+
+  vi.mocked(runCommandWithTimeout).mockResolvedValueOnce(maintenance([]));
+  await bootReady();
+  await Promise.all(backgroundWork);
+  expect(await summary()).not.toContain("earlier-plugin");
+});
 
 it("lets a launcher child exit naturally while its IPC peer remains connected", async ({
   signal,
