@@ -43,7 +43,7 @@ export class OpenAIQuicksilverTranscript {
   private publicationBytes = 0;
   private publicOutputOpen = false;
   private pendingReadback?: PublicReadback;
-  private publicReadback?: ReadonlySet<string>;
+  private publicReadback?: { eventIds: ReadonlySet<string>; allowUnkeyed: boolean };
 
   append(event: TranscriptEvent): void {
     const last = this.entries.at(-1);
@@ -77,12 +77,17 @@ export class OpenAIQuicksilverTranscript {
     } else {
       const id = event.kind === "transcript-delta" ? event.clientEventId : undefined;
       const pending = this.pendingReadback;
-      // A delayed acknowledgment can arrive after the answer. Keep the answer
-      // eligible for its own command ID while publishing unrelated speech.
-      if (pending && (id ? pending.eventIds.has(id) : !this.publicOutputOpen)) {
+      const active = this.publicReadback;
+      // Keep spaces within a phrase. A blank from another command is not its first word.
+      if (active && !event.text.trim()) {
+        if (id && !active.eventIds.has(id)) {
+          return;
+        }
+      } else if (pending && (id ? pending.eventIds.has(id) : !this.publicOutputOpen)) {
         this.startPublicReadback(pending, target);
-      } else if (id && this.publicReadback && !this.publicReadback.has(id)) {
-        this.endPublicReadback(target);
+      } else if (active && (id ? !active.eventIds.has(id) : !active.allowUnkeyed)) {
+        // A delayed acknowledgment ends the old speech without claiming the queued answer.
+        this.publish(this.consumePublication(), target);
       }
       this.publicOutputOpen = true;
     }
@@ -163,8 +168,12 @@ export class OpenAIQuicksilverTranscript {
   }
 
   expectPublicSpeech(): void {
-    // An unbound speakable request can still be in flight before the first delta.
+    // A send is not a speech boundary. Keep accepting the old command's
+    // fragments, but the next unkeyed speech can belong to the new request.
     this.publicOutputOpen = true;
+    if (this.publicReadback) {
+      this.publicReadback.allowUnkeyed = false;
+    }
   }
 
   queuePublicReadback(readback: PublicReadback): void {
@@ -175,15 +184,8 @@ export class OpenAIQuicksilverTranscript {
     this.pendingReadback = undefined;
     this.publish(this.consumePublication(), target);
     this.partialRole = undefined;
-    this.publicReadback = readback.eventIds;
+    this.publicReadback = { eventIds: readback.eventIds, allowUnkeyed: true };
     readback.deliver();
-  }
-
-  endPublicReadback(target: PublicationTarget): void {
-    this.pendingReadback = undefined;
-    if (this.publicReadback) {
-      this.publish(this.consumePublication(), target);
-    }
   }
 
   private consumePublication(): RealtimeVoiceAgentConsultTranscriptEntry[] {
