@@ -524,6 +524,37 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each(["", ". Supported values are: low."])(
+    "recognizes a named field across proxy encodings (%s)",
+    (suffix) => {
+      const message =
+        "Invalid value for 'reasoning.effort': " +
+        JSON.stringify({ value: "café", message: "too many requests" }) +
+        suffix;
+      const encoded = JSON.stringify({ error: { message } }).replace("é", "\\u00e9");
+      for (const errorMessage of [message, "400 " + encoded]) {
+        const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+        expect(isRateLimitAssistantError(assistant)).toBe(false);
+        expect(
+          shouldRetryFailoverSignal({
+            signal: buildAssistantFailoverSignal(assistant),
+            classification: null,
+          }),
+        ).toBe(false);
+      }
+    },
+  );
+
+  it.each([
+    'Invalid request: {"status":503,"message":"too many requests"}',
+    'Invalid value: {"error":{"message":"too many requests"}}. Supported values are: low.',
+    'Invalid choice {"attempts":[{"status":429,"details":"too many requests"}]}. Supported values are: low.',
+    'Invalid choice {"broken":"too many requests"',
+  ])("preserves ambiguous or incomplete failure evidence %s", (errorMessage) => {
+    const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+    expect(isRateLimitAssistantError(assistant)).toBe(true);
+  });
+
   it("keeps transient markers inside rejected values separate from service errors", () => {
     fc.assert(
       fc.property(

@@ -1,14 +1,15 @@
 import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
 
-const REJECTED_INPUT =
-  /\b(?:invalid (?:request|choice|value)|unsupported value|param(?:eter)? incorrect)\s*:?\s*$/iu;
+const REJECTED_VALUE =
+  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?\s*:?\s*$/iu;
+const REJECTED_REQUEST = /\b(?:invalid request|param(?:eter)? incorrect)\s*:?\s*$/iu;
 
 export function withoutRejectedInput(raw: string, depth = 0): string {
-  if (depth > 4 || !raw.includes('"') || !/supported values(?: are)?:/iu.test(raw)) {
+  if (depth > 4 || !raw.includes('"') || !/\b(?:invalid|unsupported|incorrect)\b/iu.test(raw)) {
     return raw;
   }
   let text = "";
@@ -16,10 +17,11 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw)) {
     const prefix = raw.slice(offset, startIndex);
     let value = json;
-    if (
-      REJECTED_INPUT.test(prefix) &&
-      /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(raw.slice(endIndex + 1))
-    ) {
+    const echoed =
+      REJECTED_VALUE.test(prefix) ||
+      (REJECTED_REQUEST.test(prefix) &&
+        /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(raw.slice(endIndex + 1)));
+    if (echoed) {
       const data = safeParseJson(json);
       const record = asOptionalRecord(data);
       if (
@@ -35,7 +37,16 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
       if (message) {
         const prose = withoutRejectedInput(message, depth + 1);
         if (prose !== message) {
-          value = json.replaceAll(JSON.stringify(message), () => JSON.stringify(prose));
+          const envelope = safeParseJsonRecord(json);
+          if (envelope) {
+            value = JSON.stringify(envelope, (key, field: unknown) =>
+              (key === "message" || key === "details" || key === "error") &&
+              typeof field === "string" &&
+              field.trim() === message
+                ? prose
+                : field,
+            );
+          }
         }
       }
     }
