@@ -285,7 +285,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (!narration && entry.mode === "narration") ||
         (includeLiveToolOutput && !entry.includeLiveToolOutput)
       ) {
-        await this.#requestSubscribe(entry, { waiter });
+        const queued = !opening && waiter.deadline && entry.wireRequest;
+        const upgrade = this.#requestSubscribe(entry, { waiter });
+        await (queued ? bounded(upgrade) : upgrade);
         signal?.throwIfAborted();
       }
       if (this.#retired) {
@@ -319,7 +321,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (
         abandoned ||
         (interrupted && entry.admission === "uncertain") ||
-        (opening && isSentTimeout(error))
+        ((opening || waiter.deadline !== undefined) && isSentTimeout(error))
       ) {
         entry.admission = "uncertain";
         entry.cleanupRequired ??= waiter;
@@ -329,14 +331,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.pending.delete(waiter);
       const cleanup = entry.cleanupRequired;
       const cleanupByCaller = entry.handles.size && cleanup?.opening?.cleanupByCaller;
-      const fallback = entry.plainFallback && entry.admission === "active";
+      const reconcile =
+        (entry.plainFallback || waiter.deadline !== undefined) && entry.admission === "active";
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
         await this.#cleanup(entry, waiter.retainFailedCleanup, Boolean(opening));
-      } else if (!entry.pending.size && (fallback || (cleanup && !cleanupByCaller))) {
+      } else if (!entry.pending.size && (reconcile || (cleanup && !cleanupByCaller))) {
         entry.plainFallback = null;
-        void this.#cleanup(entry, cleanup?.retainFailedCleanup ?? waiter.retainFailedCleanup).catch(
-          () => undefined,
-        );
+        const retain = cleanup?.retainFailedCleanup ?? waiter.retainFailedCleanup;
+        void this.#cleanup(entry, retain).catch(() => undefined);
       } else if (
         entry.admission === "pending" &&
         !entry.pending.size &&
@@ -672,9 +674,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (options.repair && (entry.repair !== options.repair || this.#retired)) {
         return { key: entry.key };
       }
-      if (!options.repair) {
-        entry.retiring = undefined;
-      }
+      entry.retiring = undefined;
       const response = result ?? null;
       const responseKey = response && "key" in response ? response.key : undefined;
       entry.key =
