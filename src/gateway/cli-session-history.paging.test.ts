@@ -495,15 +495,19 @@ it("reads only the new part of Claude's file when it grows, and all of it when i
       });
 
       await fs.appendFile(filePath, `${native("slow-open", undefined, 1006)}\n`);
-      const readWhileNewerFinishes = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
-      readWhileNewerFinishes.mockImplementationOnce(async (...args) => {
+      let newerOpen: ReturnType<typeof read> | undefined;
+      const readWhileNewerOpens = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+      readWhileNewerOpens.mockImplementationOnce(async (...args) => {
         await fs.appendFile(filePath, `${native("newer-open", undefined, 1007)}\n`);
-        expect(await read()).toMatchObject({ ids: ["later-answer", "slow-open", "newer-open"] });
+        newerOpen = read();
         return readers.readSessionMessagesPageWithStatsAsync(...args);
       });
       expect(
-        await read({ ...readers, readSessionMessagesPageWithStatsAsync: readWhileNewerFinishes }),
+        await read({ ...readers, readSessionMessagesPageWithStatsAsync: readWhileNewerOpens }),
       ).toMatchObject({ ids: ["steer", "later-answer", "slow-open"] });
+      const newer = await expectDefined(newerOpen, "overlapping open");
+      expect(newer).toMatchObject({ ids: ["later-answer", "slow-open", "newer-open"] });
+      expect(newer.imported).toBeLessThan(15);
       expect(await read()).toMatchObject({
         ids: ["later-answer", "slow-open", "newer-open"],
         imported: 0,

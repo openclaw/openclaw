@@ -11,13 +11,13 @@ import type {
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
 import { sqlPublicationAnchor, type EngineConnection } from "../infra/sql-connection.js";
+import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import {
   resolveHistoryAnchorPageRange,
   resolveTranscriptPageEnd,
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -78,7 +78,7 @@ type ResumePoint = {
   coverage: ReturnType<typeof nativeAnswerCoverage>;
 };
 const indexes = new Map<string, CachedIndex>();
-const pendingBuilds = new Map<string, Promise<void>>();
+const openings = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
 const CHECKPOINT_BYTES = 1024 * 1024;
 
@@ -201,9 +201,19 @@ function nativeAnswerCoverage() {
   };
 }
 
-export async function prepareCliSessionHistoryReader(
+export function prepareCliSessionHistoryReader(params: ChatHistoryPageParams, readers: Readers) {
+  const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
+  return enqueueKeyedTask({
+    tails: openings,
+    key: identity,
+    task: () => openCliSessionHistory(params, readers, identity),
+  });
+}
+
+async function openCliSessionHistory(
   params: ChatHistoryPageParams,
   readers: Readers,
+  identity: string,
 ) {
   if (params.ignoreCliSessionImports) {
     return undefined;
@@ -244,7 +254,6 @@ export async function prepareCliSessionHistoryReader(
     projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
   };
-  const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
   if (!source) {
     retire(identity);
@@ -254,18 +263,9 @@ export async function prepareCliSessionHistoryReader(
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
-  const findCached = () => {
-    const found = revision?.database ? indexes.get(identity) : undefined;
-    return found?.database === revision?.database && found?.key === key ? found : undefined;
-  };
-  let cached = findCached();
-  const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
-  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
-  for (let pending = findPending(); !cached && pending; pending = findPending()) {
-    await pending;
-    cached = findCached();
-  }
-  const stale = cached || !revision?.database ? undefined : indexes.get(identity);
+  const stored = revision?.database ? indexes.get(identity) : undefined;
+  let cached = stored?.database === revision?.database && stored?.key === key ? stored : undefined;
+  const stale = cached ? undefined : stored;
   let grown: CachedIndex | undefined;
   if (
     stale?.readers === 0 &&
@@ -296,10 +296,6 @@ export async function prepareCliSessionHistoryReader(
       (params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex());
-    const build = createDeferredCore();
-    if (buildKey) {
-      pendingBuilds.set(buildKey, build.promise);
-    }
     try {
       const coverage = resume?.coverage ?? nativeAnswerCoverage();
       if (resume) {
@@ -394,13 +390,11 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish(coverage.covered);
-      const published = indexes.get(identity)?.resume?.source;
       if (
         activeSource &&
         revision?.database &&
         currentSource &&
-        isSameOrLonger(currentSource, source) &&
-        (!published || isSameOrLonger(source, published))
+        isSameOrLonger(currentSource, source)
       ) {
         cached = {
           database: revision?.database,
@@ -439,11 +433,6 @@ export async function prepareCliSessionHistoryReader(
         throw error;
       }
       grown = undefined;
-    } finally {
-      if (buildKey) {
-        pendingBuilds.delete(buildKey);
-      }
-      build.resolve();
     }
   }
   if (cached.database) {
