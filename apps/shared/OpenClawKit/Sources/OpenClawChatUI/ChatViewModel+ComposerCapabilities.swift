@@ -338,6 +338,7 @@ extension OpenClawChatViewModel {
         }
         self.composerCapabilityState.loadGeneration &+= 1
         let loadGeneration = self.composerCapabilityState.loadGeneration
+        self.composerCapabilityState.missedChanges = false
         if !self.composerCapabilityOwnerMatches {
             self.composerCapabilityState.addRows = nil
             self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()

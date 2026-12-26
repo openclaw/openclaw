@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import XCTest
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -239,7 +240,12 @@ private actor ChatSendHydrationGateway {
         if params["includeApprovals"] as? Bool == true {
             payload["approvalReplay"] = ["participantApprovals": [["id": "opening-approval"]]]
         }
-        if let openingHistory, params["initialHistory"] != nil {
+        if let cursor = (params["initialHistory"] as? [String: Any])?["cursor"] as? String {
+            payload["key"] = try XCTUnwrap(params["key"] as? String)
+            let history: [String: Any] = cursor == "rewritten"
+                ? ["kind": "reset"] : ["kind": "delta", "messages": [], "deltaCursor": "tip"]
+            payload["initialHistory"] = ["ok": true, "payload": history] as [String: Any]
+        } else if let openingHistory, params["initialHistory"] != nil {
             switch openingHistory {
             case .bundled, .active:
                 let key = try XCTUnwrap(params["key"] as? String)
@@ -407,6 +413,20 @@ final class ChatSendHydrationTests: XCTestCase {
             for approvals in [false, true] {
                 try await self.checkOpeningChat(outcome: outcome, approvals: approvals)
             }
+        }
+    }
+
+    func testReturningToAChatReadsTheCursorAnswerFromTheSubscription() async throws {
+        for (cursor, kind) in [("current", "delta"), ("rewritten", "reset")] {
+            let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .bundled)
+            let gateway = try await self.connectOpeningChat(fixture, approvals: false)
+            let transport = IOSGatewayChatTransport(gateway: gateway)
+            let read = try await transport.subscribeWithOpeningPage(sessionKey: "agent:main:main", cursor: cursor)
+            let page = try await XCTUnwrap(read)()
+            XCTAssertEqual(page?.kind, kind)
+            let historyReads = await fixture.historyReads
+            XCTAssertEqual(historyReads, 0)
+            await gateway.disconnect()
         }
     }
 
@@ -810,11 +830,11 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
-    private func holdForegroundHealth(_ app: NodeAppModel) async throws -> ChatSendHydrationGateway {
+    private func holdForegroundHealth(
+        _ app: NodeAppModel,
+        phase: ScenePhase = .active) async throws -> ChatSendHydrationGateway
+    {
         let fixture = ChatSendHydrationGateway()
-        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
-            try await fixture.receive(socket: socket, message: message)
-        })
         let url = try XCTUnwrap(URL(string: "ws://resume-chat.invalid"))
         let stableID = "overview-\(UUID().uuidString)"
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
@@ -839,7 +859,11 @@ final class ChatSendHydrationTests: XCTestCase {
             url: url,
             credentials: .init(),
             connectOptions: options,
-            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: {
+                GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+                    try await fixture.receive(socket: socket, message: message)
+                })
+            })),
             onConnected: {},
             onDisconnected: { _ in },
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
@@ -847,40 +871,31 @@ final class ChatSendHydrationTests: XCTestCase {
         app.setScenePhase(.background)
         try await Task.sleep(for: .milliseconds(3100))
         await fixture.armHealth()
-        app.setScenePhase(.active)
+        app.setScenePhase(phase)
         await fixture.waitForHeldHealth()
         return fixture
     }
 
-    private func nodeLoop(stopped: XCTestExpectation) -> Task<Void, Never> {
-        let cleanup = AsyncTestGate()
-        return Task {
-            await cleanup.wait()
-            stopped.fulfill()
+    func testOpeningTheAppReplacesAnUnresponsiveSocketWithoutRestartingTheRoute() async throws {
+        let app = NodeAppModel()
+        let fixture = try await self.holdForegroundHealth(app, phase: .inactive)
+        app.focusChatSession("agent:main:focused")
+        let loop = Task<Void, Never> { _ = try? await Task.sleep(for: .seconds(60)) }
+        defer { loop.cancel() }
+        app._test_setGatewayLoopTasks(node: loop, operator: loop)
+        let stale = await app.operatorSession.currentRoute()
+        XCTAssertNotNil(stale)
+
+        for _ in 0..<300 {
+            if let route = await app.operatorSession.currentRoute(), route != stale { break }
+            try await Task.sleep(for: .milliseconds(10))
         }
-    }
-
-    func testDroppedOperatorDuringForegroundHealthAlsoRetiresTheNodeLoop() async throws {
-        let app = NodeAppModel()
-        let fixture = try await self.holdForegroundHealth(app)
-        let stopped = self.expectation(description: "Foreground recovery cancels the stale node loop")
-        app._test_setGatewayLoopTasks(node: self.nodeLoop(stopped: stopped))
-
-        app.invalidateOperatorTalkRoute()
-        await app.operatorSession.disconnect()
-        try await fixture.releaseHealth()
-        await self.fulfillment(of: [stopped], timeout: 3)
-    }
-
-    func testSameInputConnectStillRestartsTheRetainedRouteOnForegroundTimeout() async throws {
-        let app = NodeAppModel()
-        let fixture = try await self.holdForegroundHealth(app)
-        let stopped = self.expectation(description: "A foreground timeout cancels the retained node loop")
-        app._test_setGatewayLoopTasks(node: self.nodeLoop(stopped: stopped), operator: Task {})
-        app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
-        XCTAssertTrue(app.isOperatorGatewayConnected)
-
-        await self.fulfillment(of: [stopped], timeout: 3)
+        let replacement = await app.operatorSession.currentRoute()
+        XCTAssertNotNil(replacement)
+        XCTAssertNotEqual(replacement, stale)
+        XCTAssertTrue(app.isBackgrounded, "Opening is not microphone admission")
+        XCTAssertFalse(loop.isCancelled)
+        XCTAssertEqual(app.chatSessionKey, "agent:main:focused")
         try await fixture.releaseHealth()
     }
 

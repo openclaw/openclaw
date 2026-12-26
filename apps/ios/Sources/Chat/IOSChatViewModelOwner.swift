@@ -86,6 +86,7 @@ final class IOSChatViewModelOwner {
 
     private var wasConnected = false
     @ObservationIgnored private var needsInitialLoad = false
+    @ObservationIgnored private var recoveriesBeforeReconnect: UInt64 = 0
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
@@ -106,6 +107,9 @@ final class IOSChatViewModelOwner {
         let authorityChanged = self.controlUIInputs != nil && controlUIInputs != nil &&
             self.controlUIInputs != controlUIInputs
         let reconnected = connected && !self.wasConnected
+        if !connected, self.wasConnected {
+            self.recoveriesBeforeReconnect = self.viewModel?.transportRecoveryCount ?? 0
+        }
         self.wasConnected = connected
         if authorityChanged { self.viewModel?.retireQuestionAuthority() }
         if let viewModel, !viewModel.isQuestionAuthorityRetired, !authorityChanged,
@@ -127,7 +131,9 @@ final class IOSChatViewModelOwner {
                 guard appModel.isSceneActive else { return }
                 self.needsInitialLoad = false
                 viewModel.load()
-            } else if reconnected {
+            } else if reconnected, viewModel.messages.isEmpty ||
+                viewModel.transportRecoveryCount == self.recoveriesBeforeReconnect
+            {
                 viewModel.refresh()
             }
             return
@@ -193,6 +199,7 @@ final class IOSChatViewModelOwner {
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
+        self.recoveriesBeforeReconnect = 0
         self.needsInitialLoad = transcript != nil
         if let transcript {
             viewModel.showRestoredTranscript(transcript)

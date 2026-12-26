@@ -236,10 +236,23 @@ public actor GatewayNodeSession {
     }
 
     public func disconnect() async {
-        let detached = self.detachChannel(resetConnectionHistory: true)
+        await self.disconnect(resetConnectionHistory: true)
+    }
+
+    public func pause() async {
+        await self.disconnect(resetConnectionHistory: false)
+    }
+
+    private func disconnect(resetConnectionHistory: Bool) async {
+        let detached = self.detachChannel(resetConnectionHistory: resetConnectionHistory)
         if detached.channel != nil || !self.isExecutingLifecycleCallback() {
             await detached.teardown?.value
         }
+    }
+
+    public func recoverAfterSuspension(replacing route: GatewayNodeSessionRoute? = nil) async {
+        if let route, !self.isCurrentRoute(route) { return }
+        await self.channel?.recoverAfterSuspension(replacing: route?.socketGeneration)
     }
 
     private func detachChannel(
