@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
@@ -16,6 +17,7 @@ vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
   readDaemonRuntimePinForInstall: pinSnapshotMock,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
@@ -132,6 +134,7 @@ vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
 }));
 
 const installedCommand = () => installedPlan().programArguments;
+const launcherDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function installedPlan() {
   expect(mocks.service.install).toHaveBeenCalledOnce();
@@ -348,30 +351,53 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    ["keeps", {}, true],
-    ["drops for an explicit runtime", { runtime: "node" as const }, true],
-    ["refuses a missing", {}, false],
-  ])("%s unsaved wrapper from an earlier install", async (_case, opts, present) => {
-    const legacy = path.resolve("/opt/legacy/node-wrapper");
-    mocks.service.isLoaded.mockResolvedValue(true);
-    mocks.service.readCommand.mockResolvedValue({
-      programArguments: [legacy, "node", "run", "--host", "gateway.local"],
-      environment: {},
-    });
-    if (!present) {
+    ["keeps a wrapper", "wrapper", {}],
+    ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
+    ["does not save a standalone build", "standalone", {}],
+    ["refuses a missing launcher", "missing", {}],
+    ["refuses an unidentified launcher", "bad-manifest", {}],
+  ] as const)("%s from an earlier install", async (_case, kind, opts) => {
+    const dir = launcherDirs.make("openclaw-node-launcher-");
+    const launcher = path.join(dir, "openclaw");
+    if (kind === "standalone" || kind === "bad-manifest") {
+      writeFileSync(
+        path.join(dir, "manifest.json"),
+        kind === "bad-manifest"
+          ? "{}"
+          : JSON.stringify({
+              schemaVersion: 1,
+              mode: "jit",
+              executable: { path: "openclaw" },
+              runtime: { path: "runtime" },
+              openclaw: { version: "2026.12.21" },
+              bun: { version: "1.4.4" },
+            }),
+      );
+    }
+    if (kind === "missing") {
       vi.spyOn(fs, "stat").mockRejectedValueOnce(new Error("ENOENT"));
     }
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [launcher, "node", "run", "--host", "gateway.local"],
+      environment: {},
+    });
     await runNodeDaemonInstall({ force: true, ...opts });
-    if (!present) {
+    if (kind === "missing" || kind === "bad-manifest") {
       expect(mocks.runtime.error).toHaveBeenCalledWith(
-        expect.stringContaining(`starts through ${legacy}, which is no longer an executable file`),
+        expect.stringContaining(
+          `starts through ${launcher}, which ${kind === "missing" ? "is no longer an executable file" : "could not be identified"}`,
+        ),
       );
       expect(mocks.service.install).not.toHaveBeenCalled();
       return;
     }
-    const kept = !("runtime" in opts);
-    expect(installedCommand()[0] === legacy).toBe(kept);
-    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(kept ? legacy : undefined);
+    if (kind === "wrapper") {
+      expect(installedCommand()[0]).toBe(launcher);
+    }
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      kind === "wrapper" ? launcher : undefined,
+    );
   });
 
   it.each([undefined, "fixture-secret"])(

@@ -26,7 +26,6 @@ import {
   resolveNodeProgramArguments,
   resolveOpenClawWrapperPath,
 } from "../../daemon/program-args.js";
-import { isBunRuntime, isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   buildPlatformRuntimeLogHints,
   buildPlatformServiceStartHints,
@@ -119,17 +118,10 @@ async function resolveUnsavedNodeWrapper(
   programArguments: readonly string[] | undefined,
 ): Promise<{ path?: string; refusal?: string }> {
   const [launcher, command, action] = programArguments ?? [];
-  if (
-    !launcher ||
-    command !== "node" ||
-    action !== "run" ||
-    !path.isAbsolute(launcher) ||
-    isNodeRuntime(launcher) ||
-    isBunRuntime(launcher)
-  ) {
+  if (!launcher || command !== "node" || action !== "run" || !path.isAbsolute(launcher)) {
     return {};
   }
-  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value to start OpenClaw directly, then run ${formatCliCommand("openclaw node install --force")} again.`;
+  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value (a single space in PowerShell) to start OpenClaw directly, then run ${formatCliCommand("openclaw node install --force")} again.`;
   let standalone: boolean;
   try {
     standalone = isStandaloneRuntimeExecutable(launcher);
@@ -195,28 +187,19 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
-  let unsavedWrapper: string | undefined;
-  if (
+  const unsaved: { path?: string; refusal?: string } =
     process.env.OPENCLAW_WRAPPER === undefined &&
     existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
-    opts.runtime === undefined &&
-    opts.runtimePath === undefined &&
     opts.restoreServiceCli === undefined
-  ) {
-    const unsaved = await resolveUnsavedNodeWrapper(existingManagedCommand?.programArguments);
-    if (unsaved.refusal) {
-      fail(unsaved.refusal);
-      return;
-    }
-    unsavedWrapper = unsaved.path;
-  }
+      ? await resolveUnsavedNodeWrapper(existingManagedCommand?.programArguments)
+      : {};
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
     OPENCLAW_HOME: process.env.OPENCLAW_HOME,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ??
       existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
-      unsavedWrapper,
+      unsaved.path,
   };
   const containerBlock = existingManagedCommand
     ? undefined
@@ -300,6 +283,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     if (!json) {
       defaultRuntime.log(`Reinstall with: ${formatCliCommand("openclaw node install --force")}`);
     }
+    return;
+  }
+  if (unsaved.refusal) {
+    fail(unsaved.refusal);
     return;
   }
   const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
