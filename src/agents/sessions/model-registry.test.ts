@@ -9,8 +9,12 @@ import {
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { getApiProvider } from "@openclaw/ai/internal/runtime";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
+import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { materializeRuntimeConfig } from "../../config/materialize.js";
+import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
@@ -320,34 +324,76 @@ describe("ModelRegistry", () => {
     );
   });
 
-  it.each(["persisted", "registered"] as const)("preserves %s model metadata", (source) => {
+  it.each([
+    ["persisted", 128_000, undefined],
+    ["registered", 128_000, undefined],
+    ["configured", undefined, 32_000],
+    ["configured", 32_768, 32_768],
+  ] as const)("preserves %s model metadata (%s)", async (source, limit, budget) => {
     const model = {
       id: "shared-model",
       name: "Shared model",
       reasoning: false,
       input: ["text"] as const,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      parameterCount: 4_000_000_000,
-      family: "meta",
-      maxTokens: 128_000,
+      ...(source === "configured" ? {} : { parameterCount: 4_000_000_000, family: "meta" }),
+      maxTokens: limit ?? 32_768,
       contextWindow: 1_000_000,
       contextTokens: 872_000,
     };
     const config: ProviderConfigInput = {
-      api: "openai-responses",
+      api: source === "configured" ? "anthropic-messages" : "openai-responses",
       baseUrl: "https://models.example/v1",
       models: [{ ...model, input: [...model.input] }],
     };
-    const registry =
-      source === "persisted"
-        ? createRegistry(writeRoot({ fixture: config }))
-        : ModelRegistry.inMemory(AuthStorage.inMemory());
-    if (source === "registered") {
-      registry.registerProvider("fixture", config);
+    let registry: ModelRegistry;
+    if (source === "configured") {
+      const { maxTokens: _maxTokens, ...withoutLimit } = model;
+      const rawModel = {
+        ...withoutLimit,
+        input: [...model.input],
+        ...(limit === undefined ? {} : { maxTokens: limit }),
+      };
+      const validated = validateConfigObjectRaw({
+        models: { providers: { fixture: { ...config, models: [rawModel] } } },
+      });
+      assert(validated.ok);
+      const metadata = ownerSnapshot("fixture");
+      const runtime = materializeRuntimeConfig(validated.config);
+      registry = capturedRegistry(null, apiKeyAuth("fixture", "fixture-key"), {
+        config: runtime,
+        pluginCatalogs: [],
+        pluginMetadataSnapshot: metadata,
+      });
+      expect(validateConfigObjectRaw(runtime).ok).toBe(true);
+    } else {
+      registry =
+        source === "persisted"
+          ? createRegistry(writeRoot({ fixture: config }))
+          : ModelRegistry.inMemory(AuthStorage.inMemory());
+      if (source === "registered") {
+        registry.registerProvider("fixture", config);
+      }
     }
     expect(registry.getError()).toBeUndefined();
     for (const candidate of [registry, registry.fork(AuthStorage.inMemory())]) {
-      expect(candidate.find("fixture", model.id)).toMatchObject(model);
+      const selected = candidate.find("fixture", model.id);
+      expect(selected).toMatchObject(model);
+      if (budget !== undefined) {
+        assert(selected);
+        expect(selected.api).toBe("anthropic-messages");
+        const anthropic = { ...selected, api: "anthropic-messages" as const };
+        const options = resolveAnthropicTransportOptions(anthropic, { reasoning: "off" });
+        const { params } = await buildAnthropicRequest(
+          anthropic,
+          { messages: [] },
+          options,
+          "transport",
+          false,
+          false,
+        );
+        expect(params.max_tokens).toBe(budget);
+      }
     }
   });
 
