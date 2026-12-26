@@ -437,14 +437,18 @@ describe("CronService restart catch-up", () => {
   );
 
   it.each([
-    { day: 24, reason: "auth" as const, repair: true },
-    { day: 24, reason: "overloaded" as const, repair: false },
-    { day: 1, reason: "auth" as const, repair: false },
-  ])(
-    "checks the calendar before a backoff-delayed $reason deadline on Dec $day",
-    async ({ day, reason, repair }) => {
+    { day: 24, result: "auth", duration: 45_000, delay: 75_000, repair: true },
+    { day: 24, result: "overloaded", duration: 45_000, delay: 75_000, repair: false },
+    { day: 1, result: "auth", duration: 45_000, delay: 75_000, repair: false },
+    { day: 24, result: "ok", duration: 59_500, delay: 61_500, repair: true },
+    { day: 24, result: "skipped", duration: 59_000, delay: 61_000, repair: true },
+    { day: 1, result: "ok", duration: 59_500, delay: 61_500, repair: false },
+  ] as const)(
+    "checks the calendar for a delayed deadline after $result on Dec $day",
+    async ({ day, result, duration, delay, repair }) => {
       const lastRunAtMs = Date.UTC(2026, 11, day);
-      const deadline = lastRunAtMs + 75_000;
+      const failed = result === "auth" || result === "overloaded";
+      const deadline = lastRunAtMs + delay;
       vi.setSystemTime(repair ? deadline : deadline - 1_000);
       await using h = await restartFixture({
         schedule: { kind: "cron", expr: "0,1 9 1 * ?", tz: "Asia/Tokyo" },
@@ -452,10 +456,10 @@ describe("CronService restart catch-up", () => {
         payload: { kind: "agentTurn", message: "monthly" },
         state: {
           lastRunAtMs,
-          lastDurationMs: 45_000,
-          lastRunStatus: "error",
-          lastErrorReason: reason,
-          consecutiveErrors: 1,
+          lastDurationMs: duration,
+          lastRunStatus: failed ? "error" : result,
+          lastErrorReason: failed ? result : undefined,
+          consecutiveErrors: failed ? 1 : 0,
           nextRunAtMs: deadline,
         },
       });
@@ -463,6 +467,42 @@ describe("CronService restart catch-up", () => {
       expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(
         repair ? time("2027-01-01T00:00Z") : deadline,
       );
+    },
+  );
+
+  it.each([
+    { day: 24, history: "no fire", duration: 45_500, delay: 75_500, repair: true },
+    { day: 1, history: "no fire", duration: 45_500, delay: 75_500, repair: false },
+    { day: 24, history: "old 429", duration: 29_999, delay: 60_000, repair: true },
+    { day: 24, history: "new 429", duration: 45_500, delay: 75_500, repair: false },
+  ])(
+    "checks a monthly trigger after $history on Dec $day",
+    async ({ day, history, duration, delay, repair }) => {
+      const start = Date.UTC(2026, 11, day, 9);
+      const evaluatedAt = start + duration;
+      const nextRunAtMs = start + delay;
+      vi.setSystemTime(nextRunAtMs - 1_000);
+      const failed = history === "new 429";
+      await using h = await restartFixture({
+        schedule: { kind: "cron", expr: "0,1 9 1 * ?", tz: "UTC" },
+        trigger: { script: "json({ fire: false })" },
+        updatedAtMs: evaluatedAt,
+        state: {
+          lastTriggerEvalAtMs: evaluatedAt,
+          nextRunAtMs,
+          ...(history !== "no fire" && {
+            lastRunAtMs: failed ? start : start - 86_400_000,
+            lastDurationMs: duration,
+            lastRunStatus: "error" as const,
+            lastErrorReason: "rate_limit" as const,
+            consecutiveErrors: failed ? 1 : 0,
+          }),
+        },
+      });
+      expect(h.cron.getJob("restart-job")?.state).toMatchObject({
+        lastTriggerEvalAtMs: evaluatedAt,
+        nextRunAtMs: repair ? time("2027-01-01T09:00Z") : nextRunAtMs,
+      });
     },
   );
 

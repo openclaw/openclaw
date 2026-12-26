@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
@@ -318,6 +319,27 @@ function mayBePendingCronRetry(job: CronJob, slot: number, backoffUntilMs: numbe
   );
 }
 
+export function resolveCronRefireStartMs(job: CronJob, slot: number): number | undefined {
+  if (job.schedule.kind !== "cron") {
+    return undefined;
+  }
+  const activatedAt = job.state.scheduleActivatedAtMs ?? 0;
+  if (job.trigger) {
+    const evaluatedAt = job.state.lastTriggerEvalAtMs;
+    return evaluatedAt === job.updatedAtMs &&
+      evaluatedAt >= activatedAt &&
+      slot === evaluatedAt + resolveCronTriggerMinIntervalMs()
+      ? evaluatedAt
+      : undefined;
+  }
+  const status = resolveJobLastRunStatus(job);
+  if ((status !== "ok" && status !== "skipped") || (job.state.lastRunAtMs ?? 0) < activatedAt) {
+    return undefined;
+  }
+  const endedAt = resolveJobLastRunEndedAtMs(job);
+  return endedAt !== undefined && slot === endedAt + MIN_REFIRE_GAP_MS ? endedAt : undefined;
+}
+
 export function isLegacyCronSlot(job: CronJob): boolean {
   const { schedule, state } = job;
   const slot = state.nextRunAtMs;
@@ -331,17 +353,24 @@ export function isLegacyCronSlot(job: CronJob): boolean {
     state.admissionDeferred ||
     state.startupCatchupAtMs === slot ||
     state.pacedNextRunAtMs === slot ||
-    state.forcePreservedNextRunAtMs === slot ||
-    hasPendingCronTriggerInterval(job, slot - 1)
+    state.forcePreservedNextRunAtMs === slot
   ) {
     return false;
   }
-  const backoff = resolveJobErrorBackoffUntilMs(job);
+  const refireStart = resolveCronRefireStartMs(job, slot);
+  if (refireStart === undefined && hasPendingCronTriggerInterval(job, slot - 1)) {
+    return false;
+  }
+  const newerEvaluation =
+    job.trigger &&
+    state.lastTriggerEvalAtMs !== undefined &&
+    state.lastTriggerEvalAtMs > (resolveJobLastRunEndedAtMs(job) ?? 0);
+  const backoff = newerEvaluation ? undefined : resolveJobErrorBackoffUntilMs(job);
   if (backoff !== undefined && mayBePendingCronRetry(job, slot, backoff)) {
     return false;
   }
   const offset = resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule));
-  const endedAt = slot === backoff ? resolveJobLastRunEndedAtMs(job) : undefined;
+  const endedAt = slot === backoff ? resolveJobLastRunEndedAtMs(job) : refireStart;
   try {
     return matchesOnlyLegacyCronExpression(
       schedule,
@@ -369,7 +398,8 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   const backoffUntilMs = resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS);
   if (
     (backoffUntilMs !== undefined && nowMs < backoffUntilMs && nextRun <= backoffUntilMs) ||
-    hasPendingCronTriggerInterval(job, nowMs)
+    hasPendingCronTriggerInterval(job, nowMs) ||
+    resolveCronRefireStartMs(job, nextRun) !== undefined
   ) {
     return false;
   }

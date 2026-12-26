@@ -41,9 +41,9 @@ function resolveCronFromSchedule(schedule: { tz?: string; expr?: unknown }) {
 export function matchesOnlyLegacyCronExpression(
   schedule: Extract<CronSchedule, { kind: "cron" }>,
   slotMs: number,
-  backoffStartMs?: number,
+  intervalStartMs?: number,
 ): boolean {
-  if (backoffStartMs === undefined && slotMs % 1_000 !== 0) {
+  if (intervalStartMs === undefined && slotMs % 1_000 !== 0) {
     return false;
   }
   const resolved = resolveCronFromSchedule(schedule);
@@ -52,10 +52,10 @@ export function matchesOnlyLegacyCronExpression(
   }
   const { cron, timezone } = resolved;
   const matches = (calendar: Cron) => {
-    if (backoffStartMs === undefined) {
+    if (intervalStartMs === undefined) {
       return matchesCronOccurrence(calendar, new Date(slotMs));
     }
-    const next = computeNextCronRunAtMs(calendar, timezone, backoffStartMs);
+    const next = computeNextCronRunAtMs(calendar, timezone, intervalStartMs);
     return next !== undefined && next <= slotMs;
   };
   return !matches(cron) && matches(resolveCachedCron(schedule.expr.trim(), timezone));
