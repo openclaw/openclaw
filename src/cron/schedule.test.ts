@@ -86,6 +86,70 @@ describe("cron schedule", () => {
     );
   });
 
+  describe("day-of-month beyond a crossed month's length", () => {
+    it.each([
+      [
+        "leap-day anniversary keeps its previous occurrence",
+        "0 0 29 2 *",
+        "2028-06-01T00:00:00.000Z",
+        "2032-02-29T00:00:00.000Z",
+        "2028-02-29T00:00:00.000Z",
+      ],
+      [
+        "impossible February 31 never matches",
+        "0 0 31 2 *",
+        "2028-03-02T00:00:00.000Z",
+        undefined,
+        undefined,
+      ],
+    ] as const)("%s", (_label, expr, now, next, previous) => {
+      expectOccurrences({ kind: "cron", expr, tz: "UTC" }, now, next, previous);
+    });
+
+    it("keeps a pre-1970 previous occurrence", () => {
+      expect(
+        computePreviousRunAtMs(
+          { kind: "cron", expr: "0 0 29 2 *", tz: "UTC" },
+          Date.parse("1968-06-01T00:00:00.000Z"),
+        ),
+      ).toBe(Date.parse("1968-02-29T00:00:00.000Z"));
+    });
+
+    it("advances on a fractional reference instead of looping", () => {
+      expect(
+        computePreviousRunAtMs(
+          { kind: "cron", expr: "0 0 29 2 *", tz: "UTC" },
+          Date.parse("2028-02-29T00:00:00.000Z") + 0.5,
+        ),
+      ).toBe(Date.parse("2028-02-29T00:00:00.000Z"));
+    });
+
+    it("widens the probe when the first run lands after the reference", () => {
+      expect(
+        computePreviousRunAtMs(
+          { kind: "cron", expr: "0 0 29 2 *", tz: "UTC" },
+          Date.parse("2026-11-10T00:00:00.000Z"),
+        ),
+      ).toBe(Date.parse("2024-02-29T00:00:00.000Z"));
+    });
+
+    it("bounds fallback work for dense wildcard matches", () => {
+      const spy = vi.spyOn(Cron.prototype, "nextRun");
+      try {
+        expect(
+          computePreviousRunAtMs(
+            { kind: "cron", expr: "* * * 29 2 *", tz: "UTC" },
+            Date.parse("2028-06-01T00:00:00.000Z"),
+          ),
+        ).toBe(Date.parse("2028-02-29T23:59:59.000Z"));
+      } finally {
+        const calls = spy.mock.calls.length;
+        spy.mockRestore();
+        expect(calls).toBeLessThanOrEqual(64);
+      }
+    });
+  });
+
   const maxDateMs = 8_640_000_000_000_000n;
   it.each([
     ...[
