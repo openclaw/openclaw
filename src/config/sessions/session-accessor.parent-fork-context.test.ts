@@ -369,6 +369,7 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
     after: [
       mark("m1", "last", "e2", "keep"),
       { ...mark("m2", "last", "e2"), label: null },
+      { ...mark("m3", "last", "e2"), parentId: 5 },
       branch("b"),
     ],
     labels: { e2: "keep" },

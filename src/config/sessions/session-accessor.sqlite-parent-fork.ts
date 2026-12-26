@@ -317,12 +317,9 @@ function selectForkLabels(entries: Iterable<TranscriptEvent>, copiedIds: Readonl
   const latest = new Map<string, ParentForkSourceTranscript["labelsToWrite"][number]>();
   for (const entry of entries) {
     if (
-      isRecord(entry) &&
+      isIndexedSessionEntry(entry) &&
       entry.type === "label" &&
-      typeof entry.id === "string" &&
-      typeof entry.targetId === "string" &&
       copiedIds.has(entry.targetId) &&
-      (entry.label === undefined || typeof entry.label === "string") &&
       typeof entry.timestamp === "string"
     ) {
       const { targetId, timestamp } = entry;
