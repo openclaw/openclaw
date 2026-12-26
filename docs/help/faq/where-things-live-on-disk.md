@@ -34,7 +34,7 @@ read_when:
 
     Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Run `openclaw agents list` in the Gateway's profile to see each agent's configured folder. For example, use `openclaw --profile work agents list` for the `work` profile.
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. To see each agent's configured folder, run `openclaw --profile default agents list` on the Gateway host. For a named profile, replace `default` with its name.
 
   </Accordion>
 
@@ -43,7 +43,7 @@ read_when:
 
     The default workspace is `~/.openclaw/workspace`. Onboarding can save a separate path for `main`. That path takes precedence over `agents.defaults.workspace`, even if you have only one agent.
 
-    To point `main` at a different folder, copy any files you want to keep there. On the Gateway host, use the Gateway's profile for both commands. Replace `work` with your profile name or omit `--profile work` for the default profile.
+    To point `main` at a different folder, copy any files you want to keep there. On the Gateway host, use the Gateway's profile for both commands. Replace `work` with the profile name. For the default profile, use `--profile default` in both commands, even if your shell sets `OPENCLAW_PROFILE` to another name.
 
     ```bash
     openclaw --profile work config set agents.entries.main.workspace ~/my-workspace
@@ -90,7 +90,7 @@ read_when:
   <Accordion title="Can agents work outside the workspace?">
     Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing).
 
-    To use a repo as the workspace for `main`, run this command on the Gateway host. Replace `work` with the Gateway's profile name or omit `--profile work` for the default profile. Follow any restart instructions from `config set`.
+    To use a repo as the workspace for `main`, run this command on the Gateway host. Replace `work` with the Gateway's profile name. Use `--profile default` for the default profile. Follow any restart instructions from `config set`.
 
     ```bash
     openclaw --profile work config set agents.entries.main.workspace ~/path/to/my-repo
