@@ -114,6 +114,7 @@ Run it on the Gateway host, where the same plugins and secret commands are insta
 
 `--json` returns `valid`, `error`, and `issues`. Each issue has `path` and `message`, and `file` and `line` when known. For `code: "unrecognized_keys"`, `keys` lists the names. For retired settings, `repairHint` gives the fix.
 
+- **Read failures:** check the file and error named in the message. If OpenClaw cannot read the config, `setup` and `configure` exit with status `1` without changing it. Fix the file access or runtime problem and retry before editing settings.
 - **Retired settings:** run `openclaw doctor --fix`.
 - **Syntax errors:** save a copy of the broken file, then fix it or restore a nearby `.last-good` or `.bak` file.
 - Provider and runtime `params` accept any key. Check those names in the provider docs.

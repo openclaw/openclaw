@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { isConfigReadFailure } from "../config/io.invalid-config.js";
+import { configFailureHeading, isConfigReadFailure } from "../config/io.invalid-config.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import {
   formatConfigIssueLine,
@@ -43,6 +43,7 @@ import { getAtPath, isConfigSchemaPath, parseConfigSetPath } from "./config-cli-
 import { resolveStoredAgentsEntryKey } from "./config-cli-roster.js";
 import { isConfigMachineOutput, isConfigSetJsonParseOnly } from "./config-output-mode.js";
 import type { ConfigSetOptions } from "./config-set-input.js";
+import { formatConfigReadFailureForCli } from "./config-validation-output.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 import { formatDocsHelp } from "./help-format.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
@@ -544,7 +545,8 @@ export function registerConfigCli(program: Command) {
         });
         outputPath = snapshot.path;
         const shortPath = shortenHomePath(outputPath);
-        if (!snapshot.exists) {
+        const readFailure = formatConfigReadFailureForCli(snapshot);
+        if (!snapshot.exists && !readFailure) {
           if (json) {
             writeRuntimeJson(
               runtime,
@@ -571,12 +573,14 @@ export function registerConfigCli(program: Command) {
               };
             });
             writeRuntimeJson(runtime, {
-              ...formatCliJsonFailure(`OpenClaw config is invalid: ${shortPath}`),
+              ...formatCliJsonFailure(`${configFailureHeading(snapshot)}: ${shortPath}`),
               repairHint: formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),
               valid: false,
               path: outputPath,
               issues,
             });
+          } else if (readFailure) {
+            runtime.error(readFailure);
           } else {
             runtime.error(`Config needs correction: ${formatConfigFilePath(outputPath)}`);
             const lines = renderConfigValidationIssueLines(snapshot, (issue) => {
