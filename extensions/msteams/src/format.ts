@@ -7,7 +7,6 @@ import {
   FormatCapabilityProfile,
   type MarkdownIR,
   type MarkdownTextEdit,
-  markdownToIR,
   markdownToIRWithMeta,
   renderMarkdownWithMarkers,
 } from "openclaw/plugin-sdk/text-chunking";
@@ -190,14 +189,11 @@ function protectDelimitedMarkdown(
   return protectedText + text.slice(cursor);
 }
 
-export function formatMSTeamsMarkdown(
+function prepareMSTeamsMarkdown(
   markdown: string,
   tableMode: MarkdownTableMode,
-  continuingLine = false,
-): string {
-  if (markdown === "") {
-    return markdown;
-  }
+  continuingLine: boolean,
+) {
   const rawTables: string[] = [];
   const escapedMarkdown: string[] = [];
   const codeRegions: string[] = [];
@@ -251,7 +247,7 @@ export function formatMSTeamsMarkdown(
     const index = escapedMarkdown.push(escaped) - 1;
     return `${tokenPrefix}e${index}${TOKEN_END}`;
   });
-  const parsed = markdownToIR(protectedMarkdown, {
+  const { ir: parsed } = markdownToIRWithMeta(protectedMarkdown, {
     autolink: false,
     enableSpoilers: true,
     enableTaskLists: true,
@@ -346,6 +342,31 @@ export function formatMSTeamsMarkdown(
       (span) => span.style !== "code" && span.style !== "code_block",
     ),
   };
+  // Block metadata is non-enumerable and does not survive rewriting the IR.
+  return { blocks: parsed.blocks, codeProtected, codeRegions, tokenPrefix, protectedValues };
+}
+
+// For an attachment-only final, the live preview may have withheld complete
+// markup. Only inspect the literal text left after parsing. Escapes, mentions,
+// images and code stay opaque, and an open fence is still a draft.
+export function getMSTeamsLiteralText(markdown: string): string | undefined {
+  const { blocks, codeProtected } = prepareMSTeamsMarkdown(markdown, "off", false);
+  return blocks?.some((block) => block.codeClosed === false) ? undefined : codeProtected.text;
+}
+
+export function formatMSTeamsMarkdown(
+  markdown: string,
+  tableMode: MarkdownTableMode,
+  continuingLine = false,
+): string {
+  if (markdown === "") {
+    return markdown;
+  }
+  const { codeProtected, codeRegions, tokenPrefix, protectedValues } = prepareMSTeamsMarkdown(
+    markdown,
+    tableMode,
+    continuingLine,
+  );
   const quoteSpans = codeProtected.styles.filter((span) => span.style === "blockquote");
   const edits = quoteSpans.flatMap((span) => {
     const positions = [span.start];

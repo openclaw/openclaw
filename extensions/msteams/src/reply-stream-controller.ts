@@ -7,7 +7,7 @@ import { getMarkdownTableSource } from "openclaw/plugin-sdk/markdown-table-runti
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { MarkdownTableMode, MSTeamsConfig, ReplyPayload } from "../runtime-api.js";
-import { formatMSTeamsMarkdown } from "./format.js";
+import { formatMSTeamsMarkdown, getMSTeamsLiteralText } from "./format.js";
 import { flattenInformativeStatus } from "./informative-status.js";
 import { extractMessageId } from "./media-helpers.js";
 import { buildMSTeamsMessageActivity } from "./message-activity.js";
@@ -49,7 +49,7 @@ function retainedPrefix(text: string, previous: string): string | undefined {
 
 const headingStart = /^ {0,3}#{1,6}[ \t]+(?=\S)/u;
 
-function streamableInlineLength(line: string): number {
+function streamableInlineLength(line: string, live: boolean): number {
   const heading = headingStart.exec(line)?.[0].length ?? 0;
   let safe = 0;
   let delimiter = "";
@@ -60,10 +60,13 @@ function streamableInlineLength(line: string): number {
     if (!delimiter && brackets === 0 && parens === 0 && (char === undefined || /\s/u.test(char))) {
       safe = index;
     }
+    if (char === undefined) {
+      break;
+    }
     if (
-      char === undefined ||
-      "<>\\".includes(char) ||
-      ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[")
+      live &&
+      ("<>\\".includes(char) ||
+        ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "["))
     ) {
       break;
     }
@@ -97,22 +100,19 @@ function streamableParagraphEnd(text: string, start = 0): number {
   // block boundary lets us stop checking the preceding lines.
   const blank = Math.max(text.lastIndexOf("\n\n"), text.lastIndexOf("\n\r\n"));
   const from = blank < start ? start : text.indexOf("\n", blank + 1) + 1;
-  return from + streamableInlineLength(text.slice(from));
+  return from + streamableInlineLength(text.slice(from), true);
 }
 
-function streamableMarkdownLength(text: string, stage: "preview" | "attachment"): number {
-  const live = stage === "preview";
+function streamableMarkdownLength(text: string): number {
   const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
   const line = text.slice(lineStart);
-  // A list or table can still change shape while streaming. At an attachment
-  // boundary the block is complete, but its inline markup may still be open.
+  // A list or table can still change shape while streaming.
   const hold =
-    live &&
-    (line.includes("|") ||
-      (!headingStart.test(line) &&
-        /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line)));
+    line.includes("|") ||
+    (!headingStart.test(line) &&
+      /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line));
   const preview = hold ? text.slice(0, lineStart) : text;
-  const checkTables = live && preview.includes("|");
+  const checkTables = preview.includes("|");
   if (!checkTables && !/`{3}|~{3}/u.test(preview)) {
     return streamableParagraphEnd(preview);
   }
@@ -136,7 +136,7 @@ function streamableMarkdownLength(text: string, stage: "preview" | "attachment")
     if (!match[0] || lineIndex === openFenceLine || match.index + match[0].length > limit) {
       break;
     }
-    if (!live || !match[0].includes("|")) {
+    if (!match[0].includes("|")) {
       safeEnd = match.index + match[0].length;
     }
     lineIndex += 1;
@@ -305,9 +305,16 @@ export function createTeamsReplyStreamController(params: {
   };
 
   const attachmentText = () => {
-    const end = streamableMarkdownLength(lastPartialText, "attachment");
-    const complete = lastPartialText.slice(0, end);
-    return complete.startsWith(emittedRawText.trimEnd()) ? complete : emittedRawText;
+    if (
+      lastPartialText === emittedRawText ||
+      !lastPartialText.startsWith(emittedRawText.trimEnd())
+    ) {
+      return emittedRawText;
+    }
+    const literal = getMSTeamsLiteralText(lastPartialText);
+    return literal !== undefined && streamableInlineLength(literal, false) === literal.length
+      ? lastPartialText
+      : emittedRawText;
   };
 
   const renderStreamText = (text: string) => finalStreamActivity(text).text ?? "";
@@ -422,7 +429,7 @@ export function createTeamsReplyStreamController(params: {
       if (fullText.length - emittedRawText.length < emittedRawText.length / 100) {
         return;
       }
-      const source = fullText.slice(0, streamableMarkdownLength(fullText, "preview"));
+      const source = fullText.slice(0, streamableMarkdownLength(fullText));
       let rendered = source ? renderStreamText(source) : "";
       // A growing ATX heading closes in bold. Keep its text appendable until
       // the line ends, even if the eventual final carries only an attachment.

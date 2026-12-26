@@ -423,8 +423,13 @@ describe("Teams partial streams with formatted Markdown", () => {
     ["continuing", "Steps:\n- Call\n- Book"],
     ["held", "* Book"],
     ["indented", "  * Book"],
+    ["punctuation", "Deployment complete!"],
+    ["quote", "> Deployment complete!"],
+    ["escape", String.raw`Ready \*at last\*!`],
+    ["nested", "**Ready _to_ [deploy](https://example.test)**"],
+    ["code", "Ready `**literal`!"],
     ["ordered", "1. First\n2. Second"],
-  ])("settles the last list item with an attachment (%s)", async (kind, text) => {
+  ])("settles complete Markdown with an attachment (%s)", async (kind, text) => {
     const scenario = "prefix-list-" + kind;
     const { controller } = createLoopbackController(scenario);
     controller.onPartialReply({ text });
@@ -438,6 +443,28 @@ describe("Teams partial streams with formatted Markdown", () => {
     );
     expect(sent.filter(({ type }) => type === "message")).toEqual([
       expect.objectContaining({ text: expected }),
+    ]);
+  });
+
+  it("settles a held Teams mention with its entity on an attachment-only final", async () => {
+    const scenario = "presentation-mention";
+    const { controller } = createLoopbackController(scenario);
+    const text = "@[Avery](29:demo)";
+    controller.onPartialReply({ text });
+    const image = { mediaUrl: "https://example.test/image.png" };
+    expect(controller.preparePayload(image)).toEqual(image);
+    const content = "<at>Avery</at>";
+    await expect(controller.finalize()).resolves.toMatchObject({
+      ...receipt(scenario, content),
+      logicalContent: text,
+    });
+    expect(scenarioRequests(scenario).filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({
+        text: content,
+        entities: expect.arrayContaining([
+          expect.objectContaining({ type: "mention", mentioned: { id: "29:demo", name: "Avery" } }),
+        ]),
+      }),
     ]);
   });
 

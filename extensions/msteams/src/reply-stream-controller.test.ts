@@ -259,6 +259,16 @@ describe("createTeamsReplyStreamController", () => {
     },
   );
 
+  it("keeps an open code fence out of an attachment-only final", async () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Done\n\n```ts\nconst draft = true;" });
+    const image = { mediaUrl: media("final") };
+    expect(ctrl.preparePayload(image)).toEqual(image);
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: "Done" });
+    expect(JSON.stringify(stream.emit.mock.calls)).not.toContain("draft");
+  });
+
   it("leaves the turn to block delivery when held text was never streamed", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
