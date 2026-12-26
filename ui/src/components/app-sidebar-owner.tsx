@@ -101,7 +101,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
   readonly snapshot = createSidebarSnapshot(this);
-  scroll?: ReturnType<typeof createSidebarScroll>;
 
   override shouldPublishSessionData(): boolean {
     this.snapshot.synchronize();

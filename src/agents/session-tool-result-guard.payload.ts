@@ -123,7 +123,17 @@ function buildPersistedDetailsFallback(
     copyPersistedSummaryFields({
       target: fallback,
       source: src,
-      keys: ["status", "sessionId", "pid", "exitCode", "exitSignal", "truncated", "spill"],
+      keys: [
+        "status",
+        "sessionId",
+        "pid",
+        "exitCode",
+        "exitSignal",
+        "durationMs",
+        "timedOut",
+        "truncated",
+        "spill",
+      ],
       maxChars: MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS,
     });
     copyPersistedResultStateFields(fallback, src, MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS);
@@ -198,6 +208,8 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
       "name",
       "exitCode",
       "exitSignal",
+      "durationMs",
+      "timedOut",
       "retryInMs",
       "total",
       "totalLines",
