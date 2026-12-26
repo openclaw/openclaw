@@ -422,28 +422,18 @@ describe("channel notification destination", () => {
   });
 
   it.each([
+    { kind: "an ordinary question", opts: {}, sent: ["telegram"] },
     {
-      asked: "in a group on the same bot",
-      replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:-1001" },
+      kind: "an ordinary question with a chat key",
+      opts: { sessionKeys: [THREAD] },
       sent: ["telegram"],
     },
     {
-      asked: "in the person's own direct chat",
-      replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:42" },
+      kind: "any other question",
+      opts: { sessionKeys: [THREAD], ordinaryQuestionNotice: undefined },
       sent: [],
     },
-    {
-      asked: "in another person's direct chat",
-      replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:77" },
-      sent: ["telegram"],
-    },
-    {
-      asked: "in an unknown conversation",
-      replyOrigin: { channel: "telegram", accountId: "default" },
-      sent: ["telegram"],
-    },
-    { asked: "in the Control UI", replyOrigin: undefined, sent: ["telegram"] },
-  ])("skips a question only in the direct chat that shows it: $asked", async (test) => {
+  ])("handles $kind from the person's own direct chat", async (test) => {
     signInMembers();
     link("alice", TELEGRAM);
     enable("alice", [
@@ -459,12 +449,7 @@ describe("channel notification destination", () => {
         createChannelNotificationDestination({ getRuntimeConfig: () => memberConfig }),
       ]),
       "Which one?",
-      {
-        notificationRun: {
-          automation: false,
-          ...(test.replyOrigin ? { replyOrigin: test.replyOrigin } : {}),
-        },
-      },
+      test.opts,
     );
     await settle();
 

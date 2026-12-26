@@ -99,9 +99,6 @@ function sessionOrigin(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
 ): ChannelRoute | undefined {
-  if (intent.shownInReplyOnly) {
-    return undefined;
-  }
   const sessionKey = intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
   const context = sessionKey
     ? deliveryContextFromSession(snapshot.sessions.get(sessionKey)?.target?.entry)
@@ -286,7 +283,9 @@ export function createChannelNotificationDestination(params: {
             return undefined;
           }
           const origin =
-            intent.category === "agent-finished" ? undefined : sessionOrigin(intent, snapshot);
+            intent.category === "agent-finished" || intent.ordinaryQuestion
+              ? undefined
+              : sessionOrigin(intent, snapshot);
           const viewedSessionKey =
             intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
           let sessionLabel: { value: string | undefined } | undefined;

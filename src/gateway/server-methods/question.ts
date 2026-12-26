@@ -13,7 +13,6 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../../agents/embedded-agent-runner/run-state.js";
-import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import {
   handleQuestionChannelRequested,
@@ -26,7 +25,6 @@ import {
   SecretStoreValidationError,
 } from "../../secrets/store/secret-store.js";
 import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
-import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { authorizeGatewaySessionCreation, hasOperatorBoundary } from "../operator-role-policy.js";
@@ -328,12 +326,6 @@ export function createQuestionHandlers(
             });
             const questionRequesterSessionKey =
               expectedRecord && prepareQuestionRequester(context, observation, current);
-            const notificationRun =
-              observation?.ordinary &&
-              expectedRecord?.runId &&
-              getAgentRunContext(expectedRecord.runId)?.replyShowsQuestions
-                ? captureNotificationRunFacts(expectedRecord.runId)
-                : undefined;
             try {
               if (scoped || retained || questionRequesterSessionKey || expectedRecord) {
                 context.broadcast(event, payload, {
@@ -343,7 +335,6 @@ export function createQuestionHandlers(
                     ? {
                         questionPending: () => manager.isPending(expectedRecord),
                         ...(observation?.ordinary ? { ordinaryQuestionNotice: true } : {}),
-                        ...(notificationRun ? { notificationRun } : {}),
                       }
                     : {}),
                   ...(questionRequesterSessionKey ? { questionRequesterSessionKey } : {}),

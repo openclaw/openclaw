@@ -15,7 +15,6 @@ import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
-  isDirectChatAppReply,
   resolveReplyRunDeliveryContext,
   resolveSourceReplyPolicy,
   scheduleFollowupDrainAfterReplyOperationClear,
@@ -284,9 +283,6 @@ async function executePreparedReplyAgentRunWithCompletion(
           executeAgentTurn({
             ...context,
             opts: executionOpts,
-            replyShowsQuestions:
-              sessionKey !== undefined &&
-              isDirectChatAppReply({ ...context, sessionKey, sessionEntry: activeSessionEntry }),
             resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
             replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
           }),

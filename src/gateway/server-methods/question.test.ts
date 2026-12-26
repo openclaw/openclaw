@@ -10,7 +10,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   claimAgentRunDelegatedAuthority,
   getAgentRunContext,
-  registerAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   rotateAgentRunRegistryLifecycleGeneration,
   type AgentRunDelegatedAuthority,
@@ -328,17 +327,6 @@ it.each([
   expect(broadcast).not.toHaveBeenCalled();
 });
 
-it("does not name a reply conversation that is not known to show the question", async () => {
-  registerAgentRunContext(requestParams.runId, {
-    replyOrigin: { channel: "telegram", to: "telegram:42" },
-  });
-  expect((await call("question.request", requestParams))[0]).toBe(true);
-  const [event, payload, options] = broadcast.mock.lastCall ?? [];
-  const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
-  expect(notice).toMatchObject({ category: "agent-question" });
-  expect(notice).not.toHaveProperty("replyOrigin");
-});
-
 it("rejects duplicate ids and admits a bounded rich single-option question at the request boundary", async () => {
   const duplicate = await call("question.request", {
     questions: [requestParams.questions[0], requestParams.questions[0]],
@@ -346,8 +334,6 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
   expect(duplicate[0]).toBe(false);
   expect((duplicate[2] as { message: string }).message).toContain("duplicate question id");
 
-  const replyOrigin = { channel: "telegram", accountId: "default", to: "telegram:-1001" };
-  registerAgentRunContext(requestParams.runId, { replyOrigin, replyShowsQuestions: true });
   const oneOption = await call("question.request", {
     ...requestParams,
     id: "rich-question",
@@ -369,11 +355,9 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
   expect(broadcast).toHaveBeenCalledWith("question.requested", richQuestion, {
     ...requestPublicationOptions,
     ordinaryQuestionNotice: true,
-    notificationRun: { automation: false, replyOrigin },
   });
   const [event, payload, options] = broadcast.mock.lastCall ?? [];
   const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
-  expect(notice).toMatchObject({ sessionKeys: [requestParams.sessionKey], replyOrigin });
   expect(notice?.questionPending?.()).toBe(true);
   expect(await call("question.get", { id: "rich-question" })).toEqual([
     true,
