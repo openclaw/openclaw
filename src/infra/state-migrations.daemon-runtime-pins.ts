@@ -168,6 +168,55 @@ function damagedServiceStore(env: NodeJS.ProcessEnv, error: unknown): MigrationM
   return { changes: [], warnings: [warning] };
 }
 
+class DamagedPinStoreError extends Error {}
+
+function runPinStoreTransaction(db: DatabaseSync, write: () => void) {
+  try {
+    runSqliteImmediateTransactionSync(db, write);
+  } catch (error) {
+    if (isSqliteCorruptionError(error)) {
+      // Propagate through the enclosing source transaction so it rolls back too.
+      throw new DamagedPinStoreError(String(error), { cause: error });
+    }
+    throw error;
+  }
+}
+
+async function withLockedPinStore(
+  env: NodeJS.ProcessEnv,
+  sourceState: string,
+  migrate: (
+    target: { database: DatabaseSync; path: string; created: boolean },
+    copied: boolean,
+  ) => Promise<MigrationMessages>,
+): Promise<MigrationMessages> {
+  let prepared = false;
+  try {
+    const receipt = readDaemonRuntimePinMigrationReceipt(env);
+    const phase =
+      receipt && daemonRuntimePinMigrationSourcesMatch(receipt.source_state, sourceState)
+        ? receipt.phase
+        : undefined;
+    if (phase === "complete") {
+      return { changes: [], warnings: [] };
+    }
+    return await withPreparedDaemonRuntimePinStore(env, (target) => {
+      prepared = true;
+      return migrate(target, phase === "copied");
+    });
+  } catch (error) {
+    // After preparation the callback also accesses openclaw.sqlite. Only attribute
+    // errors from the target transactions to the service store.
+    if (error instanceof DamagedPinStoreError) {
+      return damagedServiceStore(env, error.cause);
+    }
+    if (!prepared && isSqliteCorruptionError(error)) {
+      return damagedServiceStore(env, error);
+    }
+    throw error;
+  }
+}
+
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {
   // PostgreSQL profiles also keep their runtime pin receipt in the local service store.
   try {
@@ -181,10 +230,8 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
     return damagedServiceStore(env, error);
   }
   const sourceState = resolveOpenClawStateSqlitePath(env);
-  const migrationComplete = (stateEnv: NodeJS.ProcessEnv) =>
-    daemonRuntimePinMigrationComplete(stateEnv, sourceState);
   try {
-    if (migrationComplete(env)) {
+    if (daemonRuntimePinMigrationComplete(env, sourceState)) {
       return { changes: [], warnings: [] };
     }
   } catch (error) {
@@ -200,15 +247,8 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
     errorLabel: "Failed migrating daemon runtime pins",
     retryGuidance:
       "Stop the Gateway and other state owners for this profile, run `openclaw doctor --fix` against the same state/config, then restart the Gateway.",
-    run: async (lockedEnv) => {
-      if (migrationComplete(lockedEnv)) {
-        return { changes: [], warnings: [] };
-      }
-      const receipt = readDaemonRuntimePinMigrationReceipt(lockedEnv);
-      const copied =
-        receipt?.phase === "copied" &&
-        daemonRuntimePinMigrationSourcesMatch(receipt.source_state, sourceState);
-      return withPreparedDaemonRuntimePinStore(lockedEnv, async (target) => {
+    run: (lockedEnv) =>
+      withLockedPinStore(lockedEnv, sourceState, async (target, copied) => {
         const sourceHandle = fs.existsSync(sourceState)
           ? openOpenClawStateDatabase({ env: lockedEnv })
           : undefined;
@@ -236,7 +276,7 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
                     if (rows.length === 0) {
                       return 0;
                     }
-                    runSqliteImmediateTransactionSync(target.database, () => {
+                    runPinStoreTransaction(target.database, () => {
                       writeDaemonRuntimePinMigrationReceipt(target.database, sourceState, "copied");
                       if (!copied) {
                         assertNoPinConflict(target.database, rows);
@@ -260,7 +300,7 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
                   { env: lockedEnv },
                   { operationLabel: "state-migration.daemon-runtime-pins" },
                 );
-            runSqliteImmediateTransactionSync(target.database, () =>
+            runPinStoreTransaction(target.database, () =>
               writeDaemonRuntimePinMigrationReceipt(target.database, sourceState, "complete"),
             );
             return movedRows;
@@ -272,7 +312,6 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
             moved > 0 ? [`Moved ${moved} daemon runtime pin(s) to local service intent.`] : [],
           warnings: [],
         };
-      });
-    },
+      }),
   });
 }

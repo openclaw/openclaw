@@ -95,6 +95,69 @@ describe("runtime pin migration before service resume", () => {
     },
   );
 
+  it.each(["pins", "shared"] as const)(
+    "attributes locked migration damage to the %s store",
+    async (damage) => {
+      await withOpenClawTestState({ label: "runtime-pin-locked-damage" }, async (state) => {
+        vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(state.stateDir);
+        const { env, configPath, stateDir } = state;
+        const file = resolveDaemonRuntimePinStorePath(env);
+        const key = "daemon-runtime-pin:test";
+        const root = withDaemonRuntimePinStore(env, true, (db) =>
+          db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'daemon_runtime_pins'").get(),
+        );
+        if (damage === "pins") {
+          runOpenClawStateWriteTransaction(
+            ({ db }) => {
+              db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(key, "{}", 123);
+            },
+            { env },
+          );
+          // Invalidate only the pins B-tree page, leaving the header and receipt readable.
+          const bytes = await fs.readFile(file);
+          const pageSize = bytes.readUInt16BE(16);
+          const page = Number(root?.rootpage);
+          expect(page).toBeGreaterThan(1);
+          bytes[(page - 1) * (pageSize === 1 ? 65536 : pageSize)] = 0;
+          await fs.writeFile(file, bytes);
+        } else {
+          const shared = resolveOpenClawStateSqlitePath(env);
+          await fs.mkdir(path.dirname(shared), { recursive: true });
+          await fs.writeFile(shared, "not a shared database", { mode: 0o600 });
+        }
+        const before = await fs.readFile(file);
+        const result = await createConfigMachineStateStep({
+          config: {},
+          configPath,
+          configIncludedPaths: [],
+          stateDir,
+          env,
+        }).run();
+        expect(result.changes).toEqual([]);
+        expect(result.warnings).toHaveLength(1);
+        const [warning] = result.warnings;
+        if (damage === "pins") {
+          expect(warning).toContain("Service database damaged.");
+          expect(warning).toContain("verified backup");
+          expect(warning).toContain(file);
+          expect(
+            runOpenClawStateWriteTransaction(
+              ({ db }) =>
+                db
+                  .prepare("SELECT state_key FROM config_machine_state WHERE state_key = ?")
+                  .get(key),
+              { env },
+            ),
+          ).toEqual({ state_key: key });
+        } else {
+          expect(warning).toContain("Failed migrating daemon runtime pins");
+          expect(warning).not.toContain("Service database damaged.");
+        }
+        expect(await fs.readFile(file)).toEqual(before);
+      });
+    },
+  );
+
   it.each([
     { entry: "resume", malformed: false },
     { entry: "resume", malformed: true },
