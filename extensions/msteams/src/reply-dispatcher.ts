@@ -373,7 +373,7 @@ export function createMSTeamsReplyDispatcher(params: {
       const holdTool = separateTool && streamController.isReplacementPending();
       const preparedPayload = separateTool
         ? resolvedPayload
-        : streamController.preparePayload(resolvedPayload);
+        : streamController.preparePayload(resolvedPayload, info.assistantMessageIndex);
       const native = !separateTool && streamController.claimNativeDelivery();
       if (preparedPayload && !native && !holdTool && findPendingNativeDelivery()) {
         await settleDelivery();
@@ -552,8 +552,8 @@ export function createMSTeamsReplyDispatcher(params: {
         ? {
             // Keep an earlier partial ahead of the next segment even if typing is pending.
             preserveProgressCallbackStartOrder: teamsStreamMode === "partial" ? true : undefined,
-            onAssistantMessageStart: () => {
-              streamController.onAssistantMessageStart();
+            onAssistantMessageStart: (index?: number) => {
+              streamController.onAssistantMessageStart(index);
               return false;
             },
             onPartialReply: (payload: { text?: string }) => {

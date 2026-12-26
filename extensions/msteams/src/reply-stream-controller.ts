@@ -158,6 +158,7 @@ export function createTeamsReplyStreamController(params: {
   let acknowledgedStreamId: string | undefined;
   let replacementFinalPending = false;
   let replacementSettlementPending = false;
+  let previewMessageIndex: number | undefined;
   let settledPreview: string | undefined;
   let replacementTextAwaitingAcknowledgement: { text: string; logicalText: string } | undefined;
   let deferredReplacementEntries: { kind: "payload" | "replacement"; payload: ReplyPayload }[] = [];
@@ -319,12 +320,13 @@ export function createTeamsReplyStreamController(params: {
   });
 
   return {
-    onAssistantMessageStart(): void {
-      // One native stream belongs to one assistant segment. Later segments have their own
-      // deliveries, even if their opening words match a preview settled by a tool.
+    onAssistantMessageStart(index?: number): void {
+      // A block for the preview can arrive after a later segment starts. Keep the first
+      // segment's identity until its own delivery consumes the settled text.
       if (lastPartialText) {
         streamSkipped = true;
-        settledPreview = undefined;
+      } else {
+        previewMessageIndex = index;
       }
     },
 
@@ -394,7 +396,10 @@ export function createTeamsReplyStreamController(params: {
       return replacementSettlementPending;
     },
 
-    preparePayload(payload: ReplyPayload): ReplyPayload | undefined {
+    preparePayload(
+      payload: ReplyPayload,
+      assistantMessageIndex?: number,
+    ): ReplyPayload | undefined {
       if (!stream) {
         return payload;
       }
@@ -416,7 +421,11 @@ export function createTeamsReplyStreamController(params: {
         tokensEmitted = false;
         return undefined;
       }
-      if (settledPreview && payload.text && !streamSkipped) {
+      const sameSegment =
+        previewMessageIndex !== undefined && assistantMessageIndex !== undefined
+          ? assistantMessageIndex === previewMessageIndex
+          : !streamSkipped;
+      if (settledPreview && payload.text && sameSegment) {
         const prefix = settledPreview;
         settledPreview = undefined;
         return fallbackPayloadAfterAcknowledgedText(payload, prefix);

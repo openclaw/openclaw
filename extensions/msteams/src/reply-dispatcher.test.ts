@@ -538,6 +538,45 @@ describe("createMSTeamsReplyDispatcher", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "credits only the delayed block with the preview's index (later reply first: %s)",
+    async (laterFirst) => {
+      const { teams, stream, image, producer, deliveries } = makeImageQueue();
+      teams.replyOptions.onAssistantMessageStart?.(0);
+      teams.replyOptions.onPartialReply?.({ text: "Done" });
+      stream.acknowledge("Done");
+      const text = "Revised answer";
+      teams.replyOptions.onPartialReply?.({ text });
+      expect(producer.sendToolResult(image)).toBe(true);
+      await producer.waitForIdle();
+      await expectFinalization(deliveries[0], text, ["stream-final", "image-id"]);
+
+      teams.replyOptions.onAssistantMessageStart?.(1);
+      teams.replyOptions.onPartialReply?.({ text });
+      for (const index of laterFirst ? [1, 0] : [0, 1]) {
+        const result = await teams.delivery.deliver(
+          { text },
+          { kind: "block", assistantMessageIndex: index },
+        );
+        await teams.dispatcherOptions.onSettled?.();
+        if (index === 0) {
+          expect(result).toEqual({
+            visibleReplySent: false,
+            suppression: { reason: "no_visible_result" },
+          });
+        } else {
+          await expectFinalization(result, text, ["text-id"]);
+        }
+      }
+      producer.markComplete();
+      await producer.waitForIdle();
+      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([
+        image,
+        { text },
+      ]);
+    },
+  );
+
   it("does not replace a complete emphasized segment with a later preview before its block arrives", async () => {
     const { teams, stream, image, producer, deliveries } = makeImageQueue();
     const text = "**Checking the logs now.**";
