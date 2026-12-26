@@ -279,9 +279,18 @@ or use `openclaw node install --runtime node --force` without `--runtime-path`
 to return to automatic selection. An unavailable or unsupported pin fails
 instead of silently selecting another runtime. Quote paths containing spaces.
 
-Set `OPENCLAW_WRAPPER` to an executable wrapper file to use it instead of the
-selected runtime and CLI entrypoint. The wrapper receives `node run` and the
-connection arguments; it must launch OpenClaw and forward those arguments.
+To start the node through your own executable, set `OPENCLAW_WRAPPER` to its path. It receives
+`node run` and the connection arguments, and must pass them to OpenClaw. The service
+keeps the wrapper when you reinstall it, including with
+`npx -y openclaw@latest node install --force`, and the wrapper takes precedence over `--runtime`
+and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to an empty value:
+`OPENCLAW_WRAPPER= openclaw node install --force`. In PowerShell, set
+`$env:OPENCLAW_WRAPPER = " "` first; in Command Prompt, `set "OPENCLAW_WRAPPER= "`. Remove the
+variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
+
+If an older node service starts through a file that is missing or can't be identified, the
+reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an
+empty value, then reinstall.
 
 If installation reports a runtime check failure, check the executable and
 working directory named in the error. For example, when switching users with
