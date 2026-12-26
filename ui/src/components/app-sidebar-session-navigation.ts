@@ -507,11 +507,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.sessionsStatusFilter;
   }
 
-  readonly selectSession = (
+  private sessionDestination(
     sessionKey: string,
     mainAgentId?: string,
     resolvedRow?: SidebarRecentSession,
-  ) => {
+  ) {
     const row = resolvedRow ?? this.findSidebarSessionByKey(sessionKey);
     const mainChat = mainAgentId !== undefined && this.sidebarAgentsMode === "roster";
     const face = mainChat ? "chat" : resolveSessionPreferredFace(row);
@@ -523,9 +523,27 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       basePath: this.basePath,
       row,
       mainKey: this.sessionMainKey(),
-      preferenceDerivedFace: !mainChat,
+      preferenceDerivedFace: !mainChat && (mainAgentId === undefined || this.connected),
       navigationKey: sessionKey,
     });
+    return { agentId, face, target };
+  }
+
+  mainSessionHref(agentId: string): string {
+    const mainAgentId = normalizeAgentId(agentId);
+    const { options } = this.sessionDestination(
+      this.selectedAgentMainSessionKey(mainAgentId),
+      mainAgentId,
+    ).target;
+    return `${options.pathname}${options.search ?? ""}`;
+  }
+
+  readonly selectSession = (
+    sessionKey: string,
+    mainAgentId?: string,
+    resolvedRow?: SidebarRecentSession,
+  ) => {
+    const { agentId, face, target } = this.sessionDestination(sessionKey, mainAgentId, resolvedRow);
     runSessionNavigationIntent(this, {
       agentId,
       commit: () => {

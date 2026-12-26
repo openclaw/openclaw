@@ -179,7 +179,9 @@ the owner choice.
 **Zones.** With **Custom groups**, unassigned chats, including coding chats,
 appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
 stay separate. **Project** groups by checkout, **Person** by owner, and **None**
-shows a flat list. **Home** opens the main session.
+shows a flat list. **Home** at the top of the list opens the agent's main session. It
+is hidden while the main session shows under **Pinned**, and in **Show all**, where the
+agent's name opens it.
 
 Saved **Coding** chats remain accessible offline after upgrading. Reconnect for more.
 
