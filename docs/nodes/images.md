@@ -53,6 +53,11 @@ For `buffer` attachments, `contentType` wins over `mimeType`, and both win over 
 
 ## Limits and errors
 
+If file pickup rejects a hardlinked attachment, export it as a new standalone file
+from its source app into an allowed media folder, then send the exported file.
+Granting more directory permissions does not resolve a hardlink refusal. Other
+eligible attachments in the same reply can still be sent.
+
 **Sending on WhatsApp:** `channels.whatsapp.mediaMaxMb` (default 50MB) applies to every type. Media that is too large or cannot be read logs an error, and the reply is skipped.
 
 **Default limits by type,** when the channel sets none: 16MB for audio and video, and 100MB for documents.

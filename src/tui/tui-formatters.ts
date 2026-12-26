@@ -238,7 +238,14 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
         code === "invalid-reference") &&
       (kind === "image" || kind === "audio" || kind === "video" || kind === "document")
     ) {
-      failures.push({ code, kind, label: `${kind === "document" ? "file" : kind} attachment` });
+      failures.push({
+        code,
+        ...(code === "delivery-failed" && attachment?.reason === "hardlink"
+          ? { reason: "hardlink" as const }
+          : {}),
+        kind,
+        label: `${kind === "document" ? "file" : kind} attachment`,
+      });
     }
   }
   let text = contentText || contentAttachments?.join("\n") || "";

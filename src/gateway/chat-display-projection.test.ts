@@ -21,6 +21,7 @@ import {
   projectChatDisplayMessagesWithState,
 } from "./chat-display-projection.js";
 import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
+import { buildManagedMediaFailureBlock } from "./managed-image-attachments.js";
 
 const text = (value: string) => ({ type: "text", text: value });
 
@@ -50,6 +51,33 @@ it("retains the inline view as the last history row when the assistant ends with
   ).toEqual([
     { ...result, details: { pluginView: { ...view, ...invocation, type: "plugin_view" } } },
   ]);
+});
+
+it("keeps hardlink guidance in the failure card without replacing the caption", () => {
+  const card = buildManagedMediaFailureBlock({
+    code: "delivery-failed",
+    reason: "hardlink",
+    kind: "document",
+    label: "private.pdf",
+  });
+  expect(card.attachment).toMatchObject({ code: "delivery-failed", reason: "hardlink" });
+  const legacyCard = buildManagedMediaFailureBlock({
+    code: "delivery-failed",
+    kind: "document",
+    label: "legacy.pdf",
+  });
+  expect(legacyCard.attachment).not.toHaveProperty("reason");
+  const content = [text("Here is the report."), card];
+  const message = projectChatDisplayMessage({ role: "assistant", content })!;
+  expect(message.content).toEqual(content);
+  expect(message).not.toHaveProperty("text");
+  expect(extractTextFromMessage(message)).toBe(
+    "Here is the report.\n⚠️ file attachment: Hardlinked file. Export a new standalone file from the source app to an allowed folder, then try again.",
+  );
+  const legacyMessage = projectChatDisplayMessage({ role: "assistant", content: [legacyCard] })!;
+  expect(extractTextFromMessage(legacyMessage)).toBe(
+    "⚠️ file attachment: Delivery failed. Try again.",
+  );
 });
 
 it("keeps size recovery in text fallback without adding prose to the rich card", () => {
