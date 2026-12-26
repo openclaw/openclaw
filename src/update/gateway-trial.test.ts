@@ -10,7 +10,11 @@ import {
   retainGatewayResponsePayload,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
@@ -27,6 +31,7 @@ import {
   createGatewayReadyAnnouncer,
   logGatewayReady,
 } from "../gateway/server-startup-readiness.js";
+import { createReadinessChecker } from "../gateway/server/readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
 import {
   checkGatewayInstallationReplacement,
@@ -90,6 +95,15 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+const installGatewayTerminalCli = vi.hoisted(() =>
+  vi.fn<typeof import("../daemon/terminal-cli.js").installGatewayTerminalCli>(async () => {}),
+);
+
+// mock-isolation: Readiness fixtures must not publish host launchers or change host PATH.
+vi.mock("../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli,
+}));
 
 // mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
 vi.mock("./prepare-git.js", () => {
@@ -229,10 +243,10 @@ afterEach(async () => {
   }
 });
 
-async function bootReady(): Promise<void> {
+async function bootReady(getReadiness = createPreparedReadinessFixture()): Promise<void> {
   const dispose = registerGatewayInstallationReplacementHandler(() => {});
   await logGatewayReady({
-    getReadiness: createPreparedReadinessFixture(),
+    getReadiness,
     log: { info: vi.fn() },
   }).finally(dispose);
 }
@@ -627,15 +641,28 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
   }
 }, 15_000);
 
-it.each([
+it.for([
   ["succeeded", undefined],
   ["rolled-back", undefined],
   ["rolled-back", false],
   ["rolled-back", true],
 ] as const)(
   "settles a %s activation run at readiness (already settled: %s)",
-  async (status, reported) => {
+  async ([status, reported], { signal }) => {
     await useState("openclaw-trial-");
+    const serviceCommand = {
+      programArguments: [
+        process.execPath,
+        path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        "gateway",
+      ],
+      environment: { OPENCLAW_PROFILE: "work" },
+    };
+    if (process.platform === "win32") {
+      vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(
+        createMockGatewayService({ readCommand: vi.fn(async () => serviceCommand) }),
+      );
+    }
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
     const releaseAdmission: NonNullable<UpdateRunRecord["origin"]["releaseAdmission"]> = {
@@ -665,10 +692,48 @@ it.each([
     const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    await work.run(bootReady);
-    expect(await readUpdateLock()).toBeNull();
-    await Promise.all(backgroundWork);
-    await work.drain();
+    const terminalPending = process.platform === "win32" && status === "succeeded";
+    const terminalStarted = Promise.withResolvers<void>();
+    const terminalRelease = Promise.withResolvers<void>();
+    if (terminalPending) {
+      installGatewayTerminalCli.mockImplementationOnce(async () => {
+        terminalStarted.resolve();
+        await terminalRelease.promise;
+      });
+    }
+    const getReadiness = createReadinessChecker({
+      startedAt: Date.now(),
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+    });
+    const ready = work.run(() => bootReady(getReadiness));
+    try {
+      if (terminalPending) {
+        await withinTest(
+          awaitGateBeforeSettlement(terminalStarted.promise, ready, "PATH setup was skipped"),
+          signal,
+        );
+        await nextEventLoopTurn();
+        expect(getReadiness()).toMatchObject({ ready: true, coreReady: true, failing: [] });
+        expect(await readTrial()).toMatchObject({ reported: true });
+        expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({
+          status: "succeeded",
+          phase: "finished",
+          verification: { coreReady: true },
+        });
+      } else {
+        await withinTest(ready, signal);
+      }
+      expect(await readUpdateLock()).toBeNull();
+    } finally {
+      terminalRelease.resolve();
+      await ready;
+      await Promise.all(backgroundWork);
+      await work.drain();
+    }
     const finished = await getUpdateRunAsync(run.runId, options);
     if (historical) {
       expect(historical.verification.coreReady).toBeUndefined();
@@ -686,6 +751,7 @@ it.each([
         status: "completed",
       });
       expect(finished).toMatchObject({
+        confirmedAtMs: trial.outcome?.at,
         after: { version: VERSION },
         verification: {
           runningVersion: VERSION,
@@ -706,6 +772,7 @@ it.each([
         coreReady: true,
         rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
       });
+      expect(finished?.confirmedAtMs).toBeNull();
       expect(finished?.steps.some((step) => step.step === "outcome")).toBe(false);
       expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
         status: "failed",
@@ -717,7 +784,17 @@ it.each([
       expect(startup?.stderrTail).toContain("failed with token");
     }
     expect(await readTrial(resolvePrefix())).toMatchObject({ reported: true });
+    const terminalPublications = process.platform === "win32" && status === "succeeded" ? 1 : 0;
+    expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
+    if (terminalPublications) {
+      expect(installGatewayTerminalCli).toHaveBeenCalledWith({
+        env: process.env,
+        command: serviceCommand,
+        warn: expect.any(Function),
+      });
+    }
     await announceReady(null);
+    expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
     expect((await getUpdateRunAsync(run.runId, options))?.finishedAtMs).toBe(
       finished?.finishedAtMs,
     );

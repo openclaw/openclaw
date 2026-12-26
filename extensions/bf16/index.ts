@@ -36,7 +36,7 @@ export default defineSingleProviderPluginEntry({
         }),
       }).applyConfig,
       noteTitle: "bf16.ai",
-      noteMessage: "Create an API key at https://bf16.ai/dashboard/keys.",
+      noteMessage: "Create an API key at https://bf16.ai/docs/api-keys.",
     },
     catalog: {
       discoveryMode: "strict",

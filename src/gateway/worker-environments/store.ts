@@ -21,6 +21,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import type { LegacyOpenClawIdMemberRoleImport } from "../openclaw-id/member-source-role-import.js";
+import type { GuestWorkerJob } from "./guest-ticket.js";
 import { stagePlacementTurnClaimWorkerPublication } from "./placement-turn-authority.js";
 import {
   isPreparedReservationWithinCapacity,
@@ -561,6 +562,31 @@ async function createWorkerEnvironmentStoreOwner(options: {
     },
     requestPreparedDestroy({ assertCurrent, ...input }: Input<"requestPreparedDestroy">) {
       return mutate("workerEnvironments.requestPreparedDestroy", { input }, assertCurrent);
+    },
+    async readGuestTicket(job: GuestWorkerJob) {
+      assertActive();
+      const reply = await executeExistingOpenClawStateRead(
+        { path: pathname },
+        { type: "workerEnvironments.guestTicketStatus", input: job },
+      );
+      assertActive();
+      if (!reply) {
+        throw new Error("Guest worker ticket inventory could not be read");
+      }
+      return reply.ticket;
+    },
+    sweepGuestTickets(beforeSequence: number | undefined, assertCurrent: () => void) {
+      return mutate(
+        "workerEnvironments.sweepGuestTickets",
+        { input: { beforeSequence } },
+        assertCurrent,
+      );
+    },
+    guestTicket(
+      input: Operations["workerEnvironments.guestTicket"]["input"]["input"],
+      assertCurrent: () => void,
+    ) {
+      return mutate("workerEnvironments.guestTicket", { input }, assertCurrent);
     },
     createSessionAttachmentIntent(
       input: Input<"createSessionAttachmentIntent">,

@@ -4,6 +4,7 @@ import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbou
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelTrackedTextResponse as createTrackedResponse } from "../../test-support/streaming-error-response.js";
+import { createFlexMessage, createQuickReplyItems } from "./template-messages.js";
 
 const realGlobalFetch = globalThis.fetch.bind(globalThis);
 const { client, fetchLine, Client, activity, verbose, resolveHost } = vi.hoisted(() => {
@@ -97,6 +98,15 @@ describe("LINE send helpers", () => {
   const fixedSentAt = 1_800_000_000_000;
   const pushText = (channelAccessToken?: string) =>
     send.pushMessageLine("U123", "Hello", { ...options, channelAccessToken });
+  function sentMessageBatches() {
+    return fetchLine.mock.calls.map(([, init]) => {
+      const body = (init as RequestInit).body;
+      if (typeof body !== "string") {
+        throw new Error("Expected LINE request JSON");
+      }
+      return (JSON.parse(body) as { messages: unknown[] }).messages;
+    });
+  }
   async function captureError(run: () => Promise<unknown>): Promise<unknown> {
     try {
       await run();
@@ -159,7 +169,7 @@ describe("LINE send helpers", () => {
   });
   it("sends the same provider-valid Flex alternative text through direct pushes", async () => {
     const altText = `${"a".repeat(1499)}😀 overflow`;
-    await send.pushFlexMessage("U123", altText, { type: "bubble" }, options);
+    await send.pushMessagesLine("U123", [createFlexMessage(altText, { type: "bubble" })], options);
     expect(client.pushMessage).toHaveBeenCalledWith({
       to: "U123",
       messages: [{ type: "flex", altText: "a".repeat(1499), contents: { type: "bubble" } }],
@@ -333,7 +343,7 @@ describe("LINE send helpers", () => {
       result.receipt?.parts.map(({ kind, platformMessageId }) => [kind, platformMessageId]),
     ).toEqual([
       ["media", "push-first"],
-      ["media", "push-second"],
+      ["text", "push-second"],
     ]);
   });
 
@@ -373,6 +383,7 @@ describe("LINE send helpers", () => {
   it.each([
     ["push", "initial denial", false, false, 0],
     ["push", "revoked quote fallback", true, false, 1],
+    ["push", "allowed quote fallback", true, true, 2],
     ["reply", "allowed quote fallback", true, true, 2],
   ] as const)(
     "authorizes %s at each attempt: %s",
@@ -397,18 +408,111 @@ describe("LINE send helpers", () => {
       expect(fetchLine).toHaveBeenCalledTimes(attempts);
       expect(authorize).toHaveBeenCalledTimes(initiallyAllowed ? 2 : 1);
       if (allowFallback) {
-        const messagesSent = fetchLine.mock.calls.map(([, init]) => {
-          const body = (init as RequestInit).body;
-          if (typeof body !== "string") {
-            throw new Error("Expected LINE request JSON");
-          }
-          return (JSON.parse(body) as { messages: unknown[] }).messages;
-        });
-        expect(messagesSent).toEqual([
+        expect(sentMessageBatches()).toEqual([
           [{ type: "text", text: "answering you", quoteToken: "stale-token" }],
           [{ type: "text", text: "answering you" }],
         ]);
       }
+    },
+  );
+
+  const mediaUrl = "https://example.test/original.jpg";
+  const image = { type: "image" as const, originalContentUrl: mediaUrl, previewImageUrl: mediaUrl };
+  const caption = { type: "text" as const, text: "Image caption" };
+  const quotedCaption = { ...caption, quoteToken: "stale-quote" };
+
+  it("does not resend a single rejected sticker without its quote", async () => {
+    const sticker = { type: "sticker" as const, packageId: "1", stickerId: "1" };
+    const quoteToken = "sticker-quote";
+    fetchLine.mockResolvedValueOnce(new Response("invalid sticker", { status: 400 }));
+    await expect(
+      send.pushMessagesLine("U123", [sticker], { ...options, quoteToken }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(sentMessageBatches()).toEqual([[{ ...sticker, quoteToken }]]);
+  });
+
+  it("reports the accepted caption when standalone media preparation fails", async () => {
+    const assertDirectAdapterHandoff = vi.fn<() => void>();
+    const authorize = vi.fn(() => true);
+    client.pushMessage.mockResolvedValueOnce({ sentMessages: [{ id: "caption-only" }] });
+    const error = await capturePartialDelivery(() =>
+      send.pushMessageLine("U123", caption.text, {
+        ...options,
+        mediaUrl: "http://example.test/invalid.jpg",
+        quoteToken: quotedCaption.quoteToken,
+        authorize,
+        assertDirectAdapterHandoff,
+      }),
+    );
+    expect(sentMessageBatches()).toEqual([[quotedCaption]]);
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(assertDirectAdapterHandoff).toHaveBeenCalledOnce();
+    expect(error).toMatchObject({
+      cause: { message: "LINE outbound media URL must use HTTPS" },
+      deliveryResult: {
+        visibleReplySent: true,
+        messageIds: ["caption-only"],
+        receipt: {
+          platformMessageIds: ["caption-only"],
+          parts: [{ platformMessageId: "caption-only", kind: "text" }],
+        },
+      },
+    });
+  });
+
+  it.each([
+    { text: "  ", reason: "LINE outbound media URL must use HTTPS", checks: 0 },
+    { text: "Caption", reason: "LINE send authorization denied", checks: 1 },
+  ])("does not send after a preparation failure with $reason", async ({ text, reason, checks }) => {
+    const authorize = vi.fn(() => false);
+    await expect(
+      send.pushMessageLine("U123", text, {
+        ...options,
+        mediaUrl: "http://example.test/invalid.jpg",
+        authorize,
+      }),
+    ).rejects.toThrow(reason);
+    expect(authorize).toHaveBeenCalledTimes(checks);
+    expect(fetchLine).not.toHaveBeenCalled();
+  });
+
+  it("retains the image when retrying a rejected reply token request without its quote", async () => {
+    fetchLine.mockResolvedValueOnce(new Response("invalid quote", { status: 400 }));
+    await send.replyMessageLine("reply-token", [image, caption], {
+      ...options,
+      quoteToken: quotedCaption.quoteToken,
+    });
+    expect(sentMessageBatches()).toEqual([
+      [image, quotedCaption],
+      [image, caption],
+    ]);
+  });
+
+  it.each([true, false])(
+    "reports only the recovered caption for a rejected standalone media push (quoted=%s)",
+    async (quoted) => {
+      fetchLine.mockResolvedValueOnce(new Response("invalid image", { status: 400 }));
+      client.pushMessage.mockResolvedValueOnce({ sentMessages: [{ id: "caption-id" }] });
+      const error = await capturePartialDelivery(() =>
+        send.pushMessageLine("U123", caption.text, {
+          ...options,
+          mediaUrl,
+          quoteToken: quoted ? quotedCaption.quoteToken : undefined,
+        }),
+      );
+      expect(sentMessageBatches()).toEqual([[image, quoted ? quotedCaption : caption], [caption]]);
+      expect(error).toMatchObject({
+        cause: { status: 400 },
+        deliveryResult: {
+          visibleReplySent: true,
+          messageIds: ["caption-id"],
+          receipt: {
+            platformMessageIds: ["caption-id"],
+            parts: [{ platformMessageId: "caption-id", kind: "text", index: 0 }],
+          },
+        },
+      });
+      expect(activity).toHaveBeenCalledOnce();
     },
   );
 
@@ -477,10 +581,15 @@ describe("LINE send helpers", () => {
 
   it("pushes quick-reply text and caps to 13 buttons", async () => {
     const label = "1234567890123456789😀";
-    await send.pushTextMessageWithQuickReplies(
+    const labels = [
+      "",
+      "  ",
+      label,
+      ...Array.from({ length: 19 }, (_, index) => `Choice ${index + 1}`),
+    ];
+    await send.pushMessagesLine(
       "U-quick",
-      "Pick one",
-      ["", "  ", label, ...Array.from({ length: 19 }, (_, index) => `Choice ${index + 1}`)],
+      [{ type: "text", text: "Pick one", quickReply: createQuickReplyItems(labels) }],
       options,
     );
     expect(client.pushMessage).toHaveBeenCalledTimes(1);
@@ -564,7 +673,7 @@ describe("LINE send helpers", () => {
       const caught = await captureError(() =>
         kind === "batch"
           ? send.pushMessagesLine("U123", [{ type: "text", text }], options)
-          : send.pushFlexMessage("U123", text, { type: "bubble" }, options),
+          : send.pushMessagesLine("U123", [createFlexMessage(text, { type: "bubble" })], options),
       );
       expect(caught).toBeInstanceOf(HTTPFetchError);
       expect(caught).toMatchObject({ status: 400, body: JSON.stringify({ message: text }) });

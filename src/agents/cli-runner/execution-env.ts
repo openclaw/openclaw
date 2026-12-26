@@ -74,7 +74,7 @@ export function resolveCliChildEnv(
       env,
       sanitizeHostExecEnv({
         baseEnv: {},
-        overrides: backendEnv,
+        configuredOverrides: backendEnv,
         blockPathOverrides: true,
       }),
     );
