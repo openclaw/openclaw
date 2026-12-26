@@ -660,15 +660,16 @@ it("keeps diagnostics inside expanded tool details", async () => {
       container,
     );
   await show();
-  expect(container.textContent).toContain("gh auth login");
+  expect(container.textContent).toContain("Sign in to GitHub");
+  expect(container.textContent).not.toContain("gh auth login");
   expect(container.textContent).not.toContain(diagnostic);
   expect(textOf(container, ".chat-tool-msg-summary")).toContain(outcome);
   expect(container.textContent).not.toContain(output);
-  expect(container.textContent).not.toContain("Sign in to GitHub");
   expect(query(container, ".chat-tool-msg-body")).toBeNull();
   query(container, ".chat-tool-msg-summary")?.click();
   await settleToolBridges(container);
   expect(textOf(container, ".chat-tool-msg-body")).toContain(output);
+  expect(textOf(container, ".chat-tool-msg-body")).toContain("gh auth login");
   expect(textOf(container, ".chat-tool-card__outcome")).toBe(outcome);
   query(container, ".chat-tool-msg-summary")?.click();
   await settleToolBridges(container);
@@ -816,7 +817,7 @@ it("previews live command output without inferring completion and retains detail
   };
   await mountCard(card, options, container);
   await waitForSolid(() => {
-    expect(textOf(container, ".chat-tool-row__cmd")).toBe("npm test");
+    expect(textOf(container, ".chat-tool-row__title")).toBe("Run tests");
     expect(textOf(container, ".chat-tool-row__prompt")).toBe("Running");
   });
   expect(textOf(container, ".chat-command-trail__preview pre")).toBe("third\nfourth\nfifth");
@@ -844,6 +845,7 @@ it("previews live command output without inferring completion and retains detail
     { ...options, expanded: true },
     container,
   );
+  expect(textOf(container, ".chat-tool-row__prompt")).toBe("Ran");
   expect(query(container, ".chat-command-trail__preview")).toBeNull();
   expect(container.textContent).toContain("fifth");
   await mountCard(card, { ...options, inlineCommands: undefined }, container);

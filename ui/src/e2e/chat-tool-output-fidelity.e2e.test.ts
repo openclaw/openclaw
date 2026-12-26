@@ -313,7 +313,7 @@ suite.define(() => {
         const expandOutput = async () => {
           await expandGroups(page, "Output is ready for inspection.");
           const row = page.locator(".chat-tool-msg-summary", {
-            hasText: "printf 'capture output'",
+            hasText: "Capture command output",
           });
           await row.waitFor();
           if ((await row.getAttribute("aria-expanded")) !== "true") {
