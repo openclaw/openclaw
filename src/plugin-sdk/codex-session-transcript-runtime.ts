@@ -28,7 +28,6 @@ import {
   SessionTranscriptReadFenceError,
   withSessionContextAdmission,
 } from "../config/sessions/session-transcript-read-fence.js";
-import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import type {
   TranscriptTurnAdmission,
   TranscriptEntryAnchor,
@@ -64,6 +63,7 @@ import type {
 export { resolveSessionTranscriptReadFence as captureCodexSessionTranscriptReadAdmission } from "../config/sessions/session-transcript-read-fence.js";
 export type { SessionTranscriptContextVersion } from "../config/sessions/session-accessor.sqlite-contract.js";
 export { SessionTranscriptReadFenceError };
+export { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 export { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 
 export {
@@ -313,7 +313,6 @@ async function withMirrorWrite<T>(
       appendMessageWithMessageSequence: (options) =>
         locked.appendMessageWithMessageSequence({
           ...options,
-          message: prepareMirrorMessage(options.message),
           ...(params.config !== undefined ? { config: params.config } : {}),
         }),
       readMessageFacts: async (factParams) => {
@@ -331,12 +330,6 @@ async function withMirrorWrite<T>(
     mode,
     "withCodexSessionTranscriptMirrorWriteLock",
   );
-}
-
-function prepareMirrorMessage<TMessage>(message: TMessage): TMessage {
-  return isRecord(message) && message.role === "assistant"
-    ? applyAssistantDeliveryDirectives(structuredClone(message))
-    : message;
 }
 
 function isAgentMessageRecord(value: unknown): value is AgentMessage & Record<string, unknown> {

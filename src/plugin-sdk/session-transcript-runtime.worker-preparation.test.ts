@@ -127,6 +127,25 @@ it("retains callback ordering and names each migration once per plugin across re
   });
 });
 
+it.each([
+  ["prepared", withCodexSessionTranscriptMirrorWrite],
+  ["locked", withCodexSessionTranscriptMirrorWriteLock],
+] as const)(
+  "gives %s Codex mirror preparation the caller's original text",
+  async (_name, write) => {
+    await withSeed(async (f) => {
+      const text = "[[reply_to:message-7]] Background update.";
+      const message = { role: "assistant", content: [{ type: "text", text }] };
+      const prepareMessage = vi.fn(async (value: typeof message) => value);
+      const appended = await write(f.scope, (transcript) =>
+        transcript.appendMessageWithMessageSequence({ message, preparation: { prepareMessage } }),
+      );
+      expect(prepareMessage.mock.calls[0]?.[0]).toEqual(message);
+      expect(appended.result?.message).toEqual(message);
+    });
+  },
+);
+
 it("refuses legacy incognito callbacks while prepared unbound writes use the memory owner", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const sessionKey = "agent:main:dashboard:incognito-private";
