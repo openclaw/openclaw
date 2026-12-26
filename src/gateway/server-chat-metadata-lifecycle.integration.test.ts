@@ -676,22 +676,30 @@ describe("gateway chat metadata lifecycle composition", () => {
     },
   );
 
-  it("returns current command metadata after a mid-read owner replacement", async () => {
+  it.each(["pending", "published"])("reads commands across a %s replacement", async (phase) => {
     let currentConfig = config;
+    let replacement: Promise<void> | undefined;
     await publishOwner();
     const lifecycle = await attachLifecycle(createCatalogContext(() => currentConfig));
-    const result = await lifecycle.readMain({
+    const reading = lifecycle.readMain({
       includeModels: false,
       withCurrent: async <T>(consume: () => T): Promise<Awaited<T>> => {
         if (currentConfig === config) {
           currentConfig = { ...config, tools: { swarm: false } };
-          await publishOwner(currentConfig);
-          await lifecycle.refresh();
+          replacement = publishOwner(currentConfig);
+          if (phase === "published") {
+            await replacement;
+            await lifecycle.refresh();
+          }
         }
         return await consume();
       },
     });
-    expect(result.swarmEnabled).toBe(false);
+    try {
+      await expect(reading).resolves.toMatchObject({ swarmEnabled: false });
+    } finally {
+      await replacement;
+    }
   });
 
   it.each([true, false])(

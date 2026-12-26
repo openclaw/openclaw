@@ -8,6 +8,7 @@ import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
 } from "../gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { modelCatalogParams } from "../model-catalog-cache.ts";
 import {
   loadModelCatalog,
@@ -237,13 +238,10 @@ function beginChatMetadataRequest(
         try {
           let result: ChatMetadataResponse;
           try {
-            if (waitsForActiveRequest) {
-              request.controller.signal.throwIfAborted();
-            }
-            let startupAttempt = 0;
-            while (true) {
-              if (startupAttempt > 0) {
-                request.controller.signal.throwIfAborted();
+            const { signal } = request.controller;
+            for (let attempt = 0, retried = false; ; attempt++) {
+              if (waitsForActiveRequest || attempt > 0) {
+                signal.throwIfAborted();
               }
               try {
                 result = await client.request<ChatMetadataResponse>("chat.metadata", {
@@ -253,13 +251,15 @@ function beginChatMetadataRequest(
                 });
                 break;
               } catch (error) {
-                if (!isAgentDatabaseInspectionPendingError(error)) {
+                const transient =
+                  isRetryableGatewayReadError(error, "chat.metadata") &&
+                  error.code === "UNAVAILABLE" &&
+                  error.details === undefined;
+                if ((retried || !transient) && !isAgentDatabaseInspectionPendingError(error)) {
                   throw error;
                 }
-                await sleepWithAbort(
-                  resolveGatewayReadRetryDelayMs(error, startupAttempt++),
-                  request.controller.signal,
-                );
+                retried ||= transient;
+                await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal);
               }
             }
           } finally {
