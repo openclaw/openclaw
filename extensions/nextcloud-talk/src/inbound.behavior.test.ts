@@ -1,6 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  type ChannelInboundTurnPlan,
+  buildMentionRegexes,
+  matchesMentionPatterns,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { recordOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createPluginRuntimeMock,
@@ -814,4 +818,36 @@ describe("nextcloud-talk inbound behavior", () => {
       expect(fixture.requests).toEqual([]);
     });
   });
+
+  it.each([
+    { list: "explicitly empty", agent: { groupChat: { mentionPatterns: [] } }, dispatches: 0 },
+    { list: "omitted", agent: {}, dispatches: 1 },
+  ])(
+    "applies a global wake phrase when the bound agent's list is $list: $dispatches",
+    async (c) => {
+      mocks.roomKind.mockResolvedValue("group");
+      const core = createPluginRuntimeMock({
+        channel: { mentions: { buildMentionRegexes, matchesMentionPatterns } },
+      });
+      setNextcloudTalkRuntime(core);
+      installPairingController(vi.fn(async () => []));
+      const account = createAccount({
+        groupAllowFrom: ["user-1"],
+        rooms: { "room-1": { requireMention: true } },
+      });
+      await inbound({
+        message: createMessage({ isGroupChat: true, text: "wake global" }),
+        account,
+        config: {
+          messages: { groupChat: { mentionPatterns: ["^wake global$"] } },
+          agents: { entries: { main: {}, bound: c.agent } },
+          bindings: [
+            { agentId: "bound", match: { channel: "nextcloud-talk", accountId: "default" } },
+          ],
+          channels: { "nextcloud-talk": account.config },
+        } as CoreConfig,
+      });
+      expect(core.channel.inbound.dispatch).toHaveBeenCalledTimes(c.dispatches);
+    },
+  );
 });
