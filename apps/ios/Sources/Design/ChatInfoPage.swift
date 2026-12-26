@@ -16,6 +16,7 @@ struct ChatInfoPage: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var scrolled = false
+    @State private var avatarScroll = ChatInfoAvatarScroll()
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
@@ -93,7 +94,19 @@ struct ChatInfoPage: View {
                 .onScrollGeometryChange(for: Bool.self) {
                     $0.contentOffset.y + $0.contentInsets.top > (self.visit.isProfile ? 102 : 72)
                 } action: { _, collapsed in self.scrolled = collapsed }
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    // Past its own height the avatar is gone, so further scrolling has nothing to update.
+                    min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
+                } action: { _, offset in self.avatarScroll.offset = offset }
                 .scrollEdgeEffectStyle(.soft, for: .top)
+                .overlay {
+                    if self.visit.isProfile {
+                        ChatInfoAvatarCollapse(
+                            image: self.visit.avatar,
+                            badge: self.visit.badge,
+                            scroll: self.avatarScroll)
+                    }
+                }
                 .background((self.colorScheme == .dark ? OpenClawBrand.canvas : OpenClawBrand.surfaceMuted)
                     .ignoresSafeArea())
                 .navigationTitle(self.scrolled ? self.title : "")
@@ -218,13 +231,14 @@ struct ChatInfoPage: View {
                 }
             }
         }
-        .padding(.horizontal, 16).padding(.top, self.visit.isProfile ? -52 : 6).padding(.bottom, 24)
+        .padding(.horizontal, 16).padding(.bottom, 24)
+        .padding(.top, self.visit.isProfile ? -ChatInfoAvatarMotion.size / 2 : 6)
     }
 
     @ViewBuilder private var header: some View {
         if self.visit.isProfile {
             VStack(spacing: 14) {
-                ChatInfoAvatar(image: self.visit.avatar, badge: self.visit.badge, size: 104)
+                Color.clear.frame(height: ChatInfoAvatarMotion.size).accessibilityHidden(true)
                 Text(verbatim: self.title).font(OpenClawType.title2)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
