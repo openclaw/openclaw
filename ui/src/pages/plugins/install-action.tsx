@@ -71,6 +71,10 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
     return props.onRetry ?? (intent.kind === "install" ? props.onInstall : undefined);
   };
   const rowRetry = () => props.onRetry && retry();
+  const showOnHover = () => {
+    hovering = true;
+    popover?.show();
+  };
   const buttonLabel = () => {
     if (retry()) {
       return t(rowRetry() ? "common.retry" : "pluginsPage.retryInstall");
@@ -114,9 +118,15 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
     >
       <span
         class="plugin-install-action"
+        onPointerEnter={(event) => {
+          if (rowRetry() && event.pointerType !== "touch") {
+            showOnHover();
+          }
+        }}
         onMouseEnter={() => {
-          hovering = true;
-          popover?.show();
+          if (!rowRetry()) {
+            showOnHover();
+          }
         }}
         onMouseLeave={() => {
           hovering = false;
@@ -208,6 +218,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
             id={progressId}
             label={t("pluginsPage.installProgress.title")}
             anchor={button()}
+            positionAnchor={rowRetry() ? host : undefined}
             class="plugin-install-action__popup"
             placement="bottom-start"
             ref={(handle) => {
