@@ -120,16 +120,17 @@ describe("Codex app inventory across physical process restart", () => {
     const calls: Array<{ processId: string; method: string; params: JsonObject; loaded: boolean }> =
       [];
     const nativeLinkPolicy: JsonObject = {};
+    const nativeApp = {
+      enabled: true,
+      tools: { list: { approval_mode: "auto" } },
+      links: { account: nativeLinkPolicy },
+    };
     const currentConfig: JsonObject = {
       mcp_servers: { inherited: { command: "synthetic-mcp" } },
       apps: {
         ...nativeApps,
         _default: { enabled: false },
-        [appId]: {
-          enabled: true,
-          tools: { list: { approval_mode: "auto" } },
-          links: { account: nativeLinkPolicy },
-        },
+        [appId]: nativeApp,
       },
     };
 
@@ -212,7 +213,11 @@ describe("Codex app inventory across physical process restart", () => {
             return { data: [], errors: [] };
           }
           if (method === "config/read") {
-            return { config: currentConfig, origins: {}, layers: [] };
+            return {
+              config: currentConfig,
+              origins: {},
+              layers: [{ name: { type: "user" }, config: currentConfig }],
+            };
           }
           if (method === "config/batchWrite") {
             throw new Error("App admission must not mutate saved native settings");
@@ -407,6 +412,7 @@ describe("Codex app inventory across physical process restart", () => {
       appServer,
       calls,
       createProcess,
+      nativeApp,
       nativeLinkPolicy,
       readBinding: () => bindingStore.read(identity),
       replaceBinding: async (threadId: string) => {
@@ -798,6 +804,42 @@ describe("Codex app inventory across physical process restart", () => {
     expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(false);
     expect(f.calls.slice(boundary).some((call) => call.method === "thread/start")).toBe(false);
   });
+
+  it.each([
+    { source: "plugin", missing: false },
+    { source: "plugin", missing: true },
+    { source: "account", missing: false },
+  ])(
+    "keeps the cold thread after a native $source app denial (missing from thread: $missing)",
+    async ({ source, missing }) => {
+      const f = await continuation(
+        false,
+        "cold",
+        source === "account" ? codexPluginConfig({ allow_all_plugins: true }) : pluginConfig,
+      );
+      f.nativeApp.enabled = false;
+      if (missing) {
+        f.process.faults.missingInventoryThreadId = f.first.threadId;
+      }
+      const boundary = f.calls.length;
+      const second = await f.process.run();
+      expect(second.threadId).toBe(f.first.threadId);
+      expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
+      expect(f.process.loadedThreads.get(second.threadId)?.["features.apps"]).toBe(false);
+      expect(second.pluginAppPolicyContext?.apps).toEqual({});
+      expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
+      const calls = f.calls.slice(boundary);
+      expect(calls.some((call) => call.method === "thread/resume")).toBe(true);
+      expect(
+        calls.some((call) => ["thread/unsubscribe", "thread/start"].includes(call.method)),
+      ).toBe(false);
+      expect(
+        calls
+          .filter(({ method, params }) => method === "app/installed" && !params.threadId)
+          .map(({ params }) => params.forceRefresh),
+      ).toEqual([source === "account"]);
+    },
+  );
 
   it("keeps the cold loaded thread when an optional app is disabled", async () => {
     const f = await continuation(false, "cold");

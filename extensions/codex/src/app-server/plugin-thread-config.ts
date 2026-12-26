@@ -65,6 +65,7 @@ export type CodexPluginThreadConfig = {
   enabled: boolean;
   configPatch?: JsonObject;
   provisionalAppIds?: readonly string[];
+  explicitlyDisabledAppIds?: readonly string[];
   fingerprint: string;
   inputFingerprint: string;
   policyContext: PluginAppPolicyContext;
@@ -237,6 +238,15 @@ export async function buildCodexPluginThreadConfig(
       : { apps: [] };
   let appAdmissionConfig: Promise<CodexPluginThreadAppAdmissionConfig> | undefined;
   const getAdmissionConfig = () => (appAdmissionConfig ??= readCodexConfigForAppAdmission(params));
+  const explicitlyDisabledAppIds = new Set<string>();
+  const getAppAdmission = async (id: string) => {
+    const config = await getAdmissionConfig();
+    if (resolveCodexExplicitAppEnablement(config.layers, id) === false) {
+      explicitlyDisabledAppIds.add(id);
+      return undefined;
+    }
+    return config;
+  };
 
   const diagnostics: CodexPluginThreadConfigDiagnostic[] = [
     ...inventory.diagnostics,
@@ -307,12 +317,9 @@ export async function buildCodexPluginThreadConfig(
     pluginAppIds[record.policy.configKey] = [...record.ownedAppIds].toSorted();
     for (const app of inventory.appInventory?.state === "missing" ? [] : record.apps) {
       const admissionConfig = isCodexPluginAppThreadAdmissible(app, inventory)
-        ? await getAdmissionConfig()
+        ? await getAppAdmission(app.id)
         : undefined;
-      if (
-        !admissionConfig ||
-        resolveCodexExplicitAppEnablement(admissionConfig.layers, app.id) === false
-      ) {
+      if (!admissionConfig) {
         diagnostics.push({
           code: "app_not_ready",
           plugin: record.policy,
@@ -354,8 +361,8 @@ export async function buildCodexPluginThreadConfig(
     if (pluginOwnedAppIds.has(codexAppIdentityKey(app.id))) {
       continue;
     }
-    const admissionConfig = await getAdmissionConfig();
-    if (resolveCodexExplicitAppEnablement(admissionConfig.layers, app.id) === false) {
+    const admissionConfig = await getAppAdmission(app.id);
+    if (!admissionConfig) {
       continue;
     }
     const accountApp = toCodexPluginOwnedAccountApp(app);
@@ -386,6 +393,9 @@ export async function buildCodexPluginThreadConfig(
     configPatch,
     ...(provisionalAppIds.size > 0
       ? { provisionalAppIds: Array.from(provisionalAppIds).toSorted() }
+      : {}),
+    ...(explicitlyDisabledAppIds.size > 0
+      ? { explicitlyDisabledAppIds: [...explicitlyDisabledAppIds] }
       : {}),
     inputFingerprint,
     policyContext,

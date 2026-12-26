@@ -104,12 +104,16 @@ export type CodexStartThreadContext = CodexThreadRequestContext & {
 function lostAdmittedApps(
   previous: CodexAppServerThreadBinding | undefined,
   current: CodexPluginThreadConfig,
+  applied?: CodexPluginThreadConfig,
 ): boolean {
   return (
     !current.diagnostics.some((item) => item.code === "plugin_config_timeout") &&
     Object.entries(previous?.pluginAppPolicyContext?.apps ?? {}).some(
       ([id, app]) =>
         !Object.hasOwn(current.policyContext.apps, id) &&
+        !current.explicitlyDisabledAppIds?.includes(id) &&
+        // A disabled app can be absent entirely from the resumed thread's inventory.
+        !applied?.explicitlyDisabledAppIds?.includes(id) &&
         (app.source === "account" ||
           current.policyContext.pluginAppIds[app.configKey]?.includes(id)),
     )
@@ -280,7 +284,7 @@ export async function resumeExistingCodexThread(
         (pluginThreadConfig?.fingerprint ?? resumeBinding.pluginAppsFingerprint) ||
         (ordinaryResume &&
           !resumeBinding.preserveNativeModel &&
-          lostAdmittedApps(resumeBinding, loadedPluginThreadConfig)))
+          lostAdmittedApps(resumeBinding, loadedPluginThreadConfig, pluginThreadConfig)))
     ) {
       ordinaryAppConfigChanged = ordinaryResume;
       throw new Error("Codex thread app policy changed; a fresh thread configuration is required");
