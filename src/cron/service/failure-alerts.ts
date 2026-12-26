@@ -6,6 +6,7 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
@@ -1000,18 +1001,19 @@ function maybeEmitFailureAlert(
   }
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  const authRunEnded =
-    terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
+  const signInFailure = isSignInFailure(params.errorReason);
+  const authRunEnded = terminal && params.job.schedule.kind === "at" && signInFailure;
   const alertConfig = params.alertConfig;
-  const sessionNotice =
-    isSignInFailure(params.errorReason) &&
-    params.job.inferenceBinding?.authRequirement === "subscription"
-      ? { plainSessionNotice: true as const }
-      : {};
+  const plainSessionNotice =
+    params.job.inferenceBinding?.authRequirement === "subscription" &&
+    (signInFailure ||
+      readOperatorRefusalCause(params.error) === "automation-account-missing" ||
+      Boolean(params.error && classifyOAuthRefreshFailure(params.error)));
+  const sessionNotice = plainSessionNotice ? { plainSessionNotice: true as const } : {};
   if (!alertConfig) {
     if (
       params.status === "error" &&
-      isSignInFailure(params.errorReason) &&
+      signInFailure &&
       (terminal || isJobEnabled(params.job)) &&
       params.job.failureAlert !== false &&
       resolveCronFailureAlertDefaults(
@@ -1076,7 +1078,8 @@ function maybeEmitFailureAlert(
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
-    !isSignInFailure(params.errorReason) &&
+    !signInFailure &&
+    !plainSessionNotice &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
@@ -1140,7 +1143,7 @@ function maybeEmitFailureAlert(
   if (params.hadPotentialSideEffects) {
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
-  if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
+  if (ownerConversation && (signInFailure || plainSessionNotice) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
       ...sessionNotice,

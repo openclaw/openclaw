@@ -212,6 +212,13 @@ async function runWithModelFallbackInternal<T>(
   };
 
   for (let i = 0; i < candidates.length; i += 1) {
+    if (params.stopAfterAttempt) {
+      const previous = attempts.at(-1);
+      const cause = previous?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : lastError;
+      if (previous && params.stopAfterAttempt(previous, cause)) {
+        break;
+      }
+    }
     const candidate = candidates.at(i);
     if (!candidate) {
       throw new Error(`Missing model fallback candidate at index ${i}`);

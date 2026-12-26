@@ -90,6 +90,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
+    stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown) => boolean;
     pinnedHarnessId?: string;
     resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;

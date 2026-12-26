@@ -5,6 +5,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { resolveCronFallbackStop } from "../../cron/inference-binding.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -182,6 +183,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         ...buildRunEntrySelection(selection, turn.followupRun.run),
         sessionEntry: turn.getActiveSessionEntry(),
         pinnedHarnessId,
+        stopAfterAttempt: resolveCronFallbackStop(params.effectiveRun.scheduledAutomation?.job),
       },
       thinking: {
         ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),

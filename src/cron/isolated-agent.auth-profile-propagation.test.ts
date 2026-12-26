@@ -8,6 +8,7 @@ import {
   testing as cliBackendsTesting,
 } from "../agents/cli-backends.test-support.js";
 import type { RunEmbeddedAgentInternalParams as AgentRequest } from "../agents/embedded-agent-runner/run/internal-params.js";
+import { FailoverError } from "../agents/failover/error.js";
 import {
   runFallbackModelAttempt,
   runInitialModelFallbackAttempt,
@@ -150,8 +151,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  it.each(["user", "auto", "removed", "fallback"])("keeps a saved %s account", async (kind) => {
-    const source = kind === "auto" || kind === "fallback" ? "auto" : "user";
+  it.each(["user", "auto", "removed", "fallback", "renew"])("saved %s account", async (kind) => {
+    const source = kind === "user" || kind === "removed" ? "user" : "auto";
     const profileId = kind === "user" ? platformId : subscriptionId;
     await saveProfiles({
       [platformId]: apiKey(),
@@ -163,6 +164,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       request.userTurnTranscriptRecorder?.markBlocked();
+      if (kind === "renew" && h.runEmbeddedAgentMock.mock.calls.length === 1) {
+        const message = "OAuth token refresh failed for openai: invalid_grant";
+        throw new FailoverError(message, {
+          reason: "auth_permanent",
+          profileId,
+          rawError: message,
+        });
+      }
       if (kind === "fallback" && h.runEmbeddedAgentMock.mock.calls.length === 1) {
         return { payloads: [], meta: { yielded: true } };
       }
@@ -170,6 +179,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     });
 
     const cfg = config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined);
+    if (kind === "renew") {
+      await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
+      cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
+      const { runWithModelFallback } = await vi.importActual<
+        typeof import("../agents/model-fallback-runner.js")
+      >("../agents/model-fallback-runner.js");
+      h.runWithModelFallbackMock.mockImplementationOnce(runWithModelFallback);
+    }
     if (kind === "fallback") {
       cfg.agents!.defaults!.model = { primary: claudeRef, fallbacks: ["openai/gpt-4.1"] };
       h.resolveConfiguredModelRefMock.mockReturnValue({
@@ -207,7 +224,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       return;
     }
     const result = await run;
-    expect(result.status, result.error).toBe("ok");
+    expect(result.status, result.error).toBe(kind === "renew" ? "error" : "ok");
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(kind === "fallback" ? 2 : 1);
     for (const [request] of h.runEmbeddedAgentMock.mock.calls) {
       expect(request).toMatchObject({

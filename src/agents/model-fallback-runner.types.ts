@@ -8,6 +8,7 @@ import type {
   ModelFallbackStepHandler,
 } from "./model-fallback-attempt.js";
 import type {
+  FallbackAttempt,
   ModelFallbackCandidate,
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
@@ -22,6 +23,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   stickySessionFallback?: boolean;
   stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
+  stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown) => boolean;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;
