@@ -105,6 +105,7 @@ export async function maybeApplyTtsToPayloadCore(
     preparedTtsPreferences?: PreparedTtsPreferences;
     channel?: string;
     kind?: "tool" | "block" | "final";
+    textOnly?: boolean;
     inboundAudio?: boolean;
     ttsAuto?: string;
     agentId?: string;
@@ -170,7 +171,7 @@ export async function maybeApplyTtsToPayloadCore(
           text: visibleText.length > 0 ? visibleText : undefined,
         };
 
-  if (!explicitTts && autoMode === "tagged" && !directives.hasDirective) {
+  if (params.textOnly || (!explicitTts && autoMode === "tagged" && !directives.hasDirective)) {
     return nextPayload;
   }
   if (!explicitTts && autoMode === "inbound" && params.inboundAudio !== true) {

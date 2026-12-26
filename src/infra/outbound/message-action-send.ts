@@ -527,6 +527,7 @@ export async function executeMessageSend(
       const { maybeApplyTtsToPayload } = await loadMessageActionTtsRuntime();
       ttsPayload = await maybeApplyTtsToPayload({
         payload: ttsPayload,
+        textOnly: input.checkSessionRoute !== undefined,
         preparedTtsPreferences,
         cfg,
         channel,
