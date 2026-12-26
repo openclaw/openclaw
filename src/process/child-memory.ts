@@ -79,6 +79,7 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
 type SampledMemory = HostExecMemoryUsage & {
   exact?: boolean;
   rssBytes?: number;
+  sharedSwap?: boolean;
 };
 type Census = {
   memory: (pid: number) => Promise<SampledMemory>;
@@ -169,18 +170,19 @@ function needsProportionalCheck(
   return false;
 }
 
+async function readStatus(pid: number): Promise<SampledMemory | undefined> {
+  const status = await readSmallKernelFile(`/proc/${pid}/status`);
+  if (!status.includes(rssField)) {
+    return undefined;
+  }
+  return {
+    memoryBytes: readStatusNumber(status, rssField) * 1024,
+    swapBytes: readStatusNumber(status, swapField) * 1024,
+    exact: false,
+  };
+}
+
 function createCensus(): { regular: Census; exact: Census } {
-  const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
-    const status = await readSmallKernelFile(`/proc/${pid}/status`);
-    if (!status.includes(rssField)) {
-      return undefined;
-    }
-    return {
-      memoryBytes: readStatusNumber(status, rssField) * 1024,
-      swapBytes: readStatusNumber(status, swapField) * 1024,
-      exact: false,
-    };
-  });
   const readRollup = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
     try {
       const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
@@ -219,7 +221,10 @@ function createCensus(): { regular: Census; exact: Census } {
         ) {
           return status;
         }
-        return await exactMemory(pid);
+        const measured = await exactMemory(pid);
+        return status && status.swapBytes > measured.swapBytes
+          ? { ...measured, sharedSwap: true }
+          : measured;
       } catch (statusError) {
         const rollup = await readRollup(pid);
         if (rollup) {
@@ -321,14 +326,14 @@ async function readTreeMemory(
     }
     try {
       const usage = await census.memory(pid);
-      pids.set(pid, usage);
-      swapBytes += usage.swapBytes;
       if (stopped()) {
         break;
       }
       for (const child of await census.children(pid)) {
         seen.add(child);
       }
+      pids.set(pid, usage);
+      swapBytes += usage.swapBytes;
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
         throw error;
@@ -411,12 +416,14 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   usage.swapBytes = snapshot.extra.swapBytes;
   let rssBytes: number | undefined = watch.rssOvercount ? 0 : undefined;
   let newDescendant = false;
+  let sharedSwap = false;
   for (const [pid, charge] of snapshot.pids) {
     const oldCharge = previous.pids.get(pid);
     newDescendant ||= !oldCharge && pid !== rootPid;
     if (watch.sharedSwap && oldCharge && charge.swapBytes !== oldCharge.swapBytes) {
       watch.sharedSwap = false;
     }
+    sharedSwap ||= charge.sharedSwap === true;
     usage.memoryBytes += charge.memoryBytes;
     usage.swapBytes += charge.swapBytes;
     if (rssBytes !== undefined) {
@@ -427,6 +434,7 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   if (rssBytes !== undefined) {
     watch.rssOvercount = Math.max(0, rssBytes - usage.memoryBytes);
   }
+  watch.sharedSwap ||= sharedSwap;
   watch.snapshot = snapshot;
   return newDescendant;
 }
@@ -560,10 +568,11 @@ function assess() {
           if (confirmedDimension === "swapBytes") {
             return estimate > confirmedLargest;
           }
-          if (Number.isFinite(watch.due) || rankDue !== undefined) {
-            return estimate >= confirmedLargest / 2;
-          }
-          return estimate > confirmedLargest * (1 - rssRankingMargin);
+          const lowerBound = confirmedLargest * (1 - rssRankingMargin);
+          return (
+            estimate > lowerBound ||
+            (lowerBound <= budget.memoryBytes && estimate >= confirmedLargest / 2)
+          );
         });
       }
       if (!confirmedDimension || needsRankConfirmation) {

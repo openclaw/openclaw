@@ -377,6 +377,44 @@ it.each([116, 120])(
   },
 );
 
+it("keeps a near-limit tree in the ranking while its next regular poll is in flight", async () => {
+  const status = createDeferred<string>();
+  const pending = createDeferred<HostExecMemoryUsage>();
+  let polling = false;
+  procfs.readFile.mockImplementation(async (file) => {
+    if (file.endsWith("/status")) {
+      return polling ? status.promise : "VmRSS: 88 kB\n";
+    }
+    return "rollup\nPss: 105 kB\n";
+  });
+  const tree = watch();
+  const onLimit = vi.fn();
+  for (const bytes of [100, 30]) {
+    stops.push(
+      watchHostExecMemory({
+        readUsage: async () => {
+          if (polling) {
+            await pending.promise;
+          }
+          return { memoryBytes: polling ? bytes * 1024 : 0, swapBytes: 0 };
+        },
+        onLimit,
+        onDiagnostic: vi.fn(),
+      }),
+    );
+  }
+  await vi.advanceTimersByTimeAsync(1000);
+  polling = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  pending.resolve({ memoryBytes: 0, swapBytes: 0 });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(onLimit).not.toHaveBeenCalled();
+  status.resolve("VmRSS: 88 kB\n");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tree.onLimit).toHaveBeenCalledOnce();
+  expect(onLimit).not.toHaveBeenCalled();
+});
+
 it("keeps a slow tree's proportional check due while a durable unit samples", async () => {
   const blocked = createDeferred<string[]>();
   procfs.readdir.mockReturnValueOnce(blocked.promise);
@@ -492,6 +530,28 @@ it.each([
   },
 );
 
+it("keeps a shared swap tree on rollups after one proportional share changes", async () => {
+  let share = 6;
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const reads = procfs.readFile.mockImplementation(async (file) => {
+    if (file.endsWith("/children")) {
+      return "101 102 103";
+    }
+    return file.endsWith("/status")
+      ? "VmRSS: 20 kB\nVmSwap: 24 kB\n"
+      : `rollup\nRss: 20 kB\nPss: 20 kB\nSwap: 24 kB\nSwapPss: ${file.startsWith("/proc/100/") ? share : 6} kB\n`;
+  });
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(2000);
+  share = 7;
+  await vi.advanceTimersByTimeAsync(2000);
+  reads.mockClear();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(12);
+  expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("/status"));
+  expect(onLimit).not.toHaveBeenCalled();
+});
+
 it.each([1, 8, "redistributed"] as const)(
   "resumes regular pressure checks when swap becomes %s",
   async (mode) => {
@@ -516,6 +576,47 @@ it.each([1, 8, "redistributed"] as const)(
     expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(8);
     expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
     expect(onLimit).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["ENOENT", "ESRCH"])(
+  "drops a departed child's swap on a regular pressure poll (%s)",
+  async (code) => {
+    const gone = Object.assign(new Error("gone"), { code });
+    let phase = "warm";
+    let childStatusReads = 0;
+    procfs.readdir.mockImplementation(async (dir) => {
+      if (dir === "/proc/100/task") {
+        return ["100"];
+      }
+      throw gone;
+    });
+    procfs.readFile.mockImplementation(async (file) => {
+      if (file === "/proc/100/task/100/children") {
+        return phase === "exit" ? "101" : "";
+      }
+      if (file === "/proc/101/status" && ++childStatusReads === 1) {
+        return "VmRSS: 4 kB\nVmSwap: 80 kB\n";
+      }
+      if (file === "/proc/101/smaps_rollup" && code === "ESRCH") {
+        return "rollup\nPss: 4 kB\nSwapPss: 80 kB\n";
+      }
+      if (file.startsWith("/proc/101/")) {
+        throw gone;
+      }
+      const rss = phase === "growth" ? 160 : 80;
+      return file.endsWith("/status") ? `VmRSS: ${rss} kB\n` : `rollup\nPss: ${rss} kB\n`;
+    });
+    const { onLimit, onDiagnostic } = watch();
+    await vi.advanceTimersByTimeAsync(1000);
+    phase = "exit";
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onLimit).not.toHaveBeenCalled();
+    expect(onDiagnostic).not.toHaveBeenCalled();
+    expect(childStatusReads).toBe(code === "ENOENT" ? 2 : 1);
+    phase = "growth";
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onLimit).toHaveBeenCalledOnce();
   },
 );
 
