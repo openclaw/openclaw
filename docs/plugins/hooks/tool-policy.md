@@ -36,8 +36,9 @@ promote a search-only tool or grant access.
 Return nothing for agents you only observe. Plugins can use `after_tool_call`
 for tool outcomes, `llm_output` for reported token usage and `agent_end` for
 run duration when available. Those hooks use their own access requirements.
-Existing session listings, explicit placement and tool permissions stay
-unchanged. The placement hook requires prompt modification permission and
+On a fresh embedded listing in `tools` mode, this hook can defer tools marked
+`loading: "always"` in the manifest. Operator `include` and `exclude` selectors
+take precedence. Existing session listings and tool permissions stay unchanged. The placement hook requires prompt modification permission and
 receives no conversation text.
 
 ## Tool call policy

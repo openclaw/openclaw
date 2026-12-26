@@ -34,7 +34,9 @@ function fieldType(property: unknown): string {
     case "object":
       return property.type;
     case "array":
-      return isPlainObject(property.items) && property.items.type === "string"
+      return !Object.hasOwn(property, "prefixItems") &&
+        isPlainObject(property.items) &&
+        property.items.type === "string"
         ? "string[]"
         : "array";
     default:

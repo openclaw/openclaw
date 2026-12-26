@@ -105,8 +105,10 @@ their visibility even if selected.
 ## Plugin tools that stay loaded
 
 A plugin can mark its most-used tools with `"loading": "always"` in the manifest's
-[`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference). They keep full
-schemas in both modes and remain searchable. [Code Mode](/tools/code-mode) honors the hint
+[`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference). By default, these tools keep full
+schemas in both modes and remain searchable. On a fresh embedded listing in
+`tools` mode, an opt-in placement hook can defer a marked tool. Operator
+`include` and `exclude` selectors take precedence. [Code Mode](/tools/code-mode) honors the hint
 for native plugin tools only.
 
 For a plugin that declares `mcpServers`, use the case-sensitive name the server advertises.

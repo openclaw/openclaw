@@ -82,10 +82,20 @@ export function findQualifiedMcpAlias(
   if (canonical.length > MAX_DESCRIPTION_CANDIDATE_LENGTH) {
     return undefined;
   }
-  const matches = entries.filter((entry) => entry.id === canonical);
+  const matches = entries.filter(
+    (entry) =>
+      entry.id === canonical ||
+      (entry.mcp?.operation === "tool" &&
+        entry.mcp.serverName === match[1] &&
+        entry.mcp.toolName === match[2]),
+  );
   const entry = matches[0];
   return entry &&
     matches.length === 1 &&
+    entry.id === canonical &&
+    entry.mcp?.operation === "tool" &&
+    entry.mcp.serverName === match[1] &&
+    entry.mcp.toolName === match[2] &&
     !entry.mcp?.deniedBySession &&
     !entry.mcp?.excludedFromOpenClawCatalog &&
     isAvailableMcpCatalogEntry(ctx, entry)

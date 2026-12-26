@@ -180,3 +180,34 @@ it("binds a structural MCP alias to one available target without executing it", 
   expect(await observe(short)).not.toHaveProperty("toolInputContract");
   expect(target.execute).not.toHaveBeenCalled();
 });
+
+it("withholds abbreviated IDs when projected names collide with advertised operations", async () => {
+  const { entry, catalogRef, observe, describe, target } = setup();
+  const projected = { ...entry, name: name + "-2", id: id + "-2" };
+  const actual = {
+    ...entry,
+    name: name + "-2-2",
+    id: id + "-2-2",
+    mcp: { ...entry.mcp!, toolName: "lookup-2" },
+  };
+  catalogRef.current!.entries.splice(0, 1, projected, actual);
+  for (const alias of ["mcp:notes:lookup-2", "mcp:notes__lookup-2"]) {
+    expect(await observe(alias)).not.toHaveProperty("toolInputContract");
+    expect((await observe(alias, describe)).toolDescriptionLookup).not.toHaveProperty(
+      "candidateId",
+    );
+  }
+  expect((await observe(projected.id)).toolInputContract?.id).toBe(projected.id);
+  expect(target.execute).not.toHaveBeenCalled();
+});
+
+it("reports positional arrays conservatively even when trailing items are strings", async () => {
+  const { entry, observe } = setup();
+  entry.listedMcpInputSchema = {
+    type: "object",
+    properties: {
+      values: { type: "array", prefixItems: [{ type: "integer" }], items: { type: "string" } },
+    },
+  };
+  expect((await observe()).toolInputContract?.fields.values).toBe("array");
+});
