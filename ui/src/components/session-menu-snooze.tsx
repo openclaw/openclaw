@@ -24,6 +24,7 @@ export function useSessionSnoozeEntries(
   const [error, setError] = createSignal(false);
   let anchor!: HTMLSpanElement;
   let input!: HTMLInputElement;
+  let originalSnooze: Date | undefined;
   let cancelButton!: HTMLButtonElement;
   let submitButton!: HTMLButtonElement;
   let popover: PopoverHandle | undefined;
@@ -37,10 +38,11 @@ export function useSessionSnoozeEntries(
   const disabled = () => actions.actionDisabled("snooze", actions.actionExtraDisabled("snooze"));
   const open = () => {
     setError(false);
-    input.value = localSnoozeInputValue(
-      new Date(readCustomSnooze(actions.customSnoozeKey) ?? Date.now() + 3_600_000),
-    );
-    input.min = localSnoozeInputValue(new Date(Date.now() + 60_000));
+    const now = Date.now();
+    originalSnooze = new Date(readCustomSnooze(actions.customSnoozeKey, now) ?? now + 3_600_000);
+    input.value = localSnoozeInputValue(originalSnooze);
+    const nextMinute = localSnoozeInputValue(new Date(now + 60_000));
+    input.min = input.value < nextMinute ? input.value : nextMinute;
     popover?.overlay.bindTrigger(anchor.closest<HTMLElement>('[role="menuitem"]') ?? anchor);
     popover?.show();
   };
@@ -101,7 +103,7 @@ export function useSessionSnoozeEntries(
         ref={[stopClick, stopKeydown]}
         onSubmit={(event) => {
           event.preventDefault();
-          const snoozedUntil = parseCustomSnooze(input.value);
+          const snoozedUntil = parseCustomSnooze(input.value, Date.now(), originalSnooze);
           if (snoozedUntil === null) {
             setError(true);
             input.focus();

@@ -1,4 +1,4 @@
-import type { Locator } from "playwright";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiMockSameOriginGatewayScript } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
@@ -15,7 +15,91 @@ import {
 const suite = createSessionManagementE2eSuite();
 const expectFocus = (target: Locator) =>
   expect.poll(() => target.evaluate((element) => element === document.activeElement)).toBe(true);
-suite.define(() =>
+const key = "agent:main:release-notes";
+const otherKey = "agent:main:docs";
+
+async function openCustomSnooze(page: Page, now: Date, width: number) {
+  await page.clock.setFixedTime(now);
+  const gateway = await installMockGateway(page, {
+    sessionKey: key,
+    sessions: [
+      sessionRow(key, "Prepare release notes", now.getTime()),
+      sessionRow(otherKey, "Review documentation", now.getTime() - 1000),
+    ],
+  });
+  await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+  if (width === 390) {
+    await navigationDrawerToggle(page).click();
+    await waitForMobileSidebarDrawerOpen(page);
+  }
+  const openSnooze = async (sessionKey: string) => {
+    const selector = `.sidebar-session-content [data-session-key="${sessionKey}"] .sidebar-recent-session__link`;
+    await page.locator(selector).click({ button: "right" });
+    if (width === 390) {
+      await page.getByRole("menuitem", { name: "Snooze", exact: true }).click();
+    } else {
+      await openSessionMenuSubmenu(page, "Snooze");
+    }
+  };
+  await openSnooze(key);
+  const chooser = page.getByRole("menuitem", { name: "Choose another time", exact: true });
+  await chooser.waitFor();
+  await chooser.click();
+  const picker = page.getByRole("dialog", { name: "Choose another time", exact: true });
+  const field = picker.getByLabel("Date and time", { exact: true });
+  await field.waitFor();
+  return { gateway, openSnooze, chooser, picker, field };
+}
+
+suite.define(() => {
+  it.each([
+    {
+      timezoneId: "America/New_York",
+      now: "2026-11-01T05:30:00Z",
+      local: "2026-11-01T01:30",
+      wake: "2026-11-01T06:30:00Z",
+    },
+    {
+      timezoneId: "Australia/Lord_Howe",
+      now: "2026-04-04T14:15:37.850Z",
+      local: "2026-04-05T01:45",
+      wake: "2026-04-04T15:15:00Z",
+    },
+  ])(
+    "keeps the generated and remembered minute across a rollback in $timezoneId",
+    ({ timezoneId, now, local, wake }) =>
+      suite.withPage(
+        { locale: "en-US", timezoneId, viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          const { gateway, openSnooze, chooser, picker, field } = await openCustomSnooze(
+            page,
+            new Date(now),
+            1280,
+          );
+          const submit = picker.getByRole("button", { name: "Snooze", exact: true });
+          expect(await field.inputValue()).toBe(local);
+          const inRange = await field.evaluate((input) => input.matches(":valid"));
+          await submit.click();
+          const undo = page.getByRole("button", { name: "Undo", exact: true });
+          await undo.or(picker.getByRole("alert")).waitFor();
+          const snoozedUntil = Date.parse(wake);
+          expect((await gateway.getRequests("sessions.patch")).map(({ params }) => params)).toEqual(
+            [{ key, agentId: "main", expectedSessionId: "session:" + key, snoozedUntil }],
+          );
+          expect(inRange).toBe(true);
+
+          await page.clock.setFixedTime(new Date(Date.parse(now) + 60_000));
+          await openSnooze(otherKey);
+          await chooser.click();
+          expect(await field.inputValue()).toBe(local);
+          await submit.click();
+          const next = await waitForPatch(gateway, (params) => params.key === otherKey);
+          expect(next.params).toMatchObject({ snoozedUntil });
+        },
+      ),
+  );
+
   it.each([1280, 390])(
     "edits native date segments, applies, and reuses custom snoozes at width %s",
     (width) =>
@@ -27,38 +111,11 @@ suite.define(() =>
           timezoneId: "America/New_York",
         },
         async ({ page }) => {
-          await page.clock.setFixedTime(new Date("2030-06-01T09:00:00Z"));
-          const key = "agent:main:release-notes";
-          const otherKey = "agent:main:docs";
-          const gateway = await installMockGateway(page, {
-            sessionKey: key,
-            sessions: [
-              sessionRow(key, "Prepare release notes", Date.now()),
-              sessionRow(otherKey, "Review documentation", Date.now() - 1000),
-            ],
-          });
-          await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
-          await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
-          if (width === 390) {
-            await navigationDrawerToggle(page).click();
-            await waitForMobileSidebarDrawerOpen(page);
-          }
-          const openSnooze = async (sessionKey: string) => {
-            const selector = `.sidebar-session-content [data-session-key="${sessionKey}"] .sidebar-recent-session__link`;
-            await page.locator(selector).click({ button: "right" });
-            if (width === 390) {
-              await page.getByRole("menuitem", { name: "Snooze", exact: true }).click();
-            } else {
-              await openSessionMenuSubmenu(page, "Snooze");
-            }
-          };
-          await openSnooze(key);
-          const chooser = page.getByRole("menuitem", { name: "Choose another time", exact: true });
-          await chooser.waitFor();
-          await chooser.click();
-          const picker = page.getByRole("dialog", { name: "Choose another time", exact: true });
-          const field = picker.getByLabel("Date and time", { exact: true });
-          await field.waitFor();
+          const { gateway, openSnooze, chooser, picker, field } = await openCustomSnooze(
+            page,
+            new Date("2030-06-01T09:00:00Z"),
+            width,
+          );
           await expectFocus(field);
           const value = {
             input: "2031-07-02T07:01",
@@ -114,5 +171,5 @@ suite.define(() =>
           await waitForSnooze(otherKey);
         },
       ),
-  ),
-);
+  );
+});
