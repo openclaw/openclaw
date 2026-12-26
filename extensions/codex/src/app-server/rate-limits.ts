@@ -135,7 +135,9 @@ export function formatCodexUsageLimitErrorMessage(
 
 export function describeCodexUsageLimitError(
   params: CodexUsageLimitErrorParams,
-): { message: string; refreshMode?: "full" | "count-only" } | undefined {
+):
+  | { message: string; refreshMode?: "full" | "count-only"; canOfferResetCredits: boolean }
+  | undefined {
   const message = normalizeOptionalString(params.message);
   if (params.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
@@ -161,6 +163,7 @@ export function describeCodexUsageLimitError(
         ...(message ? [message] : []),
         "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
       ].join(" "),
+      canOfferResetCredits: false,
     };
   }
   const blockingReset = blockingSnapshot
@@ -228,6 +231,7 @@ export function describeCodexUsageLimitError(
   const hasKnownResetCount = readResetCount(params.rateLimits) !== undefined;
   return {
     message: parts.join(" "),
+    canOfferResetCredits,
     ...(!params.rateLimitsAuthoritative
       ? !nextReset
         ? { refreshMode: "full" as const }

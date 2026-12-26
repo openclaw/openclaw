@@ -217,3 +217,39 @@ it("stores display-only reset inventory without mutating quota or surviving an a
   mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 10) });
   expect(readRecentCodexRateLimits(client)).toEqual({ rateLimits: snapshot("codex", 10) });
 });
+
+it("declines to cache a positive reset count when redemption is disallowed, while keeping confirmed zero", () => {
+  const client = clientIdentity();
+  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 100) });
+  const generation = readCodexRateLimitsAccountGeneration(client);
+
+  rememberCodexResetCreditsRead(
+    client,
+    { rateLimitResetCredits: { availableCount: 2 } },
+    generation,
+    { allowPositiveCount: true },
+  );
+  expect(readRecentCodexRateLimits(client)).toHaveProperty(
+    "rateLimitResetCredits.availableCount",
+    2,
+  );
+
+  rememberCodexResetCreditsRead(
+    client,
+    { rateLimitResetCredits: { availableCount: 2 } },
+    generation,
+    { allowPositiveCount: false },
+  );
+  expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitResetCredits");
+
+  rememberCodexResetCreditsRead(
+    client,
+    { rateLimitResetCredits: { availableCount: 0 } },
+    generation,
+    { allowPositiveCount: false },
+  );
+  expect(readRecentCodexRateLimits(client)).toHaveProperty(
+    "rateLimitResetCredits.availableCount",
+    0,
+  );
+});

@@ -260,8 +260,98 @@ it.each<{
     expect(result?.message).toMatch(/banked reset/);
   } else {
     expect(result?.message).not.toMatch(/banked reset|redeem/i);
+    expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitResetCredits");
   }
 });
+
+it("keeps a known-reset streamed failure on the count-only path after a later sparse quota update", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const { client, read } = quotaFailure({
+    ordinaryUsageAllowed: null,
+    rateLimitsByLimitId: {
+      other: {
+        limitId: "other",
+        primary: { usedPercent: 100, resetsAt: nowSec + 7 * 24 * 3600 },
+      },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+  rememberCodexRateLimitsRead(client, original);
+  const promptError = resolveCodexPromptError({ ...source, rateLimits: original }, runtime);
+
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100 } },
+  });
+  const revisionBeforeFinalize = readCodexRateLimitsRevision(client);
+
+  const result = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError,
+    rateLimitsTrustedForProfile: true,
+  });
+  expect(read).toHaveBeenCalledOnce();
+  expect(readCodexRateLimitsRevision(client)).toBe(revisionBeforeFinalize);
+  expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitsByLimitId.other");
+  expect(result?.rateLimitsForProfile).toEqual(original);
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toContain("7 days");
+  expect(result?.message).toContain("2 banked resets are available.");
+});
+
+it.each<{
+  name: string;
+  suppressedReply: JsonObject;
+}>([
+  {
+    name: "spendControlReached",
+    suppressedReply: {
+      ordinaryUsageAllowed: false,
+      rateLimits: { limitId: "codex", spendControlReached: true },
+      rateLimitResetCredits: { availableCount: 2 },
+    },
+  },
+  {
+    name: "ordinaryUsageAllowed",
+    suppressedReply: {
+      ordinaryUsageAllowed: true,
+      rateLimits: { limitId: "codex", primary: { usedPercent: 10, resetsAt: null } },
+      rateLimitResetCredits: { availableCount: 2 },
+    },
+  },
+  {
+    name: "workspace cap",
+    suppressedReply: {
+      ordinaryUsageAllowed: false,
+      rateLimits: {
+        limitId: "codex",
+        rateLimitReachedType: "workspace_owner_usage_limit_reached",
+      },
+      rateLimitResetCredits: { availableCount: 2 },
+    },
+  },
+])(
+  "does not reuse a cached positive count on a second sparse failure after $name suppresses redemption",
+  async ({ suppressedReply }) => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const original = {
+      rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+    };
+    const { client, read, startup } = quotaFailure(suppressedReply);
+    rememberCodexRateLimitsRead(client, original);
+
+    const first = await startup();
+    const second = await startup();
+    for (const result of [first, second]) {
+      expect(result?.message).toContain("Next reset in 5 hours");
+      expect(result?.message).not.toMatch(/banked reset|redeem/i);
+    }
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitResetCredits");
+  },
+);
 
 it("does not promote untrusted cached limits into a profile cooldown during a count-only refresh", async () => {
   const original = { rateLimits: exhaustedLimit() };

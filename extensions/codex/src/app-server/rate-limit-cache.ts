@@ -28,6 +28,7 @@ export function rememberCodexRateLimitsRead(
   value: JsonValue | undefined,
   source?: JsonValue,
   expectedAccountGeneration?: number,
+  options?: { allowPositiveCount?: boolean },
 ): JsonValue | undefined {
   if (value === undefined) {
     return undefined;
@@ -42,13 +43,16 @@ export function rememberCodexRateLimitsRead(
   const limits = preserveSpendControl(value, incoming, source, current?.value);
   const hasResetCredits = isJsonObject(limits) && Object.hasOwn(limits, "rateLimitResetCredits");
   const resetCredits = hasResetCredits ? limits.rateLimitResetCredits : undefined;
+  const cacheResetCredits =
+    hasResetCredits &&
+    !(options?.allowPositiveCount === false && hasPositiveResetCount(resetCredits));
   const storedValue = hasResetCredits
     ? (({ rateLimitResetCredits: _rc, ...rest }) => rest)(limits)
     : limits;
   rateLimitsByClient.set(client, {
     value: storedValue,
     updatedAtMs: now,
-    ...(hasResetCredits ? { resetCredits, resetCreditsUpdatedAtMs: now } : {}),
+    ...(cacheResetCredits ? { resetCredits, resetCreditsUpdatedAtMs: now } : {}),
     revision: (current?.revision ?? 0) + Number(incoming.some(([id]) => id === "codex")),
     accountGeneration: currentGeneration,
   });
@@ -59,6 +63,7 @@ export function rememberCodexResetCreditsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
   expectedAccountGeneration?: number,
+  options?: { allowPositiveCount?: boolean },
 ): boolean {
   const current = rateLimitsByClient.get(client);
   const currentGeneration = current?.accountGeneration ?? 0;
@@ -68,15 +73,36 @@ export function rememberCodexResetCreditsRead(
   if (!isJsonObject(value) || !Object.hasOwn(value, "rateLimitResetCredits")) {
     return true;
   }
+  const resetCredits = value.rateLimitResetCredits;
+  if (options?.allowPositiveCount === false && hasPositiveResetCount(resetCredits)) {
+    if (current?.resetCreditsUpdatedAtMs !== undefined) {
+      rateLimitsByClient.set(client, {
+        value: current.value,
+        updatedAtMs: current.updatedAtMs,
+        revision: current.revision,
+        accountGeneration: currentGeneration,
+      });
+    }
+    return true;
+  }
   rateLimitsByClient.set(client, {
     value: current?.value,
     updatedAtMs: current?.updatedAtMs ?? 0,
-    resetCredits: value.rateLimitResetCredits,
+    resetCredits,
     resetCreditsUpdatedAtMs: Date.now(),
     revision: current?.revision ?? 0,
     accountGeneration: currentGeneration,
   });
   return true;
+}
+
+function hasPositiveResetCount(resetCredits: JsonValue | undefined): boolean {
+  return (
+    isJsonObject(resetCredits) &&
+    typeof resetCredits.availableCount === "number" &&
+    Number.isFinite(resetCredits.availableCount) &&
+    resetCredits.availableCount > 0
+  );
 }
 
 export function mergeCodexRateLimitsUpdate(
