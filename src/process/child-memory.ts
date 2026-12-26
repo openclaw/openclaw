@@ -88,7 +88,8 @@ const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swap
 type Watch = {
   due: number;
   recheck?: boolean;
-  overcount?: HostExecMemoryUsage;
+  rssOvercount?: number;
+  sharedSwap?: boolean;
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -139,7 +140,14 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
   };
 }
 
-function lowersConfirmedCharge(pid: number, estimate: HostExecMemoryUsage): boolean {
+function needsProportionalCheck(
+  pid: number,
+  estimate: HostExecMemoryUsage,
+  pressure: boolean,
+): boolean {
+  if (!pressure && !estimate.swapBytes) {
+    return false;
+  }
   const watches = owner.pidWatches.get(pid);
   if (!watches) {
     return false;
@@ -148,7 +156,9 @@ function lowersConfirmedCharge(pid: number, estimate: HostExecMemoryUsage): bool
     const charge = watch.snapshot.pids.get(pid);
     if (
       charge?.exact &&
-      (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)
+      ((pressure &&
+        (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)) ||
+        (watch.sharedSwap && estimate.swapBytes > charge.swapBytes))
     ) {
       return true;
     }
@@ -202,7 +212,7 @@ function createCensus(): { regular: Census; exact: Census } {
         if (
           status &&
           !exceededDimension(status, budget) &&
-          (!nearBudget(owner.total, budget) || !lowersConfirmedCharge(pid, status))
+          !needsProportionalCheck(pid, status, nearBudget(owner.total, budget))
         ) {
           return status;
         }
@@ -370,7 +380,7 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   const { usage } = watch;
   usage.memoryBytes = snapshot.extra.memoryBytes;
   usage.swapBytes = snapshot.extra.swapBytes;
-  let rssBytes: number | undefined = watch.overcount ? 0 : undefined;
+  let rssBytes: number | undefined = watch.rssOvercount ? 0 : undefined;
   let newDescendant = false;
   for (const [pid, charge] of snapshot.pids) {
     const oldCharge = previous.pids.get(pid);
@@ -382,8 +392,8 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
     }
     updatePidCharge(watch, pid, oldCharge, charge);
   }
-  if (watch.overcount && rssBytes !== undefined) {
-    watch.overcount.memoryBytes = Math.max(0, rssBytes - usage.memoryBytes);
+  if (rssBytes !== undefined) {
+    watch.rssOvercount = Math.max(0, rssBytes - usage.memoryBytes);
   }
   watch.snapshot = snapshot;
   return newDescendant;
@@ -623,14 +633,13 @@ function sample() {
   const { regular, exact } = createCensus();
   for (const watch of due) {
     if (
-      watch.overcount &&
+      watch.rssOvercount &&
       budget &&
-      watch.overcount.memoryBytes <= (budget.memoryBytes - total.memoryBytes) / watches.size &&
-      watch.overcount.swapBytes <= (budget.swapBytes - total.swapBytes) / watches.size
+      watch.rssOvercount <= (budget.memoryBytes - total.memoryBytes) / watches.size
     ) {
-      watch.overcount = undefined;
+      watch.rssOvercount = undefined;
     }
-    const census = watch.recheck || watch.overcount ? exact : regular;
+    const census = watch.recheck || watch.rssOvercount ? exact : regular;
     watch.recheck = false;
     watch.due = Infinity;
     void watch.sample(census).catch(() => {});
@@ -684,17 +693,11 @@ export function watchHostExecMemory(
         const previousSize = watch.snapshot.pids.size;
         const newDescendant = replaceSnapshot(watch, snapshot, params.pid);
         if (newDescendant || previousSize !== snapshot.pids.size) {
-          watch.overcount = undefined;
+          watch.rssOvercount = undefined;
+          watch.sharedSwap = false;
         } else if (preserveDue !== undefined) {
-          watch.overcount = {
-            memoryBytes: Math.max(0, memoryBytes - watch.usage.memoryBytes),
-            swapBytes: Math.max(0, swapBytes - watch.usage.swapBytes),
-          };
-        } else if (
-          watch.overcount &&
-          (!watch.usage.swapBytes || watch.usage.swapBytes !== swapBytes)
-        ) {
-          watch.overcount.swapBytes = 0;
+          watch.rssOvercount = Math.max(0, memoryBytes - watch.usage.memoryBytes);
+          watch.sharedSwap = swapBytes > watch.usage.swapBytes;
         }
         intervalMs = newDescendant ? 1000 : quietIntervalMs;
         assess();

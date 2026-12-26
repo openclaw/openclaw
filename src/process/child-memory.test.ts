@@ -384,6 +384,29 @@ it.each([
   },
 );
 
+it("resumes status reads when only one process keeps a swapped mapping", async () => {
+  let shared = true;
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const reads = procfs.readFile.mockImplementation(async (file) => {
+    if (file.endsWith("/children")) {
+      return "101 102 103";
+    }
+    const mapped = shared || file.startsWith("/proc/100/");
+    return file.endsWith("/status")
+      ? `VmRSS: 4 kB\nVmSwap: ${mapped ? 24 : 0} kB\n`
+      : `rollup\nRss: 4 kB\nPss: 4 kB\nSwapPss: ${shared ? 6 : mapped ? 24 : 0} kB\n`;
+  });
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(2000);
+  shared = false;
+  await vi.advanceTimersByTimeAsync(5000);
+  reads.mockClear();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(4);
+  expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
+  expect(onLimit).not.toHaveBeenCalled();
+});
+
 it("enforces a confirmed swap overrun without waiting for optional status metadata", async () => {
   const blocked = createDeferred<string>();
   const { onLimit } = watch();
