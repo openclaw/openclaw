@@ -1,3 +1,4 @@
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-rea
 import { resolveWorkspaceSkillSourcePlan } from "../loading/workspace-skill-sources.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import { registerNodeSkillWorkspace } from "../test-support/node-skill-workspace.js";
+import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
 import { resolveWorkshopSkillsDir } from "../test-support/workshop-config.test-support.js";
 import {
   expandExplicitSkillReferences,
@@ -20,6 +22,10 @@ import {
   prepareSkillCommandsForAgents,
   resolveSkillCommandInvocation,
 } from "./chat-commands.js";
+import {
+  buildWorkspaceSkillCommandSpecs,
+  prepareWorkspaceSkillCommandSpecs,
+} from "./command-specs.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
 
@@ -88,6 +94,100 @@ function menuNames(cfg: OpenClawConfig, workspace: string) {
 }
 
 describe("skill command discovery through workspace loading", () => {
+  function registerEntry(root: string, entry: ReturnType<typeof createFixtureSkillEntry>) {
+    return registerAgentWorkspaceAccess(root, {
+      bridge: bridge(),
+      loadSkills: async () => ({
+        entries: [entry],
+        executionEntries: [],
+        runtime: { platform: process.platform, bins: [] },
+      }),
+    });
+  }
+
+  it.for(["regular", "case alias", "empty", "whitespace", "relative"] as const)(
+    "matches synchronous command identity for path kind %s",
+    async (kind, context) => {
+      const root = tempDirs.make("skill-command-path-");
+      const dir = path.join(root, "workspace");
+      await fs.mkdir(dir);
+      const file = path.join(dir, "SKILL.md");
+      await fs.writeFile(file, "Guide");
+      const alias = path.join(root, "WORKSPACE", "SKILL.md");
+      if (kind === "case alias" && !nodeFs.existsSync(alias)) {
+        context.skip();
+      }
+      const entry = createFixtureSkillEntry("guide");
+      entry.skill.baseDir = dir;
+      entry.skill.filePath = {
+        regular: file,
+        "case alias": alias,
+        empty: "",
+        whitespace: "  ",
+        relative: path.relative(process.cwd(), file),
+      }[kind];
+      if (kind === "case alias") {
+        entry.frontmatter = { "command-dispatch": "tool", "command-tool": "session_status" };
+      }
+      const release = registerEntry(root, entry);
+      try {
+        const config = { skills: { allowBundled: [] }, plugins: { enabled: false } };
+        const expected = buildWorkspaceSkillCommandSpecs(root, { entries: [entry], config });
+        expect(expected).toHaveLength(1);
+        expect(await prepareWorkspaceSkillCommandSpecs(root, { eligibility: {}, config })).toEqual(
+          expected,
+        );
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("refreshes a symlink, preserves an unavailable file and rejects expired preparation", async () => {
+    const root = tempDirs.make("skill-command-path-");
+    const entry = createFixtureSkillEntry("guide");
+    const link = path.join(root, "SKILL.md");
+    entry.skill.filePath = link;
+    entry.skill.baseDir = root;
+    const release = registerEntry(root, entry);
+    const prepare = (skillFilter?: string[], assertCurrent?: () => void) =>
+      prepareWorkspaceSkillCommandSpecs(
+        root,
+        {
+          eligibility: {},
+          config: { skills: { allowBundled: [] }, plugins: { enabled: false } },
+          skillFilter,
+        },
+        assertCurrent,
+      );
+    try {
+      const first = path.join(root, "first.md");
+      const second = path.join(root, "second.md");
+      await fs.writeFile(first, "Guide");
+      await fs.symlink(first, link);
+      using lookups = vi.spyOn(nodeFs, "realpath");
+      expect(await prepare([])).toEqual([]);
+      expect(await prepare(["", "  "])).toEqual([]);
+      expect(lookups.mock.calls.some(([file]) => file === link)).toBe(false);
+      expect(await prepare([" guide "])).toMatchObject([{ skillFile: await fs.realpath(first) }]);
+      await fs.rename(first, second);
+      expect(await prepare()).toMatchObject([{ skillFile: link }]);
+      await fs.unlink(link);
+      await fs.symlink(second, link);
+      expect(await prepare()).toMatchObject([{ skillFile: await fs.realpath(second) }]);
+      lookups.mockClear();
+      await expect(
+        prepare(undefined, () => {
+          if (lookups.mock.calls.some(([file]) => file === link)) {
+            throw new Error("expired");
+          }
+        }),
+      ).rejects.toThrow("expired");
+    } finally {
+      release();
+    }
+  });
+
   it("advertises agent-local aliases and omits shortcuts that select different skills", async () => {
     const root = tempDirs.make("agent-skill-command-collision-");
     const prefix = "a".repeat(31);

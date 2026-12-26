@@ -117,6 +117,7 @@ describe("buildWorkspaceSkillCommandSpecs", () => {
       config: { plugins: { entries: { "bundle-plugin": { enabled: true } } } },
     });
 
+    expect(specs[0]).not.toHaveProperty("skillFile");
     expect(specs[0]).toMatchObject({
       skillName: "bundle-emoji",
       description,
