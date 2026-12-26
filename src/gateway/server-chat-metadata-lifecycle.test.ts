@@ -154,6 +154,18 @@ it("refreshes a cooling account at the earliest eligibility change and cancels o
   expect(broadcast).toHaveBeenCalledOnce();
 });
 
+it("broadcasts a catalog change that names no agent to every agent", async () => {
+  mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);
+  const broadcast = vi.fn();
+  await attachLifecycle({ broadcast });
+  notifyPreparedModelRuntimePublication({ phase: "catalog-observation", modelFactsChanged: false });
+  expectMetadataBroadcast(broadcast, {
+    modelCatalogChanged: true,
+    authChanged: false,
+    commandsChanged: false,
+  });
+});
+
 it("broadcasts only downgrade onset and recovery for alternating service-tier responses", async () => {
   vi.useFakeTimers({ now: 1_000 });
   mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);

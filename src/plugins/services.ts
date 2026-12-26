@@ -1,3 +1,4 @@
+import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { STATE_DIR } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
@@ -556,6 +557,14 @@ async function startPreparedPluginServices({
         ? { invokeNode: nodeInvoker.invoke, openNodeDuplex: nodeInvoker.openDuplex }
         : {}),
       ...(gatewayEvents ? { gatewayEvents } : {}),
+      notifyModelCatalogChanged: () => {
+        if (lease.isActive()) {
+          notifyPreparedModelRuntimePublication({
+            phase: "catalog-observation",
+            modelFactsChanged: false,
+          });
+        }
+      },
       ...(controlUiIngress ? { controlUiIngress: controlUiIngress.factory } : {}),
       ...(startupTrace && {
         startupTrace: {

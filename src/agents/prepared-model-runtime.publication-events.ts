@@ -16,7 +16,7 @@ type PreparedModelRuntimePublicationEvent =
   | { phase: "published"; modelFactsChanged?: false }
   | { phase: "failed"; error: Error }
   | { phase: "catalog-status"; modelFactsChanged: false }
-  | { phase: "catalog-observation"; modelFactsChanged: false; agentId: string }
+  | { phase: "catalog-observation"; modelFactsChanged: false; agentId?: string }
   | {
       phase: "catalog-published";
       modelFactsChanged?: boolean;

@@ -101,7 +101,7 @@ export async function createGatewayChatMetadataLifecycle(params: {
           if (context) {
             invalidateSharedReadResponses(context.broadcast, "chat.metadata.changed");
             broadcastChatMetadataChanged(context, {
-              agentId: event.agentId,
+              ...(event.agentId ? { agentId: event.agentId } : {}),
               modelCatalogChanged: true,
               authChanged: false,
               commandsChanged: false,

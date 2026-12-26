@@ -7,11 +7,12 @@ export type FastModeUnsupportedAnswers = {
   known: Set<string>;
   unsaved: Set<string>;
   saving: Set<string>;
-  read: boolean;
+  settled: boolean;
+  onChange?: () => void;
 };
 
 export function createFastModeUnsupportedAnswers(): FastModeUnsupportedAnswers {
-  return { known: new Set(), unsaved: new Set(), saving: new Set(), read: false };
+  return { known: new Set(), unsaved: new Set(), saving: new Set(), settled: false };
 }
 
 export function createFastModeUnsupportedModels(params: {
@@ -43,27 +44,34 @@ export function createFastModeUnsupportedModels(params: {
     }
   };
   let loaded: Promise<boolean> | undefined;
-  let failed = false;
+  const settle = (learned: boolean) => {
+    if (learned || !params.answers.settled) {
+      params.answers.settled = true;
+      params.answers.onChange?.();
+    }
+  };
   const load = () =>
     (loaded ??= Promise.resolve()
       .then(() => open().entries())
       .then(
         (rows) => {
+          const knownBefore = known.size;
           for (const row of rows) {
             known.add(row.key);
             unsaved.delete(row.key);
           }
-          params.answers.read = true;
+          settle(known.size > knownBefore);
           return true;
         },
         (error: unknown) => {
-          failed = true;
           warn(error);
+          if (live()) {
+            settle(false);
+          }
           return false;
         },
       ));
   return {
-    live,
     ready: async () => {
       if (!live()) {
         return false;
@@ -74,11 +82,8 @@ export function createFastModeUnsupportedModels(params: {
       }
       return readable && live();
     },
-    settled: () => failed || params.answers.read,
-    has: (modelId: string) => {
-      void load();
-      return known.has(modelId);
-    },
+    settled: () => params.answers.settled,
+    has: (modelId: string) => known.has(modelId),
     record: (modelId: string) => {
       if (known.has(modelId)) {
         return;
@@ -86,6 +91,7 @@ export function createFastModeUnsupportedModels(params: {
       known.add(modelId);
       unsaved.add(modelId);
       save(modelId, warn);
+      params.answers.onChange?.();
     },
   };
 }

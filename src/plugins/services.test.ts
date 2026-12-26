@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { createEmptyPluginRegistry, type PluginRegistry } from "./registry.js";
 import type { OpenClawPluginServiceContext } from "./types.js";
@@ -15,6 +15,7 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => mockedLogger,
 }));
 
+import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import {
   emitTrustedDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -254,6 +255,30 @@ describe("startPluginServices", () => {
     expect(received).not.toHaveBeenCalled();
     await handle.stop();
     expect(rollback).toHaveBeenCalledOnce();
+  });
+
+  it("publishes a model catalog change for a service until it stops", async () => {
+    const published = vi.fn();
+    onTestFinished(registerPreparedModelRuntimePublicationListener(published));
+    let context: OpenClawPluginServiceContext | undefined;
+    const handle = await start(
+      createRegistry([
+        {
+          id: "catalog",
+          start(ctx) {
+            context = ctx;
+            ctx.notifyModelCatalogChanged?.();
+          },
+        },
+      ]),
+    );
+    expect(published).toHaveBeenCalledExactlyOnceWith({
+      phase: "catalog-observation",
+      modelFactsChanged: false,
+    });
+    await handle.stop();
+    context?.notifyModelCatalogChanged?.();
+    expect(published).toHaveBeenCalledOnce();
   });
 
   it("logs throwing and rejecting sessions.changed handlers without blocking siblings", async () => {

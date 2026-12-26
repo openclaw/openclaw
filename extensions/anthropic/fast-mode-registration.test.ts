@@ -33,7 +33,7 @@ function register(
   const warn = vi.fn();
   let provider: ProviderPlugin | undefined;
   const registerService = vi.fn<OpenClawPluginApi["registerService"]>();
-  const openKeyedStoreV2 = () => {
+  const openKeyedStoreV2 = vi.fn(() => {
     if (retired) {
       throw new Error('Plugin "anthropic" runtime is no longer active.');
     }
@@ -55,7 +55,13 @@ function register(
         storedUnsupported.push(key);
       },
     };
-  };
+  });
+  const runServices = (step: "start" | "stop", notifyModelCatalogChanged?: () => void) =>
+    Promise.all(
+      registerService.mock.calls.map(([service]) =>
+        service[step]?.({ notifyModelCatalogChanged } as never),
+      ),
+    );
   (options.registerPlugin ?? registerAnthropicPlugin)(
     createTestPluginApi({
       id: "anthropic",
@@ -69,8 +75,9 @@ function register(
   );
   return {
     provider: provider!,
-    startServices: () =>
-      Promise.all(registerService.mock.calls.map(([service]) => service.start({} as never))),
+    startServices: (notify?: () => void) => runServices("start", notify),
+    stopServices: (notify?: () => void) => runServices("stop", notify),
+    openStore: openKeyedStoreV2,
     warn,
     retire: () => {
       retired = true;
@@ -186,45 +193,83 @@ it("uses the started registration for requests through one that registered later
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
 });
 
-it("reads stored fast-mode answers through the live registration for a model list", async () => {
-  vi.resetModules();
-  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
-  const live = register(["claude-opus-5-2"], { registerPlugin });
-  const prepared = register([], { registerPlugin });
-  prepared.retire();
-  const context = {
-    provider: "anthropic",
-    modelId: "claude-opus-5-2",
-    api: "anthropic-messages",
-    authMode: "api_key",
-    requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
-  } as const;
-
-  const supported = { ...context, modelId: "claude-opus-5-5" };
-
-  expect(live.provider.resolveFastModeSupport!(context)).toBeUndefined();
-  expect(live.provider.resolveFastModeSupport!(supported)).toBeUndefined();
-  await vi.waitFor(() => expect(live.provider.resolveFastModeSupport!(context)).toBe(false));
-  expect(live.provider.resolveFastModeSupport!(supported)).toBe(true);
-  const later = register(["claude-opus-5-2"], { registerPlugin });
-  expect(later.provider.resolveFastModeSupport!(context)).toBe(false);
-  expect(later.provider.resolveFastModeSupport!(supported)).toBe(true);
-  expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
-});
-
-it("knows the stored answers at the first model list once the plugin services started", async () => {
-  vi.resetModules();
-  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
-  const { provider, startServices } = register(["claude-opus-5-2"], { registerPlugin });
-  await startServices();
-  const support = (modelId: string) =>
+const modelList = (provider: ProviderPlugin, modelIds: string[]) =>
+  modelIds.map((modelId) =>
     provider.resolveFastModeSupport!({
       provider: "anthropic",
       modelId,
       api: "anthropic-messages",
       authMode: "api_key",
       requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
-    });
+    }),
+  );
 
-  expect([support("claude-opus-5-2"), support("claude-opus-5-5")]).toEqual([false, true]);
+it("tells clients to read the model list again when stored answers settle or a refusal is learned", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const live = register(["claude-opus-5-2"], { registerPlugin });
+  const prepared = register([], { registerPlugin });
+  prepared.retire();
+  const models = ["claude-opus-5-2", "claude-opus-5-5"];
+  const lists: unknown[] = [];
+  const notify = vi.fn(() => lists.push(modelList(live.provider, models)));
+
+  expect(modelList(live.provider, models)).toEqual([undefined, undefined]);
+  await live.startServices(notify);
+  expect(lists).toEqual([[false, true]]);
+  const later = register(["claude-opus-5-2"], { registerPlugin });
+  expect(modelList(later.provider, models)).toEqual([false, true]);
+
+  await send(live.provider, "claude-opus-5-5", true);
+  expect(lists).toEqual([
+    [false, true],
+    [false, false],
+  ]);
+  await send(live.provider, "claude-opus-5-5");
+  expect(notify).toHaveBeenCalledTimes(2);
+  await live.stopServices(notify);
+  await send(live.provider, "claude-opus-5-1", true);
+  expect(notify).toHaveBeenCalledTimes(2);
+  expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+});
+
+it("tells clients at the service start about answers that settled before it", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { provider, startServices } = register(["claude-opus-5-2"], { registerPlugin });
+  await send(provider, "claude-opus-5-5", true);
+  const notify = vi.fn();
+
+  await startServices(notify);
+  expect(notify).toHaveBeenCalledOnce();
+  expect(modelList(provider, ["claude-opus-5-2", "claude-opus-5-5"])).toEqual([false, false]);
+});
+
+it("answers a model list from memory without opening the store", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { provider, startServices, openStore } = register(["claude-opus-5-2"], { registerPlugin });
+  modelList(provider, ["claude-opus-5-2"]);
+  expect(openStore).not.toHaveBeenCalled();
+  await startServices();
+  openStore.mockClear();
+
+  expect(modelList(provider, ["claude-opus-5-2", "claude-opus-5-5"])).toEqual([false, true]);
+  expect(openStore).not.toHaveBeenCalled();
+});
+
+it("settles through the live store after a registration retired during its read", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const stored = ["claude-opus-5-2"];
+  const retiring = register(stored, { registerPlugin, retireOnRead: true });
+  const live = register(stored, { registerPlugin });
+  const notify = vi.fn();
+  await retiring.startServices(notify);
+  expect(modelList(live.provider, ["claude-opus-5-5"])).toEqual([undefined]);
+  expect(notify).not.toHaveBeenCalled();
+
+  await live.startServices(notify);
+  expect(modelList(live.provider, ["claude-opus-5-2", "claude-opus-5-5"])).toEqual([false, true]);
+  expect(notify).toHaveBeenCalledOnce();
 });

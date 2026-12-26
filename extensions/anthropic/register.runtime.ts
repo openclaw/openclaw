@@ -599,18 +599,22 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   api.registerService({
     apiVersion: 2,
     id: "anthropic-fast-mode-answers",
-    start: async () => {
+    start: async (ctx) => {
+      fastModeUnsupportedAnswers.onChange = undefined;
       await useLiveAnswers();
+      fastModeUnsupportedAnswers.onChange = ctx.notifyModelCatalogChanged;
+      if (fastModeUnsupported.settled()) {
+        ctx.notifyModelCatalogChanged?.();
+      }
+    },
+    stop: (ctx) => {
+      if (fastModeUnsupportedAnswers.onChange === ctx.notifyModelCatalogChanged) {
+        fastModeUnsupportedAnswers.onChange = undefined;
+      }
     },
   });
   api.registerProvider({
     ...buildAnthropicProvider(),
-    resolveFastModeSupport: (ctx) => {
-      if (fastModeUnsupported.live()) {
-        setLearnedFastModeUnsupported(fastModeUnsupported);
-      }
-      return resolveFastModeSupport(ctx);
-    },
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.createAnthropicClaudeCodeIdentityWrapper(
