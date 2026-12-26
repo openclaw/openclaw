@@ -30,6 +30,7 @@ import type {
   MessageGroup,
   ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
+import { copySelection } from "../../../lib/clipboard.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
@@ -656,7 +657,12 @@ export function handleTranscriptContextMenu(
   event.stopPropagation();
   removeReplyContextMenu();
   const actions: ThreadMenuAction[] = [];
-  const appendCopyAction = (label: string, text: string, resolveText?: () => string) => {
+  const appendCopyAction = (
+    label: string,
+    text: string,
+    resolveText?: () => string,
+    copy?: (text: string) => boolean,
+  ) => {
     if (!text) {
       return;
     }
@@ -665,18 +671,25 @@ export function handleTranscriptContextMenu(
       tooltip: label,
       onClick: (copyEvent, labelElement) => {
         const copyText = resolveText?.() || text;
-        void handleCopyButton(copyEvent, copyText, label, { label: labelElement }).then(
-          (copied) => {
-            if (copied && activeReplyContextMenu?.element === menu) {
-              removeReplyContextMenu(props.paneId);
-            }
-          },
-        );
+        void handleCopyButton(copyEvent, copyText, label, {
+          label: labelElement,
+          copy: copy ? () => copy(copyText) : undefined,
+        }).then((copied) => {
+          if (copied && activeReplyContextMenu?.element === menu) {
+            removeReplyContextMenu(props.paneId);
+          }
+        });
       },
     });
   };
   if (selectedText) {
-    appendCopyAction(t("chat.messages.copySelection"), selectedText, readSelectedText);
+    appendCopyAction(t("chat.messages.copySelection"), selectedText, readSelectedText, (text) => {
+      const selection = window.getSelection();
+      if (!selection || selection.rangeCount !== 1 || !readSelectedText()) {
+        return false;
+      }
+      return copySelection({ text, html: selectedMathHtml(selection.getRangeAt(0), text) });
+    });
   }
   if (contentCopy) {
     appendCopyAction(contentCopy.label, contentCopy.text);

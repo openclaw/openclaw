@@ -27,26 +27,67 @@ export function selectedMathHtml(range: Range, text: string) {
   const html = document.createElement("div");
   html.append(range.cloneContents());
   const copies = Array.from(html.getElementsByTagName("openclaw-markdown-math"));
-  if (copies.length === 0) {
+  const originals = selectedMathElements(range);
+  copies.forEach((copy, index) => {
+    const source = getRenderedMarkdownMathSource(originals[index] ?? null);
+    if (source) {
+      copy.textContent = source.literal;
+    }
+  });
+  for (const element of Array.from(html.getElementsByTagName("*"))) {
+    if (
+      element.matches(
+        "[inert], [hidden], .code-block-header, .markdown-table__actions, button, input",
+      )
+    ) {
+      element.remove();
+    }
+  }
+  for (const wrapper of html.getElementsByClassName("code-block-wrapper--json")) {
+    const hidden = wrapper.classList.contains("is-json-raw")
+      ? "code-block-json-tree"
+      : "code-block-viewport";
+    wrapper.getElementsByClassName(hidden)[0]?.remove();
+  }
+  if (copies.length === 0 && originals.length > 0) {
     html.textContent = text;
-  } else {
-    const originals = selectedMathElements(range);
-    copies.forEach((copy, index) => {
-      const source = getRenderedMarkdownMathSource(originals[index] ?? null);
-      if (source) {
-        copy.textContent = source.literal;
-      }
-    });
   }
   const ancestor = range.commonAncestorContainer;
   const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
-  const link = root?.closest("a");
-  if (link) {
-    const copy = link.cloneNode(false);
-    while (html.firstChild) {
-      copy.appendChild(html.firstChild);
+  for (
+    let parent = root;
+    parent && !parent.classList.contains("chat-text");
+    parent = parent.parentElement
+  ) {
+    if (
+      parent.matches(
+        "a, strong, em, code, s, del, h1, h2, h3, h4, h5, h6, table, thead, tbody, tfoot, tr, th, td, ol, ul, li",
+      )
+    ) {
+      const copy = parent.cloneNode(false);
+      if (parent instanceof HTMLOListElement) {
+        const items = Array.from(parent.children).filter(
+          (child): child is HTMLLIElement => child instanceof HTMLLIElement,
+        );
+        let number = parent.hasAttribute("start")
+          ? parent.start
+          : parent.reversed
+            ? items.length
+            : 1;
+        for (const item of items) {
+          if (item.hasAttribute("value")) {
+            number = item.value;
+          }
+          if (range.intersectsNode(item)) {
+            (copy as HTMLOListElement).start = number;
+            break;
+          }
+          number += parent.reversed ? -1 : 1;
+        }
+      }
+      [...html.childNodes].forEach((child) => copy.appendChild(child));
+      html.append(copy);
     }
-    html.append(copy);
   }
   for (const anchor of html.getElementsByTagName("a")) {
     anchor.setAttribute("href", anchor.href);
@@ -59,6 +100,9 @@ export function selectedMathParts(range: Range, readText = (part: Range) => part
   const part = range.cloneRange();
   let previousDisplay = false;
   for (const leaf of selectedMathElements(range)) {
+    if (leaf.closest("[inert], [hidden]")) {
+      continue;
+    }
     const math = getRenderedMarkdownMathSource(leaf);
     if (math) {
       part.setEndBefore(leaf);

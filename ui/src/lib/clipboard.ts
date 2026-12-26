@@ -1,10 +1,34 @@
 import { registryFor } from "../components/overlay-registry.ts";
 import { resolveTransientContainer } from "../components/transient-container.ts";
+import { listen } from "./reactive/listener.ts";
 
 let clipboardWriteAttempt = 0;
 
 export function beginClipboardCopy(): number {
   return ++clipboardWriteAttempt;
+}
+
+export function copySelection(data: { text: string; html: string }): boolean {
+  beginClipboardCopy();
+  let wroteData = false;
+  const writeData = (event: ClipboardEvent) => {
+    if (!event.clipboardData) {
+      return;
+    }
+    event.clipboardData.setData("text/plain", data.text);
+    event.clipboardData.setData("text/html", data.html);
+    event.preventDefault();
+    wroteData = true;
+  };
+  const stop = listen(document, "copy", writeData, { capture: true });
+  try {
+    const copied = document.execCommand("copy");
+    return copied && wroteData;
+  } catch {
+    return false;
+  } finally {
+    stop();
+  }
 }
 
 export async function copyToClipboard(

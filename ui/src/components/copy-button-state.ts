@@ -9,6 +9,7 @@ export function copyMarkdownLabel(): string {
 }
 
 type CopyButtonTargets = {
+  copy?: () => boolean;
   label?: HTMLElement;
   feedback?: HTMLElement;
   announcement?: HTMLElement;
@@ -65,7 +66,7 @@ export async function handleCopyButton(
   setButtonLabel(button, targets, idleLabel);
 
   const isCurrent = () => button.isConnected && button.dataset.copyAttempt === attempt;
-  const copied = await copyToClipboard(text, isCurrent);
+  const copied = targets.copy?.() || (await copyToClipboard(text, isCurrent));
   delete button.dataset.copyState;
   button.removeAttribute("aria-busy");
   button.disabled = false;
