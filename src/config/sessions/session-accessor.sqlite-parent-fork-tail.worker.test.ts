@@ -1,4 +1,5 @@
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { afterAll, assert, expect, it, vi } from "vitest";
 import { CODE_MODE_STORE_CUSTOM_TYPE } from "../../agents/code-mode-session-store-replay.js";
@@ -122,6 +123,44 @@ it("reads the same few rows however long the parent is", async () => {
   expect(parsed[1]).toBe(parsed[0]);
   expect(parsed[1]).toBeLessThan(10);
 }, 60_000);
+
+it("reads a chat's bookmarks once for the copy and never for the size", async () => {
+  const storePath = path.join(dirs.make(), "bookmarks.sqlite");
+  const statements: number[] = [];
+  const parsed: number[] = [];
+  for (const count of [2, 40]) {
+    const history = chain();
+    const first = history.say("user", 20);
+    const ids = Array.from({ length: 40 }, () => history.say("user", 20));
+    history.add({ type: "compaction", summary: "s", firstKeptEntryId: first, tokensBefore: 9 });
+    const last = history.say("user", 20);
+    ids.slice(0, count).forEach((targetId) => history.add({ type: "label", targetId, label: "x" }));
+    history.moveTo(last);
+    history.say("user", 20);
+    const sessionId = `bookmarks-${count}`;
+    const database = await seed(sessionId, history.rows, storePath);
+    const read = (input: Omit<Parameters<typeof readParentForkSource>[0], "sessionId">) =>
+      readParentForkSource({ sessionId, fromContext: true, ...input }, { open: () => database });
+    const spies = (["all", "get", "iterate"] as const).map((name) =>
+      vi.spyOn(StatementSync.prototype, name),
+    );
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect.soft(read({})).toMatchObject({ labelsToWrite: { length: count } });
+      statements.push(spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0));
+      parse.mockClear();
+      expect.soft(read({ decideFor: { sessionId, updatedAt: 1 } })).toMatchObject({
+        status: "fork",
+      });
+      parsed.push(parse.mock.calls.length);
+    } finally {
+      parse.mockRestore();
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  }
+  expect(statements[1]).toBe(statements[0]);
+  expect(parsed[1]).toBe(parsed[0]);
+});
 
 function generate(seedValue: number) {
   let state = seedValue;

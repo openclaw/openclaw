@@ -259,7 +259,7 @@ function readTranscriptContextUsage(
 export function resolveParentForkSourceTranscript(
   fileEntries: readonly TranscriptEvent[],
   forkFrom?: "last-completed",
-  labels?: (copiedIds: ReadonlySet<string>) => Iterable<TranscriptEvent>,
+  labels?: Iterable<TranscriptEvent>,
 ): ParentForkSourceTranscript | null {
   if (fileEntries.length === 0) {
     return null;
@@ -306,7 +306,7 @@ export function resolveParentForkSourceTranscript(
     branchEntries,
     cwd: typeof header?.cwd === "string" ? header.cwd : undefined,
     version: header?.version ?? MIN_READABLE_SESSION_VERSION,
-    labelsToWrite: selectForkLabels(labels?.(pathEntryIds) ?? entries, pathEntryIds),
+    labelsToWrite: selectForkLabels(labels ?? entries, pathEntryIds),
     leafId: forkFrom === "last-completed" ? lastBranchEntryId : tree.leafId,
     preserveLeafControl:
       forkFrom !== "last-completed" && isSessionTranscriptLeafControl(lastLeafUpdateNode?.entry),
@@ -430,7 +430,7 @@ function readForkContextEvents(
 
 export function resolveParentForkContextSource(
   snapshot: SessionTranscriptBoundedActiveContext,
-  labels?: (copiedIds: ReadonlySet<string>) => Iterable<TranscriptEvent>,
+  labels?: Iterable<TranscriptEvent>,
 ): ParentForkSourceTranscript | null {
   const context = snapshot.requiresFullFork ? null : readForkContextEvents(snapshot);
   const source = context && resolveParentForkSourceTranscript(context.events, undefined, labels);

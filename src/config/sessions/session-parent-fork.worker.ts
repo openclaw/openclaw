@@ -86,11 +86,12 @@ function readThreadContextSource(
   database: OpenClawAgentDatabase,
   sessionId: string,
   forkFrom?: "last-completed",
+  skipLabels?: boolean,
 ) {
   return readSqliteParentForkContextSource(
     database,
     { agentId: database.agentId, path: database.path, sessionId },
-    { forkFrom, carryCustomEntries: true },
+    { forkFrom, carryCustomEntries: true, skipLabels },
   );
 }
 
@@ -101,7 +102,7 @@ function decideFromThreadContext(
 ) {
   const source = readSessionColdTranscript(database.db, parentEntry.sessionId)
     ? null
-    : readThreadContextSource(database, parentEntry.sessionId, options.forkFrom);
+    : readThreadContextSource(database, parentEntry.sessionId, options.forkFrom, true);
   return (
     source && planParentForkDecision(parentEntry, estimateParentForkPromptTokens(source), options)
   );

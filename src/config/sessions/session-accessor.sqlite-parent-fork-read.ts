@@ -8,7 +8,6 @@ import {
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import {
-  createTranscriptIdentityReader,
   getActiveTranscriptKysely,
   readSnapshotEventRows,
   selectActiveTranscriptEventRows,
@@ -133,9 +132,8 @@ export function* iterateUnindexedForkRows(
 
 export function* iterateForkLabels(
   { database, resolved }: CurrentTranscriptProjection,
-  copiedIds: ReadonlySet<string>,
+  positions: ReadonlyMap<unknown, number>,
 ) {
-  const latest = new Map<string, { seq: number; entry: unknown }>();
   for (const row of iterateSqliteQuerySync(
     database.db,
     getActiveTranscriptKysely(database)
@@ -151,13 +149,11 @@ export function* iterateForkLabels(
       .orderBy("identity.seq", "asc"),
   )) {
     const entry: unknown = JSON.parse(row.event_json);
-    if (isIndexedSessionEntry(entry) && entry.type === "label" && copiedIds.has(entry.targetId)) {
-      latest.set(entry.targetId, { seq: row.seq, entry });
-    }
-  }
-  const readIdentity = createTranscriptIdentityReader(database, resolved.sessionId);
-  for (const [targetId, { seq, entry }] of latest) {
-    if ((readIdentity(targetId)?.seq ?? Infinity) < seq) {
+    if (
+      isIndexedSessionEntry(entry) &&
+      entry.type === "label" &&
+      (positions.get(entry.targetId) ?? -1) < row.seq
+    ) {
       yield entry;
     }
   }

@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   extractToolCallsFromAssistant,
   isSyntheticMissingToolResult,
@@ -154,9 +154,14 @@ export function planSqliteParentForkSource(
 export function readSqliteParentForkContextSource(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptReadScope,
-  options: { forkFrom?: "last-completed"; carryCustomEntries?: boolean } = {},
+  options: {
+    forkFrom?: "last-completed";
+    carryCustomEntries?: boolean;
+    skipLabels?: boolean;
+  } = {},
 ) {
   try {
+    const positions = new Map<unknown, number>();
     const readContext = createSessionTranscriptActiveContextReader(
       {
         compaction: true,
@@ -166,13 +171,16 @@ export function readSqliteParentForkContextSource(
         maxMaterializedBytes: options.carryCustomEntries
           ? MAX_THREAD_FORK_BYTES
           : MAX_CONTEXT_FORK_BYTES,
+        onEntry: (event, { rawSeq }) => void positions.set(asOptionalRecord(event)?.id, rawSeq),
       },
       true,
     );
     const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
       resolveParentForkContextSource(
         readContext(projection),
-        options.carryCustomEntries ? (ids) => iterateForkLabels(projection, ids) : undefined,
+        options.carryCustomEntries && !options.skipLabels
+          ? iterateForkLabels(projection, positions)
+          : undefined,
       ),
     );
     return snapshot.kind === "value" ? snapshot.value : null;
