@@ -120,11 +120,9 @@ async function openCdpTransportSocket(
   return wire;
 }
 
-// A Windows Gateway path means nothing to a browser on another system: it gets this root instead.
 const posixDownloads = new WeakSet<Browser>();
 const posixDownloadPath = (dir: string) => path.posix.join("/tmp/openclaw", path.basename(dir));
 
-/** The browser's own name for a download that Playwright reports under a local path. */
 export function browserSidePath(browser: Browser | null, file: string): string {
   return browser && posixDownloads.has(browser)
     ? path.posix.join(posixDownloadPath(path.dirname(file)), path.basename(file))
@@ -341,7 +339,7 @@ export async function connectOverCdpTransport(
               versionCommandId = undefined;
               const userAgent = readStringField(asOptionalRecord(parsed.result), "userAgent");
               windowsBrowser = userAgent?.includes("Windows NT") ?? false;
-              posixDownloadDir = windowsHost && Boolean(userAgent) && !windowsBrowser;
+              posixDownloadDir = windowsHost && (userAgent?.includes("Linux") ?? false);
             }
             if (typeof id === "number") {
               pendingTargetCommands.delete(id);

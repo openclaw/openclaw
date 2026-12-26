@@ -77,7 +77,6 @@ async function* readBrowserFile(send: CDPSession["send"], file: string, signal?:
   });
   try {
     for (let eof = false; !eof;) {
-      // A stalled browser must not hold the output file open: stop waiting on cancel or time.
       const read = withTimeout(send("IO.read", { handle, size: 1024 * 1024 }), 30_000);
       const chunk = await racePromiseWithAbortSignal(read, signal).catch((cause: unknown) => {
         if (cause instanceof Error && cause.message.includes("Protocol error")) {
@@ -93,7 +92,6 @@ async function* readBrowserFile(send: CDPSession["send"], file: string, signal?:
   }
 }
 
-/** Reads a finished file from the browser. Any page of that browser can do it, not only its own. */
 async function copyFromBrowser(page: Page, file: string, target: string, signal?: AbortSignal) {
   const context = page.context();
   const source = browserSidePath(context.browser(), file);
@@ -108,7 +106,8 @@ async function copyFromBrowser(page: Page, file: string, target: string, signal?
     try {
       return await copy(reader);
     } catch (error) {
-      if (!(error instanceof DownloadOpenError)) {
+      signal?.throwIfAborted();
+      if (!(error instanceof DownloadOpenError) && !reader.isClosed()) {
         throw error;
       }
     }

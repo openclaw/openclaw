@@ -280,14 +280,23 @@ describe("downloads that finish on the browser's own filesystem", () => {
     }
   });
 
-  it("saves a download whose tab has closed through another page", async () => {
-    const { page, newPage, state, browser, emit, rootDir } = await openRemotePage();
-    browser.openPages = [newPage()];
-    Object.assign(page, { isClosed: () => true });
-    const capture = createDownloadCaptureForPage(page, state, 5_000, { outputRoot: rootDir });
-    emit();
-    await expect(fs.readFile((await capture.promise).path)).resolves.toEqual(contents);
-  });
+  it.each([{ closes: "before" }, { closes: "during" }])(
+    "saves a download whose tab closes $closes the copy",
+    async ({ closes }) => {
+      let closed = closes === "before";
+      const { page, newPage, state, browser, emit, rootDir } = await openRemotePage(async () => {
+        if (!closed) {
+          closed = true;
+          throw new Error("Target page, context or browser has been closed");
+        }
+      });
+      browser.openPages = [page, newPage()];
+      Object.assign(page, { isClosed: () => closed });
+      const capture = createDownloadCaptureForPage(page, state, 5_000, { outputRoot: rootDir });
+      emit();
+      await expect(fs.readFile((await capture.promise).path)).resolves.toEqual(contents);
+    },
+  );
 
   it.each([
     { kind: "explicit", stalled: false },
