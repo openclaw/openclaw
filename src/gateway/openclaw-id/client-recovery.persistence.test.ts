@@ -3536,7 +3536,7 @@ it("refuses a member device past the grant limit without changing durable author
   state,
 }) => {
   state.applyEnv();
-  const { connection, asMember, recovery, request, open } = await setup();
+  const { connection, asMember, recovery, request, open, source } = await setup();
   asMember();
   expect(await recovery.register("member")).toBe(true);
   for (let i = 0; i < MAX_MEMBER_PEER_KEYS; i++) {
@@ -3549,6 +3549,25 @@ it("refuses a member device past the grant limit without changing durable author
     expect(
       await recovery.prepare(connection, signer.keys, { method, peerKey: peer(73) }),
     ).toBeNull();
+    const why = async (accountId: string | null, peerKey = peer(73), keys = signer.keys) => {
+      using _ = vi.spyOn(source, "authenticatedAccount").mockReturnValue(accountId);
+      const decided = await recovery.decide(connection, keys, { method, peerKey });
+      return "refusal" in decided ? decided.refusal : "requested";
+    };
+    const member = before!.client_trust!.subjects[1]!;
+    const { peerKey, keys } = member.devices[0]!;
+    expect(await why("member")).toBe("device_limit");
+    expect(await why("member", peerKey)).toBe("already_set_up");
+    expect(await why("member", peer(73), keys)).toBe("already_set_up");
+    // A blocked account gets the same answer whether or not someone else holds these keys.
+    const owned = before!.client_trust!.subjects[0]!.registration.recoveryKey!;
+    expect(await why("member", peer(73), { ...signer.keys, mlDsa87: owned })).toBe("device_limit");
+    // Another account learns nothing about the device that holds this key.
+    expect(await why("owner", peerKey)).toBe("not_available");
+    expect(await why("stranger", peerKey)).toBe("not_available");
+    expect(await why("stranger")).toBe("not_available");
+    // Nothing is known about the account until the first publication is confirmed.
+    expect(await why(null)).toBeNull();
   }
   expect(await readStoredClaw()).toEqual(before);
   await closeOpenClawStateDatabaseAsync();

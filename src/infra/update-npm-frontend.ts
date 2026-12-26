@@ -8,11 +8,15 @@ import {
   servingGitReleaseSlot,
 } from "./git-release-paths.js";
 import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
-import { realpathOrResolve } from "./path-existence.js";
+import { executableFileExists, realpathOrResolve } from "./path-existence.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import type { GlobalInstallManager } from "./update-global-env.js";
 import { listActivePnpmIsolatedGlobalPackages, resolveGlobalRoot } from "./update-global.js";
-import { probeNpmGlobalPrefix } from "./update-npm-prefix.js";
+import {
+  inspectNpmLauncher,
+  probeNpmGlobalPrefix,
+  resolveNpmGlobalPrefixLayoutFromPrefix,
+} from "./update-npm-prefix.js";
 
 export function readPackageForwardingLauncher(root: string) {
   return fs
@@ -37,6 +41,22 @@ export async function resolveServingPackageFrontend(
     const npmFrontend = path.join(npmLayout.globalRoot, "openclaw");
     if ((await readPackageForwardingLauncher(npmFrontend)) === launcher) {
       return { manager: "npm", frontend: npmFrontend };
+    }
+  }
+  for (const binDir of (process.env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute)) {
+    const layout = resolveNpmGlobalPrefixLayoutFromPrefix(
+      process.platform === "win32" ? binDir : path.dirname(binDir),
+    );
+    const frontend = path.join(layout.globalRoot, "openclaw");
+    const { launcher: command, launcherTarget } = await inspectNpmLauncher(layout);
+    if (
+      layout.binDir === path.resolve(binDir) &&
+      launcherTarget &&
+      (await executableFileExists(command)) &&
+      path.dirname(launcherTarget) === (await realpathOrResolve(frontend)) &&
+      (await readPackageForwardingLauncher(frontend).catch(() => undefined)) === launcher
+    ) {
+      return { manager: "npm", frontend };
     }
   }
   const bunFrontend = path.join(resolveBunGlobalInstallOwner().globalRoot, "openclaw");

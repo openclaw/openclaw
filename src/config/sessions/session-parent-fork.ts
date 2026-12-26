@@ -288,9 +288,9 @@ export async function decideParentForkFromTail(
   ) {
     return undefined;
   }
-  const { forkFrom, maxTokens } = rest;
+  const { forkFrom, fromContext, maxTokens } = rest;
   const result = await withForkWorkers({ source }, undefined, (owner) =>
-    owner.readSource({ sessionId, forkFrom, maxTokens, decideFor: parentEntry }),
+    owner.readSource({ sessionId, forkFrom, fromContext, maxTokens, decideFor: parentEntry }),
   );
   return result && "status" in result ? result : undefined;
 }
@@ -393,6 +393,7 @@ export async function forkParentTranscriptInWorker(params: ForkSessionFromParent
         ? await source.readSource({
             sessionId: planned.parentEntry.sessionId,
             forkFrom: planned.forkFrom,
+            fromContext: planned.contextOnly,
           })
         : undefined;
       source.assertCurrent();
