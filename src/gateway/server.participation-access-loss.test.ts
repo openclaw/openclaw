@@ -1575,9 +1575,6 @@ it.skipIf(process.platform === "win32").for([
       await expect(
         fixture.sender.request("agent.wait", { runId: "hold-next-turn" }, { signal }),
       ).resolves.toMatchObject({ status: "ok" });
-      process.stderr.write(
-        `PROBE end role=${role} seen=${seen()} rows=${JSON.stringify(await results())}\n`,
-      );
       if (role) {
         expect(bodies.join("\n")).not.toContain("OUTPUT_OF_CAROL");
       }

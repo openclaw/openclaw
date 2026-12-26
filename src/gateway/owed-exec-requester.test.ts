@@ -1162,7 +1162,7 @@ describe("a running command's result", () => {
     );
 
     it.each([{ reset: undefined }, { reset: false as const }])(
-      "PROBE policy without a grant id (reset: $reset)",
+      "still arrives when their access policy gives no grant id (reset: $reset)",
       ({ reset }) =>
         withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
           await withAccessPolicy(
@@ -1174,14 +1174,35 @@ describe("a running command's result", () => {
                 reset,
                 role: accessRole,
               });
-              const wakes = await exec.finish();
-              process.stderr.write(
-                `PROBE grantless reset=${reset ?? true} wakes=${wakes.length} rows=${JSON.stringify(await rows(exec))}\n`,
-              );
+              const [wake, ...others] = await exec.finish();
+              expect(others).toEqual([]);
+              expect(authorityOf(wake)?.profileId).toBe(exec.requester.id);
             },
           );
         }),
     );
+
+    it("is held back once their saved permission is cleared", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const grantId = randomUUID();
+        await withAccessPolicy(
+          () => granted(grantId),
+          async (accessRole) => {
+            const exec = await runningExec(stateDir, {
+              requester: true,
+              linked: ["222"],
+              reset: false,
+              role: accessRole,
+            });
+            await exec.setRole(["operator.write"], {
+              ...accessRole,
+              sessions: { others: "write" },
+            });
+            expect(await exec.finish()).toEqual([]);
+            expect(await rows(exec)).toEqual([{ state: "cancelled", endCause: "revoked" }]);
+          },
+        );
+      }));
   });
 
   it("runs with the lower rights its requester has now after an automatic reset", () =>
