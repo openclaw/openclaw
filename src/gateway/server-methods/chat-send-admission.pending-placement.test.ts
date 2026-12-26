@@ -186,6 +186,16 @@ it("names the timeout when a pending chat reservation expires before admission",
 
 it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
   [
+    "plugin defaults added on first settings save",
+    { plugins: { entries: { "skill-workshop": { config: {} } } } },
+    true,
+  ],
+  [
+    "explicitly disabling a default plugin",
+    { plugins: { entries: { "skill-workshop": { enabled: false } } } },
+    false,
+  ],
+  [
     "unrelated plugin settings",
     {
       plugins: {

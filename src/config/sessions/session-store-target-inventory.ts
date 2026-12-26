@@ -8,6 +8,7 @@ import {
   type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../../state/agent-deletion-discovery.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -305,6 +306,11 @@ function captureSessionStoreWriteCandidates(storePath: string) {
   };
 }
 
+export type SessionStoreRetention = {
+  databasePath: string;
+  reason: "deleted" | "held" | "unavailable";
+};
+
 export type SessionStoreTargetInventoryResult =
   | SessionStoreRegistryRequired
   | {
@@ -312,6 +318,7 @@ export type SessionStoreTargetInventoryResult =
       agents: Array<{
         agentId: string;
         result: SessionStoreTargetsReadResult;
+        retained?: SessionStoreRetention;
         reads: Array<{
           target: SessionStoreTarget;
           database: { agentId: string; path: string };
@@ -398,6 +405,7 @@ export function createSessionStoreRegistryMutationFilter(params: {
 
 function qualifySessionStoreTargetInventory(
   captured: CapturedSessionStoreTargetInventory,
+  requireComplete = captured.requireComplete,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
   const { selection, config, agentIds, env, paths, recoveryExclusions, roots } = captured;
   const excludedAgentIds = new Set(recoveryExclusions?.agentIds);
@@ -417,7 +425,7 @@ function qualifySessionStoreTargetInventory(
           logicalPaths.add(path.join(sessionsDir, "sessions.json"));
         }
       } catch (error) {
-        if (!shouldSkipDiscoveryError(error)) {
+        if (!shouldSkipDiscoveryError(error, requireComplete)) {
           throw error;
         }
       }
@@ -451,6 +459,7 @@ function qualifySessionStoreTargetInventory(
     }
   }
   return {
+    ...(requireComplete ? { requireComplete } : {}),
     ...(captured.preserveSourceArtifacts ? { preserveSourceArtifacts: true as const } : {}),
     selection,
     config,
@@ -565,6 +574,15 @@ export function readSessionStoreTargetInventory(
         SessionStoreTargetInventoryResult,
         { kind: "session-target-inventory" }
       >["agents"] = [];
+      const configuredDatabases: { agentId: string; path: string }[] = [];
+      const classify =
+        request.maintenanceSnapshot === undefined
+          ? undefined
+          : createRetainedAgentDatabaseMatcherFromSnapshot(
+              env,
+              () => configuredDatabases,
+              request.maintenanceSnapshot ?? undefined,
+            );
       const options = {
         defaultAgentId: resolveSessionStoreCompatibilityAgentId(config),
         env,
@@ -588,8 +606,15 @@ export function readSessionStoreTargetInventory(
           );
           const selected =
             request.selection === "recovery" ? { ...target, agentId: physical.agentId } : target;
+          const retained = classify?.(databasePath, physical.agentId);
           agents.push({
             agentId: selected.agentId,
+            retained: retained
+              ? {
+                  databasePath,
+                  reason: typeof retained === "object" ? "deleted" : retained,
+                }
+              : undefined,
             result: { available: true, targets: [selected] },
             reads: [
               prepareRead(
@@ -612,7 +637,9 @@ export function readSessionStoreTargetInventory(
       if (request.selection === "recovery") {
         resolveAllAgentSessionStoreTargetsSync(config, {
           ...options,
+          configuredDatabases: classify ? configuredDatabases : undefined,
           fixedStoreAgentIds: new Set(request.agentIds),
+          requireComplete: request.requireComplete,
         });
       } else {
         dedupeSessionStoreTargetsBySqliteTarget(
