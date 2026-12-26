@@ -16,6 +16,7 @@ import { useStateReceipts } from "./update-candidate-state-fixtures.test-support
 import {
   UpdateCandidateSnapshotInventorySchema,
   UpdateCandidateStateSnapshotSchema,
+  UpdateStateSchemaInspectionPlanSchema,
 } from "./update-candidate-state.js";
 
 let fixtureCompletion: Promise<void> | undefined;
@@ -70,10 +71,10 @@ async function readWriterGeneration(file: string): Promise<number> {
   return Number(generations.at(-2) ?? -1);
 }
 
-function checkDatabase(db: ReturnType<typeof openNodeSqliteDatabase>) {
+function checkDatabase(db: ReturnType<typeof openNodeSqliteDatabase>, source: string) {
   expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
   expect(db.prepare("SELECT rowid, value FROM evidence").all()).toEqual([
-    { rowid: 71, value: "preserved" },
+    { rowid: 71, value: path.basename(source) },
   ]);
   expect(db.prepare("SELECT length(bytes) AS bytes FROM payload").get()).toEqual({
     bytes: 4194304,
@@ -95,9 +96,9 @@ it.for(["snapshot", "discover"] as const)(
       const targetStateDir = path.join(root, "candidate");
       const candidateRoot = path.join(root, "package");
       const shared = path.join(stateDir, "state", "openclaw.sqlite");
-      const agent = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+      const registeredAgent = path.join(stateDir, "custom", "openclaw-agent.sqlite");
       const supplemental = path.join(stateDir, "plugins", "workboard", "workboard.sqlite");
-      const sources = [shared, agent, supplemental];
+      const sources = [shared, registeredAgent, supplemental];
       for (const file of sources) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         using db = openNodeSqliteDatabase(file);
@@ -110,11 +111,13 @@ it.for(["snapshot", "discover"] as const)(
           CREATE TABLE payload (bytes BLOB);
           INSERT INTO payload VALUES (zeroblob(4194304));
           CREATE TABLE evidence(value TEXT);
-          INSERT INTO evidence(rowid, value) VALUES(71, 'preserved');
         `);
+        db.prepare("INSERT INTO evidence(rowid, value) VALUES(71, ?)").run(path.basename(file));
         if (file === shared) {
           db.exec("CREATE TABLE agent_databases (path TEXT);");
-          db.prepare("INSERT INTO agent_databases VALUES (?)").run(path.relative(stateDir, agent));
+          db.prepare("INSERT INTO agent_databases VALUES (?)").run(
+            path.relative(stateDir, registeredAgent),
+          );
         }
       }
       await fs.mkdir(candidateRoot);
@@ -271,9 +274,11 @@ it.for(["snapshot", "discover"] as const)(
         await writing;
         const after = await readWriterGeneration(progress);
         if (mode === "discover") {
-          expect(JSON.parse(result.stdout.toString())).toMatchObject({
-            sharedVersion: { path: shared, userVersion: 3 },
-          });
+          const plan = UpdateStateSchemaInspectionPlanSchema.parse(
+            JSON.parse(result.stdout.toString()),
+          );
+          expect(plan.sharedVersion).toMatchObject({ path: shared, userVersion: 3 });
+          expect(plan.files.flatMap(([, file]) => file.spellings)).toContain(registeredAgent);
         } else {
           const snapshot = UpdateCandidateStateSnapshotSchema.parse(
             JSON.parse(result.stdout.toString()),
@@ -281,7 +286,7 @@ it.for(["snapshot", "discover"] as const)(
           expect(snapshot.versions).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ path: shared, userVersion: 3 }),
-              expect.objectContaining({ path: agent, userVersion: 3 }),
+              expect.objectContaining({ path: registeredAgent, userVersion: 3 }),
               expect.objectContaining({ path: supplemental, userVersion: 0 }),
             ]),
           );
@@ -290,7 +295,7 @@ it.for(["snapshot", "discover"] as const)(
               path.join(targetStateDir, path.relative(stateDir, source)),
               { readOnly: true },
             );
-            checkDatabase(db);
+            checkDatabase(db, source);
             const rows = db.prepare("SELECT generation, inverse FROM witness ORDER BY id").all();
             expect(rows).toHaveLength(2);
             expect(rows[0]).toEqual(rows[1]);
@@ -306,7 +311,7 @@ it.for(["snapshot", "discover"] as const)(
       }
       for (const source of sources) {
         using db = openNodeSqliteDatabase(source, { readOnly: true });
-        checkDatabase(db);
+        checkDatabase(db, source);
         expect(
           db.prepare("SELECT count(*) AS n FROM witness WHERE generation + inverse != 0").get(),
         ).toEqual({ n: 0 });
