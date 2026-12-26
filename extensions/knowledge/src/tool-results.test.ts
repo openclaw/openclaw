@@ -578,11 +578,9 @@ it("does not retire distinct saved subjects in one conversation lesson", async (
   await s.tool("knowledge_finish_conversation", {
     sessionKey,
     through: 2000,
-    lessons: references.map((reference, index) => ({
-      ...lesson,
-      about: hints[index],
-      replaces: [reference],
-    })),
+    lessons: references.map((reference, index) =>
+      Object.assign({}, lesson, { about: hints[index], replaces: [reference] }),
+    ),
   });
   const destinations = [];
   for (const [index, old] of originals.entries()) {
