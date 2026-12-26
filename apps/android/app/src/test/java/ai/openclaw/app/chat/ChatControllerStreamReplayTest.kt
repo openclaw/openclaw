@@ -3,6 +3,8 @@ package ai.openclaw.app.chat
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.QuestionListResult
+import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.prepareChatHistory
@@ -430,6 +432,91 @@ class ChatControllerStreamReplayTest {
           release.complete(Unit)
         }
       }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun finishedQuestionsKeepTheirPlaceAroundAMessageTheGatewayHasNotSavedYet() =
+    runTest {
+      val wrong = mutableListOf<String>()
+      for (gatewayAheadMs in listOf(-600_000L, 0L, 600_000L)) {
+        for (newChat in listOf(false, true)) {
+          withPendingRunReplay {
+            val questions = mutableListOf<QuestionRecord>()
+
+            fun gatewayNow(): Long {
+              val now = System.currentTimeMillis()
+              while (System.currentTimeMillis() == now) Thread.yield()
+              return System.currentTimeMillis() + gatewayAheadMs
+            }
+
+            fun receive(question: QuestionRecord) {
+              questions.removeAll { it.id == question.id }
+              questions += question
+              gateway.respondWith("question.list", json.encodeToString(QuestionListResult(questions)))
+              controller.handleGatewayEvent("question.requested", json.encodeToString(question))
+              runCurrent()
+              gatewayNow()
+            }
+
+            fun question(
+              id: String,
+              runId: String,
+            ) = QuestionRecord(id = id, questions = emptyList(), sessionKey = owner.sessionKey, runId = runId, createdAtMs = gatewayNow(), expiresAtMs = Long.MAX_VALUE, status = "answered")
+
+            fun save(messages: List<ReplayHistoryMessage>) {
+              gateway.respondWith("chat.history", historyResponse("session-concurrent", messages))
+              controller.refresh()
+              runCurrent()
+            }
+
+            fun rows() =
+              prepareChatHistory(controller.messages.value, owner.sessionKey, owner.sessionKey)
+                .buildTimeline(controller.pendingRunCount.value, emptyList(), "live", questions = controller.questions.value)
+                .items
+                .asReversed()
+                .mapNotNull { item ->
+                  when (item) {
+                    is ChatTimelineItem.StreamingAssistant -> item.text
+                    is ChatTimelineItem.QuestionPrompt -> item.prompt.record.id
+                    is ChatTimelineItem.Message -> item.message.content.firstNotNullOf { it.text }
+                    else -> null
+                  }
+                }
+
+            fun check(
+              state: String,
+              vararg expected: String,
+            ) {
+              val rows = rows()
+              if (rows != expected.toList()) wrong += "Gateway ahead by $gatewayAheadMs ms, new chat $newChat, $state: $rows"
+            }
+
+            val saved = if (newChat) emptyList() else listOf(ReplayHistoryMessage("user", "Book a table", gatewayNow()), ReplayHistoryMessage("assistant", "Working on it", gatewayNow()))
+            save(saved)
+            val earlier = question("earlier", "working-run")
+            if (!newChat) receive(earlier)
+            val before = saved.map { it.text }.toTypedArray() + listOfNotNull("earlier".takeUnless { newChat })
+            assertTrue(send("sent"))
+            if (!newChat) receive(earlier.copy(expiresAtMs = earlier.expiresAtMs - 1))
+            check("no question since", *before, "sent", "live")
+            receive(question("other-run", "working-run"))
+            check("another run asked", *before, "sent", "live", "other-run")
+            receive(question("own-run", "sent"))
+            check("its own run asked too", *before, "sent", "live", "other-run", "own-run")
+
+            val sent = controller.messages.value.single { it.idempotencyKey == "sent:user" }
+            val sentAtMs = requireNotNull(sent.timestampMs)
+            if (gatewayAheadMs == 0L) {
+              save(saved + ReplayHistoryMessage("assistant", "Booked", gatewayNow()))
+              check("the reply is saved, the message is not", *before, "sent", "other-run", "own-run", "Booked", "live")
+            }
+            save(saved + ReplayHistoryMessage("user", "sent", sentAtMs + gatewayAheadMs, idempotencyKey = "sent:user"))
+            check("the message is saved", *before, "sent", "live", "other-run", "own-run")
+          }
+        }
+      }
+      assertEquals(emptyList<String>(), wrong)
     }
 
   @Test

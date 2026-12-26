@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
@@ -19,13 +20,17 @@ internal data class ChatTimelineTool(
 }
 
 internal sealed class ChatTimelineItem {
+  open val savedAtMs: Long? get() = null
+
   data class Message(
     val message: ChatMessage,
     val turnBoundary: Boolean = message.turnBoundary,
     /** Resolved separately so full-message reads retain the original call blocks. */
     val hasUnresolvedTools: Boolean = false,
     val knownRunIds: Set<String> = message.runId?.let { setOf(it) }.orEmpty(),
-  ) : ChatTimelineItem()
+  ) : ChatTimelineItem() {
+    override val savedAtMs: Long? get() = message.timestampMs.takeUnless { message.optimistic }
+  }
 
   /** Durable queued/failed offline command shown below the transcript until acked or deleted. */
   data class OutboxCommand(
@@ -58,10 +63,12 @@ internal sealed class ChatTimelineItem {
     val settledToolKeys: Set<Pair<String, String?>> = emptySet(),
     /** Live calls keep their transcript scope when completed replies split disclosures. */
     val toolScope: String = disclosureKey,
+    override val savedAtMs: Long? = null,
   ) : ChatTimelineItem()
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
+    val finished: Boolean = false,
   ) : ChatTimelineItem()
 
   data class WorkedSummary(
@@ -69,6 +76,7 @@ internal sealed class ChatTimelineItem {
     val durationMs: Long?,
     val expanded: Boolean,
     val outcomes: Map<WorkedToolOutcome, Int>,
+    override val savedAtMs: Long? = null,
   ) : ChatTimelineItem()
 
   data class TurnRecapSummary(
@@ -79,6 +87,7 @@ internal sealed class ChatTimelineItem {
     val key: String,
     val label: String,
     val body: String,
+    override val savedAtMs: Long? = null,
   ) : ChatTimelineItem()
 
   data class SystemDivider(
@@ -87,6 +96,7 @@ internal sealed class ChatTimelineItem {
     val label: String,
     val metric: String? = null,
     val secondary: String? = null,
+    override val savedAtMs: Long? = null,
   ) : ChatTimelineItem()
 
   object Thinking : ChatTimelineItem()
@@ -182,10 +192,11 @@ internal fun PreparedChatHistory.buildTimeline(
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
+  val (openQuestions, finishedQuestions) = questions.partition { it.status() in setOf(ChatQuestionStatus.Pending, ChatQuestionStatus.Submitting) }
   val sourceItems =
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
-      questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
+      openQuestions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
@@ -204,7 +215,7 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
-            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
+            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes, rows[span.workRowIndexes.first()].savedAtMs))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -213,7 +224,7 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  val items = projectToolActivity(sourceItems, pendingToolCalls).withFinishedQuestions(finishedQuestions)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -242,6 +253,24 @@ internal fun PreparedChatHistory.buildTimeline(
   )
 }
 
+private fun List<ChatTimelineItem>.withFinishedQuestions(questions: List<ChatQuestionPrompt>): List<ChatTimelineItem> {
+  if (questions.isEmpty()) return this
+  val items = toMutableList()
+  questions.sortedBy { it.record.createdAtMs }.asReversed().forEach { prompt ->
+    val asked =
+      items.indexOfFirst { item ->
+        val sentAtMs = (item as? ChatTimelineItem.Message)?.message?.timestampMs
+        item.savedAtMs?.let { it <= prompt.record.createdAtMs } ?: (sentAtMs != null && sentAtMs <= prompt.receivedAtMs)
+      }
+    val newer = items.take(asked.coerceAtLeast(0))
+    val live = newer.indexOfFirst { it is ChatTimelineItem.StreamingAssistant || it is ChatTimelineItem.ToolActivity || it is ChatTimelineItem.Thinking }
+    val turnUnsaved = live >= 0 && newer.none { it is ChatTimelineItem.Message || it.savedAtMs != null } && (items[asked] as? ChatTimelineItem.Message)?.message?.role == "user"
+    val index = if (turnUnsaved) live else asked
+    items.add(if (index >= 0) index else items.size, ChatTimelineItem.QuestionPrompt(prompt, finished = true))
+  }
+  return items
+}
+
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
   role.trim().equals("assistant", ignoreCase = true) &&
@@ -267,10 +296,11 @@ private fun buildTranscriptTimeline(
     var hasUnresolvedTools = false
     var pendingTurnBoundary = false
     var toolScope = "root"
+    var completedToolsSavedAtMs: Long? = null
 
     fun flushToolActivity() {
       if (completedTools.isEmpty()) return
-      add(ChatTimelineItem.ToolActivity(checkNotNull(completedToolsKey), coalesceToolActivity(completedTools, checkNotNull(completedToolsKey)), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, settledToolKeys = settledToolKeys(completedTools, checkNotNull(completedToolsKey))))
+      add(ChatTimelineItem.ToolActivity(checkNotNull(completedToolsKey), coalesceToolActivity(completedTools, checkNotNull(completedToolsKey)), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, settledToolKeys = settledToolKeys(completedTools, checkNotNull(completedToolsKey)), savedAtMs = completedToolsSavedAtMs))
       completedTools.clear()
       completedToolsKey = null
       completedToolsTurnBoundary = false
@@ -303,6 +333,7 @@ private fun buildTranscriptTimeline(
           completedToolsKey = key
           completedToolsTurnBoundary = pendingTurnBoundary
           completedToolsRunIds = knownRunIds
+          completedToolsSavedAtMs = message.timestampMs
           pendingTurnBoundary = false
         }
         completedTools.addAll(tools)
@@ -324,7 +355,7 @@ private fun buildTranscriptTimeline(
           classified?.let(::add)
         }
         if (tools.isNotEmpty()) {
-          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools, key), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, settledToolKeys = settledToolKeys(tools, key)))
+          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools, key), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, settledToolKeys = settledToolKeys(tools, key), savedAtMs = message.timestampMs))
           pendingTurnBoundary = false
         }
       }
@@ -497,7 +528,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.RecoveryOutboxCommand -> "outbox-recovery:${item.item.id}"
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
-    is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.QuestionPrompt -> if (item.finished) "question-finished:${item.prompt.record.id}" else "question:${item.prompt.record.id}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
     is ChatTimelineItem.SystemNotice -> item.key
@@ -527,6 +558,7 @@ private fun classifyTranscriptMessage(
           kind = SystemDividerKind.Compaction,
           label = nativeString("Compacted history"),
           metric = saved?.let { nativeString("saved \$count tokens", formatCompactTokenCount(it)) },
+          savedAtMs = message.timestampMs,
         )
       }
 
@@ -536,6 +568,7 @@ private fun classifyTranscriptMessage(
           kind = SystemDividerKind.Reset,
           label = nativeString("Session reset"),
           secondary = nativeString("The earlier conversation was cleared."),
+          savedAtMs = message.timestampMs,
         )
       }
 
@@ -544,6 +577,7 @@ private fun classifyTranscriptMessage(
           key = "divider:project-move:$keySuffix",
           kind = SystemDividerKind.ProjectMove,
           label = nativeString("Moved to the \$project project", marker.projectName.orEmpty()),
+          savedAtMs = message.timestampMs,
         )
       }
 
@@ -578,6 +612,7 @@ private fun classifyTranscriptMessage(
       key = "system-notice:$keySuffix",
       label = label,
       body = body,
+      savedAtMs = message.timestampMs,
     )
   }
 
@@ -589,6 +624,7 @@ private fun classifyTranscriptMessage(
       key = "system-notice:model-fallback:$keySuffix",
       label = nativeString("System"),
       body = body,
+      savedAtMs = message.timestampMs,
     )
   }
 

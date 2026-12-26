@@ -27,6 +27,7 @@ data class ChatQuestionPrompt(
   // Process-only input can contain secrets; it must not enter saved or persisted state.
   val draft: ChatQuestionDraft = if (record.status == "pending") ChatQuestionDraft.fromQuestions(record.questions) else ChatQuestionDraft(),
   internal val promptOwner: Any = Any(),
+  val receivedAtMs: Long = System.currentTimeMillis(),
 ) {
   fun status(nowMs: Long = System.currentTimeMillis()): ChatQuestionStatus =
     when {

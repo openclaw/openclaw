@@ -3983,6 +3983,7 @@ class ChatController internal constructor(
       timestampMs = System.currentTimeMillis(),
       idempotencyKey = "$runId:user",
       runId = runId,
+      optimistic = true,
     )
   }
 
@@ -4560,7 +4561,7 @@ class ChatController internal constructor(
     // Outcome fields can change within one request; a replaced definition or lifetime owns new input.
     val sameQuestion = record.copy(status = prompt.record.status, answers = prompt.record.answers, resolvedBy = prompt.record.resolvedBy) == prompt.record
     if (!sameQuestion) {
-      return ChatQuestionPrompt(record = record, terminalObservedAtMs = nowMs.takeIf { record.status != "pending" || nowMs >= record.expiresAtMs })
+      return ChatQuestionPrompt(record = record, terminalObservedAtMs = nowMs.takeIf { record.status != "pending" || nowMs >= record.expiresAtMs }, receivedAtMs = prompt.receivedAtMs)
     }
     return prompt.copy(
       record = record.copy(answers = record.answers ?: prompt.record.answers),

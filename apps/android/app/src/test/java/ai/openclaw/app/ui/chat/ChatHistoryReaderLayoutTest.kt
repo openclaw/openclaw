@@ -3,12 +3,15 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,29 +71,7 @@ class ChatHistoryReaderLayoutTest {
         val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
         reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false)
         readerScope = rememberCoroutineScope()
-        CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
-          LazyColumn(
-            state = reader.listState,
-            reverseLayout = true,
-            modifier = Modifier.height(300.dp).nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
-          ) {
-            items(timeline.items, key = ::chatTimelineItemKey) { item ->
-              ChatReaderItem(chatTimelineItemKey(item)) {
-                val anchor = rememberChatReaderAnchor()
-                check(item is ChatTimelineItem.Message) { "Expected a final-answer row, got $item" }
-                val message = item.message
-                Text(
-                  message.content
-                    .single()
-                    .text
-                    .orEmpty(),
-                  modifier = (anchor?.modifier ?: Modifier).height(60.dp),
-                  onTextLayout = anchor?.onTextLayout,
-                )
-              }
-            }
-          }
-        }
+        ReaderRows(reader, timeline)
       }
     }
     composeRule.waitForIdle()
@@ -109,6 +90,75 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
     val restored = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
     assertEquals(updated.top.value, restored.top.value, 1f)
+  }
+
+  @Test
+  fun finishedQuestionsDoNotMoveAPausedReaderToTheirPlace() {
+    fun question(
+      id: String,
+      status: String = "pending",
+    ) = ChatQuestionPrompt(QuestionRecord(id = id, questions = emptyList(), createdAtMs = 10, expiresAtMs = Long.MAX_VALUE, status = status))
+
+    var questions by mutableStateOf(listOf(question("first"), question("second")))
+    lateinit var reader: ChatReaderScrollController
+    lateinit var readerScope: CoroutineScope
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory((1..30).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null, questions = questions)
+        reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false)
+        readerScope = rememberCoroutineScope()
+        ReaderRows(reader, timeline)
+      }
+    }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(12) } }
+    composeRule.waitForIdle()
+    val before = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
+    composeRule.runOnIdle { questions = listOf(question("first", "answered"), question("second")) }
+    composeRule.waitForIdle()
+    val after = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertEquals(before.top.value, after.top.value, 1f)
+
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(0, 90) } }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Question second").assertIsDisplayed()
+    composeRule.runOnIdle { questions = questions.map { question(it.record.id, "answered") } }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Question second").assertDoesNotExist()
+    composeRule.onNodeWithText("Message 30").assertIsDisplayed()
+  }
+
+  @Composable
+  private fun ReaderRows(
+    reader: ChatReaderScrollController,
+    timeline: ChatTimeline,
+  ) {
+    CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
+      LazyColumn(
+        state = reader.listState,
+        reverseLayout = true,
+        modifier = Modifier.height(300.dp).nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
+      ) {
+        items(timeline.items, key = ::chatTimelineItemKey) { item ->
+          ChatReaderItem(chatTimelineItemKey(item)) {
+            if (item is ChatTimelineItem.QuestionPrompt) {
+              Text("Question ${item.prompt.record.id}", modifier = Modifier.height(60.dp))
+              return@ChatReaderItem
+            }
+            val anchor = rememberChatReaderAnchor()
+            check(item is ChatTimelineItem.Message) { "Expected a final-answer row, got $item" }
+            Text(
+              item.message.content
+                .single()
+                .text
+                .orEmpty(),
+              modifier = (anchor?.modifier ?: Modifier).height(60.dp),
+              onTextLayout = anchor?.onTextLayout,
+            )
+          }
+        }
+      }
+    }
   }
 
   private fun row(

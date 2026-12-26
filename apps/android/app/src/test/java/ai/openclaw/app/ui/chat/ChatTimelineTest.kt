@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -8,9 +9,11 @@ import ai.openclaw.app.chat.ChatMessageProvenance
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
+import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.gateway.QuestionRecord
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -537,6 +540,141 @@ class ChatTimelineTest {
   }
 
   @Test
+  fun finishedQuestionsLeaveTheMessageBoxForTheirPlaceInTheConversation() {
+    val history =
+      prepareChatHistory(
+        listOf(
+          textMessage("ask", "user", "Book a table", timestampMs = 100),
+          textMessage("reply", "assistant", "Booked", timestampMs = 300),
+          textMessage("undated", "assistant", "Note"),
+          textMessage("next", "user", "Thanks", timestampMs = 400),
+          textMessage("next-reply", "assistant", "Enjoy", timestampMs = 500),
+        ),
+        "session",
+        mainSessionKey = "agent:main:main",
+      )
+
+    fun keys(vararg questions: ChatQuestionPrompt) = history.buildTimeline(0, emptyList(), null, questions = questions.toList()).items.map(::chatTimelineItemKey)
+
+    val finished =
+      listOf(
+        question("answered", 200, status = "answered"),
+        question("expired", 200, status = "expired"),
+        question("deadline passed", 200, expiresAtMs = 250),
+        question("skipped", 200, status = "cancelled"),
+        question("unavailable", 200).copy(recoveryUnavailable = true),
+      )
+    for (prompt in finished) {
+      val id = prompt.record.id
+      assertEquals(id, listOf("message:next-reply", "message:next", "message:undated", "message:reply", "question-finished:$id", "message:ask"), keys(prompt))
+    }
+
+    assertEquals(
+      "pending and sending",
+      listOf("question:sending", "question:pending", "message:next-reply", "message:next", "message:undated", "message:reply", "question-finished:answered", "message:ask"),
+      keys(question("pending", 150), question("answered", 200, status = "answered"), question("sending", 160).copy(submitting = true)),
+    )
+    assertEquals(
+      "several, listed out of order",
+      listOf("message:next-reply", "message:next", "message:undated", "message:reply", "question-finished:third", "question-finished:second", "question-finished:first", "message:ask"),
+      keys(question("third", 220, status = "answered"), question("first", 200, status = "answered"), question("second", 210, status = "expired")),
+    )
+    assertEquals(
+      "same time as a message, and as each other",
+      listOf("message:next-reply", "message:next", "message:undated", "question-finished:later", "question-finished:earlier", "message:reply", "message:ask"),
+      keys(question("earlier", 300, status = "answered"), question("later", 300, status = "answered")),
+    )
+    assertEquals(
+      "older than the loaded messages",
+      listOf("message:next-reply", "message:next", "message:undated", "message:reply", "message:ask", "question-finished:newer", "question-finished:older"),
+      keys(question("older", 50, status = "answered"), question("newer", 60, status = "expired")),
+    )
+    val labels =
+      listOf("reset", "compaction", "project-move").map { textMessage(it, "system", "Label", timestampMs = 350).copy(transcriptMarker = ChatTranscriptMarker(it, it)) } +
+        textMessage("restarted", "user", "Label", timestampMs = 350).copy(provenance = ChatMessageProvenance("internal_system", "restart-sentinel")) +
+        textMessage("fallback", "assistant", "Label", timestampMs = 350).copy(deliveryMirror = ChatDeliveryMirror("model-fallback"))
+    for (label in labels) {
+      val labeled = prepareChatHistory(listOf(textMessage("ask", "user", "Book a table", timestampMs = 100), label), "session", "session")
+      for (stream in listOf(null, "Booked")) {
+        val items = labeled.buildTimeline(0, emptyList(), stream, questions = listOf(question("before", 200, status = "expired"), question("after", 360, status = "answered"))).items
+        assertEquals(label.id, listOfNotNull(stream?.let { "stream" }, "question-finished:after", chatTimelineItemKey(labeled.rows[1]), "question-finished:before", "message:ask"), items.map(::chatTimelineItemKey))
+      }
+    }
+  }
+
+  @Test
+  fun answeredQuestionKeepsItsPlaceWhileTheReplyArrivesAndAfterItsToolsFold() {
+    val user = textMessage("ask", "user", "Book a table", timestampMs = 100)
+    val answered = listOf(question("table", 200, status = "answered"))
+
+    fun tool(
+      id: String,
+      timestampMs: Long,
+    ) = ChatMessage(id, "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity(id, id, null, "done", false))), timestampMs)
+
+    val live =
+      prepareChatHistory(listOf(user, tool("ask_user", 150)), "main", "main")
+        .buildTimeline(1, listOf(ChatPendingToolCall("ask_user", "ask_user", startedAtMs = 150), ChatPendingToolCall("book", "book", startedAtMs = 250)), "Booked", questions = answered)
+    assertEquals(listOf("stream", "thinking", "question-finished:table", "tools:ask", "message:ask"), live.items.map(::chatTimelineItemKey))
+
+    val between = listOf(user, tool("ask_user", 150), textMessage("note", "assistant", "Booking now", timestampMs = 240), tool("book", 250))
+    assertEquals(
+      "tool calls before and after a text share the newest row",
+      listOf("thinking", "tools:ask", "message:note", "question-finished:table", "message:ask"),
+      prepareChatHistory(between, "main", "main")
+        .buildTimeline(1, emptyList(), null, questions = answered)
+        .items
+        .map(::chatTimelineItemKey),
+    )
+
+    val finishedMessages = listOf(user, tool("ask_user", 150), tool("book", 250), textMessage("reply", "assistant", "Booked", timestampMs = 300))
+    val finished = prepareChatHistory(finishedMessages, "main", "main")
+    assertEquals(
+      listOf("message:reply", "question-finished:table", "worked:reply", "message:ask"),
+      finished.buildTimeline(0, emptyList(), null, questions = answered).items.map(::chatTimelineItemKey),
+    )
+    assertEquals(
+      listOf("message:reply", "question-finished:table", "tools:ask", "worked:reply", "message:ask"),
+      finished
+        .buildTimeline(0, emptyList(), null, questions = answered, expandedWorkKeys = setOf("reply"))
+        .items
+        .map(::chatTimelineItemKey),
+    )
+
+    val next = prepareChatHistory(finishedMessages + textMessage("next", "user", "Parking too?", timestampMs = 400), "main", "main")
+    assertEquals(
+      "an opened earlier turn does not take the card of the next one",
+      listOf("question-finished:parking", "message:next", "message:reply", "tools:ask", "worked:reply", "message:ask"),
+      next
+        .buildTimeline(0, emptyList(), null, questions = listOf(question("parking", 450, status = "expired")), expandedWorkKeys = setOf("reply"))
+        .items
+        .map(::chatTimelineItemKey),
+    )
+  }
+
+  @Test
+  fun answeredQuestionStaysAboveTheReplyWhenAFailedToolIsShownAgainBelowIt() {
+    val failed = ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("book", "book", null, "No table", true))
+    val messages =
+      listOf(
+        textMessage("ask", "user", "Book a table", timestampMs = 100),
+        ChatMessage("book", "toolresult", listOf(failed), timestampMs = 150),
+        textMessage("reply", "assistant", "Booked", timestampMs = 300),
+      )
+    for (status in listOf("failed", "blocked")) {
+      val call = ChatPendingToolCall("book", "book", startedAtMs = 140, isComplete = true, activity = ChatAgentActivity("tool:book", "tool", "end", "Book", toolCallId = "book", status = status))
+      assertEquals(
+        status,
+        listOf("tools:ask", "message:reply", "question-finished:table", "worked:reply", "message:ask"),
+        prepareChatHistory(messages, "main", "main")
+          .buildTimeline(0, listOf(call), null, questions = listOf(question("table", 200, status = "answered")))
+          .items
+          .map(::chatTimelineItemKey),
+      )
+    }
+  }
+
+  @Test
   fun emptyTimelineHasNoScrollTarget() {
     val timeline =
       prepareChatHistory(emptyList(), "agent:main:main", mainSessionKey = "agent:main:main").buildTimeline(
@@ -746,15 +884,73 @@ class ChatTimelineTest {
     assertTrue(initial.latestContentVersion != updated.latestContentVersion)
   }
 
+  private fun unsavedUntilItEnds(
+    saved: List<ChatMessage>,
+    pendingRunCount: Int,
+    stream: String?,
+  ): List<String> {
+    val history =
+      listOf(
+        textMessage("first", "user", "Hello", timestampMs = 10),
+        textMessage("first-reply", "assistant", "Hi", timestampMs = 40),
+        textMessage("ask", "user", "Book a table", timestampMs = 100),
+      )
+    return prepareChatHistory(history + saved, "main", "main")
+      .buildTimeline(
+        pendingRunCount,
+        listOf(ChatPendingToolCall("ask_user", "ask_user", startedAtMs = 190, isComplete = true)),
+        stream,
+        questions = listOf(question("old", 20, status = "answered"), question("table", 200, status = "answered"), question("time", 210, status = "answered")),
+      ).items
+      .map(::chatTimelineItemKey)
+  }
+
+  @Test
+  fun answeredQuestionStaysBelowTheLiveTextOfATurnThatIsNotSavedYet() {
+    for (stream in listOf(null, "Two tables are free.", "Two tables are free. Booked.")) {
+      val live = unsavedUntilItEnds(emptyList(), 1, stream)
+      assertEquals(stream, listOf("question-finished:time", "question-finished:table"), live.take(2))
+      assertEquals(stream, stream != null, "stream" in live)
+      assertEquals("the card of an earlier turn", listOf("message:ask", "message:first-reply", "question-finished:old", "message:first"), live.takeLast(4))
+    }
+    for (typedAtMs in listOf(220L, null)) {
+      val typed = unsavedUntilItEnds(listOf(textMessage("typed", "user", "By the window", timestampMs = typedAtMs)), 1, "Two tables are free.")
+      assertEquals("an answer typed as a message, saved at $typedAtMs", "stream", typed.first())
+      assertEquals(
+        "an answer typed as a message, saved at $typedAtMs",
+        listOf("message:typed", "question-finished:time", "question-finished:table", "message:ask"),
+        typed.dropWhile { it != "message:typed" }.take(4),
+      )
+    }
+  }
+
+  @Test
+  fun answeredQuestionStandsAboveTheReplyOnceItsTurnIsSaved() {
+    val preface = textMessage("preface", "assistant", "Two tables are free.", timestampMs = 180)
+    val reply = textMessage("reply", "assistant", "Booked", timestampMs = 300)
+    for (saved in listOf(listOf(preface, reply), listOf(reply))) {
+      val ended = unsavedUntilItEnds(saved, 0, null)
+      assertEquals(listOf("message:reply", "question-finished:time", "question-finished:table"), ended.dropWhile { it != "message:reply" }.take(3))
+    }
+  }
+
+  private fun question(
+    id: String,
+    createdAtMs: Long,
+    status: String = "pending",
+    expiresAtMs: Long = Long.MAX_VALUE,
+  ) = ChatQuestionPrompt(QuestionRecord(id = id, questions = emptyList(), createdAtMs = createdAtMs, expiresAtMs = expiresAtMs, status = status))
+
   private fun textMessage(
     id: String,
     role: String,
     text: String,
+    timestampMs: Long? = null,
   ): ChatMessage =
     ChatMessage(
       id = id,
       role = role,
       content = listOf(ChatMessageContent(type = "text", text = text)),
-      timestampMs = null,
+      timestampMs = timestampMs,
     )
 }
