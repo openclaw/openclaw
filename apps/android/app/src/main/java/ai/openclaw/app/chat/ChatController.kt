@@ -2473,7 +2473,8 @@ class ChatController internal constructor(
     val page =
       runCatchingCancellable {
         val params = sessionListParams(ownerAgentId, SESSION_LIST_FETCH_LIMIT, archived, query, offset = offset)
-        val parsed = parseSessions(requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString()), offset ?: 0)
+        val response = requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString())
+        val parsed = parseSessions(response, offset ?: 0, requireExplicitNextOffset = archived)
         SessionBrowserPage(
           entries = parsed.sessions.map { session -> session.copy(ownerAgentId = ownerAgentId) },
           nextOffset = parsed.nextOffset,
@@ -8838,6 +8839,7 @@ class ChatController internal constructor(
   private fun parseSessions(
     jsonString: String,
     requestedOffset: Int = 0,
+    requireExplicitNextOffset: Boolean = false,
   ): SessionListResult {
     val root = requireNotNull(json.parseToJsonElement(jsonString).asObjectOrNull())
     // Selection and pinned:false used the Gateway's clock. Refresh only after that
@@ -8855,9 +8857,11 @@ class ChatController internal constructor(
     val totalCount = root["totalCount"].asLongOrNull()
     val loadedEnd = requestedOffset + sessions.size
     val more = root["hasMore"].asBooleanOrNull() ?: (totalCount != null && totalCount > loadedEnd.toLong())
-    // Only Gateways that predate both fields need an inferred cursor. A null or missing
-    // cursor beside either field means the page cannot be continued.
-    val inferredOffset = loadedEnd.takeUnless { "hasMore" in root || "nextOffset" in root }
+    // The active roster continues from its loaded end when a page reports more rows without a
+    // cursor. Archive paging does so only for Gateways that predate both pagination fields;
+    // beside either field, a null or missing cursor means the page cannot be continued.
+    val canInferOffset = !requireExplicitNextOffset || ("hasMore" !in root && "nextOffset" !in root)
+    val inferredOffset = loadedEnd.takeIf { canInferOffset }
     val nextOffset =
       (root["nextOffset"].asLongOrNull()?.toInt() ?: inferredOffset)
         ?.takeIf { more && sessions.isNotEmpty() && it > requestedOffset }

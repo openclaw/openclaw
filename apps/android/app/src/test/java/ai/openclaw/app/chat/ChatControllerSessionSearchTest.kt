@@ -215,7 +215,7 @@ class ChatControllerSessionSearchTest {
     }
 
   @Test
-  fun onlyResponsesWithoutPaginationFieldsInferTheNextOffset() =
+  fun archivedPagesInferTheNextOffsetOnlyWithoutPaginationFields() =
     runTest {
       val gateway = ScriptedGateway(json)
       val rows = (201..400).joinToString { """{"key":"agent:main:archived-$it","archived":true}""" }
@@ -240,6 +240,30 @@ class ChatControllerSessionSearchTest {
       // Gateways that predate both fields report only the total.
       assertEquals(400 to true, cursor(""","totalCount":401"""))
       assertEquals(null to false, cursor(""","totalCount":400"""))
+    }
+
+  @Test
+  fun activePagesInferTheNextOffsetWhenTheCursorIsMissing() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val rows = (201..400).joinToString { """{"key":"agent:main:active-$it"}""" }
+      var pagination = ""
+      gateway.respond("sessions.list") { """{"sessions":[$rows]$pagination}""" }
+      val controller = newController(gateway)
+
+      suspend fun cursor(fields: String): Pair<Int?, Boolean> {
+        pagination = fields
+        val page = requireNotNull(controller.fetchSessionPage(search = null, archived = false, offset = 200))
+        assertEquals(200, page.entries.size)
+        return page.nextOffset to page.isTruncated
+      }
+
+      assertEquals(400 to true, cursor(""","hasMore":true"""))
+      assertEquals(400 to true, cursor(""","hasMore":true,"nextOffset":null"""))
+      assertEquals(400 to true, cursor(""","totalCount":401"""))
+      assertEquals(350 to true, cursor(""","hasMore":true,"nextOffset":350"""))
+      assertEquals(null to true, cursor(""","hasMore":true,"nextOffset":200"""))
+      assertEquals(null to false, cursor(""","hasMore":false"""))
     }
 
   @Test
