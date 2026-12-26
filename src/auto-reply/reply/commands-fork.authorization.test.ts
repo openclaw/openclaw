@@ -1,7 +1,14 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { withTestChannelRegistry } from "../../channels/message-access/host-ingress.test-support.js";
+import { createAdminIngressFixture } from "../../channels/message-access/operator-authority.test-support.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { createGatewaySession } from "../../gateway/session-create-service.js";
 import {
   getSessionBindingService,
@@ -14,15 +21,21 @@ import {
   rollbackStagedPluginRegistry,
   stageActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
+import { withReplyDispatcher } from "../dispatch-dispatcher.js";
+import { dispatchInboundMessage } from "../dispatch.js";
+import type { ReplyPayload } from "../types.js";
 import { buildCommandContext } from "./commands-context.js";
 import { handleForkCommand } from "./commands-fork.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
+import { createReplyAgentDefaults } from "./get-reply-config.test-support.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 beforeEach(() => {
@@ -201,3 +214,131 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
     });
   },
 );
+
+function createDiscordForkPlugin(): ChannelPlugin {
+  return {
+    ...createChannelTestPluginBase({
+      id: "discord",
+      capabilities: { chatTypes: ["direct", "group", "channel"], threads: true },
+    }),
+    conversationBindings: {
+      prepareFork: async (input) => ({
+        ok: true,
+        assertCurrent: input.assertCurrent,
+        create: async (targetSessionKey) => {
+          input.assertCurrent();
+          const binding = await getSessionBindingService().bind({
+            targetSessionKey,
+            targetKind: "session",
+            placement: "current",
+            conversation: {
+              channel: "discord",
+              accountId: input.accountId,
+              conversationId: "fork-thread",
+              parentConversationId: input.source.conversationId,
+            },
+            assertCurrent: input.assertCurrent,
+          });
+          return { binding };
+        },
+      }),
+    },
+    messaging: { resolveDeliveryTarget: () => ({ to: "channel:fork-thread" }) },
+    outbound: {
+      deliveryMode: "direct",
+      sendText: async () => ({ channel: "discord", messageId: "recap" }),
+    },
+  };
+}
+
+it("lets a linked Discord operator /fork when their role includes the agent", async () => {
+  const records: SessionBindingRecord[] = [];
+  await withTestChannelRegistry(createDiscordForkPlugin(), () =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const fixture = await createAdminIngressFixture(state, "role", "discord");
+      using _ = { [Symbol.dispose]: () => fixture.unregister() };
+      registerSessionBindingAdapterV2({
+        version: 2,
+        channel: "discord",
+        accountId: "team",
+        capabilities: { placements: ["current"] },
+        assertCurrent() {},
+        listBySession: () => records,
+        listBySessionAsync: async () => records,
+        resolveByConversation: () => null,
+        resolveByConversationAsync: async () => null,
+        inspectByConversationAsync: async () => null,
+        inspectByConversationsAsync: async (refs) => ({
+          bindings: refs.map(() => null),
+          assertCurrent() {},
+        }),
+        touchAsync: async () => {},
+        bind: async (input) => {
+          const record: SessionBindingRecord = {
+            bindingId: "fork-thread",
+            targetSessionKey: input.targetSessionKey,
+            targetKind: "session",
+            conversation: input.conversation,
+            status: "active",
+            boundAt: 1,
+          };
+          records.push(record);
+          return record;
+        },
+      });
+      const { cfg, admins } = fixture;
+      const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+      const sessionKey = "agent:main:discord:channel:maintainers";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey, storePath },
+        { sessionId: "discord-parent", updatedAt: 1 },
+      );
+      await appendTranscriptMessage(
+        { sessionKey, sessionId: "discord-parent" },
+        { message: { role: "user", content: "Preserved fork source" } },
+      );
+      await fixture.activatePolicy({
+        roles: {
+          default: "unassigned",
+          definitions: {
+            unassigned: { scopes: ["operator.read"], agents: [], sessions: { others: "view" } },
+            admin: {
+              scopes: ["operator.admin"],
+              agents: ["main"],
+              sessions: { others: "write" },
+            },
+          },
+        },
+      });
+      Object.assign(cfg, {
+        agents: { defaults: createReplyAgentDefaults(state.workspaceDir) },
+        commands: { ...cfg.commands, text: true },
+        session: { ...cfg.session, store: storePath },
+      });
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      const admin = admins[0]!;
+      const ctx = await fixture.context(admin.identity.senderId, true, "team", {
+        messageId: randomUUID(),
+        message: { rawBody: "/fork" },
+        access: { commands: { authorized: true } },
+      });
+      const replies: ReplyPayload[] = [];
+      const dispatcher = createReplyDispatcher({
+        deliver: async (payload) => {
+          replies.push(payload);
+        },
+      });
+      await withPluginRuntimeGatewayContextResolver(
+        fixture.resolveGatewayContext,
+        () =>
+          withReplyDispatcher({
+            dispatcher,
+            run: () => dispatchInboundMessage({ ctx, cfg, dispatcher }),
+          }),
+        { inheritRequestScope: false },
+      );
+      expect(replies.map((reply) => reply.text).join("\n")).toMatch(/^Fork created: fork-thread\./);
+    }),
+  );
+});

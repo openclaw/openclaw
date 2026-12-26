@@ -256,8 +256,12 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       );
       await params.opts?.turnAdoptionLifecycle?.onAdopted();
       assertCurrent();
+      const operatorAuthority = params.opts?.operatorAuthority;
       const created = await createGatewaySession({
         cfg: params.cfg,
+        ...(operatorAuthority
+          ? { operatorAuthority: Promise.resolve({ authority: operatorAuthority }) }
+          : {}),
         key: `agent:${agentId}:fork:${randomUUID()}`,
         agentId,
         displayName: title ?? "Forked conversation",
