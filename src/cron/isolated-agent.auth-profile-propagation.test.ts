@@ -153,14 +153,27 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  const savedCases = ["user", "auto", "removed", "replaced", "fallback", "renew", "overflow"];
+  const savedCases = [
+    "user",
+    "auto",
+    "removed",
+    "replaced",
+    "other subscription",
+    "replaced pin",
+    "fallback",
+    "renew",
+    "overflow",
+  ];
   it.each(savedCases)("saved %s account", async (kind) => {
     const renewal = kind === "renew" || kind === "overflow";
-    const source = kind === "user" || kind === "removed" ? "user" : "auto";
+    const replaced =
+      kind === "replaced" || kind === "other subscription" || kind === "replaced pin";
+    const source =
+      kind === "user" || kind === "removed" || kind === "replaced pin" ? "user" : "auto";
     const profileId = kind === "user" ? platformId : subscriptionId;
     await saveProfiles({
       [platformId]: apiKey(),
-      ...(kind === "removed" ? {} : { [subscriptionId]: kind === "replaced" ? apiKey() : oauth() }),
+      ...(kind === "removed" ? {} : { [subscriptionId]: replaced ? apiKey() : oauth() }),
     });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
@@ -190,10 +203,15 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
     const cfg = config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined);
     const onFallbackStep = vi.fn();
-    if (kind === "replaced") {
+    if (replaced) {
+      if (kind !== "replaced") {
+        await saveProfiles({ [backupId]: oauth() });
+        cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
+        cfg.auth!.order!.openai = [backupId, subscriptionId, platformId];
+      }
       cfg.auth!.profiles![subscriptionId] = { provider: "openai", mode: "api_key" };
     }
-    if (renewal || kind === "replaced") {
+    if (renewal || replaced) {
       await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
       cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
       const { runWithModelFallback } = await vi.importActual<
@@ -243,7 +261,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       return;
     }
     const result = await run;
-    if (kind === "replaced") {
+    if (kind === "replaced" || kind === "replaced pin") {
       expect(result.status).toBe("error");
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
       return;
@@ -262,7 +280,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(kind === "fallback" ? 2 : 1);
     for (const [request] of h.runEmbeddedAgentMock.mock.calls) {
       expect(request).toMatchObject({
-        authProfileId: profileId,
+        authProfileId: kind === "other subscription" ? backupId : profileId,
         authProfileIdSource: "user",
         allowAuthProfileFallback: false,
       });

@@ -337,6 +337,7 @@ async function runWithModelFallbackInternal<T>(
       }
     }
     const pin = eligiblePin ?? candidate.configuredFallbackProfileId;
+    const dispatchPin = params.resolveCandidatePin ? pin : candidate.configuredFallbackProfileId;
     const candidateAuthScope = resolveFallbackAuthScope({
       userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
@@ -454,9 +455,7 @@ async function runWithModelFallbackInternal<T>(
         options: {
           ...runOptions,
           ...(attempts.length ? { previousAttempts: attempts.slice() } : {}),
-          ...(candidate.configuredFallbackProfileId
-            ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
-            : {}),
+          ...(dispatchPin ? { configuredFallbackProfileId: dispatchPin } : {}),
           isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
           modelRoutingProvenance: {
             requestedProvider: params.provider,

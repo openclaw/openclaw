@@ -26,7 +26,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   userLockedAuthProfileId?: string;
   resolveCandidatePin?: (
     candidate: ModelFallbackCandidate,
-    store?: AuthProfileStore,
+    auth?: { store: AuthProfileStore; cfg: OpenClawConfig | undefined },
   ) => string | undefined;
   stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown, pin?: string) => boolean;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
