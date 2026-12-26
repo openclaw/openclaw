@@ -3064,11 +3064,12 @@ describe("talk realtime gateway relay", () => {
     });
   }
 
-  function stopChat(sessionKey = "agent:main:main", exactRunId?: string) {
+  function stopChat(sessionKey = "agent:main:main", stop?: { runId: string; participant?: true }) {
     notifySessionRunStopped({
-      source: exactRunId ? "client-run" : "client-session",
+      source: stop && !stop.participant ? "client-run" : "client-session",
       sessions: [{ agentId: "main", sessionKey }],
-      runIds: [exactRunId ?? "run-1"],
+      runIds: [stop?.runId ?? "run-1"],
+      ...(stop?.participant ? { wholeChat: false } : {}),
     });
   }
 
@@ -3161,25 +3162,34 @@ describe("talk realtime gateway relay", () => {
     {
       label: "for its run ends that lookup quietly",
       stage: "running",
-      exactRun: "run-1",
+      stop: { runId: "run-1" },
       quiet: true,
     },
-    { label: "for another run leaves a running lookup alone", stage: "running", exactRun: "run-0" },
+    {
+      label: "for another run leaves a running lookup alone",
+      stage: "running",
+      stop: { runId: "run-0" },
+    },
     {
       label: "for the run its call waits on refuses a lookup asked just before it",
       stage: "asked",
-      exactRun: "run-1",
+      stop: { runId: "run-1" },
       quiet: true,
     },
     {
       label: "for a run its call does not wait on leaves a lookup not yet started alone",
       stage: "asked",
-      exactRun: "run-0",
+      stop: { runId: "run-0" },
     },
-  ])("Stop in its chat $label and takes new requests", async ({ stage, exactRun, quiet }) => {
+    {
+      label: "by a participant limited to their own run leaves another person's call alone",
+      stage: "asked",
+      stop: { runId: "run-0", participant: true as const },
+    },
+  ])("Stop in its chat $label and takes new requests", async ({ stage, stop, quiet }) => {
     const submitToolResult = vi.fn();
     const { captured, ...fixture } = await createRunRelay(
-      { sendUserMessage: vi.fn(), submitToolResult },
+      { sendUserMessage: vi.fn(), submitToolResult, supportsToolResultContinuation: true },
       { register: false },
     );
     if (stage === "asking") {
@@ -3187,15 +3197,16 @@ describe("talk realtime gateway relay", () => {
       stopChat();
       consultCall(captured.request, "call-1", "call-1", "run the tests");
       captured.request?.onResponseDone?.({ status: "completed", responseId: "ask-1" });
+      expect(submitToolResult).not.toHaveBeenCalled();
     } else {
-      if (exactRun && stage === "asked") {
+      if (stop && stage === "asked") {
         await registerRun(fixture.session, "call-0");
       }
       askForTests(captured.request);
       if (stage === "running") {
         await registerRun(fixture.session, "call-1");
       }
-      stopChat("agent:main:main", exactRun);
+      stopChat("agent:main:main", stop);
     }
     if (stage !== "running") {
       const registering = registerRun(fixture.session, "call-1");
@@ -3282,6 +3293,8 @@ describe("talk realtime gateway relay", () => {
     { label: "after a Stop for an older turn", action: "stale-stop", spoken: 1 },
     { label: "never after Stop in its chat", action: "chat-stop", spoken: 0 },
     { label: "after Stop in another chat", action: "other-chat-stop", spoken: 1 },
+    { label: "never after Stop for its run", action: "own-run-stop", spoken: 0 },
+    { label: "after Stop for another person's run", action: "other-run-stop", spoken: 1 },
     { label: "never after a voice cancel", action: "voice-cancel", spoken: 0 },
     { label: "never after a spoken cancel", action: "spoken-cancel", spoken: 0 },
     { label: "after a question that mentions stopping", action: "stop-question", spoken: 1 },
@@ -3324,6 +3337,8 @@ describe("talk realtime gateway relay", () => {
         resetChat(action === "chat-reset" ? "agent:main:main" : "agent:main:other");
       } else if (action === "chat-stop" || action === "other-chat-stop") {
         stopChat(action === "chat-stop" ? "agent:main:main" : "agent:main:other");
+      } else if (action === "own-run-stop" || action === "other-run-stop") {
+        stopChat("agent:main:main", { runId: action === "own-run-stop" ? "run-1" : "run-0" });
       } else if (action) {
         cancelled = fixture.cancel(action);
       }

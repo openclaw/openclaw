@@ -38,7 +38,7 @@ export class RelayLateResults {
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
-  private readonly unsubscribeStop = onSessionRunStopped(({ exactRun, runIds, sessions }) => {
+  private readonly unsubscribeStop = onSessionRunStopped(({ wholeChat, runIds, sessions }) => {
     const session = this.getSession();
     const target = session?.sessionTarget;
     if (
@@ -46,11 +46,13 @@ export class RelayLateResults {
       sessions.some(
         ({ agentId, sessionKey }) =>
           agentId === target?.agentId && sessionKey === target?.canonicalKey,
-      )
+      ) &&
+      (wholeChat ||
+        runIds.some((runId) => this.runs.has(runId) || session.activeAgentRuns.has(runId)))
     ) {
       this.discard();
       this.stopped = true;
-      stopRelayToolCalls(session, exactRun ? runIds : undefined);
+      stopRelayToolCalls(session);
     }
   });
 

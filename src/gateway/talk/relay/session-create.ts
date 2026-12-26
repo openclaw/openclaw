@@ -508,7 +508,8 @@ export function createTalkRealtimeRelaySession(
       if (!relayCallId) {
         return;
       }
-      if (outputOwnership.stoppedResponse) {
+      const stopped = outputOwnership.stoppedResponse;
+      if (stopped) {
         relay.toolCalls.markStopped([relayCallId]);
       }
       let shouldSubmitWorkingResult = false;
@@ -534,9 +535,11 @@ export function createTalkRealtimeRelaySession(
           if (relay.forcedTerminalProviderResults.has(forcedConsult.handle.id)) {
             return relay.pendingFinalToolResults.get(forcedConsult.handle.id);
           }
-          return submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
+          return stopped
+            ? undefined
+            : submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
         }
-        shouldSubmitWorkingResult = true;
+        shouldSubmitWorkingResult = !stopped;
       }
       emit(
         {

@@ -8,7 +8,7 @@ import type { SessionStopSource } from "./session-controller.stop.js";
 
 const log = createSubsystemLogger("sessions/stop");
 
-type SessionRunStoppedEvent = PluginHookRunStoppedEvent & { exactRun: boolean };
+type SessionRunStoppedEvent = PluginHookRunStoppedEvent & { wholeChat: boolean };
 
 type SessionRunStoppedListener = (event: SessionRunStoppedEvent) => void;
 
@@ -42,6 +42,7 @@ export function notifySessionRunStopped(params: {
   source: ExplicitRunStopSource;
   sessions: Iterable<{ agentId?: string; sessionKey?: string }>;
   runIds: Iterable<string>;
+  wholeChat?: boolean;
 }): void {
   const sessions = new Map<string, { agentId: string; sessionKey: string }>();
   for (const { agentId, sessionKey } of params.sessions) {
@@ -54,7 +55,10 @@ export function notifySessionRunStopped(params: {
     sessions: [...sessions.values()],
     runIds: [...new Set([...params.runIds].map((runId) => runId.trim()).filter(Boolean))],
   };
-  const listenerEvent = { ...event, exactRun: params.source === "client-run" };
+  const listenerEvent = {
+    ...event,
+    wholeChat: params.wholeChat ?? params.source !== "client-run",
+  };
   notifyListeners(SESSION_RUN_STOPPED_LISTENERS, listenerEvent, (error) => {
     log.warn(`run stopped listener failed: ${formatErrorMessage(error)}`);
   });

@@ -482,10 +482,7 @@ export function openRelayToolCallIds(session: RelaySession): Set<string> {
   return callIds;
 }
 
-export function stopRelayToolCalls(session: RelaySession, runIds?: readonly string[]): void {
-  if (runIds && !runIds.some((runId) => session.activeAgentRuns.has(runId))) {
-    return;
-  }
+export function stopRelayToolCalls(session: RelaySession): void {
   session.harness.forcedConsults.clearPending();
   session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
   session.toolCalls.markStopped(openRelayToolCallIds(session));
