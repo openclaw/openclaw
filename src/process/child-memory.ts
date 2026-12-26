@@ -179,6 +179,8 @@ function createCensus(forceExact = false): Census {
     } catch (error) {
       if (hasErrnoCode(error, "ESRCH")) {
         status = undefined;
+      } else if (status && hasErrnoCode(error, "ENOENT")) {
+        await readdir(`/proc/${pid}/task`);
       }
     }
     status ??= await readStatus(pid);
@@ -217,10 +219,6 @@ async function readChildren(pid: number): Promise<number[]> {
       if (error) {
         if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
           reject(error);
-          return;
-        }
-        if (index === tids.length) {
-          void readdir(taskDirectory).then(() => resolve(pids), reject);
           return;
         }
       } else {
@@ -272,14 +270,14 @@ async function readTreeMemory(
       break;
     }
     try {
-      const usage = await census.memory(pid);
+      const children = await census.children(pid);
       if (stopped()) {
         break;
       }
-      for (const child of await census.children(pid)) {
+      for (const child of children) {
         seen.add(child);
       }
-      pids.set(pid, usage);
+      pids.set(pid, await census.memory(pid));
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
         throw error;
