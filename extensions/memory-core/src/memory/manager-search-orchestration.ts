@@ -54,8 +54,6 @@ function shouldPropagateSearchSyncError(error: unknown): boolean {
 }
 
 export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
-  private formatUpgradeRepair?: Promise<void>;
-
   async search(query: string, opts?: MemoryIndexSearchOptions): Promise<MemorySearchResult[]> {
     const normalizedQuery = query.trim();
     if (!normalizedQuery) {
@@ -399,9 +397,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
       const repairInBackground =
-        this.purpose === "default" &&
-        this.sources.has("memory") &&
-        isScopeOnlyMismatch(indexIdentity);
+        this.canDeferFormatUpgrade(indexIdentity) ||
+        (this.purpose === "default" &&
+          this.sources.has("memory") &&
+          isScopeOnlyMismatch(indexIdentity));
       if (repairInBackground) {
         this.recordAutomaticRebuild();
         this.requestIndexRecovery();
@@ -410,31 +409,16 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         if (shouldRepairIdentity) {
           this.recordAutomaticRebuild();
         }
-        if (this.canDeferFormatUpgrade(indexIdentity)) {
-          this.formatUpgradeRepair ??= this.runInBackgroundContext(() =>
-            this.withManagerOperation(async () => {
-              await this.syncPublishedIndexInBackground({ reason: "search" });
-              await this.publishedDatabase.refreshFacts();
-            }),
-          )
-            .catch((err: unknown) => {
-              log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
-            })
-            .finally(() => {
-              this.formatUpgradeRepair = undefined;
-            });
-        } else {
-          await this.syncAdmitted(
-            { reason: "search" },
-            { allowEmbeddingBootstrapFallback: true },
-          ).catch((err: unknown) => {
-            this.cliSignal?.throwIfAborted();
-            if (shouldUpgradeProviderKey || shouldPropagateSearchSyncError(err)) {
-              throw err;
-            }
-            log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
-          });
-        }
+        await this.syncAdmitted(
+          { reason: "search" },
+          { allowEmbeddingBootstrapFallback: true },
+        ).catch((err: unknown) => {
+          this.cliSignal?.throwIfAborted();
+          if (shouldUpgradeProviderKey || shouldPropagateSearchSyncError(err)) {
+            throw err;
+          }
+          log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
+        });
         indexState = await readIndexState();
       }
       const repairedIndexIdentity =

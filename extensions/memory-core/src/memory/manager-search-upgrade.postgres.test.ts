@@ -134,6 +134,7 @@ describe("PostgreSQL memory format upgrade", () => {
         expect((await readMemorySearchManagerStatus(manager)).custom?.indexIdentity).toMatchObject({
           status: "mismatched",
         });
+        await vi.waitFor(() => expect(batches).toBe(1), { timeout: 10_000 });
       } finally {
         embedding.resolve();
         await searches;

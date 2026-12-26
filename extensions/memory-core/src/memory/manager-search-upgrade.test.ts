@@ -50,7 +50,13 @@ type VersionKey = keyof typeof versions;
 async function waitForBackgroundRebuild(
   manager: Awaited<ReturnType<typeof fixture.getFreshManager>>,
 ) {
-  await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+  await vi.waitFor(
+    async () => {
+      await manager.search("alpha", { lexicalOnly: true });
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+    },
+    { timeout: 30_000, interval: 50 },
+  );
 }
 async function closeManager(manager: Awaited<ReturnType<typeof fixture.getFreshManager>>) {
   await manager.close();

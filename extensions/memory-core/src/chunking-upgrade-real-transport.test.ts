@@ -319,10 +319,13 @@ it("serves keyword results while a slow upgrade rebuild is still running", async
   } finally {
     release();
   }
-  await vi.waitFor(() => expect(identity()).toEqual({ status: "valid" }), {
-    timeout: 60_000,
-    interval: 100,
-  });
+  await vi.waitFor(
+    async () => {
+      await manager.search("UpgradeSlowRebuild", { lexicalOnly: true });
+      expect(identity()).toEqual({ status: "valid" });
+    },
+    { timeout: 60_000, interval: 100 },
+  );
   const upgraded = await tool.execute("after", { query: "UpgradeSlowRebuild", corpus: "memory" });
   expect(upgraded.details).toMatchObject({
     results: [expect.objectContaining({ snippet: expect.stringContaining("changed after") })],

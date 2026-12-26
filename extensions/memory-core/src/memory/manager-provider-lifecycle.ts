@@ -205,7 +205,18 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
     const currentIdentity = this.refreshIndexIdentityDirty({ providerKeyKnown: true, indexState });
     let activeFailure = failure;
-    if (this.canDeferFormatUpgrade(currentIdentity)) {
+    const keywordOnlyIndex =
+      this.purpose === "default" &&
+      this.fts.enabled &&
+      this.fts.available &&
+      currentIdentity.status !== "valid" &&
+      indexState.hasIndexedChunks &&
+      indexState.meta?.model === "fts-only" &&
+      this.refreshKeywordFallbackIndexIdentity(indexState).status === "valid";
+    if (keywordOnlyIndex || this.canDeferFormatUpgrade(currentIdentity)) {
+      if (keywordOnlyIndex) {
+        this.requestIndexRecovery({ full: true });
+      }
       onDebug?.({ backend: "builtin", embeddingBootstrap: failure });
       return true;
     }

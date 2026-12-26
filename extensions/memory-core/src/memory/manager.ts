@@ -86,7 +86,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   protected publishedDatabase: MemoryIndexDatabase;
   protected readonly cache: { enabled: boolean; maxEntries?: number };
   private syncing: Promise<void> | null = null;
-  private publishedIndexMaintenance?: Promise<void>;
   private syncingMemoryWatchGeneration = 0;
   private readonly sessionSyncQueue = new MemoryTargetedSessionSyncQueue({
     isClosed: () => this.closing || this.closed,
@@ -338,19 +337,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }
 
   protected async syncPublishedIndexInBackground(params: { reason: string }): Promise<void> {
-    while (this.publishedIndexMaintenance) {
-      await this.publishedIndexMaintenance.catch(() => undefined);
-    }
-    const maintenance = this.runPublishedIndexMaintenance(params);
-    this.publishedIndexMaintenance = maintenance;
-    try {
-      await maintenance;
-    } finally {
-      this.publishedIndexMaintenance = undefined;
-    }
-  }
-
-  private async runPublishedIndexMaintenance(params: { reason: string }): Promise<void> {
     await this.syncing?.catch(() => undefined);
     if (this.reindexProgress) {
       return await this.syncBackground(params);

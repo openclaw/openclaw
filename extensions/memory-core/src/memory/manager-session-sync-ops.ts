@@ -427,9 +427,15 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     this.scheduleSessionIndexPass();
   }
 
-  protected requestIndexRecovery(): void {
+  protected requestIndexRecovery(params?: { full?: boolean }): void {
     if (this.sessionBackgroundIndexing) {
       return;
+    }
+    if (params?.full) {
+      this.markFailedFullReindexRetry({
+        memory: this.sources.has("memory"),
+        sessions: this.sources.has("sessions"),
+      });
     }
     if (this.sessionRetryAt === Infinity) {
       this.sessionRetryAt = this.fullReindexRetryBackoff.retryAt;
