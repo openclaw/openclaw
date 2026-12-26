@@ -81,6 +81,7 @@ internal class ChatReaderAnchors(
     stream: ChatController.StreamingAssistant?,
     history: PreparedChatHistory,
     activeRunId: String?,
+    refreshingReply: ChatController.ChatRunOwner?,
   ): ChatController.StreamingAssistant? {
     var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
     if (stream != null && stream.text.isNotBlank()) {
@@ -110,9 +111,11 @@ internal class ChatReaderAnchors(
       }
       return stream
     }
-    LaunchedEffect(last) {
-      delay(REPLY_HANDOFF_TIMEOUT_MS)
-      held = null
+    if (refreshingReply != run) {
+      LaunchedEffect(last) {
+        delay(REPLY_HANDOFF_TIMEOUT_MS)
+        held = null
+      }
     }
     return last
   }

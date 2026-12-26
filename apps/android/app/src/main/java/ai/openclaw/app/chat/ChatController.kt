@@ -612,6 +612,8 @@ class ChatController internal constructor(
 
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
+  private val refreshingReplyState = MutableStateFlow<ChatRunOwner?>(null)
+  internal val refreshingReply: StateFlow<ChatRunOwner?> = refreshingReplyState.asStateFlow()
 
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
@@ -7151,6 +7153,7 @@ class ChatController internal constructor(
           if (state == "error" && (isPending || ownsDiagnostic)) {
             updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
           }
+          val finalReply = if (terminalHasAssistantMessage && runId != null) liveRunOwner(runId) else null
           if (runId != null && !isPending) {
             clearLiveRunUi(runId)
             if (resolvesWithoutReply) terminalWithoutReplyRunIds.add(runId)
@@ -7158,6 +7161,7 @@ class ChatController internal constructor(
             refreshCurrentHistoryBestEffort(
               runIdsToReconcile = setOf(runId),
               purpose = HistoryRefreshPurpose.RestoreSession,
+              finalReply = finalReply,
             )
             return
           }
@@ -7177,6 +7181,7 @@ class ChatController internal constructor(
           refreshCurrentHistoryBestEffort(
             runIdsToReconcile = terminalRunIds,
             purpose = HistoryRefreshPurpose.RestoreSession,
+            finalReply = finalReply,
           )
         }
       }
@@ -8348,6 +8353,7 @@ class ChatController internal constructor(
   private fun refreshCurrentHistoryBestEffort(
     runIdsToReconcile: Set<String> = emptySet(),
     purpose: HistoryRefreshPurpose = HistoryRefreshPurpose.ReconcileRun,
+    finalReply: ChatRunOwner? = null,
   ) {
     val sessionKey = _sessionKey.value
     val generation = historyLoadGeneration.get()
@@ -8399,7 +8405,9 @@ class ChatController internal constructor(
       )
       return
     }
-    scope.launch { refresh() }
+    if (finalReply != null) refreshingReplyState.value = finalReply
+    val job = scope.launch { refresh() }
+    if (finalReply != null) job.invokeOnCompletion { refreshingReplyState.compareAndSet(finalReply, null) }
   }
 
   private class InvalidHistoryCursor(

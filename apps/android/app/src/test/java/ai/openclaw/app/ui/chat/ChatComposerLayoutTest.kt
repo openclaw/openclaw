@@ -1056,7 +1056,7 @@ class ChatComposerLayoutTest {
           controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, 3, assistantText = answer))
         }
         composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == 0 } }
-        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.mainClock.advanceTimeBy(3_000)
         assertEquals("Keep the selected passage while waiting for history", reading, readerMarkerBounds(marker))
       } finally {
         releaseHistory.complete(Unit)
