@@ -205,6 +205,12 @@ export function ChatToolCard(props: ToolCardProps) {
   );
 }
 
+export function runningLifecycleOperation(operations: ActivityOperationProps[]) {
+  return operations.findLast(
+    ({ group, options }) => resolveToolCardOutcome(group.card, options.runActive) === "running",
+  );
+}
+
 export function operationRunInterrupted(operation: ActivityOperationProps): boolean {
   const runId = operation.contexts.get(operation.group.card)?.runId;
   return Boolean(runId && operation.options.interruptedRunIds?.has(runId));
