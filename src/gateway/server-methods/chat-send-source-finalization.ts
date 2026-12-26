@@ -215,7 +215,13 @@ export function createChatSendLateReplyFinalizer(
           ...broadcastParams,
           stopReason: completion.stopReason,
           ...(completion.kind === "failed"
-            ? { state: "error", errorMessage: completion.error, errorKind: completion.errorKind }
+            ? {
+                state: "error",
+                errorMessage: completion.notice
+                  ? formatErrorMessage(completion.notice)
+                  : completion.error,
+                errorKind: completion.errorKind,
+              }
             : {
                 state: completion.kind === "aborted" ? "aborted" : "final",
                 ...(canvasOnly
