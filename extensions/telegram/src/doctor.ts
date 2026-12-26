@@ -381,6 +381,7 @@ async function repairTelegramConfig(params: { cfg: OpenClawConfig }): Promise<{
   const allowFromRepair = await maybeRepairTelegramAllowFromUsernames(
     textRepair.config,
     hits.filter((hit) => hit.kind === "sender"),
+    warnings,
   );
   return {
     config: allowFromRepair.config,
@@ -392,6 +393,7 @@ async function repairTelegramConfig(params: { cfg: OpenClawConfig }): Promise<{
 async function maybeRepairTelegramAllowFromUsernames(
   cfg: OpenClawConfig,
   hits: TelegramAllowFromInvalidHit[],
+  warnings: string[],
 ): Promise<{
   config: OpenClawConfig;
   changes: string[];
@@ -507,7 +509,13 @@ async function maybeRepairTelegramAllowFromUsernames(
       }
       let output = normalized;
       if (normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
-        const resolved = isTelegramGroupReference(entry) ? null : await resolveUserId(normalized);
+        const id = isTelegramGroupReference(entry) ? null : await resolveUserId(normalized);
+        const resolved = id && isNumericTelegramSenderUserId(id) ? id : null;
+        if (id && !resolved) {
+          warnings.push(
+            `- ${sanitizeForLog(pathLabel)}: left ${sanitizeForLog(String(entry))} unchanged; it is a group or channel, not a person. Use a numeric user ID.`,
+          );
+        }
         output = resolved || (normalizeOptionalString(String(entry)) ?? "");
         if (resolved) {
           replaced.push({ from: normalizeOptionalString(String(entry)) ?? "", to: resolved });

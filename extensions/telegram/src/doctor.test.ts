@@ -548,6 +548,24 @@ describe("telegram doctor", () => {
     },
   );
 
+  it.each([[["@publicgroup", "@testuser"]], ["@publicgroup"]])(
+    "keeps and names a username that is a group: %j",
+    async (allowFrom) => {
+      lookupTelegramChatIdMock.mockImplementation(async ({ chatId }) =>
+        chatId === "@publicgroup" ? "-1001234567890" : "111",
+      );
+      const { config, warnings } = await repairConfig(
+        telegramConfig({ botToken: "123:abc", allowFrom }) as unknown as OpenClawConfig,
+      );
+      expect(config.channels?.telegram?.allowFrom).toEqual(
+        Array.isArray(allowFrom) ? ["@publicgroup", "111"] : ["@publicgroup"],
+      );
+      expect(warnings).toEqual([
+        expect.stringContaining("channels.telegram.allowFrom: left @publicgroup unchanged"),
+      ]);
+    },
+  );
+
   it("leaves invalid group members for preview without resolving credentials", async () => {
     const cfg = telegramAccessGroupConfig(["accessGroup:owners"], "alice");
     const result = await repairConfig(cfg);
