@@ -586,7 +586,15 @@ export class CodexSandboxExecSession {
       { path: params.sourcePath, access: "read" },
       { path: params.destinationPath, access: "write" },
     ]);
-    const sourceStat = await fsBridge.stat({ filePath: params.sourcePath });
+    const readPolicy = await authorizePhysicalReadPath(
+      fsBridge,
+      params.fsSandboxPolicy,
+      params.sourcePath,
+    );
+    const sourceStat = await fsBridge.stat({
+      filePath: params.sourcePath,
+      ...readPolicy,
+    });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
     }
@@ -647,6 +655,7 @@ export class CodexSandboxExecSession {
         destinationPath: params.destinationPath,
         mkdir: true,
         pinnedPath: canonicalDestination?.pinnedPath,
+        ...readPolicy,
       });
       return;
     }
@@ -655,6 +664,7 @@ export class CodexSandboxExecSession {
     const data = await fsBridge.readFile({
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
+      ...readPolicy,
     });
     await fsBridge.writeFile({
       filePath: params.destinationPath,

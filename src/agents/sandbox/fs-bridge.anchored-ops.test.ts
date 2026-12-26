@@ -106,6 +106,25 @@ describe("sandbox fs bridge anchored ops", () => {
     );
   });
 
+  it("rejects copyFile sources that changed after authorization", async () => {
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "from.txt" });
+    expect(expectedPolicyPath).toBe("/workspace/from.txt");
+    await expect(
+      bridge.copyFile!({
+        sourcePath: "from.txt",
+        destinationPath: "to.txt",
+        expectedPolicyPath: "/workspace/other.txt",
+      }),
+    ).rejects.toThrow("changed after authorization");
+    await expect(
+      bridge.copyFile!({
+        sourcePath: "from.txt",
+        destinationPath: "to.txt",
+        expectedPolicyPath,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it("rejects growth after opening the descriptor", async () => {
     const openRootFile = mockedOpenRootFile.getMockImplementation()!;
     mockedOpenRootFile.mockImplementationOnce(async (params) => {

@@ -169,13 +169,26 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       cwd: params.cwd,
     });
     this.ensureWriteAccess(destination, "copy files");
+    if (params.expectedPolicyPath !== undefined) {
+      const actualPolicyPath = await this.pathGuard.resolveReadPolicyPath(source, params.signal);
+      if (
+        normalizeContainerPathCore(actualPolicyPath) !==
+        normalizeContainerPathCore(params.expectedPolicyPath)
+      ) {
+        throw new Error(`Sandbox file changed after authorization: ${source.containerPath}`);
+      }
+    }
+    const copySource =
+      params.expectedPolicyPath !== undefined
+        ? this.resolveResolvedPath({ filePath: params.expectedPolicyPath })
+        : source;
     await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
         kind: "copy",
-        sourceTarget: source,
+        sourceTarget: copySource,
         destinationTarget: destination,
         source: await this.pathGuard.resolveAnchoredPinnedEntry(
-          source,
+          copySource,
           "copy files",
           params.signal,
         ),

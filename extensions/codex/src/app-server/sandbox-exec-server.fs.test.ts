@@ -192,6 +192,51 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(copyFile).not.toHaveBeenCalled();
   });
 
+  it("denies copies whose canonical source is policy-protected", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const stat = vi.fn(async () => ({ ...fileStat(7), type: "file" as const }));
+    const socket = await connect({
+      copyFile,
+      stat,
+      resolveReadPolicyPath: async () => "/workspace/private/secret.txt",
+    });
+    await expect(
+      copy(socket, "public/alias_direct/secret.txt", "public/exfil.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("Codex fs sandbox denied read access");
+    expect(stat).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("passes the canonical source policy path to copyFile", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const socket = await connect({
+      copyFile,
+      resolveReadPolicyPath: async () => "/workspace/public/ok.txt",
+    });
+    await expect(
+      copy(socket, "public/alias.txt", "public/copied.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/alias.txt",
+        destinationPath: "/workspace/public/copied.txt",
+        expectedPolicyPath: "/workspace/public/ok.txt",
+      }),
+    );
+  });
+
   it("honors Codex fs sandbox protected metadata carveouts", async () => {
     const remove = vi.fn(async () => undefined);
     const writeFile = vi.fn(async () => undefined);

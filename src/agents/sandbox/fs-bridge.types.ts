@@ -66,6 +66,7 @@ export type SandboxFsBridge = {
     sourcePath: string;
     destinationPath: string;
     cwd?: string;
+    expectedPolicyPath?: string;
     mkdir?: boolean;
     pinnedPath?: string;
     signal?: AbortSignal;
