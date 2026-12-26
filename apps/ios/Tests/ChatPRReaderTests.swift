@@ -1,4 +1,6 @@
 import Foundation
+import OpenClawKit
+import OpenClawProtocol
 import Testing
 import UIKit
 @testable import OpenClawChatUI
@@ -81,15 +83,21 @@ struct ChatPRReaderTests {
         #expect(self.reader.entries[pr.url]?.pullRequest?.details?.checks?.passed == 1)
     }
 
-    @Test(arguments: [true, false]) func `failed checks leave the details in place`(throwing: Bool) async throws {
+    @Test(arguments: [
+        nil,
+        #""checks":{"state":"unavailable","total":0,"items":[]}"#,
+        #""checks":{"state":"unavailable","truncated":true,"total":1,"items":[{"name":"cla","state":"success"}]}"#,
+        #""revision":"b2","checks":{"total":1,"items":[{"name":"build","state":"success"}]}"#,
+    ]) func `unusable checks leave the details in place`(fields: String?) async throws {
         let pr = try self.pull(42)
         self.transport.checks = { url in
-            if throwing { throw URLError(.timedOut) }
-            return Data(#"{"url":"\#(url)","checks":{"state":"unavailable","total":0,"items":[]}}"#.utf8)
+            guard let fields else { throw URLError(.timedOut) }
+            return Data(#"{"url":"\#(url)",\#(fields)}"#.utf8)
         }
         await self.load(pr)
         #expect(self.reader.entries[pr.url]?.checksRead == .failed)
         #expect(self.reader.entries[pr.url]?.pullRequest?.details?.state == "open")
+        #expect(self.reader.entries[pr.url]?.pullRequest?.details?.checks == nil)
         #expect(self.reader.failures.isEmpty)
 
         self.transport.checks = { Transport.checks($0) }
@@ -134,12 +142,40 @@ struct ChatPRReaderTests {
         #expect(self.transport.refreshes == [false, true])
     }
 
-    @Test func `a failed refresh keeps the last details and says so`() async throws {
+    @Test func `a long list of checks stays when GitHub returns part of it`() async throws {
+        let pr = try self.pull(42)
+        self.transport.checks = { url in
+            Data("""
+            {"url":"\(url)","revision":"a1","checks":{"state":"unavailable","truncated":true,"total":260,
+             "items":[{"name":"build","state":"success"}]}}
+            """.utf8)
+        }
+        await self.load(pr)
+        #expect(self.reader.entries[pr.url]?.checksRead == .settled)
+        #expect(self.reader.entries[pr.url]?.pullRequest?.details?.checks?.passed == 1)
+    }
+
+    @Test(arguments: [
+        (nil, nil, ChatPRReader.Failure.unreachable),
+        (true, 60000, .rateLimited),
+        (false, nil, .refused),
+    ]) func `a failed refresh keeps the last details and says why`(
+        retryable: Bool?,
+        retryAfterMs: Int?,
+        failure: ChatPRReader.Failure) async throws
+    {
         let pr = try self.pull(42)
         await self.load(pr)
-        self.transport.overview = { _ in throw URLError(.timedOut) }
+        self.transport.overview = { _ in
+            throw GatewayResponseError(
+                method: "github.detail",
+                code: "UNAVAILABLE",
+                message: nil,
+                details: retryAfterMs.map { ["retryAfterMs": AnyCodable($0)] },
+                retryable: retryable)
+        }
         await self.load(pr, after: 31)
-        #expect(self.reader.failures[pr.url] == .unreachable)
+        #expect(self.reader.failures[pr.url] == failure)
         #expect(self.reader.entries[pr.url]?.pullRequest?.title == "Notes 42")
     }
 

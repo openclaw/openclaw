@@ -41,10 +41,12 @@ struct ChatPRReaderOverview: Decodable {
 
         let state: String?
         let total: Int?
+        let truncated: Bool?
         let items: [Item]
 
         var isUnavailable: Bool {
-            self.state == "unavailable" && self.items.isEmpty
+            self.items.isEmpty ? self.state == "unavailable" :
+                self.truncated == true && self.total ?? 0 <= self.items.count
         }
     }
 
@@ -77,14 +79,20 @@ final class ChatPRReader {
     enum Failure: Equatable {
         case unreachable
         case rateLimited
+        case refused
 
         init(_ error: (any Error)?) {
-            let details = (error as? GatewayResponseError)?.details
-            self = details?["retryAfterMs"] == nil ? .unreachable : .rateLimited
+            let response = error as? GatewayResponseError
+            self = response?.details["retryAfterMs"] != nil ? .rateLimited :
+                response?.retryable == false ? .refused : .unreachable
         }
 
         var status: String {
-            self == .rateLimited ? "rate-limited" : "unavailable"
+            switch self {
+            case .rateLimited: "rate-limited"
+            case .refused: "refused"
+            case .unreachable: "unavailable"
+            }
         }
     }
 
@@ -203,7 +211,10 @@ final class ChatPRReader {
     {
         let data = try? await transport.pullRequestChecks(url: url, sessionKey: sessionKey)
         guard !Task.isCancelled, generation == self.generation, let entry = self.entries[url] else { return }
-        guard let data, var merged = entry.merging(checks: data), merged.overview.checks?.isUnavailable == false else {
+        guard let data, let section = ChatPRReaderOverview.decode(data, for: url),
+              section.revision == nil || section.revision == entry.overview.revision,
+              section.checks?.isUnavailable == false, var merged = entry.merging(checks: data)
+        else {
             self.entries[url]?.checksRead = .failed
             return
         }

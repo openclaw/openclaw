@@ -34,24 +34,22 @@ struct ChatActivityPullRequestPage: View {
                 if let pr {
                     if pr.details != nil, status != "ready" {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(status == "rate-limited"
-                                ?
-                                LocalizedStringKey(
-                                    "GitHub limited updates for now. These are the last details received.")
-                                : LocalizedStringKey("Couldn’t reach GitHub. These are the last details received."))
+                            Text(verbatim: Self.staleMessage(status))
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Button {
-                                if linked == nil {
-                                    self.retries += 1
-                                } else {
-                                    self.viewModel.retrySessionPullRequests()
-                                }
-                            } label: { Text("Try again") }
-                                .font(OpenClawChatTypography.settingsSubhead).fontWeight(.semibold)
-                                .buttonStyle(.borderless).tint(.primary).fixedSize()
-                                .accessibilityIdentifier("chat-activity-try-again")
+                            if status != "refused" {
+                                Button {
+                                    if linked == nil {
+                                        self.retries += 1
+                                    } else {
+                                        self.viewModel.retrySessionPullRequests()
+                                    }
+                                } label: { Text("Try again") }
+                                    .font(OpenClawChatTypography.settingsSubhead).fontWeight(.semibold)
+                                    .buttonStyle(.borderless).tint(.primary).fixedSize()
+                                    .accessibilityIdentifier("chat-activity-try-again")
+                            }
                         }
                     }
                     ChatPRHeader(pr: pr, entry: entry, confirming: confirming)
@@ -77,7 +75,7 @@ struct ChatActivityPullRequestPage: View {
                             Text("Couldn’t load this pull request.")
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
                             // An overview without a PR state is cached; retrying it would do nothing.
-                            if failure != nil {
+                            if let failure, failure != .refused {
                                 Button { self.retries += 1 } label: { Text("Try again") }
                                     .accessibilityIdentifier("chat-activity-try-again")
                             }
@@ -119,6 +117,14 @@ struct ChatActivityPullRequestPage: View {
             page.scrollEdgeEffectStyle(.soft, for: .bottom)
         } else {
             page
+        }
+    }
+
+    private static func staleMessage(_ status: String) -> String {
+        switch status {
+        case "rate-limited": String(localized: "GitHub limited updates for now. These are the last details received.")
+        case "refused": String(localized: "Couldn’t update this pull request. These are the last details received.")
+        default: String(localized: "Couldn’t reach GitHub. These are the last details received.")
         }
     }
 }
