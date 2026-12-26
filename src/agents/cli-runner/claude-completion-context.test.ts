@@ -13,7 +13,10 @@ import { buildCommonCommandRunParams } from "../command/attempt-run-params.js";
 import { buildAgentInternalEventContext } from "../internal-events.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { formatNativeModelProfilePrompt } from "../system-prompt-contribution.js";
-import { createCliLiveSessionCapability } from "./cli-live-session-registry.js";
+import {
+  createCliLiveSessionCapability,
+  finishCliLiveSessionTurn,
+} from "./cli-live-session-registry.js";
 import { buildCliAgentSystemPrompt } from "./helpers.js";
 import { prepareCliTurnPromptContext, resolveCliModelProfilePrompt } from "./prompt-context.js";
 
@@ -290,6 +293,7 @@ it("restarts a warm Claude process on model change and retires a failed replacem
       );
     const turn = { systemPrompt: instructions(first), prompt: "Current user turn." };
     expect(instructions(second)).toBe(turn.systemPrompt);
+    const signal = new AbortController().signal;
     const owner = (model: string) =>
       createCliLiveSessionCapability({
         context: buildPreparedCliRunContext({
@@ -301,7 +305,7 @@ it("restarts a warm Claude process on model change and retires a failed replacem
         }),
         argv: [process.execPath, path.join(root, "claude.mjs")],
         env: { PATH: process.env.PATH ?? "", HOME: root, CLAUDE_CONFIG_DIR: root },
-        abortSignal: new AbortController().signal,
+        abortSignal: signal,
         beginCapture: () => {},
       });
     const start = owner(first);
@@ -341,6 +345,7 @@ it("restarts a warm Claude process on model change and retires a failed replacem
       }
     } finally {
       await next.restart();
+      finishCliLiveSessionTurn(signal);
     }
   });
 });

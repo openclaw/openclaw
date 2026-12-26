@@ -99,10 +99,15 @@ export function buildCommonCommandRunParams(
 }
 
 export function publishCliStartOnExecution(params: AgentAttemptParams, assertCurrent: () => void) {
-  return async () => {
+  let started: Promise<void> | undefined;
+  const start = async () => {
+    const signal = params.deferredLifecycle?.signal ?? params.opts.abortSignal;
+    signal?.throwIfAborted();
+    assertCurrent();
     await params.opts.onExecutionStarted?.();
-    (params.deferredLifecycle?.signal ?? params.opts.abortSignal)?.throwIfAborted();
+    signal?.throwIfAborted();
     assertCurrent();
     params.emitLifecycleStart?.();
   };
+  return () => (started ??= start());
 }

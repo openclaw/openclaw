@@ -81,6 +81,105 @@ afterEach(() => {
 });
 
 describe("runCliAgentWithLifecycle", () => {
+  it.each(["activated", "cancelled", "refused", "progress off"] as const)(
+    "bridges a CLI slot wait without starting the conversation early (%s)",
+    async (outcome) => {
+      const runId = "cli-slot-wait";
+      const started = vi.fn();
+      const recorded = vi.fn();
+      const launchedAt = Date.now() + 3_000;
+      const onItemEvent = vi.fn<NonNullable<ProductionLifecycleParams["onItemEvent"]>>();
+      const refusal = new Error("host limit");
+      cliDispatchState.runCliAgentMock.mockImplementationOnce(
+        async ({ onExecutionPhase }: ProductionLifecycleParams["runParams"]) => {
+          emitAgentEvent({
+            runId,
+            stream: "run_status",
+            data: { phase: "waiting_for_model", reason: "slot" },
+          });
+          expect(started).not.toHaveBeenCalled();
+          if (outcome === "refused") {
+            throw refusal;
+          }
+          if (outcome === "cancelled") {
+            return { payloads: [], meta: { aborted: true, durationMs: 1 } };
+          }
+          emitAgentEvent({ runId, stream: "run_status", data: { phase: "starting_model" } });
+          expect(started).not.toHaveBeenCalled();
+          using _ = vi.spyOn(Date, "now").mockReturnValue(launchedAt);
+          onExecutionPhase?.({ phase: "process_spawned" });
+          expect(started).toHaveBeenCalledOnce();
+          return { payloads: [], meta: { durationMs: 1 } };
+        },
+      );
+      const pending = runCliAgentWithLifecycle({
+        runId,
+        onAgentRunStart: started,
+        onExecutionTime: recorded,
+        onItemEvent: outcome === "progress off" ? undefined : onItemEvent,
+        runParams: createRunParams(runId, {
+          provider:
+            outcome === "cancelled" || outcome === "progress off" ? "fixture-sdk" : "claude-cli",
+        }),
+      });
+      if (outcome === "refused") {
+        await expect(pending).rejects.toBe(refusal);
+      } else {
+        await pending;
+      }
+      expect(started).toHaveBeenCalledTimes(
+        outcome === "activated" || outcome === "progress off" ? 1 : 0,
+      );
+      if (outcome === "activated" || outcome === "progress off") {
+        expect(recorded).toHaveBeenCalledExactlyOnceWith(launchedAt);
+      } else {
+        expect(recorded).not.toHaveBeenCalled();
+      }
+      const item = { itemId: "model-wait", kind: "model-wait", suppressDurableProgress: true };
+      expect(onItemEvent.mock.calls.map(([event]) => event)).toEqual(
+        outcome === "progress off"
+          ? []
+          : [
+              {
+                ...item,
+                phase: "update",
+                progressText: "Message queued. It will send automatically when a slot opens.",
+              },
+              { ...item, phase: "end" },
+            ],
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "publishes one CLI start before a model failure (spawn observed: %s)",
+    async (spawned) => {
+      const runId = "cli-started-failure";
+      const started = vi.fn();
+      const launched = vi.fn();
+      const failure = new Error("model failed after submission");
+      cliDispatchState.runCliAgentMock.mockImplementationOnce(
+        async ({ onExecutionPhase }: ProductionLifecycleParams["runParams"]) => {
+          if (spawned) {
+            onExecutionPhase?.({ phase: "process_spawned" });
+          }
+          onExecutionPhase?.({ phase: "model_call_started" });
+          throw failure;
+        },
+      );
+      await expect(
+        runCliAgentWithLifecycle({
+          runId,
+          onAgentRunStart: started,
+          onCliLaunch: launched,
+          runParams: createRunParams(runId),
+        }),
+      ).rejects.toBe(failure);
+      expect(started).toHaveBeenCalledOnce();
+      expect(launched).toHaveBeenCalledOnce();
+    },
+  );
+
   it("settles workspace attribution before launching a CLI backend", async () => {
     const enteredGate = createEnteredGate();
     cliDispatchState.runCliAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });

@@ -83,7 +83,7 @@ export async function executeCliProcess(params: {
   nodeSystemPrompt?: string;
   nodeEnv?: Record<string, string>;
   nodeClearEnv?: string[];
-  useManagedClaudeLiveSession: boolean;
+  liveSessionStart?: "activation" | "handoff";
   initialGatewayCaptureKey?: string;
   useResume: boolean;
   cliSessionIdToUse?: string;
@@ -91,7 +91,10 @@ export async function executeCliProcess(params: {
   executionCommand: string;
   executionArgv0?: string;
   executionLeadingArgv: readonly string[];
-  resolveExecutionArgs: () => string[];
+  resolveExecutionArgs: (inputArgs?: readonly string[]) => string[];
+  encodeLiveInput?: () =>
+    | { args: readonly string[]; output?: CliBackendConfig["output"] }
+    | undefined;
   env: Record<string, string>;
   prompt: string;
   images: readonly CliBackendInputImage[];
@@ -167,7 +170,8 @@ export async function executeCliProcess(params: {
       rawError: output.errorText,
     });
   };
-  const hasJsonlOutput = params.outputMode === "jsonl";
+  let outputMode = params.outputMode;
+  const hasJsonlOutput = outputMode === "jsonl" || Boolean(params.encodeLiveInput);
   const webSearch = runParams.onWebSearchResults;
   let searchCalls = 0;
   let searchReceipts = 0;
@@ -256,7 +260,7 @@ export async function executeCliProcess(params: {
   const compactionValidator = hasJsonlOutput
     ? manualCompaction?.createJsonlValidator?.()
     : undefined;
-  const streamingParser = hasJsonlOutput
+  let streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
@@ -403,6 +407,9 @@ export async function executeCliProcess(params: {
     }
   };
 
+  if (!params.liveSessionStart && runParams.onCommandStart) {
+    await runParams.onCommandStart();
+  }
   const signalSpawn = () =>
     runParams.onExecutionPhase?.({
       phase: "process_spawned",
@@ -412,7 +419,7 @@ export async function executeCliProcess(params: {
     });
   const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
   const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
-  if (!onLaunch) {
+  if (!onLaunch && !params.liveSessionStart) {
     signalSpawn();
   }
   const interruptedOutput = () => {
@@ -471,14 +478,18 @@ export async function executeCliProcess(params: {
         backend: params.backend,
         providerId: context.backendResolved.id,
       })
-        ? streamingParser?.getTerminalResultCount
+        ? () => streamingParser?.getTerminalResultCount()
         : undefined;
       result = await executePluginOwnedProcess({
         context,
         execute: (request) => {
           request.abortSignal?.throwIfAborted();
           assertLaunchCurrent?.();
-          onLaunch?.();
+          if (params.liveSessionStart === "handoff") {
+            signalSpawn();
+          } else if (!request.liveSession) {
+            onLaunch?.();
+          }
           return execute(request);
         },
         executionCommand: params.executionCommand,
@@ -535,10 +546,26 @@ export async function executeCliProcess(params: {
           waitForTurnInterrupt: params.toolTracking.waitForTurnInterrupt,
           onInputSubmitted: params.toolTracking.onInputSubmitted,
         },
-        ...(params.useManagedClaudeLiveSession
+        ...(params.liveSessionStart
           ? {
               liveSession: {
+                encodeArgs: params.encodeLiveInput
+                  ? () => {
+                      const encoded = params.encodeLiveInput?.();
+                      outputMode = encoded?.output ?? outputMode;
+                      if (outputMode !== "jsonl") {
+                        streamingParser = null;
+                      }
+                      return encoded?.args.length
+                        ? [
+                            ...params.executionLeadingArgv,
+                            ...params.resolveExecutionArgs(encoded.args),
+                          ]
+                        : undefined;
+                    }
+                  : undefined,
                 requiredGeneration: requiredLiveGeneration,
+                onActivated: params.liveSessionStart === "activation" ? signalSpawn : undefined,
                 onProcessReused: () => {
                   reusedLiveProcess = true;
                 },
@@ -705,12 +732,12 @@ export async function executeCliProcess(params: {
       raw: readStdout(),
       backend: params.backend,
       providerId: context.backendResolved.id,
-      outputMode: params.outputMode,
+      outputMode,
       fallbackSessionId: params.resolvedSessionId,
     });
   const parsedStructuredOutput =
     streamedJsonlOutput ??
-    (params.outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
+    (outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
   const withRejectedUsage = (error: FailoverError) =>
     result.reason === "exit" &&
     result.exitCode !== 0 &&

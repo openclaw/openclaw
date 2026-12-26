@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { resolveReplyOperationAbortReason } from "../../../auto-reply/reply/reply-operation-abort.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -15,7 +15,10 @@ import { resetDiagnosticStateForTest } from "../../../logging/diagnostic.test-su
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
-import { assertSessionControllerOperation } from "../../../sessions/session-controller.state.js";
+import {
+  assertSessionControllerOperation,
+  hasReplyOperationExecutionStarted,
+} from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { expectCollected, expectLiveObjects } from "../../../test-utils/retention.js";
 import { attachCliReplyBackend } from "../../cli-runner/execution-target.js";
@@ -212,6 +215,7 @@ describe("deferred logical-turn lifecycle", () => {
     setDiagnosticsEnabledForProcess(true);
     try {
       await withSessionTurn({ sessionId, sessionKey }, async (operation) => {
+        assert(operation);
         const manager = managerFor("cli-owned-turn", { replyOperation: operation });
         try {
           const diagnosticOwner = manager.handoffToCli();
@@ -233,6 +237,9 @@ describe("deferred logical-turn lifecycle", () => {
               diagnosticOwner,
             },
             async (params) => {
+              expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+              params.onExecutionPhase?.({ phase: "process_spawned" });
+              expect(hasReplyOperationExecutionStarted(operation)).toBe(true);
               const detach = attachCliReplyBackend(params, () => {});
               try {
                 expect.soft(getActiveNativeAttempt(sessionId)).toBe(native);

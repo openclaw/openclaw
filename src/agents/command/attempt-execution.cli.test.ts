@@ -308,7 +308,13 @@ describe("CLI attempt execution", () => {
           id: "claude-cli",
           modelProvider: "anthropic",
           pluginId: "anthropic",
-          config: { command: "claude", forkArg: "--fork-session" },
+          config: {
+            command: "claude",
+            forkArg: "--fork-session",
+            input: "stdin",
+            output: "jsonl",
+            liveSession: "claude-stdio",
+          },
         },
         {
           id: "google-gemini-cli",
@@ -1559,6 +1565,31 @@ describe("CLI attempt execution", () => {
         authProfileIdSource: expectedSource,
       });
     }
+  });
+
+  it("starts a Gemini CLI RPC at runner entry before asynchronous preparation", async () => {
+    const onExecutionStarted = vi.fn();
+    const sessionKey = "agent:main:direct:gemini-cli-start";
+    const sessionEntry = makeSessionEntry("gemini-cli-start");
+    const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+    runCliAgentMock.mockImplementationOnce(async (run: RunCliAgentParams) => {
+      expect(onExecutionStarted).not.toHaveBeenCalled();
+      await run.onExecutionStarted?.();
+      expect(onExecutionStarted).toHaveBeenCalledOnce();
+      expect(run.onCommandStart).toBeUndefined();
+      return makeCliResult("gemini cli response");
+    });
+    await runStoredAttempt({
+      providerOverride: "google",
+      modelOverride: "gemini-3.1-pro-preview",
+      cfg: cliRuntimeConfig("google/gemini-3.1-pro-preview", "google-gemini-cli"),
+      sessionEntry,
+      sessionKey,
+      sessionStore,
+      runId: "run-gemini-cli-start",
+      opts: { onExecutionStarted },
+    });
+    expect(onExecutionStarted).toHaveBeenCalledOnce();
   });
 
   it("keeps an explicit internal CLI transcript out of the visible session path", async () => {

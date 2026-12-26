@@ -29,6 +29,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntries,
+  getAttachedBackend,
   hasReplyOperationExecutionStarted,
   type SessionControllerEntry,
 } from "../../sessions/session-controller.state.js";
@@ -285,7 +286,13 @@ export function resolveVisibleActiveSessionRunState(
   const embeddedRunState =
     localOperations.length === 0 || representedLocally
       ? undefined
-      : localOperations.every((operation) => operation.phase === "waiting_for_global_lane")
+      : localOperations.every((operation) => {
+            const runId = getAttachedBackend(operation)?.runId;
+            return (
+              operation.phase === "waiting_for_global_lane" ||
+              (runId !== undefined && isAgentRunWaitingForCapacity(runId))
+            );
+          })
         ? "queued"
         : "running";
   const quietOwnerRunning =

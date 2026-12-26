@@ -140,6 +140,7 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.subagentCompletionRunIds ??= context.subagentCompletionRunIds;
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;

@@ -338,6 +338,93 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
   },
 );
 
+it("restores only the active CLI skill environment for Gateway exec over HTTP", async ({
+  signal,
+  onTestFinished,
+}) => {
+  const key = "CLI_FIXTURE_DISPLAY_MODE";
+  const hostKey = "CLI_FIXTURE_HOST_MODE";
+  vi.stubEnv(key, undefined);
+  vi.stubEnv(hostKey, "host");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const skillConfig = {
+    ...config,
+    skills: {
+      ...config.skills,
+      entries: {
+        first: { env: { [key]: "first", [hostKey]: "skill" } },
+        second: { env: { [key]: "second", [hostKey]: "skill" } },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(skillConfig);
+  onTestFinished(() => setRuntimeConfigSnapshot(config));
+  const start = async (label: string) => {
+    const sessionId = `mcp-display-${label}`;
+    const sessionKey = `agent:main:${sessionId}`;
+    const session = { agentId: "main", sessionKey, sessionId };
+    sessionKeys.push(sessionKey);
+    const entry = {
+      sessionId,
+      lifecycleRevision: "original",
+      updatedAt: Date.now(),
+      permissionMode: "full" as const,
+    };
+    await replaceSessionEntry({ agentId: "main", sessionKey }, entry);
+    const runId = `${sessionId}-run`;
+    const admission = prepareSystemAgentRunAdmission(
+      skillConfig,
+      runId,
+      "main",
+      "cli-skill-env-test",
+    );
+    admissions.push(admission);
+    const storePath = resolveSessionStorePathCore(config.session?.store, { agentId: "main" });
+    const context = await prepareCliRunContext({
+      ...session,
+      preparedRunAdmission: admission,
+      config: skillConfig,
+      sessionEntry: entry,
+      sessionTarget: { ...session, storePath },
+      sessionFile: state.path(`${sessionId}.jsonl`),
+      workspaceDir: state.workspaceDir,
+      cwd: state.workspaceDir,
+      provider: "claude-cli",
+      model: "sonnet",
+      modelHasVision: false,
+      prompt: "Check display mode.",
+      senderIsOwner: true,
+      runId,
+      timeoutMs: 60_000,
+      abortSignal: signal,
+      skillsSnapshot: { prompt: "", skills: [{ name: label }] },
+    });
+    contexts.push(context);
+    expect(context.preparedBackend.skillEnv?.[key]).toBe(label);
+    const call = await connectPreparedTurn(context, signal);
+    return {
+      call,
+      close: () => context.preparedBackend.mcpClientGrantCapture?.deactivate(`capture-${runId}`),
+    };
+  };
+  const first = await start("first");
+  const second = await start("second");
+  const check = async (turn: typeof first, label: string) => {
+    const file = `display-${label}.txt`;
+    const result = await turn.call("tools/call", {
+      command: `node -e "require('node:fs').writeFileSync('${file}', [process.env.${key},process.env.${hostKey}].join(':'))"`,
+    });
+    expect(result).toMatchObject({ status: 200, body: { result: { isError: false } } });
+    expect(await fs.readFile(workspacePath(file), "utf8")).toBe(`${label}:host`);
+  };
+  await check(first, "first");
+  first.close();
+  expect((await first.call("tools/list")).status).toBe(401);
+  await check(second, "second");
+  second.close();
+  expect(process.env[key]).toBeUndefined();
+});
+
 it("keeps the original request's process custody across CLI loopback callbacks", async ({
   signal,
 }) => {

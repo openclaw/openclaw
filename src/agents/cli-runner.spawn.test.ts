@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { afterEach, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   markMcpLoopbackToolCallFinished,
@@ -18,6 +18,7 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { withScheduledNoticePrompt } from "../infra/scheduled-notice.js";
 import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
@@ -25,6 +26,8 @@ import {
 import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
+import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
+import { resolveSkillEnvFromSnapshot } from "../skills/runtime/env-overrides.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import * as execApprovalRequests from "./bash-tools.exec-approval-request.js";
@@ -39,7 +42,11 @@ import {
   requireRecord,
   requireRegexMatch,
 } from "./cli-runner.test-helpers.js";
-import { createCliLiveSessionCapability } from "./cli-runner/cli-live-session-registry.js";
+import {
+  createCliLiveSessionCapability,
+  finishCliLiveSessionTurn,
+  prepareCliLiveSessionStart,
+} from "./cli-runner/cli-live-session-registry.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./cli-runner/execute.js";
 import {
   createManagedRun,
@@ -49,6 +56,7 @@ import {
 } from "./cli-runner/execute.test-support.js";
 import * as cliHelpers from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
+import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext } from "./cli-runner/types.js";
 
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunImpl);
@@ -197,11 +205,16 @@ describe("runCliAgent spawn path", () => {
       prompt,
       backend: { args: ["-p", "--output-format", "json"], output: "json" },
     });
-    context.backendResolved.encodeInput = (input) => ({
-      stdin: `${JSON.stringify(input)}\n`,
-      args: ["--input-format", "stream-json", "--output-format", "stream-json"],
-      output: "jsonl",
-    });
+    const exposure = vi.fn(async () => {});
+    context.params.beforePrompt = exposure;
+    context.backendResolved.encodeInput = (input) => {
+      expect(exposure).toHaveBeenCalledOnce();
+      return {
+        stdin: `${JSON.stringify(input)}\n`,
+        args: ["--input-format", "stream-json", "--output-format", "stream-json"],
+        output: "jsonl",
+      };
+    };
     mockSuccessfulCliRun(
       `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`,
     );
@@ -1092,6 +1105,283 @@ describe("runCliAgent spawn path", () => {
     }
   });
 
+  async function occupyLiveSlots(onTestFinished: TestContext["onTestFinished"]) {
+    const waiting = createDeferred();
+    const handles: CliBackendLiveSessionHandle[] = [];
+    onTestFinished(() => {
+      for (const handle of handles) {
+        handle.close("abort");
+      }
+    });
+    for (let index = 0; index < 16; index++) {
+      const context = buildPreparedCliRunContext({ sessionId: `busy-${index}` });
+      const signal = new AbortController().signal;
+      await prepareCliLiveSessionStart(context, signal);
+      const capability = createCliLiveSessionCapability({
+        context,
+        argv: ["claude"],
+        env: {},
+        beginCapture: () => {},
+        abortSignal: signal,
+      });
+      const handle: CliBackendLiveSessionHandle = {
+        generation: `busy-${index}`,
+        fingerprint: capability.fingerprint,
+        isIdle: () => {
+          waiting.resolve();
+          return false;
+        },
+        close: () => capability.remove(handle),
+        waitForExit: async () => {},
+      };
+      capability.register(handle);
+      finishCliLiveSessionTurn(signal);
+      handles.push(handle);
+    }
+    return { waiting, handles };
+  }
+
+  it.for(["stop", "resume"] as const)(
+    "keeps managed images behind slot admission: %s",
+    async (action, { onTestFinished }) => {
+      const { waiting, handles } = await occupyLiveSlots(onTestFinished);
+      const prompt = "Describe the attached image";
+      const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+      const context = buildPreparedCliRunContext({ prompt, timeoutMs: 10_000 });
+      context.preparedBackend.backend.command = resolveTestNodeExecPath();
+      context.preparedBackend.backend.liveSession = "claude-stdio";
+      const controller = new AbortController();
+      context.params.abortSignal = controller.signal;
+      const encode = vi.fn(() => ({ stdin: "unexpected", args: [] }));
+      context.backendResolved.encodeInput = encode;
+      const exposed = vi.fn(async () => {});
+      context.params.beforePrompt = exposed;
+      const submitted = vi.fn();
+      context.executionTarget = {
+        kind: "plugin",
+        async *execute(request) {
+          submitted(request.prompt, request.images);
+          yield { type: "result", subtype: "success", result: "ok", is_error: false };
+        },
+      };
+      const pending = withScheduledNoticePrompt(context.params.runId, exposed, () =>
+        executePreparedCliRun(context, undefined, { promptImages: images }),
+      );
+      try {
+        await awaitGateBeforeSettlement(waiting.promise, pending, "image did not wait for a slot");
+        expect(encode).not.toHaveBeenCalled();
+        expect(exposed).not.toHaveBeenCalled();
+        expect(submitted).not.toHaveBeenCalled();
+        if (action === "resume") {
+          expectDefined(handles.shift(), "occupied handle").close("abort");
+          await pending;
+          expect(exposed).toHaveBeenCalledExactlyOnceWith("transport");
+          expect(exposed).toHaveBeenCalledBefore(submitted);
+          expect(submitted).toHaveBeenCalledExactlyOnceWith(prompt, images);
+        }
+      } finally {
+        controller.abort();
+        await pending.catch(() => {});
+      }
+      expect(encode).not.toHaveBeenCalled();
+      if (action === "stop") {
+        expect(exposed).not.toHaveBeenCalled();
+        expect(submitted).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.for(["stop", "resume", "no handle"] as const)(
+    "defers SDK reply execution during slot admission: %s",
+    async (action, { onTestFinished }) => {
+      const { waiting, handles } = await occupyLiveSlots(onTestFinished);
+      const context = buildPreparedCliRunContext({
+        provider: "codex-cli",
+        timeoutMs: 10_000,
+        sessionKey: "agent:main:sdk-slot",
+        backend: {
+          command: resolveTestNodeExecPath(),
+          input: "stdin",
+          output: "jsonl",
+          liveSession: "claude-stdio",
+        },
+      });
+      context.params.provider = "fixture-sdk";
+      context.backendResolved.id = context.params.provider;
+      context.backendResolved.pluginId = "fixture-sdk";
+      const controller = new AbortController();
+      context.params.abortSignal = controller.signal;
+      const submitted = vi.fn();
+      const launched = vi.fn();
+      context.params.onExecutionPhase = ({ phase }) => {
+        if (phase === "process_spawned") {
+          launched();
+        }
+      };
+      context.executionTarget = {
+        kind: "plugin",
+        async *execute(request) {
+          submitted(
+            hasReplyOperationExecutionStarted(
+              expectDefined(context.params.replyOperation, "SDK operation"),
+            ),
+          );
+          if (action === "no handle") {
+            throw new Error("SDK failed before output");
+          }
+          const live = expectDefined(request.liveSession, "SDK live session");
+          const handle: CliBackendLiveSessionHandle = {
+            generation: "sdk",
+            fingerprint: live.fingerprint,
+            isIdle: () => false,
+            close: () => live.remove(handle),
+            waitForExit: async () => {},
+          };
+          live.register(handle);
+          handles.push(handle);
+          live.activate(handle);
+          yield { type: "result", subtype: "success", result: "ok", is_error: false };
+        },
+      };
+      const pending = runWithCliTurn(context.params, async (params) => {
+        context.params = {
+          ...params,
+          admittedRunContext: expectDefined(params.admittedRunContext, "SDK admission"),
+        };
+        await executePreparedCliRun(context);
+        return { meta: { durationMs: 1 } };
+      });
+      try {
+        await awaitGateBeforeSettlement(waiting.promise, pending, "SDK turn did not queue");
+        const operation = expectDefined(context.params.replyOperation, "SDK operation");
+        expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+        expect(submitted).not.toHaveBeenCalled();
+        if (action === "stop") {
+          controller.abort();
+          await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+          expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+          expect(submitted).not.toHaveBeenCalled();
+        } else {
+          expectDefined(handles.shift(), "occupied handle").close("abort");
+          if (action === "no handle") {
+            await expect(pending).rejects.toThrow("SDK failed before output");
+          } else {
+            await pending;
+          }
+          expect(hasReplyOperationExecutionStarted(operation)).toBe(true);
+          expect(submitted).toHaveBeenCalledExactlyOnceWith(true);
+          expect(launched).toHaveBeenCalledOnce();
+        }
+      } finally {
+        controller.abort();
+        await pending.catch(() => {});
+      }
+    },
+  );
+
+  it("preserves SDK live encoder arguments and output after slot admission", async ({
+    onTestFinished,
+  }) => {
+    const { waiting, handles } = await occupyLiveSlots(onTestFinished);
+    const prompt = "Inspect the image";
+    const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+    const context = buildPreparedCliRunContext({ prompt, timeoutMs: 10_000 });
+    context.preparedBackend.backend.command = resolveTestNodeExecPath();
+    context.preparedBackend.backend.liveSession = "claude-stdio";
+    context.backendResolved.pluginId = "fixture-sdk";
+    const exposed = vi.fn(async () => {});
+    const started = vi.fn(async () => {});
+    context.params.beforePrompt = exposed;
+    context.params.onCommandStart = started;
+    const encode = vi.fn(() => ({
+      stdin: "encoded",
+      args: ["--image-input"],
+      output: "text" as const,
+    }));
+    context.backendResolved.encodeInput = encode;
+    const submitted = vi.fn();
+    const record = { type: "result", subtype: "success", result: "ok", is_error: false };
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute(request) {
+        submitted(request.args, request.images);
+        yield record;
+      },
+    };
+    const pending = executePreparedCliRun(context, undefined, { promptImages: images });
+    await awaitGateBeforeSettlement(waiting.promise, pending, "encoder did not wait for a slot");
+    expect(encode).not.toHaveBeenCalled();
+    expect(exposed).not.toHaveBeenCalled();
+    expect(started).not.toHaveBeenCalled();
+    expectDefined(handles.shift(), "occupied handle").close("abort");
+    const result = await pending;
+    expect(encode).toHaveBeenCalledExactlyOnceWith({ prompt, images });
+    expect(exposed).toHaveBeenCalledBefore(encode);
+    expect(started).toHaveBeenCalledOnce();
+    expect(started).toHaveBeenCalledBefore(encode);
+    expect(submitted).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["--image-input"]),
+      images,
+    );
+    expect(result.text).toBe(JSON.stringify(record));
+  });
+
+  it("keeps a queued turn's skill values out of another CLI child", async ({ onTestFinished }) => {
+    const key = "CLI_FIXTURE_DISPLAY_MODE";
+    vi.stubEnv(key, undefined);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const { waiting } = await occupyLiveSlots(onTestFinished);
+    const turn = (mode: string) => {
+      const context = buildPreparedCliRunContext({
+        sessionId: mode,
+        runId: `env-${mode}`,
+        timeoutMs: 10_000,
+        config: { skills: { entries: { display: { env: { [key]: mode } } } } },
+        skillsSnapshot: { prompt: "", skills: [{ name: "display" }] },
+      });
+      context.preparedBackend.skillEnv = resolveSkillEnvFromSnapshot({
+        snapshot: context.params.skillsSnapshot,
+        config: context.params.config,
+      });
+      return context;
+    };
+    const first = turn("queued");
+    first.preparedBackend.backend.command = resolveTestNodeExecPath();
+    first.preparedBackend.backend.liveSession = "claude-stdio";
+    const controller = new AbortController();
+    first.params.abortSignal = controller.signal;
+    const submitted = vi.fn();
+    first.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        submitted();
+        yield { type: "result", result: "unexpected" };
+      },
+    };
+    const pending = executePreparedCliRun(first);
+    try {
+      await awaitGateBeforeSettlement(
+        waiting.promise,
+        pending,
+        "first turn never waited for a slot",
+      );
+      expect(submitted).not.toHaveBeenCalled();
+      const values: Array<string | undefined> = [];
+      supervisorSpawnMock.mockImplementationOnce(async (input) => {
+        values.push(input.env?.[key]);
+        return createManagedRun({ ...createSuccessfulProcessExit(), stdout: CLAUDE_OK_JSONL });
+      });
+      await executePreparedCliRun(turn("active"));
+      expect(values).toEqual(["active"]);
+      expect(first.preparedBackend.skillEnv?.[key]).toBe("queued");
+      expect(process.env[key]).toBeUndefined();
+    } finally {
+      controller.abort();
+      await pending.catch(() => {});
+    }
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
   it.for(["compact", "ordinary", "revoked"] as const)(
     "retires only the compacted owner's warm process before execution: %s",
     async (mode, { onTestFinished }) => {
@@ -1110,13 +1400,15 @@ describe("runCliAgent spawn path", () => {
           handle.close("restart");
         }
       });
-      const register = (owner: PreparedCliRunContext) => {
+      const register = async (owner: PreparedCliRunContext) => {
+        const signal = new AbortController().signal;
+        await prepareCliLiveSessionStart(owner, signal);
         const capability = createCliLiveSessionCapability({
           context: owner,
           argv: ["claude", "-p"],
           env: {},
           beginCapture: () => {},
-          abortSignal: new AbortController().signal,
+          abortSignal: signal,
         });
         const close = vi.fn(() => capability.remove(handle));
         const handle: CliBackendLiveSessionHandle = {
@@ -1130,8 +1422,8 @@ describe("runCliAgent spawn path", () => {
         registered.push(handle);
         return { capability, close, handle };
       };
-      const warm = register(context);
-      const unrelated = register({
+      const warm = await register(context);
+      const unrelated = await register({
         ...context,
         params: { ...context.params, sessionKey: "agent:other:other-session" },
         preparedBackend: { ...context.preparedBackend, closeLiveSession: undefined },

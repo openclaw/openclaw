@@ -32,6 +32,7 @@ export type AgentRunContext = {
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
+  subagentCompletionRunIds?: readonly string[];
   sessionEventDelivery?: false;
   sessionEventScheduledOrigin?: true;
   sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;

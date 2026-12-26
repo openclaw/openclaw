@@ -54,7 +54,7 @@ export function runBeforeAgentReplyForTurn(params: {
   context: PluginHookAgentContext;
   assertCurrent?: () => void;
   awaitSessionDiffBaseline?: () => Promise<void>;
-  onDispatch?: () => void;
+  onDispatch?: () => void | Promise<void>;
   onDeclined?: () => void;
   onProgress?: (detail?: string) => void;
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
@@ -97,7 +97,7 @@ export function runBeforeAgentReplyForTurn(params: {
         await prepare();
         assertCurrent?.();
       }
-      params.onDispatch?.();
+      await params.onDispatch?.();
       assertCurrent?.();
       const ownedWatchdogAttempt =
         !params.diagnosticOwner && params.watchdog

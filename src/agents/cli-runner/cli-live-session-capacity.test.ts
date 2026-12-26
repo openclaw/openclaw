@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleAgentExecutionError } from "../../auto-reply/reply/agent-runner-error-handler.js";
 import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execution.types.js";
-import type { CliBackendLiveSessionHandle } from "../../plugins/cli-backend.types.js";
+import * as agentEvents from "../../infra/agent-events.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { createAgentCommandLifecycle } from "../command/lifecycle.js";
+import { FailoverError } from "../failover/error.js";
+import { throwFallbackFailureSummary } from "../model-fallback-attempt.js";
 import {
-  createCliLiveSessionCapability,
-  ensureCliLiveSessionMemory,
+  createSessionLimitError,
+  prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { settlePreparedCliRun } from "./cli-run-settlement.js";
 import { createCliExitFailoverError } from "./exit-error.js";
@@ -27,41 +30,12 @@ vi.mock("../../infra/host-memory.js", async (importOriginal) => ({
   readHostFreeMemoryBytes: hostMemory.freeBytes,
 }));
 
-const registered: Array<() => void> = [];
 afterEach(() => {
-  for (const remove of registered.splice(0)) {
-    remove();
-  }
   vi.clearAllMocks();
 });
 
-function registerBusyLiveSession(sessionId: string): unknown {
-  const context = buildPreparedCliRunContext({ provider: "claude-cli", sessionId });
-  const capability = createCliLiveSessionCapability({
-    context,
-    argv: ["claude", "-p"],
-    env: {},
-    beginCapture: () => {},
-    abortSignal: new AbortController().signal,
-  });
-  const handle: CliBackendLiveSessionHandle = {
-    generation: sessionId,
-    fingerprint: capability.fingerprint,
-    isIdle: () => false,
-    close: () => capability.remove(handle),
-    waitForExit: async () => {},
-  };
-  try {
-    capability.register(handle);
-  } catch (error) {
-    return error;
-  }
-  registered.push(() => capability.remove(handle));
-  return undefined;
-}
-
 const LIVE_SESSION_LIMIT_COPY =
-  "⚠️ This host is already running as many sessions as it allows, so it could not start another one. Try again after active conversations finish.";
+  "⚠️ No session slot opened in time for this CLI attempt. Check for earlier results. If needed, resend your message after another session finishes.";
 const HOST_MEMORY_COPY =
   "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.";
 
@@ -120,7 +94,7 @@ async function presentFailure(error: unknown, controlUi: boolean) {
 
 describe("a local CLI live-session refusal versus a provider rate limit", () => {
   it("keeps the saved login usable and explains the host, not the provider", async () => {
-    const refusal = await ensureCliLiveSessionMemory(
+    const refusal = await prepareCliLiveSessionStart(
       buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "starved" }),
       new AbortController().signal,
     ).catch((error: unknown) => error);
@@ -136,10 +110,9 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
   });
 
   it("explains the host's session limit instead of blaming the provider", async () => {
-    for (let index = 0; index < 16; index += 1) {
-      expect(registerBusyLiveSession(`busy-${index}`)).toBeUndefined();
-    }
-    const refusal = registerBusyLiveSession("over-limit");
+    const refusal = createSessionLimitError(
+      buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "over-limit" }),
+    );
 
     expect(refusal).toMatchObject({ reason: "overloaded", status: undefined });
     expect(await settleWithSavedLogin(refusal)).toEqual([]);
@@ -148,6 +121,63 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
         message: LIVE_SESSION_LIMIT_COPY,
         notice: LIVE_SESSION_LIMIT_COPY,
       });
+    }
+  });
+
+  it("limits a final CLI slot refusal to that attempt after an earlier provider failure", ({
+    onTestFinished,
+  }) => {
+    const primary = { provider: "primary", model: "first" };
+    const fallback = { provider: "claude-cli", model: "second" };
+    const code = "cli_live_session_limit";
+    const emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
+    onTestFinished(() => {
+      emit.mockRestore();
+    });
+    const lifecycle = createAgentCommandLifecycle({
+      runId: "cli-fallback",
+      lifecycleGeneration: () => "test-generation",
+      startedAt: 100,
+      state: { lifecycleFinishing: false, lifecycleEnded: false },
+    });
+    try {
+      throwFallbackFailureSummary({
+        label: "models",
+        candidates: [
+          { ...primary, routeOrigin: "requested", routeResolution: "raw" },
+          { ...fallback, routeOrigin: "configured-fallback", routeResolution: "raw" },
+        ],
+        attempts: [
+          { ...primary, status: 503, error: "Server failed after accepting the prompt" },
+          { ...fallback, reason: "overloaded", code, error: "No available slot" },
+        ],
+        lastError: new FailoverError("No available slot", {
+          ...fallback,
+          reason: "overloaded",
+          code,
+        }),
+        formatAttempt: (attempt) => attempt.error,
+      });
+    } catch (error) {
+      lifecycle.emitBasicError(error);
+    }
+    const message = String(emit.mock.calls[0]?.[0].data.error);
+    expect(message).toContain("No session slot opened in time for this CLI attempt");
+    expect(message).toContain("Check for earlier results");
+    expect(message).not.toContain("did not receive your message");
+  });
+
+  it("explains a previous process cleanup timeout without blaming another chat or the saved login", async () => {
+    const failure = new FailoverError("Previous process cleanup timed out", {
+      reason: "overloaded",
+      code: "cli_live_session_cleanup_timeout",
+      provider: "claude-cli",
+    });
+    const copy =
+      "⚠️ The previous session for this chat did not finish closing in time. Check for earlier results before resending your message.";
+    expect(await settleWithSavedLogin(failure)).toEqual([]);
+    for (const controlUi of [true, false]) {
+      expect(await presentFailure(failure, controlUi)).toEqual({ message: copy, notice: copy });
     }
   });
 

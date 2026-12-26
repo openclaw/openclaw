@@ -244,17 +244,15 @@ Context fields for `prepareExecution(ctx)` and `resolveExecutionArgs(ctx)`:
 
 ### Transports: `executeV2`
 
-`prepareExecution(ctx)` may return an `executeV2` transport when the backend owns
-the CLI's protocol or SDK integration. Implement `CliBackendExecuteV2` with
-`CliBackendExecuteContextV2`. It receives the prepared command, arguments,
-optional `argv0`, environment, prompt, session, and tool availability, and yields
-the backend's structured stream records. Preserve the prepared command, `argv0`,
-and interpreter or script prefix in `args`.
+For a CLI protocol or SDK integration, return `executeV2` from `prepareExecution(ctx)`.
+Implement `CliBackendExecuteV2` with `CliBackendExecuteContextV2`. Preserve the
+prepared command, optional `argv0`, and interpreter or script prefix in `args`.
+Use the supplied environment, prompt, session, and available tools. Yield structured
+stream records.
 
-The older `execute` method, `CliBackendExecute`, and `CliBackendExecuteContext`
-are deprecated and still run; no removal release has been assigned. `executeV2`
-wins when both are present. Paired-node execution and manual compaction do not use
-your transport; OpenClaw runs the CLI process itself.
+`executeV2` takes precedence over `execute`. The older method, `CliBackendExecute`,
+and `CliBackendExecuteContext` are deprecated with no removal date. OpenClaw runs
+paired-node commands and manual compaction directly.
 
 - **Private context:** optional `promptContext.prependContext` and
   `promptContext.appendContext` are separate from `prompt` and may repeat on
@@ -273,10 +271,12 @@ your transport; OpenClaw runs the CLI process itself.
   `CliBackendWorktreeRefusalError` from `openclaw/plugin-sdk/cli-backend`; its
   `message` is safe to return. Use a generic fallback for other errors, and do not
   forward raw Git output.
-- **Reusable sessions:** before creating an initial or replacement process, await
-  `liveSession.restart()` unless the current process is reusable. Waiting for the
-  child exit alone is insufficient. `register()` refuses replacement while cleanup
-  is unresolved.
+- **Reusable sessions:** `executeV2` can wait for capacity. Reuse compatible
+  processes. Otherwise await `liveSession.restart()` for cleanup and capacity;
+  never spawn or register after rejection or cancellation. After confirmed
+  initialization, `liveSession.markReady?.(handle)` releases startup headroom
+  early. `handle.holdIdleTimeout()` pauses idle expiry during reuse and returns
+  a function to restore it if still idle.
 
 For a bundled or official plugin's bidirectional process, use the shared
 [`createOwnedStdioProcess` owner](/plugins/sdk-overview/infrastructure#owned-stdio-processes)

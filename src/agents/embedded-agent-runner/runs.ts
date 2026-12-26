@@ -56,6 +56,7 @@ import {
   nativeAttemptAttachments,
   attachNativeAttempt,
   detachNativeAttempt,
+  cliHandoff,
   embeddedRunCleanupAttachment,
   getControllerEmbeddedAttachment,
   getCurrentControllerEmbeddedRun,
@@ -902,9 +903,11 @@ export function attachActiveEmbeddedRun(
     if (toolAuthority?.sourceTurnId) {
       getSessionControllerEntryForOperation(operation).sourceTurnId ??= toolAuthority.sourceTurnId;
     }
-    markReplyOperationExecutionStarted(operation);
-    if (operation.phase === "queued") {
-      operation.setPhase("running");
+    if (!(cliHandoff in handle)) {
+      markReplyOperationExecutionStarted(operation);
+      if (operation.phase === "queued") {
+        operation.setPhase("running");
+      }
     }
   }
   const forcedTerminalSettlement = resolveSessionPlacementForcedTerminalSettlement();

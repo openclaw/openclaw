@@ -357,6 +357,16 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   session.transport?.close();
 }
 
+function armIdleTimeout(session: ClaudeCliSession) {
+  if (session.closed || session.currentTurn || session.idleTimer) {
+    return;
+  }
+  session.idleTimer = runInDetachedAsyncContext(() =>
+    setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
+  );
+  session.idleTimer.unref();
+}
+
 function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
   const holdsBackgroundTasks =
     turn.pendingBackgroundTaskIds.size > 0 || session.runningDescendants.size > 0;
@@ -371,10 +381,7 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = f
   if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
-    session.idleTimer = runInDetachedAsyncContext(() =>
-      setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
-    );
-    session.idleTimer.unref();
+    armIdleTimeout(session);
   }
 }
 
@@ -662,6 +669,11 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
       generation: randomUUID(),
       fingerprint: capability?.fingerprint ?? randomUUID(),
       isIdle: () => !session.closed && !session.currentTurn,
+      holdIdleTimeout: () => {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+        return () => armIdleTimeout(session);
+      },
       close: (_reason, error) => closeSession(session, error),
       waitForExit: async () => {
         const startup = session.transportStartup?.catch((error: unknown) =>
@@ -809,6 +821,7 @@ export async function* executeClaudeCli(
           throw turn.error ?? new Error("Claude CLI closed during startup.");
         }
         await transport.initialize();
+        capability?.markReady?.(session.handle);
       }
       await context.prepareCredentialUse?.();
       context.assertCurrent?.();

@@ -359,6 +359,9 @@ function enrichAgentEvent(
   const runState = routing?.eventState ?? state.runs.get(event.runId) ?? { seq: 0 };
   let data = event.data;
   if (routing && event.stream === "lifecycle") {
+    if (data.phase === "error" && context?.subagentCompletionRunIds?.length) {
+      data = { ...data, subagentCompletionRunIds: context.subagentCompletionRunIds };
+    }
     if (routing.completionSource) {
       data = { ...data, completionSource: routing.completionSource };
     }

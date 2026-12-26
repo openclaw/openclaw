@@ -75,13 +75,16 @@ function handoff(handoffLane: SessionEventExecution["handoffLane"]) {
   };
 }
 
-function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
-  followupRun.run.provider = "claude-cli";
+function useCliFallback(
+  followupRun: ReturnType<typeof createFollowupRun>,
+  provider = "claude-cli",
+) {
+  followupRun.run.provider = provider;
   followupRun.run.model = "claude-opus-4-6";
   state.isCliProviderMock.mockReturnValue(true);
   state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => ({
-    result: await runInitialFallbackAttempt(params, "claude-cli", "claude-opus-4-6"),
-    provider: "claude-cli",
+    result: await runInitialFallbackAttempt(params, provider, "claude-opus-4-6"),
+    provider,
     model: "claude-opus-4-6",
     attempts: [],
   }));
@@ -747,6 +750,53 @@ describe("ordinary session event execution", () => {
       expect(
         state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0].selection.fallbacksOverride,
       ).toEqual(expected);
+    },
+  );
+
+  it.each(
+    ["claude-cli", "fixture-sdk"].flatMap((provider) =>
+      [false, true].flatMap((scheduled) =>
+        [false, true].map((reader) => ({ provider, scheduled, reader })),
+      ),
+    ),
+  )(
+    "records session event prompt exposure before a slot refusal ($provider, scheduled: $scheduled, reader: $reader)",
+    async ({ provider, scheduled, reader }) => {
+      const followupRun = createFollowupRun();
+      const event = createEventExecution();
+      event.onCliLaunch = vi.fn();
+      followupRun.run.internalEventExecution = event;
+      if (scheduled) {
+        followupRun.run.scheduledAutomation = createScheduledAutomation();
+      }
+      useCliFallback(followupRun, provider);
+      const read = vi.fn();
+      const terminal = vi.fn<NonNullable<SessionEventExecution["onTerminalEvent"]>>();
+      event.onTerminalEvent = terminal;
+      const handoffAt = Date.now() + 2_000;
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (reader) {
+          using _ = vi.spyOn(Date, "now").mockReturnValue(handoffAt);
+          await params.beforePrompt?.();
+          read();
+        }
+        throw Object.assign(new Error("No CLI slot opened"), { code: "cli_live_session_limit" });
+      });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(state.runCliAgentMock).toHaveBeenCalledWith(expect.objectContaining({ provider }));
+      expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+      expect(event.onCliLaunch).not.toHaveBeenCalled();
+      expect(terminal).toHaveBeenCalledOnce();
+      const data = terminal.mock.calls[0]?.[0].data;
+      if (reader) {
+        expect(data?.startedAt).toBe(handoffAt);
+        expect(event.onStarted).toHaveBeenCalledExactlyOnceWith(result.runId);
+        expect(event.onStarted).toHaveBeenCalledBefore(read);
+      } else {
+        expect(data).not.toHaveProperty("startedAt");
+        expect(event.onStarted).not.toHaveBeenCalled();
+      }
     },
   );
 

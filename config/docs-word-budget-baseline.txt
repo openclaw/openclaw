@@ -22,7 +22,6 @@ docs/gateway/trusted-proxy-auth.md	39
 docs/install/installer.md	31
 docs/install/updating.md	42
 docs/platforms/ios.md	37
-docs/plugins/cli-backend-plugins.md	31
 docs/plugins/codex-native-plugins.md	33
 docs/plugins/feature-plugins.md	49
 docs/plugins/hooks/prompt-and-session.md	38

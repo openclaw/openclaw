@@ -239,6 +239,33 @@ const followUpFailure = (message: string) => ({
   error: { type: "cli_error", message },
 });
 
+it("reports a matching follow-up refusal without a lifecycle start", async () => {
+  const main = "agent:main:main";
+  const failure = (runId: string, sessionKey: string, ids: string[]) => {
+    const event = lifecycle(runId, sessionKey, "error");
+    return {
+      ...event,
+      payload: { ...event.payload, data: { phase: "error", subagentCompletionRunIds: ids } },
+    };
+  };
+  const request = mockYieldedGatewayTurn(
+    [
+      lifecycle("child-1", "agent:main:subagent:c1", "end"),
+      lifecycle("unrelated", main, "error"),
+      failure("another-session", "agent:main:other", ["child-1"]),
+      failure("another-child", main, ["child-2"]),
+      failure("refused", main, ["child-2", "child-1"]),
+    ],
+    { refused: { status: "error", error: "No session slot was available", endedAt: 2 } },
+  );
+  await agentCliCommand({ message: "hi", sessionKey: main, json: true, timeout: "1" }, jsonRuntime);
+  expect(request.mock.calls.map(([, params]) => params.runId)).toEqual(["refused"]);
+  const message = "The follow-up reply failed: No session slot was available";
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(followUpFailure(message), 2);
+  expect(jsonRuntime.error).toHaveBeenCalledExactlyOnceWith(message);
+  expect(process.exitCode).toBe(1);
+});
+
 it("reports Stop of the yielding run even if it arrives before the yield response", async () => {
   const sessionKey = "agent:main:main";
   mockYieldedGatewayTurn(

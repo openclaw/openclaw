@@ -1528,7 +1528,7 @@ const startupEnglish = {
       memoryFlushing: "Saving conversation memory",
       startingModel: "Waiting for a response",
       waitingForLocalModel: "Waiting for the local model to respond",
-      waitingForModelSlot: "Waiting for a free model slot",
+      waitingForModelSlot: "Waiting for a model slot. Your request will continue automatically.",
       waitingForState: "Temporarily busy—waiting",
     },
     archivedSessionDisabled: "This session is archived. Unarchive it to continue the conversation.",

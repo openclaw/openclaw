@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -71,6 +72,9 @@ export async function createClaudeCliTransport({
   let forcedExit = false;
   let hasExited = false;
   let exitError: Error | undefined;
+  let cleanupFailure: OwnedStdioCleanupError | undefined;
+  let extinction: Promise<unknown> | undefined;
+  const waitForExtinction = () => (extinction ??= child.waitForExtinction?.());
   let inputFailure: Promise<unknown> | undefined;
   let terminateTimer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -100,7 +104,7 @@ export async function createClaudeCliTransport({
     if (process.platform === "win32" && !hasExited) {
       forcedExit = true;
       child.kill("SIGKILL");
-      void child.waitForExtinction?.().then(
+      void waitForExtinction()?.then(
         () => child.stdin?.end(),
         () => {},
       );
@@ -133,7 +137,7 @@ export async function createClaudeCliTransport({
     inputFailure ??= Promise.resolve()
       .then(async () => {
         beginShutdown();
-        await Promise.race([exited, child.waitForExtinction?.() ?? child.wait()]);
+        await Promise.race([exited, waitForExtinction() ?? child.wait()]);
         const failure = context?.abortSignal?.aborted
           ? context.abortSignal.reason
           : forcedExit
@@ -373,16 +377,25 @@ export async function createClaudeCliTransport({
       }
     },
     waitForExit: async () => {
-      const extinct = Promise.all([
-        child.wait().catch(() => undefined),
-        child.waitForExtinction?.(),
-      ]).then(
+      if (cleanupFailure) {
+        if (
+          "confirmExtinction" in child &&
+          typeof child.confirmExtinction === "function" &&
+          child.confirmExtinction() === true
+        ) {
+          child.dispose();
+          return;
+        }
+        throw cleanupFailure;
+      }
+      const extinct = Promise.all([child.wait().catch(() => undefined), waitForExtinction()]).then(
         () => undefined,
         (cause: unknown) => {
-          throw new Error(
+          cleanupFailure = new OwnedStdioCleanupError(
             "Claude CLI process cleanup could not be confirmed; retry the message. If it fails again, restart the Gateway.",
             { cause },
           );
+          throw cleanupFailure;
         },
       );
       await Promise.race([exited, extinct]);

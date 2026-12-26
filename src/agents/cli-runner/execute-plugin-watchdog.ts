@@ -26,6 +26,7 @@ export function createCliPluginWatchdog(params: {
   activeToolCount: () => number;
   backgroundTaskCount: () => number;
   compactionActive: () => boolean;
+  waitingForSlot?: () => boolean;
   hasObservedActivity: () => boolean;
   hasReplayUnsafeActivity: () => boolean;
   onNoOutputTimeout: (error: FailoverError) => void;
@@ -137,7 +138,9 @@ export function createCliPluginWatchdog(params: {
     if (disposed) {
       return;
     }
-    if (noOutputTimeoutMs !== undefined) {
+    if (params.waitingForSlot?.()) {
+      noOutputDeadlineMs = Number.POSITIVE_INFINITY;
+    } else if (noOutputTimeoutMs !== undefined) {
       const baselineDeadline = lastOutputAtMs + noOutputTimeoutMs;
       const askUserDeadline = params.getActiveAskUserDeadline?.();
       noOutputDeadlineMs =
