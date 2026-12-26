@@ -176,7 +176,10 @@ export async function buildCodexPluginThreadConfig(
   }) => {
     await refreshCodexPluginAppInventory(params, appCache, {
       ...options,
-      targetAppIds: collectCodexPluginOwnedAppIds(inventory),
+      targetAppIds:
+        params.freshInventory && policy.allowAllPlugins
+          ? []
+          : collectCodexPluginOwnedAppIds(inventory),
     });
     inventory = await readInventory();
   };

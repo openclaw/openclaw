@@ -443,10 +443,23 @@ export async function startOrResumeThread(
           provider.accountAppRecoveryEnabled ?? !provider.enabledPluginConfigKeys?.length,
         )
       ) {
-        refreshedPluginThreadConfig ??= await lifecycleTiming.measure(
-          "plugin-config-recovery",
-          () => provider.build({ freshInventory: true }),
-        );
+        try {
+          refreshedPluginThreadConfig ??= await lifecycleTiming.measure(
+            "plugin-config-recovery",
+            () => provider.build({ freshInventory: true }),
+          );
+        } catch (error) {
+          throwIfAborted();
+          if (
+            params.params.scheduledRuntimeAuthority ||
+            !(error instanceof Error) ||
+            !(error.cause instanceof CodexAppServerRpcError) ||
+            error.cause.method !== "config/read"
+          ) {
+            throw error;
+          }
+          refreshedPluginThreadConfig = prebuiltPluginThreadConfig;
+        }
         throwIfAborted();
         return refreshedPluginThreadConfig;
       }
@@ -484,21 +497,7 @@ export async function startOrResumeThread(
       if (!appliedFingerprint || prebuiltPluginThreadConfig?.fingerprint !== appliedFingerprint) {
         return prebuiltPluginThreadConfig;
       }
-      let recovered: CodexPluginThreadConfig | undefined;
-      try {
-        recovered = await recoverLostApps(current);
-      } catch (error) {
-        throwIfAborted();
-        if (
-          !params.params.scheduledRuntimeAuthority &&
-          error instanceof Error &&
-          error.cause instanceof CodexAppServerRpcError &&
-          error.cause.method === "config/read"
-        ) {
-          return prebuiltPluginThreadConfig;
-        }
-        throw error;
-      }
+      const recovered = await recoverLostApps(current);
       const needsPluginInventory = Object.values(current.pluginAppPolicyContext?.apps ?? {}).some(
         (app) => app.source !== "account",
       );

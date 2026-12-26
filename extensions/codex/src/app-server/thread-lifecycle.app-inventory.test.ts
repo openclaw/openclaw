@@ -148,6 +148,7 @@ describe("Codex app inventory across physical process restart", () => {
         missingInventoryThreadId?: string;
         missingAccountInventory?: boolean;
         missingOnResume?: boolean;
+        failTargetedMailRead?: boolean;
         nextConfigRead?: "rpc" | "invalid";
         accountSnapshotCallable: boolean;
         beforeAccountRefresh?: () => Promise<void>;
@@ -301,6 +302,15 @@ describe("Codex app inventory across physical process restart", () => {
                 },
                 { callableByAppId: { [appId]: callable && row.isEnabled } },
               );
+            }
+            if (
+              faults.failTargetedMailRead &&
+              !threadId &&
+              Array.isArray(requestParams.appIds) &&
+              requestParams.appIds.length === 1 &&
+              requestParams.appIds[0] === mailId
+            ) {
+              throw new Error("targeted Mail metadata unavailable");
             }
             return codexAppInventoryResponse(method, rows, {
               appIds: Array.isArray(requestParams.appIds)
@@ -980,6 +990,75 @@ describe("Codex app inventory across physical process restart", () => {
       expect(f.process.faults.nextConfigRead).toBeUndefined();
     },
   );
+
+  it.each(["rpc", "invalid"] as const)(
+    "checks an optional config reread on ordinary replacement: %s",
+    async (fault) => {
+      const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
+        [mailId]: { enabled: true },
+      });
+      f.process.faults.missingInventoryThreadId = f.first.threadId;
+      const reread = vi.fn(async () => {
+        f.process.faults.nextConfigRead = fault;
+      });
+      f.process.faults.beforeAccountRefresh = reread;
+      if (fault === "invalid") {
+        await expect(f.process.run()).rejects.toThrow(/invalid config layer source/);
+      } else {
+        const second = await f.process.run();
+        expect(second.threadId).not.toBe(f.first.threadId);
+        expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+        expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+          [mailId]: { enabled: true },
+        });
+      }
+      expect(reread).toHaveBeenCalledOnce();
+      expect(f.process.faults.nextConfigRead).toBeUndefined();
+    },
+  );
+
+  it("recovers mixed plugin and account apps from a single complete inventory", async () => {
+    const f = await continuation(
+      false,
+      "cold",
+      codexPluginConfig({
+        allow_all_plugins: true,
+        plugins: { calendar: curatedPlugin(pluginName, { enabled: true }) },
+      }),
+      { [mailId]: { enabled: true } },
+      mailId,
+    );
+    expect(f.first.pluginAppPolicyContext?.apps[mailId]).toMatchObject({ configKey: "calendar" });
+    expect(f.first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
+    f.process.faults.missingAccountInventory = true;
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    let boundary = 0;
+    f.process.faults.beforeInventory = async () => {
+      f.process.faults.beforeAccountRefresh = async () => {
+        if (boundary === 0) {
+          boundary = f.calls.length - 1;
+        }
+        f.process.faults.failTargetedMailRead = true;
+        f.process.faults.missingAccountInventory = false;
+      };
+    };
+    const second = await f.process.run();
+    expect(boundary).toBeGreaterThan(0);
+    expect(second.threadId).not.toBe(f.first.threadId);
+    expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+      [mailId]: { enabled: true },
+      [appId]: { enabled: true },
+    });
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps[mailId]).toMatchObject({
+      configKey: "calendar",
+    });
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
+    const account = f.calls.slice(boundary).filter(({ params }) => !params.threadId);
+    expect(account.filter(({ method }) => method === "app/installed")).toHaveLength(1);
+    expect(
+      account.filter(({ method }) => method === "app/read").map(({ params }) => params.appIds),
+    ).toEqual([expect.arrayContaining([mailId, appId])]);
+  });
 
   it("keeps the configured plugin without refreshing an opted-out account grant", async () => {
     const f = await fixture(
