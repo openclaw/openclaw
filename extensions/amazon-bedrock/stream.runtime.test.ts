@@ -511,6 +511,62 @@ describe("Bedrock reasoning replay", () => {
     ]);
   });
 
+  const opaque = {
+    reasoningContent: { redactedContent: Uint8Array.from([0xde, 0xad, 0xbe, 0xef]) },
+  };
+  const echoUse = { toolUse: { toolUseId: "echo_1", name: "read", input: { path: "K-45" } } };
+  it.each<[string, string, string | undefined, string | undefined, unknown[]]>([
+    ["a GPT profile", "us.openai.gpt-6.2-sol", undefined, "3q2+7w==", [opaque, echoUse]],
+    ["a versioned GPT ID", "eu.openai.gpt-6.1-sol-v1:0", undefined, "3q2+7w==", [opaque, echoUse]],
+    [
+      "a declared GPT backing model",
+      "prod-profile",
+      "openai.gpt-6.2-sol",
+      "3q2+7w==",
+      [opaque, echoUse],
+    ],
+    ["a GPT block saved without its bytes", "us.openai.gpt-6.2-sol", undefined, "", [echoUse]],
+    [
+      "a GPT block with malformed bytes",
+      "us.openai.gpt-6.2-sol",
+      undefined,
+      "not base64!",
+      [echoUse],
+    ],
+    ["gpt-oss", "openai.gpt-oss-120b-1:0", undefined, "3q2+7w==", [echoUse]],
+    ["another model family", "amazon.nova-micro-v1:0", undefined, "3q2+7w==", [echoUse]],
+  ])(
+    "replays redacted reasoning before a tool call for %s",
+    async (_label, id, canonicalModelId, thinkingSignature, expected) => {
+      const model = bedrockModel({
+        id,
+        name: "Test deployment",
+        ...(canonicalModelId ? { params: { canonicalModelId } } : {}),
+      });
+      const messages = await captureMessages(model, {
+        messages: [
+          { role: "user", content: "Work it out, then call the tool", timestamp: 0 },
+          {
+            ...replayAssistant(id, [
+              {
+                type: "thinking",
+                thinking: "[Reasoning redacted]",
+                thinkingSignature,
+                redacted: true,
+              },
+              { type: "toolCall", id: "echo_1", name: "read", arguments: { path: "K-45" } },
+            ]),
+            stopReason: "toolUse",
+            timestamp: 1,
+          },
+          toolResult("echo_1", [textBlock("K-45")], "read", false, 2),
+        ],
+        tools: [readTool],
+      } as never);
+      expect(messages[1]?.content).toEqual(expected);
+    },
+  );
+
   const nova = "amazon.nova-micro-v1:0";
   const fable = "anthropic.claude-fable-5";
   const signatureOnly = {
