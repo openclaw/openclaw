@@ -10,7 +10,7 @@ type ReplaceConfigFileResult = Awaited<
 >;
 
 export const readConfigFileSnapshotMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi.fn();
-export const writeConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi
+export const writeConfigFileMock: Mock<(config: OpenClawConfig) => Promise<unknown>> = vi
   .fn()
   .mockResolvedValue(undefined);
 export const replaceConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi.fn(
@@ -30,7 +30,7 @@ export const replaceConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown
 
 vi.mock("../config/config.js", () => ({
   readConfigFileSnapshot: (...args: unknown[]) => readConfigFileSnapshotMock(...args),
-  writeConfigFile: (...args: unknown[]) => writeConfigFileMock(...args),
+  writeConfigFile: (config: OpenClawConfig) => writeConfigFileMock(config),
   replaceConfigFile: (...args: unknown[]) => replaceConfigFileMock(...args),
 }));
 
