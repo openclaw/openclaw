@@ -1,5 +1,5 @@
 import type { SourceIdentity } from "./ingestion-contract.js";
-import type { LoadedRecord, Scope } from "./model.js";
+import type { LoadedRecord } from "./model.js";
 import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
 import type { PlannedItem } from "./remember.js";
