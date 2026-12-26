@@ -231,18 +231,16 @@ export function ensurePageState(page: Page): PageState {
     const { takeDownload } = state;
     if (takeDownload) {
       const browserPath = download.path.bind(download);
-      let taken = false;
-      download.saveAs = async (outputPath) => {
-        if (taken) {
-          await fs.copyFile(await download.path(), outputPath);
-          return;
-        }
-        taken = true;
+      let read: Promise<Uint8Array> | undefined;
+      const readOnce = async () => {
         const bytes = await takeDownload(await browserPath());
         if (!bytes) {
-          throw new Error("Browser bridge stopped before the download was saved.");
+          throw new Error("No active turn can read the download from the sandbox browser.");
         }
-        await fs.writeFile(outputPath, bytes);
+        return bytes;
+      };
+      download.saveAs = async (outputPath) => {
+        await fs.writeFile(outputPath, await (read ??= readOnce()));
       };
     }
     if (state.downloadWaiterDepth > 0) {

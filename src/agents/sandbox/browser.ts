@@ -33,6 +33,7 @@ import {
   SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH,
   SANDBOX_BROWSER_SECURITY_HASH_EPOCH,
   SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
+  SANDBOX_COMMAND_MAX_BUFFER_BYTES,
 } from "./constants.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
@@ -586,9 +587,20 @@ async function ensureSandboxBrowserContainer(
           } catch {
             return undefined;
           }
-          const command = 'cat -- "$1" && rm -f -- "$1"';
-          const args = ["exec", containerName, "sh", "-c", command, "sh", browserPath];
-          return (await execDockerRaw(args, commandGuard)).stdout;
+          const command =
+            'size=$(wc -c < "$1") || exit 1; if [ "$size" -gt "$2" ]; then rm -f -- "$1"; exit 3; fi; cat -- "$1" && rm -f -- "$1"';
+          const limit = String(SANDBOX_COMMAND_MAX_BUFFER_BYTES);
+          const args = ["exec", containerName, "sh", "-c", command, "sh", browserPath, limit];
+          try {
+            return (await execDockerRaw(args, commandGuard)).stdout;
+          } catch (error) {
+            throw new Error(
+              (error as { code?: unknown }).code === 3
+                ? "The download is over the 100 MiB limit of the sandbox browser."
+                : "Could not read the download from the sandbox browser.",
+              { cause: String((error as { stderr?: unknown }).stderr ?? "") },
+            );
+          }
         },
         resolveSandboxNoVncToken: consumeNoVncObserverToken,
       });

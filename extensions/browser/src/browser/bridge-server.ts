@@ -117,7 +117,6 @@ export async function startBrowserBridgeServer(params: {
   authToken?: string;
   authPassword?: string;
   onEnsureAttachTarget?: (profile: ProfileContext["profile"]) => Promise<void>;
-  /** Reads and removes a finished download from a browser that does not share the host's files. */
   takeDownload?: BridgeDownloadReader;
   resolveSandboxNoVncToken?: (token: string) => ResolvedNoVncObserver | null;
 }): Promise<BrowserBridge> {

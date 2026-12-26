@@ -87,7 +87,7 @@ describe("bridge browser downloads", () => {
     const retired = await startBridge(async () => undefined);
     await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" });
     await stopBrowserBridgeServer(retired.server);
-    await expect(emitDownload().path()).rejects.toThrow("Browser bridge stopped");
+    await expect(emitDownload().path()).rejects.toThrow("No active turn");
 
     const containerFiles = new Map([[browserPath, bytes]]);
     const bridge = await startBridge(async (file) => {
@@ -97,7 +97,6 @@ describe("bridge browser downloads", () => {
       }
       return content;
     });
-    // A newer turn that has ended still holds a bridge until the next turn retires it.
     const ended = await startBridge(async () => undefined);
     const saved: string[] = [];
     try {

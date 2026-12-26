@@ -1,7 +1,5 @@
-/** Resolves undefined, without reading, once the turn that owns the reader has ended. */
 export type BridgeDownloadReader = (browserPath: string) => Promise<Uint8Array | undefined>;
 
-// Overlapping turns each start a bridge for the same browser, so one URL has several readers.
 const readersByCdpUrl = new Map<string, Set<BridgeDownloadReader>>();
 
 export function setBridgeDownloadReader(cdpUrl: string, reader: BridgeDownloadReader): void {
@@ -9,7 +7,6 @@ export function setBridgeDownloadReader(cdpUrl: string, reader: BridgeDownloadRe
   readersByCdpUrl.set(cdpUrl, readers.add(reader));
 }
 
-/** A browser connection can outlive its bridge, so each download uses a bridge that serves it now. */
 export function resolveBridgeDownloadReader(cdpUrl: string): BridgeDownloadReader | undefined {
   if (!readersByCdpUrl.has(cdpUrl)) {
     return undefined;
@@ -21,7 +18,7 @@ export function resolveBridgeDownloadReader(cdpUrl: string): BridgeDownloadReade
         return bytes;
       }
     }
-    throw new Error("Browser bridge stopped before the download was saved.");
+    throw new Error("No active turn can read the download from the sandbox browser.");
   };
 }
 
