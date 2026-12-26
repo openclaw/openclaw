@@ -27,6 +27,7 @@ import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js"
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import {
   PostgresRetirementDeferredError,
+  pruneOrphanedPostgresCaptures,
   verifyPostgresCaptureOnConnection,
 } from "./database-backup-core.worker.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
@@ -321,12 +322,9 @@ export async function verifyPostgresCaptureRows(
 
 export async function prunePostgresSchemaCaptures(
   config: OpenClawConfig,
-  params: Parameters<
-    typeof import("./database-backup-core.worker.js").pruneOrphanedPostgresCaptures
-  >[1],
+  params: Parameters<typeof pruneOrphanedPostgresCaptures>[1],
 ) {
   const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
-  const { pruneOrphanedPostgresCaptures } = await import("./database-backup-core.worker.js");
   const commitAbort = new AbortController();
   const signal = params.signal
     ? AbortSignal.any([params.signal, commitAbort.signal])

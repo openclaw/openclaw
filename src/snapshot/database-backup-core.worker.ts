@@ -390,13 +390,13 @@ export async function verifyPostgresCaptureOnConnection(
 
 const retirementFiles = ["manifest.json", "anchor.sqlite"];
 
-async function assertRetirementEntries(directory: string, requireComplete: boolean) {
+export async function assertRetirementEntries(directory: string, requireComplete: boolean) {
   const entries = await fs.readdir(directory, { withFileTypes: true });
   if (
     (requireComplete && entries.length !== retirementFiles.length) ||
     entries.some((entry) => !entry.isFile() || !retirementFiles.includes(entry.name))
   ) {
-    throw new Error("Unexpected entries in staged PostgreSQL recovery capture");
+    throw new Error("Unexpected entries in PostgreSQL recovery capture.");
   }
 }
 

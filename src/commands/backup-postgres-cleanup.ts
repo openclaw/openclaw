@@ -110,6 +110,20 @@ async function updateBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | unde
   return undefined;
 }
 
+function groupCaptures<T>(items: T[], key: (item: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const id = key(item);
+    const group = groups.get(id);
+    if (group) {
+      group.push(item);
+    } else {
+      groups.set(id, [item]);
+    }
+  }
+  return groups;
+}
+
 async function inventory(
   config: OpenClawConfig,
   { stores, live }: StoreInventory,
@@ -133,15 +147,7 @@ async function inventory(
       if (!(await reserveControl())) {
         throwExpectedCliError("PostgreSQL recovery verification requires a second connection.");
       }
-      const groups = new Map<string, typeof marked>();
-      for (const entry of marked) {
-        const group = groups.get(entry.directoryPrefix);
-        if (group) {
-          group.push(entry);
-        } else {
-          groups.set(entry.directoryPrefix, [entry]);
-        }
-      }
+      const groups = groupCaptures(marked, (entry) => entry.directoryPrefix);
       for (const store of stores) {
         const entries = groups.get(store.directoryPrefix);
         if (!entries) {
@@ -263,21 +269,7 @@ function updateHistoryBlock(reason: keyof typeof recoveryAdvice): RecoveryBlock 
 type ReportCopy = Omit<Copy, "store" | "directory" | "schema"> &
   Partial<Pick<Copy, "store" | "directory" | "schema">>;
 
-function blockedRecoveryOutcome(captureId: string, block: RecoveryBlock): ReportCopy {
-  return {
-    captureId,
-    status: "not-attempted",
-    ...block,
-  };
-}
-
 const retrySelection = "Preview again, then retry the explicit --remove selection with --yes.";
-
-function markNotAttempted(copy: Copy) {
-  copy.status = "not-attempted";
-  copy.reason = "batch-stopped";
-  copy.nextStep = retrySelection;
-}
 
 async function removeSelected(
   config: OpenClawConfig,
@@ -288,14 +280,12 @@ async function removeSelected(
   env: NodeJS.ProcessEnv,
 ) {
   const retired: string[] = [];
-  for (const copy of selected) {
-    markNotAttempted(copy);
-  }
+  const byStore = groupCaptures(selected, (copy) => copy.store);
   try {
     await assertDoctorAgentLeaseAdmission(env, signal);
     for (const store of stores) {
-      const targets = selected.filter((copy) => copy.store === store.path);
-      if (!targets.length) {
+      const targets = byStore.get(store.path);
+      if (!targets) {
         continue;
       }
       const block = (await interruptedRestoreBlock(env)) ?? (await updateBlock(env));
@@ -475,7 +465,11 @@ export async function backupPostgresCleanupCommand(
           error: block.nextStep,
           reclaimableBytes: 0,
           removedBytes: 0,
-          copies: Array.from(ids, (id) => blockedRecoveryOutcome(id, block)),
+          copies: Array.from(ids, (captureId): ReportCopy => ({
+            captureId,
+            status: "not-attempted",
+            ...block,
+          })),
         };
       }
       const scope = await readDoctorPostgresStores(env, config);
@@ -486,10 +480,11 @@ export async function backupPostgresCleanupCommand(
         signal,
       );
       const selected = copies.filter((copy) => ids.has(copy.captureId));
+      const byId = groupCaptures(selected, (copy) => copy.captureId);
       const missing: ReportCopy[] = [];
       let refusal: string | undefined;
       for (const id of ids) {
-        const matches = selected.filter((copy) => copy.captureId === id);
+        const matches = byId.get(id) ?? [];
         const copy = matches[0];
         if (!copy) {
           const nextStep = "Capture not found. Preview with --dry-run and check the selected IDs.";
@@ -530,10 +525,12 @@ export async function backupPostgresCleanupCommand(
             : 0),
         0,
       );
-      if (authority && refusal) {
+      if (authority) {
         for (const copy of selected) {
           if (copy.status === "candidate") {
-            markNotAttempted(copy);
+            copy.status = "not-attempted";
+            copy.reason = "batch-stopped";
+            copy.nextStep = retrySelection;
           }
         }
       }
@@ -603,24 +600,22 @@ export async function backupPostgresCleanupCommand(
       }
       return report;
     };
-    if (restore || !options.yes) {
-      const report = await withArtifactPreservingStateReads(() => run());
-      if (!report.complete) {
-        runtime.exit(1);
-      }
-      return report;
+    const apply = options.yes && !restore;
+    if (apply) {
+      await assertOpenClawStateWriteAllowedAtPath({
+        databasePath: resolveOpenClawStateSqlitePath(env),
+        env,
+        recoverOrphanedSidecars: false,
+        signal,
+      });
     }
-    await assertOpenClawStateWriteAllowedAtPath({
-      databasePath: resolveOpenClawStateSqlitePath(env),
-      env,
-      recoverOrphanedSidecars: false,
-      signal,
-    });
-    const result = await withDoctorSqliteMaintenanceLock({
-      env,
-      operation: "PostgreSQL recovery cleanup",
-      run,
-    });
+    const result = apply
+      ? await withDoctorSqliteMaintenanceLock({
+          env,
+          operation: "PostgreSQL recovery cleanup",
+          run,
+        })
+      : await withArtifactPreservingStateReads(() => run());
     if (!result.complete) {
       runtime.exit(1);
     }

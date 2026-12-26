@@ -103,6 +103,25 @@ type Seeded = {
   descriptor: Awaited<ReturnType<typeof workboardPortFixture>>["descriptor"];
 };
 
+function captureStore({ namespace, storeId, anchorPath }: Seeded) {
+  return { namespace, storeId, directoryPrefix: `${anchorPath}.pre-startup-migration-` };
+}
+
+function serverCaptureDatabase(config: OpenClawConfig) {
+  return {
+    ...config.database,
+    postgres: { ...config.database?.postgres, recoveryCaptures: "server" as const },
+  };
+}
+
+async function readCaptureMarker(client: Client, schema: string) {
+  const { rows } = await client.query<{ note: string }>(
+    "SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note",
+    [schema],
+  );
+  return rows[0]!.note;
+}
+
 async function captureLockWaiters(client: Client, table: string) {
   return (
     await client.query("SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted", [
@@ -244,10 +263,7 @@ it.skipIf(!connection)("retires server captures through supervised migrate and f
     async ({ state, client, namespace, namespaces, storeId, anchorPath, config }) => {
       await state.writeConfig({
         ...config,
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const doctorRun = vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue();
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -545,25 +561,17 @@ it.skipIf(!connection)(
           (await backupDoctorPostgresMigration(anchorPath, input, { assertAdmission() {} }))
             .changes,
         );
-        const server = {
-          ...input,
-          serverRecoveryCaptures: true as const,
-        };
         const captures: { directory: string; schema: string }[] = [];
         let restored: string | undefined;
         for (let round = 0; round < 5; round++) {
-          const { changes } = await withDoctorRetention({ maxEntries: 2 }, () =>
-            backupDoctorPostgresMigration(anchorPath, server, { assertAdmission() {} }),
+          const saved = await withDoctorRetention({ maxEntries: 2 }, () =>
+            captureDoctorServer({ anchorPath, namespaces }),
           );
-          const directory = savedDirectory(changes);
-          const { schema } = await verifyMatchedPostgresBackup(directory, "exact");
-          assert(schema);
-          namespaces.add(schema);
-          captures.push({ directory, schema });
+          captures.push(saved);
           if (round === 0) {
             restored = (
               await preparePostgresRestore({
-                directory,
+                directory: saved.directory,
                 anchorPath: state.path("restored.sqlite"),
                 config,
                 profile: "exact",
@@ -600,32 +608,12 @@ it.skipIf(!connection)(
 it.skipIf(!connection)(
   "retires Doctor server captures older than the retention age but never the newest",
   () =>
-    withSeededWorkboard(async ({ client, namespaces, anchorPath }) => {
-      assert(connection);
-      const server = {
-        connection,
-        schemaPrefix: "openclaw",
-        serverRecoveryCaptures: true as const,
-      };
-      const capture = async () => {
-        const directory = savedDirectory(
-          (
-            await withDoctorRetention({ maxAgeDays: 7 }, () =>
-              backupDoctorPostgresMigration(anchorPath, server, { assertAdmission() {} }),
-            )
-          ).changes,
-        );
-        const { schema } = await verifyMatchedPostgresBackup(directory, "exact");
-        assert(schema);
-        namespaces.add(schema);
-        return { directory, schema };
-      };
-      const age = async (directory: string, days: number) => {
-        const file = path.join(directory, "manifest.json");
-        const manifest = JSON.parse(await fs.readFile(file, "utf8"));
-        manifest.createdAt = new Date(Date.now() - days * 86_400_000).toISOString();
-        await fs.writeFile(file, JSON.stringify(manifest));
-      };
+    withSeededWorkboard(async (seeded) => {
+      const { client } = seeded;
+      const capture = () =>
+        withDoctorRetention({ maxAgeDays: 7 }, () => captureDoctorServer(seeded));
+      const age = (directory: string, days: number) =>
+        dateCapture(directory, new Date(Date.now() - days * 86_400_000).toISOString());
       const old = await capture();
       const recent = await capture();
       await age(old.directory, 8);
@@ -746,7 +734,7 @@ it.skipIf(!connection).each(["clock reversal", "timestamp tie", "third capture",
               : "2098-01-01T00:00:00.000Z",
         );
         await client.query(`UPDATE "${namespace}".workboard_cards SET title = 'Migrated'`);
-        const second = await captureDoctorServer(seeded, { assertAdmission() {} });
+        const second = await captureDoctorServer(seeded);
         expect(await present(original.directory)).toBe(true);
         expect(await schemaExists(client, original.schema)).toBe(true);
         expect(await present(old.directory)).toBe(false);
@@ -1023,13 +1011,7 @@ it
         }
         await fs.rm(directory, { recursive: true });
       }
-      const readMarker = async () =>
-        (
-          await client.query<{ note: string }>(
-            "SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note",
-            [old.schema],
-          )
-        ).rows[0]!.note;
+      const readMarker = () => readCaptureMarker(client, old.schema);
       const initialMarker = await readMarker();
       const run = () => withDoctorRetention({ maxAgeDays: 1 }, capture);
       const rename = fs.rename;
@@ -1203,9 +1185,7 @@ it.skipIf(!connection).for(["table", "schema"])(
         await publisher.query(`SET lock_timeout = '2s'; CREATE PUBLICATION ${publication}`);
         let published = false;
         await pruneOrphanedPostgresCaptures(client, {
-          namespace: seeded.namespace,
-          storeId: seeded.storeId,
-          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+          ...captureStore(seeded),
           async assertCurrent() {
             if (published) {
               return;
@@ -1761,9 +1741,7 @@ it.skipIf(!connection)("reserves cancellation only for work before a PostgreSQL 
     const old = await captureDoctorServer(seeded);
     const prune = (manualOnly?: "startup" | "update") =>
       prunePostgresSchemaCaptures(seeded.config, {
-        namespace: seeded.namespace,
-        storeId: seeded.storeId,
-        directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+        ...captureStore(seeded),
         signal: new AbortController().signal,
         manualOnly,
         assertCurrent() {},
@@ -1813,9 +1791,7 @@ it.skipIf(!connection)("reclaims a manually removed capture without directory sy
     try {
       await expect(
         prunePostgresSchemaCaptures(seeded.config, {
-          namespace: seeded.namespace,
-          storeId: seeded.storeId,
-          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+          ...captureStore(seeded),
           assertCurrent() {},
         }),
       ).resolves.toEqual([old.schema]);
@@ -1847,9 +1823,7 @@ it.skipIf(!connection).each([
       let markerCommit: string | undefined;
       let dropCommit: string | undefined;
       await pruneOrphanedPostgresCaptures(seeded.client, {
-        namespace: seeded.namespace,
-        storeId: seeded.storeId,
-        directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+        ...captureStore(seeded),
         async assertCurrent() {
           const { rows } = await seeded.client.query<{
             mode: string;
@@ -1887,20 +1861,12 @@ it.skipIf(!connection)("requires a confirmed marker before removing staged recov
     const warn = vi.fn();
     const abort = new AbortController();
     const params = {
-      namespace: seeded.namespace,
-      storeId: seeded.storeId,
-      directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+      ...captureStore(seeded),
       assertCurrent() {},
       signal: abort.signal,
       warn,
     };
-    const marker = async () =>
-      (
-        await seeded.client.query<{ note: string }>(
-          "SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note",
-          [old.schema],
-        )
-      ).rows[0]!.note;
+    const marker = () => readCaptureMarker(seeded.client, old.schema);
     const original = await marker();
     await withPostgresConnection(
       { connection, schemaPrefix: "openclaw" },
@@ -1998,9 +1964,7 @@ it.skipIf(!connection)("requires sync on retry even after removing the staged di
       ).toEqual([{ owner: seeded.storeId }]);
       await expect(
         pruneOrphanedPostgresCaptures(seeded.client, {
-          namespace: seeded.namespace,
-          storeId: seeded.storeId,
-          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+          ...captureStore(seeded),
           assertCurrent() {},
         }),
       ).rejects.toThrow("ENOTSUP");
@@ -2046,9 +2010,7 @@ it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
         expect(await present(saved.directory)).toBe(true);
         await expect(
           pruneOrphanedPostgresCaptures(seeded.client, {
-            namespace: seeded.namespace,
-            storeId: seeded.storeId,
-            directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+            ...captureStore(seeded),
             assertCurrent() {},
           }),
         ).rejects.toThrow(failure);
@@ -2083,13 +2045,7 @@ it.skipIf(!connection)(
       const original = await recoveryFiles();
       const extra = path.join(staged, ".DS_Store");
       await fs.writeFile(extra, "unrelated");
-      const readMarker = async () =>
-        (
-          await seeded.client.query<{ note: string }>(
-            "SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note",
-            [old.schema],
-          )
-        ).rows[0]!.note;
+      const readMarker = () => readCaptureMarker(seeded.client, old.schema);
       const marker = await readMarker();
       const saved = await captureDoctorServer(seeded);
       expect(await readMarker()).toBe(marker);
@@ -2282,9 +2238,7 @@ it.skipIf(!connection)("rolls back a blocked schema drop when maintenance custod
     await seeded.client.query(`BEGIN; LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
     let owned = true;
     const pending = prunePostgresSchemaCaptures(seeded.config, {
-      storeId: seeded.storeId,
-      namespace: seeded.namespace,
-      directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+      ...captureStore(seeded),
       assertCurrent() {
         if (!owned) {
           throw new Error("maintenance ownership lost");
@@ -2311,9 +2265,7 @@ it.skipIf(!connection)("rechecks custody before every orphan schema drop", () =>
     const dropped: string[] = [];
     await expect(
       prunePostgresSchemaCaptures(seeded.config, {
-        storeId: seeded.storeId,
-        namespace: seeded.namespace,
-        directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+        ...captureStore(seeded),
         dropped,
         assertCurrent() {
           if (dropped.length) {
@@ -2665,10 +2617,7 @@ it.skipIf(!connection)(
         const env = { ...state.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
         const selection = await resolveDatabaseEngineSelection(
           {
-            database: {
-              ...config.database,
-              postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-            },
+            database: serverCaptureDatabase(config),
           },
           env,
         );
@@ -2776,10 +2725,7 @@ it.skipIf(!connection)("discovers live anchors once per Doctor recovery pass", (
     namespaces.add(other.namespace);
     const selection = await resolveDatabaseEngineSelection(
       {
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       },
       state.env,
     );
@@ -2826,10 +2772,7 @@ it.skipIf(!connection)(
       const cfg = {
         ...config,
         session: { store: external },
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" as const },
-        },
+        database: serverCaptureDatabase(config),
       };
       await state.writeConfig(cfg);
       const selection = await resolveDatabaseEngineSelection(cfg, state.env);
@@ -2875,10 +2818,7 @@ it.skipIf(!connection)(
       const original = await fs.readFile(external);
       await state.writeConfig({
         session: { store: external },
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const runtime = createTestRuntime();
       const preview = await backupPostgresCleanupCommand(runtime, {}, state.env);
@@ -2938,10 +2878,7 @@ it.skipIf(!connection).each(["delete", "wal"] as const)(
       await closeOpenClawStateDatabaseAsync();
       await state.writeConfig({
         session: { store: path.join(state.stateDir, "shared.json") },
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const old = await legacyAgentCapture(
         { client, namespaces, agentPath },
@@ -2987,10 +2924,7 @@ it.skipIf(!connection)("explains a reporting view protecting a legacy PostgreSQL
   withSeededAgent(async (seeded) => {
     const { state, config, client, namespaces, agentPath } = seeded;
     await state.writeConfig({
-      database: {
-        ...config.database,
-        postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-      },
+      database: serverCaptureDatabase(config),
     });
     const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
     const unrelated = await legacyAgentCapture(seeded, "2000-02-01T00:00:00.000Z");
@@ -3053,10 +2987,7 @@ it.skipIf(!connection).each(["directory sync", "active lease"] as const)(
     withSeededAgent(async (seeded) => {
       const { state, config, client, agentPath, namespaces } = seeded;
       await state.writeConfig({
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const selected = [
         await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z"),
@@ -3125,10 +3056,7 @@ it.skipIf(!connection).each(["staged", "marker-only"] as const)(
     withSeededAgent(async (seeded) => {
       const { state, config, client, agentPath, namespaces } = seeded;
       await state.writeConfig({
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
       const untouched = await legacyAgentCapture(seeded, "2000-02-01T00:00:00.000Z");
@@ -3260,10 +3188,7 @@ it.skipIf(!connection).each(["running", "failed", "rolled-back", "succeeded"] as
     withSeededAgent(async (seeded) => {
       const { state, client, config, agentPath, namespaces } = seeded;
       await state.writeConfig({
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const selected = [
         await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z"),
@@ -3384,10 +3309,7 @@ it.skipIf(!connection).each(["before-cleanup", "between-stores"] as const)(
     withSeededAgent(async (seeded) => {
       const { state, client, config, agentPath, namespaces } = seeded;
       await state.writeConfig({
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const otherPath = path.join(state.agentDir("other"), "openclaw-agent.sqlite");
       await fs.mkdir(path.dirname(otherPath), { recursive: true });
@@ -3520,10 +3442,7 @@ it.skipIf(!connection)(
     withSeededAgent(async (seeded) => {
       const { state, client, namespace, namespaces, agentPath, config } = seeded;
       await state.writeConfig({
-        database: {
-          ...config.database,
-          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
-        },
+        database: serverCaptureDatabase(config),
       });
       const capture = () => captureDoctorServer({ anchorPath: agentPath, namespaces });
       const legacy = (date: string) => legacyAgentCapture(seeded, date);

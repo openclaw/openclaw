@@ -11,7 +11,11 @@ import {
   updateDoctorMigrationContext,
 } from "../infra/update-doctor-migration-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import type { PostgresCleanupRetry } from "../snapshot/database-backup-core.worker.js";
+import {
+  assertRetirementEntries,
+  listDoctorPostgresCaptures,
+  type PostgresCleanupRetry,
+} from "../snapshot/database-backup-core.worker.js";
 import {
   capturePostgresBackup,
   fingerprintPostgresBackup,
@@ -130,14 +134,7 @@ async function selectExpiredServerCaptures(params: {
   for (const { directory, schema, createdAt } of captures) {
     signal?.throwIfAborted();
     try {
-      const files = await fs.readdir(directory);
-      if (
-        files.length !== 2 ||
-        !files.includes("manifest.json") ||
-        !files.includes("anchor.sqlite")
-      ) {
-        throw new Error("Unexpected files in PostgreSQL recovery capture.");
-      }
+      await assertRetirementEntries(directory, true);
       const expired =
         limits.maxAgeDays !== undefined && now - createdAt > limits.maxAgeDays * DAY_MS;
       if (!expired && slots > 0) {
@@ -253,8 +250,6 @@ export async function backupDoctorPostgresMigration(
       if (!input.serverRecoveryCaptures) {
         const { withDatabasePortConnection } =
           await import("../infra/database-engine/port-provider.js");
-        const { listDoctorPostgresCaptures } =
-          await import("../snapshot/database-backup-core.worker.js");
         const hasCaptures = await withDatabasePortConnection(
           config,
           async (client) => (await listDoctorPostgresCaptures(client, [prefix])).length > 0,
