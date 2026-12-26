@@ -120,9 +120,10 @@ export function sanitizeRenderableText(text: string): string {
   return applyRtlIsolation(sanitizeTerminalControlsAndBinary(text));
 }
 
-export function sanitizeRenderableLine(text: string): string {
-  const line = sanitizeTerminalControlsAndBinary(text).replace(/\s+/gu, " ").trim();
-  return applyRtlIsolation(line);
+export function sanitizeRenderableLine(text: string, preserveSpaces = false): string {
+  const safe = sanitizeTerminalControlsAndBinary(text);
+  const line = preserveSpaces ? safe.replace(/[^\S ]+/gu, " ") : safe.replace(/\s+/gu, " ").trim();
+  return applyRtlIsolation(line.trim() ? line : "");
 }
 
 export function formatTuiErrorMessage(error: unknown): string {
