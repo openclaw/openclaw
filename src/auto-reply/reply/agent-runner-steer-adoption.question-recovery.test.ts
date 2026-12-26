@@ -68,11 +68,13 @@ describe("question response custody through reply adoption", () => {
     try {
       expect(shouldWaitForAutomation(runId, "telegram")).toBe(false);
       expect(shouldWaitForAutomation(runId, "webchat")).toBe(true);
+      registerAgentRunContext(runId, { scheduledToolsRestricted: true });
+      expect(shouldWaitForAutomation(runId, "telegram")).toBe(true);
     } finally {
       clearAgentRunContext(runId);
     }
   });
-  const owners = ["hidden", "silent", "checking", "no_change"];
+  const owners = ["hidden", "silent", "restricted", "checking", "no_change"];
   it.for(owners)("queues behind %s runs", async (mode, { signal }) => {
     const key = `agent:main:${mode}-followup`;
     const first = createQueueTestRun({
@@ -107,21 +109,23 @@ describe("question response custody through reply adoption", () => {
           "accepted-backing-work",
           mode === "silent"
             ? { sessionEventDelivery: false }
-            : mode === "hidden"
-              ? { isControlUiVisible: false, projectSessionMessages: false }
-              : {
-                  cronRunsByJobId: new Map([
-                    [
-                      "job",
-                      {
-                        nextCheckEnabled: false,
-                        ...(mode === "no_change"
-                          ? { result: { outcome: "no_change" as const } }
-                          : {}),
-                      },
-                    ],
-                  ]),
-                },
+            : mode === "restricted"
+              ? { scheduledToolsRestricted: true }
+              : mode === "hidden"
+                ? { isControlUiVisible: false, projectSessionMessages: false }
+                : {
+                    cronRunsByJobId: new Map([
+                      [
+                        "job",
+                        {
+                          nextCheckEnabled: false,
+                          ...(mode === "no_change"
+                            ? { result: { outcome: "no_change" as const } }
+                            : {}),
+                        },
+                      ],
+                    ]),
+                  },
         );
         for (const run of [
           first,

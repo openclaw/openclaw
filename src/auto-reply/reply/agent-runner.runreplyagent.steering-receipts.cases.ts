@@ -110,7 +110,10 @@ export function registerSteeringReceiptCases({
       active.setPhase("running");
       try {
         if (allowCollaborativeSteering === false) {
-          registerAgentRunContext(activeBackendRunId, { sessionEventDelivery: false });
+          registerAgentRunContext(activeBackendRunId, {
+            sessionEventDelivery: false,
+            scheduledToolsRestricted: true,
+          });
         }
         await candidate.run();
         expect(runState.admission).toEqual({
