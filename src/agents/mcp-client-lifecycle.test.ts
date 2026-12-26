@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
+import * as logger from "../logger.js";
 import { disposeMcpClient } from "./mcp-client-lifecycle.js";
 
 type DisposeSession = Parameters<typeof disposeMcpClient>[0];
@@ -26,10 +28,13 @@ function never(): Promise<void> {
 
 describe("disposeMcpClient", () => {
   it("confirms local closure when a streamable-HTTP server holds the session DELETE", async () => {
+    const termination = createDeferred();
+    const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
     const closeTransport = vi.fn(async () => {});
     const closeClient = vi.fn(async () => {});
     const outcome = await disposeMcpClient(
-      session({ terminateSession: never, closeTransport, closeClient }),
+      session({ terminateSession: () => termination.promise, closeTransport, closeClient }),
       50,
     );
     // A held DELETE is server-side cleanup that never confirms; it must not keep the local
@@ -37,9 +42,15 @@ describe("disposeMcpClient", () => {
     expect(outcome).toBe("closed");
     expect(closeTransport).toHaveBeenCalledOnce();
     expect(closeClient).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("did not settle in time"));
+    termination.reject(new Error("remote termination deadline expired"));
+    await expect(termination.promise).rejects.toThrow("remote termination deadline expired");
+    expect(warn).toHaveBeenCalledOnce();
   });
 
   it("confirms closure when the remote termination rejects", async () => {
+    const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
     const outcome = await disposeMcpClient(
       session({
         terminateSession: async () => {
@@ -49,6 +60,7 @@ describe("disposeMcpClient", () => {
       50,
     );
     expect(outcome).toBe("closed");
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("was not confirmed"));
   });
 
   it("keeps the uncertain outcome when the local client close stalls", async () => {

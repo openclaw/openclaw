@@ -1,4 +1,5 @@
 import { SdkHttpError, type Client, type Transport } from "@modelcontextprotocol/client";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { logWarn } from "../logger.js";
 import { settlesWithin } from "../shared/settle-within.js";
@@ -169,22 +170,27 @@ export async function disposeMcpClient(
   try {
     const graceful = (async () => {
       if (session.transportType === "streamable-http") {
-        const remoteTermination = (async () => {
+        const remoteTermination = (async (): Promise<"terminated" | "rejected"> => {
           try {
             await session.transport.terminateSession?.();
+            return "terminated";
           } catch {
-            logWarn(
-              "bundle-mcp: remote session termination was not confirmed; continuing local cleanup",
-            );
+            return "rejected";
           }
         })();
-        const terminated = await settlesWithin(
+        const termination = await raceWithTimeout(
           remoteTermination,
           Math.min(timeoutMs, REMOTE_SESSION_TERMINATION_BUDGET_MS),
+          () => "timed-out" as const,
+          { ref: false },
         );
-        if (!terminated) {
+        if (termination === "timed-out") {
           logWarn(
             "bundle-mcp: remote session termination did not settle in time; continuing local cleanup",
+          );
+        } else if (termination === "rejected") {
+          logWarn(
+            "bundle-mcp: remote session termination was not confirmed; continuing local cleanup",
           );
         }
       }
