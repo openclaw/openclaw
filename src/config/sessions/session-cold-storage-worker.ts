@@ -81,8 +81,12 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
-import { deleteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
+import {
+  deleteSessionTranscriptFtsRowsInTransaction,
+  selectSessionTranscriptFtsDeletePage,
+} from "./session-transcript-fts.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
+import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import {
   createSessionTranscriptTurnKernel,
   sqliteSessionTranscriptTurnRebound,
@@ -241,7 +245,8 @@ export function sweepSessionColdInTransaction(
   input: { sessionId: string; afterSeq?: number; maxRows: number },
   preparedNavigation?: PreparedColdNavigationSlice,
 ): { rows: number; afterSeq?: number; phaseComplete?: true } {
-  if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
+  const archive = readSessionColdTranscript(database.db, input.sessionId);
+  if (archive?.storage !== "file") {
     return { rows: 0 };
   }
   return withSqliteDatabaseWriteScope(
@@ -257,10 +262,19 @@ export function sweepSessionColdInTransaction(
           preparedNavigation,
         );
       }
-      const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
-        maxRows: input.maxRows,
-      });
-      if (rows >= input.maxRows) {
+      const page =
+        input.maxRows > 1 &&
+        archive.raw_bytes > TRANSCRIPT_PAYLOAD_SLICE_BYTES &&
+        !isPostgresSqlConnection(database.db)
+          ? selectSessionTranscriptFtsDeletePage(
+              database.db,
+              input.sessionId,
+              input.maxRows,
+              TRANSCRIPT_PAYLOAD_SLICE_BYTES,
+            )
+          : { maxRows: input.maxRows };
+      const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, page);
+      if (rows >= page.maxRows) {
         return { rows };
       }
       const db = getNodeSqliteKysely<DB>(database.db);
