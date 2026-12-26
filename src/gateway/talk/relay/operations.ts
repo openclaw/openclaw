@@ -53,6 +53,7 @@ import {
   cancelRelayTurn,
   drainingRelaySessions,
   ensureRelayTurn,
+  openRelayToolCallIds,
   relaySessions,
   resolveRelayProviderToolCallId,
   retireRelayAgentRuns,
@@ -337,15 +338,27 @@ export function submitTalkRealtimeRelayToolResult(params: {
     .find((handle) => handle.id === params.callId);
 
   const final = params.options?.willContinue !== true;
+  const stopped = session.toolCalls.isStopped(params.callId);
+  if (stopped && !final) {
+    return;
+  }
+  const quiet = stopped ? suppressedToolResultOptions(session) : undefined;
+  const options = quiet ?? params.options;
+  const resultToSubmit =
+    stopped && !quiet
+      ? buildRealtimeVoiceAgentCancelProviderResult(
+          "The person stopped this request in the chat. Do not restart it.",
+        )
+      : params.result;
   const { result, onAccepted: onLateResultAccepted } =
-    final && !cancelledAgentCall && params.options?.suppressResponse !== true
-      ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), params.result)
-      : { result: params.result, onAccepted: undefined };
+    final && !cancelledAgentCall && !stopped && options?.suppressResponse !== true
+      ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), resultToSubmit)
+      : { result: resultToSubmit, onAccepted: undefined };
 
   if (forcedConsult) {
     return submitForcedTalkRealtimeRelayToolResult(session, forcedConsult, {
       result,
-      options: params.options,
+      options: stopped ? { suppressResponse: true } : options,
       onAccepted: onLateResultAccepted,
     });
   }
@@ -380,7 +393,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
   }
   if (
-    params.options?.suppressResponse === true &&
+    options?.suppressResponse === true &&
     session.bridge.bridge.supportsToolResultSuppression === false
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
@@ -410,7 +423,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
       session,
       callId: params.callId,
       result,
-      options: params.options,
+      options,
       onAccepted,
     });
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
@@ -419,7 +432,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     session.bridge.submitToolResult(
       resolveRelayProviderToolCallId(session, params.callId),
       result,
-      params.options,
+      options,
     );
   const pendingWorking = session.pendingWorkingToolResults.get(params.callId);
   if (pendingWorking) {
@@ -668,19 +681,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     nativeCallIds: session.harness.forcedConsults.nativeCallIds(handle),
   }));
   const forcedNativeCallIds = new Set(forcedConsults.flatMap(({ nativeCallIds }) => nativeCallIds));
-  const rootCallIds = new Set([
-    ...session.activeAgentToolCalls.keys(),
-    ...forcedConsults.map(({ handle }) => handle.id),
-  ]);
-  for (const [callId, providerCallId] of session.providerToolCallIds) {
-    if (
-      !forcedNativeCallIds.has(providerCallId) &&
-      !session.toolCalls.isAgentCompleted(callId) &&
-      !session.toolCalls.isProviderCompleted(providerCallId)
-    ) {
-      rootCallIds.add(callId);
-    }
-  }
+  const rootCallIds = openRelayToolCallIds(session);
   const terminalEpoch = ++session.toolResultEpoch;
   session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {

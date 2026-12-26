@@ -97,6 +97,8 @@ After a turn, a node can keep up to two idle workers for up to two minutes so fo
 
 When a host disconnects, its sessions stay assigned to it. Control UI shows **Device offline**, and `sessions.list` and `sessions.describe` show `runner: { kind: "device", status: "offline" }`. Retry the turn after the device returns.
 
+If the device disconnects while its workspace is still being copied, the chat shows **Waiting for the device to reconnect**. The copy starts again when the device returns, and then your message runs. To cancel the message instead, choose **Stop**. In a new chat, setup still finishes when the device returns, and you can then send a message as usual. In a chat whose device session was stopped earlier, choose **Restart session…** once the device is back. A Gateway restart while the chat waits also cancels the message; choose **Restart session…** once the device is back. If the device was cloning a repository instead of receiving a copy, setup does not repeat. Choose **Restart session…** once it is back.
+
 <Warning>
 **Continue on Gateway…** is destructive. It continues from the last Gateway-synced workspace without replaying the interrupted turn, so unsynced device files and in-flight work may be lost.
 </Warning>
