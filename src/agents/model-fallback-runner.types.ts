@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type {
   ModelFallbackErrorHandler,
   ModelFallbackResultClassifier,
@@ -23,7 +24,10 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   stickySessionFallback?: boolean;
   stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
-  resolveCandidatePin?: (candidate: ModelFallbackCandidate) => string | undefined;
+  resolveCandidatePin?: (
+    candidate: ModelFallbackCandidate,
+    store?: AuthProfileStore,
+  ) => string | undefined;
   stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown, pin?: string) => boolean;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;

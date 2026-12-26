@@ -79,7 +79,8 @@ export function planModelFallback(
       };
       const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
       const eligiblePin = [
-        params.resolveCandidatePin?.(candidate) ?? params.userLockedAuthProfileId?.trim(),
+        params.resolveCandidatePin?.(candidate, authStore) ??
+          params.userLockedAuthProfileId?.trim(),
         candidate.configuredFallbackProfileId,
       ].find(
         (profileId) =>

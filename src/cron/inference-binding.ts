@@ -1,7 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { classifyOAuthRefreshFailureError } from "../agents/auth-profiles/oauth-refresh-failure.js";
+import { createSelectedAuthProfileUnavailableError } from "../agents/auth-profiles/selection-error.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { FailoverError } from "../agents/failover/error.js";
 import type { FallbackAttempt, ModelFallbackCandidate } from "../agents/model-fallback.types.js";
+import { refuseMissingCronPinnedAccount } from "../gateway/operator-refusal.js";
 import { isDetachedCronSessionTarget } from "./session-target.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -62,7 +65,7 @@ export function resolveCronFallbackAuth(
 
 export function resolveCronFallbackPolicy(
   job: CronStoredJob | undefined,
-  current: { provider: string },
+  current: { provider: string; authProfileId?: string },
 ) {
   if (job?.inferenceBinding?.authRequirement !== "subscription") {
     return undefined;
@@ -81,13 +84,29 @@ export function resolveCronFallbackPolicy(
   };
   return {
     stopAfterAttempt,
-    resolveCandidatePin: (candidate: ModelFallbackCandidate) =>
-      resolveCronFallbackAuth(
+    resolveCandidatePin: (candidate: ModelFallbackCandidate, store?: AuthProfileStore) => {
+      const pin = resolveCronFallbackAuth(
         job,
         current,
         candidate.provider,
         candidate.configuredFallbackProfileId,
-      )?.authProfileId,
+      )?.authProfileId;
+      const saved = resolveCronSubscriptionPin(job, candidate.provider);
+      if (
+        saved &&
+        (pin ?? current.authProfileId) === saved &&
+        store?.profiles[saved]?.type === "api_key"
+      ) {
+        throw refuseMissingCronPinnedAccount(
+          createSelectedAuthProfileUnavailableError({
+            provider: candidate.provider,
+            modelId: candidate.model,
+            profileId: saved,
+          }),
+        );
+      }
+      return pin;
+    },
   };
 }
 

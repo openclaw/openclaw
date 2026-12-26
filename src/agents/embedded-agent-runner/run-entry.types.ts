@@ -5,6 +5,7 @@ import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.ty
 import type { PluginHookBeforeModelResolveResult } from "../../plugins/hook-before-agent-start.types.js";
 import type { PreparedAgentRunAdmission } from "../admitted-run-context.js";
 import type { AssistantErrorTranscript } from "../assistant-error-transcript.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import type { ContextEngineTurnAttemptFacts } from "../harness/context-engine-turn-outbox.js";
 import type { ModelFallbackProbeOptions } from "../model-fallback-attempt.js";
@@ -91,7 +92,10 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
-    resolveCandidatePin?: (candidate: ModelFallbackCandidate) => string | undefined;
+    resolveCandidatePin?: (
+      candidate: ModelFallbackCandidate,
+      store?: AuthProfileStore,
+    ) => string | undefined;
     stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown, pin?: string) => boolean;
     pinnedHarnessId?: string;
     resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;

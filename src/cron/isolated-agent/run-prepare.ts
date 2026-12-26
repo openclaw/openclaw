@@ -634,7 +634,11 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
                   preflight.modelFallbacksOverride?.length &&
                   isMissingCronPinnedProfile(error, backup)
                 ) {
-                  return { profileId: backup, source: "user" as const };
+                  return {
+                    profileId: backup,
+                    source: "user" as const,
+                    routeRequirement: undefined,
+                  };
                 }
                 if (isMissingCronPinnedProfile(error, legacyProfileId)) {
                   logWarn(

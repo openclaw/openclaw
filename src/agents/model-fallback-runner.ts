@@ -149,7 +149,7 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
-  let lastPin: string | undefined;
+  let stopped = false;
   let requestedModelMemoryNotice: typeof MODEL_MEMORY_FAILURE_NOTICE | undefined;
   let transcriptRejection:
     | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
@@ -212,18 +212,7 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  const shouldStop = () => {
-    const previous = attempts.at(-1);
-    return (
-      previous &&
-      params.stopAfterAttempt?.(
-        previous,
-        previous.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : lastError,
-        lastPin,
-      )
-    );
-  };
-  for (let i = 0; i < candidates.length && !shouldStop(); i += 1) {
+  for (let i = 0; i < candidates.length && !stopped; i += 1) {
     const candidate = candidates.at(i);
     if (!candidate) {
       throw new Error(`Missing model fallback candidate at index ${i}`);
@@ -264,25 +253,38 @@ async function runWithModelFallbackInternal<T>(
     const observeCandidateDecision = (
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
-    ) => observeDecision({ decision, ...candObs, ...extra });
+    ) =>
+      observeDecision({
+        decision,
+        ...candObs,
+        ...extra,
+        ...(stopped ? { nextCandidate: undefined } : {}),
+      });
     let candidateAuthProfileReason: FallbackAttempt["authProfileReason"];
     const pushSkippedAttempt = (
       reason: FailoverReason,
       details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
-    ) =>
-      attempts.push({
+    ) => {
+      const attempt: FallbackAttempt = {
         ...candidateRef,
         ...details,
         ...(candidateAuthProfileReason ? { authProfileReason: candidateAuthProfileReason } : {}),
         reason,
         code: MODEL_FALLBACK_SKIPPED_CODE,
-      });
+      };
+      attempts.push(attempt);
+      stopped = params.stopAfterAttempt?.(attempt, undefined, pin) ?? false;
+    };
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
+      if (params.stopAfterAttempt) {
+        const { reason, message } = describeFailoverError(error);
+        stopped = params.stopAfterAttempt({ ...candidateRef, reason, error: message }, error, pin);
+      }
       await observeFailedCandidate({
         attempts,
         ...candObs,
         error,
-        nextCandidate: next,
+        nextCandidate: stopped ? undefined : next,
         authProfileReason: candidateAuthProfileReason,
       });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
@@ -318,7 +320,7 @@ async function runWithModelFallbackInternal<T>(
         profileIdsByCandidate.set(candidate, candidateAuthProfileIds);
       }
     }
-    lastPin = eligiblePin ?? candidate.configuredFallbackProfileId;
+    const pin = eligiblePin ?? candidate.configuredFallbackProfileId;
     const candidateAuthScope = resolveFallbackAuthScope({
       userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
@@ -657,7 +659,6 @@ async function runWithModelFallbackInternal<T>(
     }
   }
 
-  const stopped = shouldStop();
   if (
     !stopped &&
     transcriptRejection &&
