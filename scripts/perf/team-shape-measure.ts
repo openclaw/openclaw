@@ -6,7 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.ts";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
@@ -725,27 +725,39 @@ if (isMainThread) {
     },
   ];
   const selectedVariants = values.variants?.split(",").map((name) => name.trim());
+  const linkedSidebar = selectedVariants?.includes("linked-sidebar");
+  if (linkedSidebar && selectedVariants?.length !== 1) {
+    throw new Error("Run linked-sidebar alone because it pins a parent in the fixture");
+  }
   const variants = selectedVariants
     ? selectedVariants.map((name) => {
-        const variant = allVariants.find((candidate) => candidate.name === name);
+        const source = linkedSidebar ? "sidebar-agent" : name;
+        const variant = allVariants.find((candidate) => candidate.name === source);
         if (!variant) {
           throw new Error(`--variants: unknown variant ${name}`);
         }
-        return variant;
+        return linkedSidebar ? { name, params: variant.params, stateless: true } : variant;
       })
     : allVariants;
+  const childKeys = Array.from(
+    { length: 4 },
+    (_, index) => `agent:main:dashboard:team-shape-list-child-${index}`,
+  );
   for (let index = 0; index < clientCount; index++) {
     const client = await connect();
     if (index === 0) {
       await rpc(client, "sessions.create", { key: parentKey, visibility: "shared" });
-      for (let child = 0; child < 4; child++) {
+      for (const key of childKeys) {
         await rpc(client, "sessions.create", {
-          key: `agent:main:dashboard:team-shape-list-child-${child}`,
+          key,
           parentSessionKey: parentKey,
           spawnDepth: 1,
           fork: false,
           visibility: "shared",
         });
+      }
+      if (linkedSidebar) {
+        await rpc(client, "sessions.patch", { key: parentKey, pinned: true });
       }
     }
   }
@@ -840,6 +852,18 @@ if (isMainThread) {
                     (result.count === 0 || result.totalCount === 0)
               ) {
                 throw new Error(`${variant.name}: unexpected fixture result counts`);
+              }
+              if (
+                linkedSidebar &&
+                (!Array.isArray(result.sessions) ||
+                  !result.sessions.some(
+                    (row: unknown) =>
+                      isRecord(row) &&
+                      row.key === parentKey &&
+                      isDeepStrictEqual(row.childSessions, childKeys),
+                  ))
+              ) {
+                throw new Error("Expected the sidebar parent and its four linked children");
               }
               if (
                 variant.name === "owner-counts" &&

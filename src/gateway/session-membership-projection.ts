@@ -73,6 +73,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   let disposed = false;
   let pending: Promise<void> | undefined;
   let pendingRevision = 0;
+  let pendingStoreCount = 0;
   let groups: ReadonlyMap<string, readonly GroupTarget[]> | undefined;
   const listeners = new Set<(sessionKey?: string) => void>();
   const publishMembership = (sessionKey?: string) => notifyListeners(listeners, sessionKey);
@@ -90,17 +91,31 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     );
   };
   const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
-  const needsPreparation = () => !disposed && [...stores.values()].some(storeNeedsPreparation);
+  const needsPreparation = () => !disposed && pendingStoreCount > 0;
+  function setAllPending(store: Store, all: boolean) {
+    if (store.all === all) {
+      return;
+    }
+    if (store.dirty.size === 0) {
+      pendingStoreCount += all ? 1 : -1;
+    }
+    store.all = all;
+    pendingRevision++;
+  }
   function setKeyPending(store: Store, key: string, isPending: boolean) {
     if (isPending === store.dirty.has(key)) {
       return;
     }
+    const wasPending = storeNeedsPreparation(store);
     if (isPending) {
       store.dirty.add(key);
     } else {
       store.dirty.delete(key);
     }
     if (!store.all) {
+      if (wasPending !== storeNeedsPreparation(store)) {
+        pendingStoreCount += isPending ? 1 : -1;
+      }
       pendingRevision++;
     }
   }
@@ -113,6 +128,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     }
     const next = new Map<string | symbol, Store>();
     const nextAliases = new Map<string, Store>();
+    let nextPendingStoreCount = 0;
     for (const target of targets) {
       if (typeof target.identity !== "string") {
         continue;
@@ -129,6 +145,9 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         };
         store.target = { ...target };
         next.set(target.identity, store);
+        if (storeNeedsPreparation(store)) {
+          nextPendingStoreCount++;
+        }
       } else if (
         target.discoveryAgentId != null &&
         (store.target.discoveryAgentId == null ||
@@ -150,6 +169,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       }
     }
     stores = next;
+    pendingStoreCount = nextPendingStoreCount;
     aliases = nextAliases;
     pendingRevision++;
     groups = undefined;
@@ -178,10 +198,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         }
       }
       for (const store of matching(typeof change.scope === "string" ? {} : change.scope)) {
-        if (!store.all) {
-          pendingRevision++;
-        }
-        store.all = true;
+        setAllPending(store, true);
         if (change.factsInvalidated) {
           store.facts.clear();
           store.read = undefined;
@@ -377,9 +394,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               if (keys === undefined) {
                 store.facts.clear();
                 store.dirty.clear();
-                if (!read.rerun) {
-                  pendingRevision++;
-                }
               } else {
                 for (const key of keys) {
                   store.facts.delete(key);
@@ -390,7 +404,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
                 store.facts.set(fact[0], freezeFact(fact));
               }
               store.initial = false;
-              store.all = read.rerun;
+              setAllPending(store, read.rerun);
               groups = undefined;
               if (keys === undefined) {
                 publishMembership();
@@ -540,6 +554,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     dispose() {
       disposed = true;
       stores.clear();
+      pendingStoreCount = 0;
       aliases.clear();
       listeners.clear();
       groups = undefined;
