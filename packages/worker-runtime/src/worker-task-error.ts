@@ -1,6 +1,8 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import type { Slot } from "./worker-task-pool.types.js";
 
+export class WorkerTaskQueueAbortError extends Error {}
+
 export class WorkerTaskError extends Error {
   readonly capacityAvailable?: Promise<void>;
   readonly recheckCapacity?: () =>

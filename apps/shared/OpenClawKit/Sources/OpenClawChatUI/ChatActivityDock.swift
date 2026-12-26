@@ -101,9 +101,9 @@ struct ChatActivityDock: View {
             hidden: hidden,
             filter: self.pullRequestPills,
             knownStates: self.knownPullRequestStates)
-        let hasPills = !pills.isEmpty || self.viewModel.replyTarget != nil
-        let sharesRow = hasPills && self.panels?.panel != .effort
-        let status = self.viewModel.statusStrip.current
+        let (status, draftPill) = self.viewModel.composerStatuses
+        let hasPills = draftPill != nil || !pills.isEmpty || self.viewModel.replyTarget != nil
+        let sharesRow = hasPills && draftPill == nil && self.panels?.panel != .effort
         ChatStatusStripView(
             viewModel: self.viewModel,
             spaceBelow: hasPills
@@ -141,7 +141,7 @@ struct ChatActivityDock: View {
                 viewModel: self.viewModel,
                 failedGoal: self.$failedGoal,
                 pills: pills,
-                status: sharesRow && status?.isWide == false ? status : nil,
+                status: draftPill ?? (sharesRow && status?.isWide == false ? status : nil),
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
                 visibilityScope: scope,

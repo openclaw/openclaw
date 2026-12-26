@@ -272,6 +272,18 @@ it("approves and dismisses account-scoped requests by opaque id", async () => {
   await expect(f.list()).resolves.toEqual([]);
 });
 
+it("rejects stale pairing decisions when a device fingerprint changes", async () => {
+  const f = fixture("device");
+  await f.upsert("mira", "alpha", { fingerprint: "first" });
+  const [shown] = await f.list("alpha");
+  const id = resolveChannelPairingRequestId("device", shown!);
+  await f.upsert("mira", "alpha", { fingerprint: "replacement" });
+  await expect(f.approveRequest(id, "alpha")).resolves.toBeNull();
+  await expect(f.dismiss(id)).resolves.toBeNull();
+  await expect(f.allow()).resolves.toEqual([]);
+  await expect(f.list("alpha")).resolves.toMatchObject([{ meta: { fingerprint: "replacement" } }]);
+});
+
 it("regenerates colliding codes and reports exhaustion without leaking codes", () => {
   const randomInt = vi.spyOn(crypto, "randomInt").mockImplementation(() => 0);
   let draws = 0;

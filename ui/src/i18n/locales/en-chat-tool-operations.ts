@@ -82,6 +82,13 @@ const enChatToolOperations = {
       searchingTools: "Searching tools",
       searchedTools: "Searched tools",
       searchTools: "Search tools",
+      waitingForReview: "Not sent · Waiting for review",
+      reviewUnavailable: "Review status unavailable",
+      reviewDenied: "Denied · Not sent",
+      reviewApproved: "Approved",
+      reviewRejected: "Not sent. Check your friendship before sending again.",
+      reviewUnconfirmed: "Send unconfirmed. Check with your friend before sending again.",
+      reviewHeld: "Review closed",
       conversationDelivery: {
         sent: "Sent to conversation",
         queued: "Message queued",

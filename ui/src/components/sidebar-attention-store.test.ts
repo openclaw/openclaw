@@ -384,6 +384,31 @@ describe("sidebar attention source publication", () => {
     expectLabels();
   });
 
+  it.each([true, false])(
+    "uses health received while connecting in a hidden tab on return (complete: %s)",
+    async (complete) => {
+      const visibility = visibilityControl();
+      visibility("hidden");
+      const fallback = pending(healthSnapshot());
+      const harness = runtimeGateway(
+        () => ({}),
+        "operator.admin",
+        () => fallback.promise,
+      );
+      const overloaded = healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } });
+      harness.emitEvent("health", complete ? overloaded : { ok: true });
+      expectCalls(harness.request, 0, ["health", "system.info"]);
+      visibility("visible");
+      await settleRefresh();
+      expectLabels(...(complete ? ["Gateway overload"] : []));
+      expectCalls(harness.request, complete ? 0 : 1, ["health"]);
+      expectCalls(harness.request, 1, ["system.info"]);
+      fallback.resolve(overloaded);
+      await settleRefresh();
+      expectLabels("Gateway overload");
+    },
+  );
+
   it("samples only the state volume on visible ticks and waits for disk headroom before clearing", async () => {
     vi.useFakeTimers();
     const visibility = visibilityControl();
