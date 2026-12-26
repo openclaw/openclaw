@@ -1,9 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareMemoryRuntimeReload } from "../plugins/memory-runtime.js";
-import {
-  withPluginRegistryPreparationScope,
-  type PluginRegistryPreparationScope,
-} from "../plugins/registry-lifecycle.js";
+import { withPluginRegistryPreparationScope } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { startPluginServices, type PluginServicesHandle } from "../plugins/services.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
@@ -30,9 +27,8 @@ export function createPluginReloadServices(
     config: OpenClawConfig,
     onHandle: (handle: PluginServicesHandle) => void,
     deferStartForPluginIds?: ReadonlySet<string>,
-    preparation?: PluginRegistryPreparationScope,
-  ) => {
-    const startServices = () =>
+  ) =>
+    withPluginRegistryPreparationScope(registry, () =>
       startPluginServices({
         scheduler: runtime.scheduler,
         registry,
@@ -44,11 +40,8 @@ export function createPluginReloadServices(
         onHandle,
         throwOnStartError: true,
         deferStartForPluginIds,
-      });
-    return preparation
-      ? preparation.run(startServices)
-      : withPluginRegistryPreparationScope(registry, startServices);
-  };
+      }),
+    );
   return {
     start,
     prepareMemory: (previous: PluginRegistry, next: PluginRegistry) =>

@@ -88,7 +88,6 @@ export async function createPluginReloadRecoveryFixture(
     recoveryStart?: () => Promise<void>;
     recoveryStop?: () => Promise<void>;
     expectedMetadataCloseError?: Error;
-    activateGlobalSideEffects?: boolean;
   } = {},
 ) {
   const primary = options.primaryPluginId ?? "first";
@@ -100,7 +99,7 @@ export async function createPluginReloadRecoveryFixture(
     createPluginRegistry({
       logger: log,
       runtime: createPluginRuntime(),
-      activateGlobalSideEffects: options.activateGlobalSideEffects ?? false,
+      activateGlobalSideEffects: false,
     });
   const previous = createBuilder();
   let firstStarts = 0;

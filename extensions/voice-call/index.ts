@@ -597,22 +597,11 @@ export default definePluginEntry({
         runtimeRegistration.runInServiceContext = (run) => serviceContext(run);
         runtimeRegistration.serviceHealth = ctx.serviceHealth;
         runtimeCoordinator.current = runtimeRegistration;
-        if (!config.enabled) {
-          return;
-        }
-        if (!validation.valid) {
+        if (config.enabled && !validation.valid) {
           const error = new Error(`setup incomplete: ${validation.errors.join("; ")}`);
           ctx.serviceHealth?.reportFailure(error);
           api.logger.error(`[voice-call] Runtime not started: ${error.message}`);
-          return;
         }
-        void runtimeRegistration.ensureRuntime().catch((err: unknown) => {
-          if (err instanceof VoiceCallRuntimeLifecycleError) {
-            return;
-          }
-          ctx.serviceHealth?.reportFailure(err);
-          api.logger.error(`[voice-call] Failed to start runtime: ${formatErrorMessage(err)}`);
-        });
       },
       stop: async () => {
         const pending = runtimePromise;
@@ -625,6 +614,18 @@ export default definePluginEntry({
           runtimeRegistration.serviceHealth = undefined;
         }
       },
+    });
+
+    api.on("gateway_start", () => {
+      const runInServiceContext = runtimeRegistration.runInServiceContext;
+      if (!config.enabled || !validation.valid || !runInServiceContext) {
+        return;
+      }
+      void runInServiceContext(() => runtimeRegistration.ensureRuntime()).catch((err: unknown) => {
+        if (!(err instanceof VoiceCallRuntimeLifecycleError)) {
+          api.logger.error(`[voice-call] Failed to start runtime: ${formatErrorMessage(err)}`);
+        }
+      });
     });
   },
 });
