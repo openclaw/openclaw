@@ -85,14 +85,18 @@ export async function migrateLegacyDoctorConfig(params: {
   return changes.length > 0;
 }
 
-export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot): Promise<boolean> {
+export async function findDoctorConfigRecoveryBackupPath(
+  snapshot: ConfigFileSnapshot,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
   if (!snapshot.valid || resolveFutureConfigActionBlock({ action: "recover config", snapshot })) {
-    return false;
+    return undefined;
   }
   const recovery = await prepareConfigRecoveryFromContext(
     createConfigIoContext(
       {
         configPath: snapshot.path,
+        env,
         deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
       },
       transformDoctorRecoveryCandidate,
@@ -100,7 +104,7 @@ export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot):
     snapshot,
     "doctor-repair",
   );
-  return recovery !== null;
+  return recovery?.backupPath;
 }
 
 export async function prepareDoctorConfigRecovery(params: {
