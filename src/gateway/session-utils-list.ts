@@ -659,7 +659,6 @@ export function prepareSessionRowSelection(
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
-    agentKeyRuntimeMayMatch: () => projection.modelSearchMayMatch("agent:", "prepared-only"),
     getTarget: (key: string): (SelectionTarget & { storeKey?: string }) | undefined => {
       const winner = selected.get(key);
       return !winner || key === winner.key ? winner : { ...winner, storeKey: winner.key };
@@ -939,7 +938,8 @@ export async function listProjectedSessions(params: {
     opts.searchTitlesOnly === true &&
     opts.hasBoard === undefined &&
     !opts.boardFace;
-  const metadataOnly = archiveTitles || (!search && opts.hasBoard === undefined);
+  const metadataOnly =
+    archiveTitles || ((!search || /^agent:/i.test(search)) && opts.hasBoard === undefined);
   const selectionPreparation = {
     metadataOnly,
     prepareArchivedFacts: archiveTitles,

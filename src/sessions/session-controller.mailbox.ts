@@ -44,7 +44,7 @@ import {
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
-import { rpcSourcesByOwner } from "./session-controller.storage.js";
+import { indexProtocolInput, rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -375,6 +375,7 @@ function reserveOrJoinSessionControllerSource(
   };
   bindGatewayContextResolver(input, getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
   mailbox.entries.push(input);
+  indexProtocolInput(input);
   notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
   if (params.policy.mode === "interrupt") {
     mailbox.priority = input;
@@ -426,6 +427,7 @@ export function adoptSessionControllerSource(
   assertAdoptable();
   input.target = params.target;
   input.protocolRunId = params.protocolRunId;
+  indexProtocolInput(input);
   input.sourceAdapter = params.adapter;
   input.custody.rpcAdopted = true;
   const signals = [params.adapter.signal, params.adapter.authority?.signal].filter(

@@ -175,6 +175,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -206,6 +207,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -310,6 +312,8 @@ internal fun resolveChatComposerPrimaryAction(
   }
 
 private enum class ChatComposerPickerPage { Models, Permissions }
+
+private const val PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS = 700L
 
 internal object ChatUserMessageDisclosurePolicy {
   const val collapsedLineLimit = 12
@@ -1213,6 +1217,7 @@ internal fun ChatScreen(
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
+      owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
       agentName = viewModel.chatComposerAgentName(composerOwner),
       ownerReady = composerOwnerReady,
@@ -1230,6 +1235,7 @@ internal fun ChatScreen(
         }
       },
       progressCard = progressCard,
+      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -3261,10 +3267,20 @@ internal fun progressCardIsComplete(
     card.steps.all { it.status == ChatPlanStepStatus.Completed }
   }
 
+internal fun progressCardIsPaused(
+  card: ChatProgressCard,
+  activeRunCount: Int,
+  session: ChatSessionEntry?,
+): Boolean =
+  card.steps.any { it.status == ChatPlanStepStatus.InProgress } &&
+    activeRunCount == 0 &&
+    session?.hasActiveSubagentRun != true
+
 @Composable
 private fun ProgressCardPill(
   card: ChatProgressCard,
   hasActiveRun: Boolean,
+  paused: Boolean,
   modifier: Modifier = Modifier,
   attachedToComposer: Boolean = false,
 ) {
@@ -3330,7 +3346,7 @@ private fun ProgressCardPill(
             }
 
             currentStep != null -> {
-              PlanStepMarker(status = currentStep.status)
+              PlanStepMarker(status = currentStep.status, paused = paused)
             }
 
             else -> {
@@ -3385,19 +3401,19 @@ private fun ProgressCardPill(
           val textColor =
             when (step.status) {
               ChatPlanStepStatus.Completed -> ClawTheme.colors.textMuted
-              ChatPlanStepStatus.InProgress -> ClawTheme.colors.text
+              ChatPlanStepStatus.InProgress -> if (paused) ClawTheme.colors.textMuted else ClawTheme.colors.text
               ChatPlanStepStatus.Pending -> ClawTheme.colors.textSubtle
             }
           val textStyle =
             when (step.status) {
-              ChatPlanStepStatus.InProgress -> ClawTheme.type.label
+              ChatPlanStepStatus.InProgress -> if (paused) ClawTheme.type.caption else ClawTheme.type.label
               else -> ClawTheme.type.caption
             }
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            PlanStepMarker(status = step.status)
+            PlanStepMarker(status = step.status, paused = paused)
             Text(text = step.step, style = textStyle, color = textColor)
           }
         }
@@ -3407,13 +3423,23 @@ private fun ProgressCardPill(
 }
 
 @Composable
-private fun PlanStepMarker(status: ChatPlanStepStatus) {
+private fun PlanStepMarker(
+  status: ChatPlanStepStatus,
+  paused: Boolean,
+) {
   Box(modifier = Modifier.width(14.dp), contentAlignment = Alignment.Center) {
     if (status == ChatPlanStepStatus.Completed) {
       Text(
         text = "✓",
         style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Bold),
         color = ClawTheme.colors.success,
+      )
+    } else if (status == ChatPlanStepStatus.InProgress && paused) {
+      Icon(
+        imageVector = Icons.Default.Pause,
+        contentDescription = nativeString("Paused"),
+        modifier = Modifier.size(14.dp),
+        tint = ClawTheme.colors.textMuted,
       )
     } else {
       Box(modifier = Modifier.size(8.dp).background(if (status == ChatPlanStepStatus.InProgress) ClawTheme.colors.primary else ClawTheme.colors.textSubtle, CircleShape))
@@ -3454,6 +3480,7 @@ private fun minimumChatInputHeight(): Dp {
 
 @Composable
 private fun ChatComposer(
+  owner: ChatComposerOwner,
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
@@ -3463,6 +3490,7 @@ private fun ChatComposer(
   conversationHeader: @Composable (() -> Unit) -> Unit,
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
+  progressCardPaused: Boolean,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -3509,6 +3537,8 @@ private fun ChatComposer(
   onSend: () -> Unit,
 ) {
   val value = readValue()
+  val lastPrimaryActionTap = remember(owner) { mutableLongStateOf(-PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS) }
+  val replacementActionReady = { SystemClock.uptimeMillis() - lastPrimaryActionTap.longValue >= PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS }
   val slashCommands =
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)
@@ -3573,7 +3603,7 @@ private fun ChatComposer(
       )
     }
     progressCard?.let { card ->
-      ProgressCardPill(card, activeRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
+      ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
   }
 
@@ -3745,10 +3775,32 @@ private fun ChatComposer(
                 }
               }
               when (primaryAction) {
-                ChatComposerPrimaryAction.Send -> SendButton(enabled = inputEnabled && sendEnabled, onClick = onSend)
-                ChatComposerPrimaryAction.Stop -> StopButton(onClick = onAbort)
-                ChatComposerPrimaryAction.Talk -> LiveTalkButton(active = false, starting = talkStarting, enabled = inputEnabled && !dictationState.isActive && !talkStarting, onClick = { if (ownerReady) onToggleTalk() })
-                ChatComposerPrimaryAction.None -> Unit
+                ChatComposerPrimaryAction.Send -> {
+                  SendButton(enabled = inputEnabled && sendEnabled, onClick = {
+                    lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                    onSend()
+                  })
+                }
+
+                ChatComposerPrimaryAction.Stop -> {
+                  StopButton(onClick = {
+                    if (replacementActionReady()) {
+                      lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                      onAbort()
+                    }
+                  })
+                }
+
+                ChatComposerPrimaryAction.Talk -> {
+                  LiveTalkButton(
+                    active = false,
+                    starting = talkStarting,
+                    enabled = inputEnabled && !dictationState.isActive && !talkStarting,
+                    onClick = { if (ownerReady && replacementActionReady()) onToggleTalk() },
+                  )
+                }
+
+                ChatComposerPrimaryAction.None -> {}
               }
             }
           }

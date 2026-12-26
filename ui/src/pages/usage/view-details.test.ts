@@ -282,7 +282,12 @@ it("keeps interval header totals on the timeline's selected days", () => {
   const container = mount(
     [
       point({ timestamp: start, totalTokens: 100, cost: 0.1 }),
-      point({ timestamp: Date.parse("2026-05-14T12:00:00Z"), totalTokens: 900, cost: 9 }),
+      point({
+        timestamp: Date.parse("2026-05-14T12:00:00Z"),
+        totalTokens: 900,
+        cost: 9,
+        costPartial: true,
+      }),
       point({ timestamp: end, totalTokens: 200, cost: 0.2 }),
     ],
     {
@@ -309,6 +314,10 @@ it("keeps interval header totals on the timeline's selected days", () => {
     [...container.querySelectorAll(".ts-bar")].map((bar) => bar.getAttribute("aria-label")),
   ).toEqual([expect.stringContaining("100 tokens"), expect.stringContaining("300 tokens")]);
   expectText(container, ".timeseries-summary", "300", "$0.30");
+  expect(text(container, ".timeseries-summary")).not.toContain("Partial");
+  expect(container.querySelectorAll(".ts-bar")[1]?.getAttribute("aria-label")).not.toContain(
+    "Partial",
+  );
   expectText(container, ".session-detail-stats", "300 tokens", "$0.30");
   expect(summary(container)).toMatchObject([{ value: "2" }, { value: "2" }, {}, {}]);
   const reset = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -318,6 +327,34 @@ it("keeps interval header totals on the timeline's selected days", () => {
   flush();
   expect(container.querySelector(".session-summary-value")?.textContent).toBe("10");
   expectText(container, ".timeseries-summary", "2 msgs", "300", "$0.30");
+});
+
+it("distinguishes unpriced, partially priced and free usage in the chart and selected interval", () => {
+  const points = [
+    point({ timestamp: 1000, cost: 0, costPartial: true }),
+    point({ timestamp: 2000, cost: 0.001, costPartial: true }),
+    point({ timestamp: 3000, cost: 0 }),
+  ];
+  const unpriced = mount(points, { start: 1000, end: 1000 });
+  expectText(unpriced, ".timeseries-summary", "Unpriced");
+  expectText(unpriced, ".session-detail-stats", "100 tokens", "Unpriced");
+  const bars = unpriced.querySelectorAll(".ts-bar");
+  expect(bars[0]?.getAttribute("data-tooltip")).toContain("Unpriced");
+  expect(bars[0]?.getAttribute("aria-label")).toBe(bars[0]?.getAttribute("data-tooltip"));
+  expect(bars[0]?.getAttribute("aria-label")).not.toContain("$0");
+  expect(bars[1]?.getAttribute("aria-label")).toContain("$0.0010 (Partial results)");
+  expect(bars[2]?.getAttribute("aria-label")).not.toContain("Partial");
+
+  const mixed = mount(points, { start: 1000, end: 3000, mode: "cumulative" });
+  expectText(mixed, ".timeseries-summary", "$0.0010 (Partial results)");
+  expectText(mixed, ".session-detail-stats", "300 tokens", "$0.0010 (Partial results)");
+  expect(mixed.querySelectorAll(".ts-bar")[2]?.getAttribute("aria-label")).toContain(
+    "300 tokens · $0.0010 (Partial results)",
+  );
+  const free = mount(points, { start: 3000, end: 3000 });
+  expectText(free, ".timeseries-summary", "$0.00");
+  expectText(free, ".session-detail-stats", "100 tokens", "$0.00");
+  expect(text(free, ".timeseries-summary")).not.toContain("Partial");
 });
 
 it("aggregates selected tokens while counting actual loaded message roles", () => {

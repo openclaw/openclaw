@@ -1,5 +1,7 @@
 import type { SerializedJsonArrayIndex } from "../../gateway/serialized-json.js";
 import type {
+  ArtifactSummaryExternalSeed,
+  ArtifactSummarySyncPayload,
   SessionArtifactReadQuery,
   SessionArtifactReadResult,
 } from "../../gateway/session-artifact-read.js";
@@ -33,6 +35,7 @@ import type {
 import type { StoredMessageReactionSummary } from "./session-reaction-store.types.js";
 import type {
   SessionTranscriptAccountingOptions,
+  SessionTranscriptAccountingSeed,
   SessionTranscriptAccountingSnapshot,
 } from "./session-transcript-accounting.types.js";
 import type { SessionTranscriptWorkerReadError } from "./session-transcript-worker-error.types.js";
@@ -245,7 +248,12 @@ export type SessionHistoryWorkerRequest =
     }
   | {
       kind: "artifacts";
-      params: { target: SessionTranscriptReadScope; query: SessionArtifactReadQuery };
+      params: {
+        target: SessionTranscriptReadScope;
+        query: SessionArtifactReadQuery;
+        summarySeed?: ArtifactSummaryExternalSeed;
+        assistantFallback?: boolean;
+      };
     }
   | {
       kind: "message-page";
@@ -313,13 +321,21 @@ export type SessionHistoryWorkerResult =
   | { kind: "recent-usage"; result: SessionTranscriptUsageSnapshot | null }
   | { kind: "history-event-page"; result: SessionTranscriptMessageEventPage }
   | { kind: "recent-text"; result: SessionRecentConversationTurn[] }
-  | { kind: "active-accounting"; result: SessionTranscriptAccountingSnapshot }
+  | {
+      kind: "active-accounting";
+      result: SessionTranscriptAccountingSnapshot;
+      seed?: SessionTranscriptAccountingSeed;
+    }
   | { kind: "bounded-tail"; result: SessionTranscriptBoundedMessageTailPage }
   | { kind: "inline-visibility"; subagentCoordination: SessionHistorySubagentFacts }
   | { kind: "summary"; result: SessionTranscriptSummaryResult }
   | { kind: "reactions"; result: Record<string, StoredMessageReactionSummary[]> }
   | { kind: "conversation-binding"; result: SessionConversationBinding | null }
-  | { kind: "artifacts"; result: SessionArtifactReadResult }
+  | {
+      kind: "artifacts";
+      result: SessionArtifactReadResult;
+      summarySync?: ArtifactSummarySyncPayload;
+    }
   | { kind: "message-page" | "recent-page"; result: ReadRecentSessionMessagesResult }
   | { kind: "around-id"; result: ReadSessionMessagesAroundIdResult }
   | { kind: "source-messages"; result: ReadSessionMessagesResult }

@@ -57,6 +57,7 @@ const RUNTIME_PATCH_HAPPY_FILENAME = "runtime-tool-fixture-patch.txt";
 const RUNTIME_PATCH_HAPPY_CONTENTS = "runtime patch\n";
 const RUNTIME_PATCH_DENIED_FILENAME = "runtime-tool-fixture-denied.txt";
 const RUNTIME_PATCH_DENIED_CONTENTS = "runtime-tool-fixture-denied-original\n";
+const SESSION_STATUS_DENIED_SESSION_KEY = "runtime-tool-fixture-missing-session";
 
 function readQaRuntimeToolFixtureRequests(raw: unknown): QaRuntimeToolFixtureRequest[] {
   return Array.isArray(raw) ? raw.filter(isRecord) : [];
@@ -305,14 +306,20 @@ async function readSessionTranscriptBytes(
   return transcriptBytes;
 }
 
+function requestsDeniedSessionStatus(args: unknown) {
+  return isRecord(args) && args.sessionKey === SESSION_STATUS_DENIED_SESSION_KEY;
+}
+
 async function readLiveToolEvidence(params: {
   env: Pick<QaSuiteRuntimeEnv, "gateway">;
   sessionKey: string;
   toolName: string;
+  isRequestedInput?: (input: unknown) => boolean;
 }) {
   return readTranscriptToolEvidence(
     await readSessionTranscriptBytes(params.env, params.sessionKey),
     params.toolName,
+    params.isRequestedInput,
   );
 }
 
@@ -702,7 +709,14 @@ export async function runRuntimeToolFixture(
     const happy = phase === "happy";
     const index = happy ? 0 : 1;
     const request =
-      mockEvidence?.[index] ?? (await readLiveToolEvidence({ env, sessionKey, toolName }));
+      mockEvidence?.[index] ??
+      (await readLiveToolEvidence({
+        env,
+        sessionKey,
+        toolName,
+        isRequestedInput:
+          !happy && toolName === "session_status" ? requestsDeniedSessionStatus : undefined,
+      }));
     if (!request.outputRequest) {
       if (happy && request.plannedRequest && !happyPathOutputRequired) {
         skipFixture(
@@ -752,6 +766,16 @@ export async function runRuntimeToolFixture(
       ) {
         failFixture(`expected linked ${provider} ls ${phase} evidence for ${target}`);
       }
+    }
+    if (
+      !happy &&
+      toolName === "session_status" &&
+      (!requestsDeniedSessionStatus(request.executedRequest?.args) ||
+        !/\bUnknown session(?:Id|Key):/u.test(request.outputRequest?.text ?? ""))
+    ) {
+      failFixture(
+        `expected linked ${provider} session_status failure evidence for unknown session ${SESSION_STATUS_DENIED_SESSION_KEY}`,
+      );
     }
     assertPatchArguments(request.executedRequest?.args, happy ? "add" : "update", provider);
     if (

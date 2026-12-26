@@ -388,7 +388,7 @@ export function createApplicationOverlays(
         publish();
       }
     },
-    async decideApproval(decision, approvalId, projectedApproval, note) {
+    async decideApproval(decision, approvalId, projectedApproval) {
       const active = approvalId
         ? (promptState.execApprovalQueue.find((entry) => entry.id === approvalId) ??
           (projectedApproval?.id === approvalId ? projectedApproval : undefined))
@@ -429,7 +429,7 @@ export function createApplicationOverlays(
         isCurrentClient(operation.client);
       publish();
       try {
-        await resolveApprovalRequest(client, active, decision, note);
+        await resolveApprovalRequest(client, active, decision);
         if (!isCurrentOperation()) {
           return;
         }

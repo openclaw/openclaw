@@ -306,6 +306,114 @@ describe("createInboundDebouncer", () => {
     },
   );
 
+  it("cancels every key when cancelKey is passed as a collection callback", async () => {
+    const canceled: string[] = [];
+    const { calls, debouncer } = createRecordingDebouncer({
+      debounceMs: 50,
+      onCancel: (items) => canceled.push(...items.map((item) => item.id)),
+    });
+    await debouncer.enqueue({ key: "a", id: "1" });
+    await debouncer.enqueue({ key: "b", id: "2" });
+    ["a", "b"].forEach(debouncer.cancelKey);
+    await tick(100, calls, []);
+    await debouncer.drain();
+    expect(canceled).toEqual(["1", "2"]);
+    expect(["a", "b"].map((key) => debouncer.cancelKey(key))).toEqual([false, false]);
+  });
+
+  it("settles canceled items before queued work starts", async () => {
+    const events: string[] = [];
+    const debouncer = batchDebouncer<Message>(
+      {
+        debounceMs: 50,
+        buildKey: (item) => item.key,
+        shouldDebounce: (item) => item.id === "1",
+        onCancel: (items) => events.push(`cancel ${items.map((item) => item.id).join(",")}`),
+      },
+      (items) => {
+        events.push(`run ${items.map((item) => item.id).join(",")}`);
+      },
+    );
+    await debouncer.enqueue({ key: "a", id: "1" });
+    debouncer.cancelKey("a");
+    await debouncer.enqueue({ key: "a", id: "2" });
+    await debouncer.drain();
+    expect(events).toEqual(["cancel 1", "run 2"]);
+  });
+
+  it("keeps rejected items in order on their original deadline", async () => {
+    const canceled: string[][] = [];
+    const { calls, debouncer } = createRecordingDebouncer({
+      debounceMs: 50,
+      onCancel: (items) => canceled.push(items.map((item) => item.id)),
+    });
+    for (const id of ["1", "2", "3"]) {
+      await debouncer.enqueue({ key: "a", id });
+    }
+    await tick(30, calls, []);
+    debouncer.cancelKeyWhere("a", (item) => item.id === "2");
+    expect(canceled).toEqual([["2"]]);
+    await tick(19, calls, []);
+    await tick(1, calls, [["1", "3"]]);
+    await tick(100, calls, [["1", "3"]]);
+    await debouncer.drain();
+  });
+
+  it("keeps every item queued when the cancel filter throws", async () => {
+    const { calls, debouncer } = createRecordingDebouncer({ debounceMs: 50 });
+    await debouncer.enqueue({ key: "a", id: "1" });
+    await debouncer.enqueue({ key: "a", id: "2" });
+    expect(() =>
+      debouncer.cancelKeyWhere("a", (item) => {
+        if (item.id === "2") {
+          throw new Error("filter failed");
+        }
+        return true;
+      }),
+    ).toThrow("filter failed");
+    await tick(50, calls, [["1", "2"]]);
+    await debouncer.drain();
+  });
+
+  it("cancels nothing when the filter throws on a later batch", async () => {
+    const onCancel = vi.fn();
+    const { debouncer, started, entered, release } = createBlockedDebouncer({
+      shouldDebounce: () => false,
+      serializeImmediate: true,
+      onCancel,
+    });
+    const work = ["1", "2", "3"].map((id) => debouncer.enqueue({ key: "a", id }));
+    await entered.promise;
+    expect(() =>
+      debouncer.cancelKeyWhere("a", (item) => {
+        if (item.id === "3") {
+          throw new Error("filter failed");
+        }
+        return true;
+      }),
+    ).toThrow("filter failed");
+    expect(onCancel).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([...work, debouncer.drain()]);
+    expect(started).toEqual(["1", "2", "3"]);
+  });
+
+  it("keeps rejected immediate items queued", async () => {
+    const canceled: string[][] = [];
+    const { debouncer, started, entered, release } = createBlockedDebouncer({
+      shouldDebounce: () => false,
+      serializeImmediate: true,
+      onCancel: (items) => canceled.push(items.map((item) => item.id)),
+    });
+    const work = ["1", "2", "3"].map((id) => debouncer.enqueue({ key: "a", id }));
+    await entered.promise;
+    debouncer.cancelKeyWhere("a", (item) => item.id === "2");
+    expect(canceled).toEqual([["2"]]);
+    release.resolve();
+    await Promise.all([...work, debouncer.drain()]);
+    expect(started).toEqual(["1", "3"]);
+  });
+
   it("keeps fire-and-forget keyed work ahead of a later buffered item", async () => {
     const { debouncer, started, finished, release } = createBlockedDebouncer<
       Message & { debounce: boolean }

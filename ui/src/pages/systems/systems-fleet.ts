@@ -7,6 +7,17 @@ export function isMachine(row: SystemsInventoryRow): boolean {
   return row.environment.id === "gateway" || row.environment.type === "node";
 }
 
+export function formatFleetCores(online: readonly SystemsInventoryRow[]): string {
+  const counts = online
+    .map((row) => systemMeasurements(row)?.cpuCount)
+    .filter((n) => n !== undefined);
+  if (!counts.length && online.length) {
+    return "—";
+  }
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  return counts.length < online.length ? `≥${total}` : String(total);
+}
+
 /** Device-folder workers carry `device:<nodeId>` as their profile. */
 export function workerHostId(row: SystemsInventoryRow): string | undefined {
   const worker = row.environment.worker;

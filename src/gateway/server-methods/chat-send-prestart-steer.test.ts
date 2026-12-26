@@ -189,17 +189,19 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
           ).session
         : undefined;
     const originalSetTimeout = globalThis.setTimeout;
-    const timerSpy =
-      injection === "withdrawn"
-        ? vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
-            if (delay === 120_000) {
-              deadline = () => callback(...args);
-            }
-            return originalSetTimeout(callback, delay, ...args);
-          })
-        : undefined;
+    using mocks = new DisposableStack();
+    if (injection === "withdrawn") {
+      mocks.use(
+        vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+          if (delay === 120_000) {
+            deadline = () => callback(...args);
+          }
+          return originalSetTimeout(callback, delay, ...args);
+        }),
+      );
+    }
     let clock = 0;
-    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    mocks.use(vi.spyOn(performance, "now").mockImplementation(() => clock));
     const logGateway = { ...createSubsystemLogger("test/gateway"), info: vi.fn() };
     const { client, clients, getClientConnIds } = createRequestClients(longTool);
     const context = {
@@ -261,13 +263,15 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       return custody;
     };
     const createWorktree = captureMethodCall("createWithOutcome")(ManagedWorktreeService.prototype);
-    const worktreeSpy = vi
-      .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
-      .mockImplementation(async function (this: ManagedWorktreeService, params) {
-        preparing.resolve();
-        await releaseWorkspace.promise;
-        return createWorktree(this, params);
-      });
+    mocks.use(
+      vi
+        .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+        .mockImplementation(async function (this: ManagedWorktreeService, params) {
+          preparing.resolve();
+          await releaseWorkspace.promise;
+          return createWorktree(this, params);
+        }),
+    );
     runtime.execute.mockImplementation(async ({ followupRun, opts, replyOperation }) => {
       const runId = expectDefined(opts?.runId, "runtime run ID");
       if (!operation) {
@@ -557,22 +561,19 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       if (steerSource) {
         requestRpcSourceCancellation(steerSource, "test cleanup");
       }
-      const released = captureSessionControllerSettlement({
-        scope: storePath,
-        identities: [sessionKey],
-      });
+      const released = sessionKey
+        ? captureSessionControllerSettlement({ scope: storePath, identities: [sessionKey] })
+        : undefined;
       releaseWorkspace.resolve();
       attachBackend.resolve();
       releaseSteerCommit.resolve();
       releaseFollowup.resolve();
-      timerSpy?.mockRestore();
       provider.release();
       await backingRun;
       clearFixture(storePath, sessionKey);
       operation?.complete();
       releaseRun.resolve();
       await released;
-      worktreeSpy.mockRestore();
       resetFixture(clients);
       if (sessionKey) {
         const owned = await managedWorktrees.findLiveByOwner("session", sessionKey);
@@ -585,7 +586,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         }
       }
       testState.agentConfig = undefined;
-      now.mockRestore();
     }
     assertNoRetainedSessionSharingReads();
   },
@@ -690,10 +690,9 @@ test("queues a fresh follow-up while stopped preparation still owns the reply sl
     expect(operation?.result).toMatchObject({ kind: "aborted", code: "aborted_by_user" });
     expectSingleUserInput(storePath, sessionKey, followupText);
   } finally {
-    const released = captureSessionControllerSettlement({
-      scope: storePath,
-      identities: [sessionKey],
-    });
+    const released = sessionKey
+      ? captureSessionControllerSettlement({ scope: storePath, identities: [sessionKey] })
+      : undefined;
     releasePreparation.resolve();
     clearFixture(storePath, sessionKey);
     await Promise.all([released, stopping]);

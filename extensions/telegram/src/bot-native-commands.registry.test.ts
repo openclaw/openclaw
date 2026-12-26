@@ -114,16 +114,17 @@ describe("registerTelegramNativeCommands real plugin registry", () => {
     expect(registered.filter(({ command }) => command === "pair_device")).toEqual([
       { command: "pair_device", description: "Configured pair menu" },
     ]);
-    expect(registered.filter(({ command }) => command === "export_session")).toEqual([
-      expect.objectContaining({ description: expect.not.stringContaining("Custom export") }),
+    expect(names).toEqual([
+      "custom_backup",
+      "pair_device",
+      "new",
+      "stop",
+      "status",
+      "model",
+      "skill",
+      "commands",
+      "help",
     ]);
-    expect(names.slice(0, 2)).toEqual(["custom_backup", "pair_device"]);
-    expect(
-      names.filter((name) => ["pair_device", "status", longestName, "side"].includes(name)),
-    ).toEqual(["pair_device", "status", longestName, "side"]);
-    for (const invalid of ["custom!bad", "c".repeat(33), oversizedName]) {
-      expect(names).not.toContain(invalid);
-    }
     expect(commandHandlers.has("export_session")).toBe(true);
     expect(commandHandlers.has("export-session")).toBe(false);
     expect(commandHandlers.has(oversizedName)).toBe(false);
@@ -144,9 +145,6 @@ describe("registerTelegramNativeCommands real plugin registry", () => {
         registerCommand(`plugin-${name}`, {
           name,
           description: name,
-          descriptionLocalizations: sameChannel
-            ? { ko: name === "foo_bar" ? "정확함" : "다른 명령" }
-            : undefined,
           channels: [sameChannel || name === owner ? "telegram" : "discord"],
           handler: async () => {
             invoked.push(name);
@@ -154,17 +152,7 @@ describe("registerTelegramNativeCommands real plugin registry", () => {
           },
         });
       }
-      const { commandHandlers, setMyCommands } = await registerMenu();
-      const registered = await menu.waitForRegisteredCommands(setMyCommands);
-      if (sameChannel) {
-        expect(registered.filter((command) => command.command === "foo_bar")).toEqual([
-          {
-            command: "foo_bar",
-            description: "foo_bar",
-            descriptionLocalizations: { ko: "정확함" },
-          },
-        ]);
-      }
+      const { commandHandlers } = await registerMenu();
       await expectCommandReply(commandHandlers, "foo_bar", owner);
       expect(invoked).toEqual([owner]);
     },
