@@ -247,14 +247,17 @@ it("logs each cause once however often Discovery lists the request", async () =>
   warn.mockClear();
   const { enrollment, trust, postResult, prepare } = restartedAfterCommit();
   trust.subjects[0]!.devices = [];
-  prepare.mockRejectedValue(new Error("busy"));
+  let attempt = 0;
+  prepare.mockImplementation(async () => {
+    throw new Error(`busy ${++attempt}`);
+  });
   postResult.mockRejectedValue(new Error("offline"));
   for (const ms of [0, 45_000, 1_000, 1_000]) {
     vi.setSystemTime(Date.now() + ms);
     await enrollment.serve(signal);
   }
   expect(warn.mock.calls.flat()).toEqual([
-    "openclaw-id: a browser setup request failed: Error: busy",
+    "openclaw-id: a browser setup request failed: Error: busy 1",
     "openclaw-id: refused a browser setup request: gateway_not_ready",
   ]);
 });

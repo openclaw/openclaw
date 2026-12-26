@@ -69,13 +69,13 @@ export function createDeviceEnrollment(inputs: {
   const open = new Map<string, Enrollment>();
   /** When each request first met a cause that usually passes. */
   const waiting = new Map<string, number>();
-  /** What was already logged for each request, which Discovery lists again every second. */
+  /** The causes already logged for each request, which Discovery lists again every second. */
   const logged = new Map<string, Set<string>>();
-  function note(requestId: string, message: string) {
-    const messages = logged.get(requestId) ?? new Set();
-    if (!messages.has(message)) {
-      logged.set(requestId, messages.add(message));
-      log.warn(message);
+  function note(requestId: string, cause: string, error?: unknown) {
+    const causes = logged.get(requestId) ?? new Set();
+    if (!causes.has(cause)) {
+      logged.set(requestId, causes.add(cause));
+      log.warn(`openclaw-id: ${cause}${error === undefined ? "" : `: ${String(error)}`}`);
     }
   }
   function current(entry: Enrollment) {
@@ -288,7 +288,7 @@ export function createDeviceEnrollment(inputs: {
           }
         } catch (error) {
           assertHolder();
-          note(item.requestId, `openclaw-id: a browser setup request failed: ${String(error)}`);
+          note(item.requestId, "a browser setup request failed", error);
           await notReady(item);
         }
       }
@@ -296,7 +296,7 @@ export function createDeviceEnrollment(inputs: {
         if (!relay || !holder) {
           return;
         }
-        note(requestId, `openclaw-id: refused a browser setup request: ${reason}`);
+        note(requestId, `refused a browser setup request: ${reason}`);
         try {
           await relay.postResult(clawId, holder, requestId, { ok: false, reason }, signal);
           open.delete(accountId);
@@ -349,10 +349,7 @@ export function createDeviceEnrollment(inputs: {
           } catch (error) {
             // The device is enrolled, so this answer is sent again on the next poll, never a refusal.
             assertHolder();
-            note(
-              item.requestId,
-              `openclaw-id: could not confirm a browser setup: ${String(error)}`,
-            );
+            note(item.requestId, "could not confirm a browser setup", error);
           }
           return true;
         }
