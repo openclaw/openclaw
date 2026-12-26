@@ -48,7 +48,6 @@ type DesktopSessionAcquireRequest = {
   ) => Promise<DesktopSessionAcquireResult>;
   teardown?: () => Promise<void>;
   dispose?: () => Promise<void>;
-  /** For a source key that no later owner reuses: forget its owner claim when the session stops. */
   singleOwner?: boolean;
 };
 

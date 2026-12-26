@@ -50,7 +50,6 @@ export type SandboxMountPlanInput = {
   binds?: readonly string[];
   tmpfs?: readonly string[];
   readOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
-  /** Plan the mounts of a running container without creating missing mountpoints. */
   inspectOnly?: true;
 };
 

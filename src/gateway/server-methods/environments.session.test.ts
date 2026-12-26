@@ -18,6 +18,7 @@ import {
 } from "../../agents/sandbox/config.js";
 import * as containerEngine from "../../agents/sandbox/container-engine.js";
 import * as dockerMountSource from "../../agents/sandbox/docker-mount-source.js";
+import * as mountPlan from "../../agents/sandbox/mount-plan.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
@@ -361,8 +362,6 @@ it("discovers and observes an existing sandbox browser through the session opera
       await expectObserveRefused(reason);
       expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(failure));
     }
-    execute.mockRejectedValueOnce(Object.assign(new Error("docker not found"), { code: "ENOENT" }));
-    await expectWorkerStatusWithoutSandbox();
     execute.mockRejectedValueOnce(new Error("docker inspect timed out"));
     await expectOffered();
     expect(context.logGateway.warn).toHaveBeenCalledWith(
@@ -373,13 +372,21 @@ it("discovers and observes an existing sandbox browser through the session opera
     await expectOffered();
     attached = true;
     execute.mockImplementation(inspectDocker);
+    vi.spyOn(mountPlan, "prepareSandboxMountPlan").mockRejectedValueOnce(
+      Object.assign(new Error("example path is missing"), { code: "ENOENT" }),
+    );
+    await expectOffered();
+    expect(context.logGateway.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("example path is missing"),
+    );
     await withEnvAsync(
       { DOCKER_CONTEXT: undefined, DOCKER_HOST: "ssh://docker.example.test" },
       async () => {
-        execute.mockClear();
         await expectOffered();
         await expectObserveRefused("local Unix socket");
-        expect(execute).not.toHaveBeenCalled();
+        inspect.State.Running = false;
+        await expectWorkerStatusWithoutSandbox();
+        inspect.State.Running = true;
       },
     );
     inspect.State.Paused = true;

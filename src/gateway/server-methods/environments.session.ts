@@ -158,6 +158,12 @@ export async function resolveSessionEnvironmentCaller(
       }
       const cfg = context.getRuntimeConfig();
       const facts = read.readCurrent(cfg);
+      if (
+        facts.target?.entry.sessionId !== identity.sessionId ||
+        facts.target.entry.lifecycleRevision !== identity.sessionLifecycleRevision
+      ) {
+        throw new Error("Conversation identity changed before the environment operation");
+      }
       if (!owner) {
         const sharing = prepareProjectedSessionSharing({
           cfg,

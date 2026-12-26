@@ -106,7 +106,6 @@ export function DesktopOpenWindow(props: { href: string; inline?: boolean }) {
   );
 }
 
-/** Keeps its place in the controls until a sandbox browser is found, so nothing moves. */
 export function DesktopSandboxToggle(props: {
   choice: DesktopSandboxChoice | null;
   class: string;

@@ -26,7 +26,6 @@ export function sandboxDesktopSource(
 
 export type DesktopTargetResolution = {
   target: EnvironmentSummary | string | null | undefined;
-  /** Finds the source to offer beside the target. Docker can be slow, so the target never waits. */
   findOtherSource?: () => Promise<EnvironmentSummary | undefined>;
 };
 

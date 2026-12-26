@@ -1,7 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAbortError } from "../../infra/abort-signal.js";
-import { hasErrnoCode } from "../../infra/errno.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import {
   computeSandboxBrowserRuntimeHash,
@@ -18,7 +17,6 @@ import { isNoVncEnabled, NOVNC_PASSWORD_ENV_KEY } from "./novnc-auth.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
 
-/** The browser cannot be checked or shown now. The message is safe to show; Docker's own text stays in the cause. */
 export class SandboxBrowserLookupError extends Error {}
 
 function describeDockerFailure(causes: unknown[]): string | undefined {
@@ -78,7 +76,6 @@ export async function readSandboxBrowserObserverTarget(params: {
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
-  /** Workspaces of all agents that can share this browser. */
   sharedAgentWorkspaceDirs: readonly string[];
   skillsWorkspaceDir: string;
   workspaceSource?: "managed-worktree";
@@ -90,12 +87,7 @@ export async function readSandboxBrowserObserverTarget(params: {
   try {
     const signal = AbortSignal.timeout(5_000);
     const endpoint = await resolveLocalDockerEndpoint(signal);
-    if (!endpoint) {
-      throw new SandboxBrowserLookupError(
-        "Desktop can show the sandbox browser only when the Gateway reaches Docker through a local Unix socket. The Gateway's Docker host or context names another kind of endpoint. Run the Gateway on the Docker host with a local Docker socket, then reopen Desktop.",
-      );
-    }
-    const engine = bindDockerEndpoint(endpoint);
+    const engine = endpoint ? bindDockerEndpoint(endpoint) : DOCKER_SANDBOX_ENGINE;
     const name = buildSandboxContainerName(
       cfg.browser.containerPrefix,
       cfg.scope === "shared" ? "shared" : slugifySessionKey(scopeKey),
@@ -118,6 +110,11 @@ export async function readSandboxBrowserObserverTarget(params: {
       state.labels["openclaw.sandboxBrowser"] !== "1"
     ) {
       return undefined;
+    }
+    if (!endpoint) {
+      throw new SandboxBrowserLookupError(
+        "Desktop can show the sandbox browser only when the Gateway reaches Docker through a local Unix socket. The Gateway's Docker host or context names another kind of endpoint. Run the Gateway on the Docker host with a local Docker socket, then reopen Desktop.",
+      );
     }
     const docker = resolveSandboxBrowserDockerCreateConfig({
       docker: await resolveSandboxDockerUser({
@@ -188,12 +185,8 @@ export async function readSandboxBrowserObserverTarget(params: {
       throw error;
     }
     const causes = collectNestedErrorCandidates(error);
-    const reason = describeDockerFailure(causes);
-    if (!reason && causes.some((cause) => hasErrnoCode(cause, "ENOENT"))) {
-      return undefined;
-    }
     throw new SandboxBrowserLookupError(
-      reason ??
+      describeDockerFailure(causes) ??
         "The Gateway could not check the sandbox browser. The cause is in the Gateway log, after `sandbox browser lookup failed`. Correct it, then reopen Desktop.",
       { cause: error },
     );

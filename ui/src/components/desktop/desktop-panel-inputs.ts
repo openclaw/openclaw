@@ -27,7 +27,6 @@ export type DesktopPanelInputs = {
   presentation?: DesktopPanelPresentationContext | null;
   requestedSource: DesktopTarget;
   sessionKey: string | null;
-  /** Owner of a session key that names no agent. */
   sessionAgentId?: string;
   documentControl: boolean;
   basePath: string;

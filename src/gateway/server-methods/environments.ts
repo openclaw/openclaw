@@ -740,16 +740,17 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             control: params.control ?? false,
             requester: connection,
             isAdmitted: async () => {
-              const opener = await resolveSessionEnvironmentCaller(
-                {
-                  ...options,
-                  signal: undefined,
-                  sessionMutationCommitGuard: undefined,
-                  sessionMutationAuthorization: undefined,
-                },
-                params.source,
-              );
+              let opener: Awaited<ReturnType<typeof resolveSessionEnvironmentCaller>> | undefined;
               try {
+                opener = await resolveSessionEnvironmentCaller(
+                  {
+                    ...options,
+                    signal: undefined,
+                    sessionMutationCommitGuard: undefined,
+                    sessionMutationAuthorization: undefined,
+                  },
+                  params.source,
+                );
                 const current = await resolveTarget(opener);
                 return (
                   requester.isCurrent() &&
@@ -760,7 +761,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
                 warnSandboxBrowserLookupFailed(context, error);
                 return false;
               } finally {
-                opener.release();
+                opener?.release();
               }
             },
             session: caller,

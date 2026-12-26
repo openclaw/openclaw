@@ -330,7 +330,6 @@ export class DesktopSessionOwner {
     }
   }
 
-  /** Keeps the chat's other source on offer when a view opens one exact source. */
   private describeSource(
     client: GatewayBrowserClient | null,
     target: string | null | undefined,
