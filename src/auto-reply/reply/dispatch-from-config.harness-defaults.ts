@@ -20,6 +20,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
+import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   prepareSessionRowPublicationScope,
@@ -99,6 +100,7 @@ export async function resolveVisibleRepliesPolicy(params: {
   cfg: OpenClawConfig;
   chatType?: string;
   ctx: FinalizedMsgContext;
+  dispatchKind?: "agent" | "acp";
   entry?: SessionEntry;
   sessionAgentId: string;
   sessionKey?: string;
@@ -123,6 +125,7 @@ export async function resolveVisibleRepliesPolicy(params: {
 async function resolveHarnessSourceVisibleRepliesDefault(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
+  dispatchKind?: "agent" | "acp";
   entry?: SessionEntry;
   sessionAgentId: string;
   sessionKey?: string;
@@ -130,7 +133,10 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
   turnModelOverride?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
 }): Promise<HarnessSourceVisibleRepliesDefault | undefined> {
-  if (isNativeCommandTurn(resolveCommandTurnContext(params.ctx))) {
+  if (
+    isNativeCommandTurn(resolveCommandTurnContext(params.ctx)) ||
+    (params.dispatchKind ?? resolveSessionDispatchKind(params.sessionKey, params.entry)) === "acp"
+  ) {
     return undefined;
   }
   try {

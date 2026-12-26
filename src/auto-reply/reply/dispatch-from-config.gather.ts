@@ -2,6 +2,8 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-readonly.js";
+import { readAcpSessionEntryAsync } from "../../acp/runtime/session-meta.js";
 import {
   resolveAgentConfig,
   resolveAgentWorkspaceDir,
@@ -32,6 +34,7 @@ import { createDiagnosticMessageLifecycle } from "../../logging/message-lifecycl
 import { stripLegacyMediaContextFields } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
@@ -413,7 +416,35 @@ export async function gatherDispatchRequest(
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
-  const dispatchKind = resolveSessionDispatchKind(acpDispatchSessionKey, sessionStoreEntry.entry);
+  const initialDispatchKind = resolveSessionDispatchKind(
+    acpDispatchSessionKey,
+    sessionStoreEntry.entry,
+  );
+  const acpMeta =
+    initialDispatchKind === "agent" && acpDispatchSessionKey
+      ? isIncognitoSessionKey(acpDispatchSessionKey)
+        ? (
+            await readAcpSessionEntryAsync({
+              cfg,
+              agentId: sessionStoreEntry.agentId,
+              sessionKey: acpDispatchSessionKey,
+              clone: false,
+            })
+          )?.acp
+        : await readAcpSessionMetaForEntryAsync({
+            cfg,
+            agentId: sessionStoreEntry.agentId,
+            sessionKey: acpDispatchSessionKey,
+            entry: sessionStoreEntry.entry,
+          })
+      : undefined;
+  if (params.replyOptions?.abortSignal?.aborted) {
+    return finishReplyOperationAborted();
+  }
+  const dispatchKind =
+    initialDispatchKind === "agent" && acpMeta
+      ? resolveSessionDispatchKind(acpDispatchSessionKey, { acp: acpMeta })
+      : initialDispatchKind;
   const toSessionBinding = ({
     sessionKey: bindingSessionKey,
     entry,
