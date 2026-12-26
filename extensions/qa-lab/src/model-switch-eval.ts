@@ -20,7 +20,7 @@ export function hasModelSwitchRead(
   const names = waited.terminalReceipt?.successfulToolNames;
   return (
     Array.isArray(names) &&
-    (names.includes("read") || names.includes("bash")) &&
+    (names.includes("read") || names.includes("exec") || names.includes("bash")) &&
     waited.terminalReply?.disposition === "visible" &&
     waited.terminalReply.text.includes(code)
   );
