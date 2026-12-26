@@ -10,7 +10,7 @@ import {
 import { loadCostUsageSummary, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { formatTokenCount } from "../../utils/token-format.js";
-import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
+import { formatCostUsageCachePrefix, formatUsageCostTotal } from "../../utils/usage-format.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { releaseReplyInputLane } from "./reply-source-binding.js";
 
@@ -100,16 +100,11 @@ export async function formatSessionUsageCostSummary(
   });
   reportSignal.throwIfAborted();
 
-  const sessionCost = formatUsd(sessionSummary?.totalCost);
+  const sessionCost = formatUsageCostTotal(sessionSummary);
   const sessionTokens = sessionSummary?.totalTokens
     ? formatTokenCount(sessionSummary.totalTokens)
     : undefined;
-  const sessionSuffix =
-    sessionSummary?.staleSince !== undefined
-      ? " (stale)"
-      : (sessionSummary?.missingCostEntries ?? 0) > 0
-        ? " (partial)"
-        : "";
+  const sessionSuffix = sessionSummary?.staleSince !== undefined ? " (stale)" : "";
   const sessionLine =
     sessionCost || sessionTokens
       ? `Session ${sessionCost ?? "n/a"}${sessionSuffix}${sessionTokens ? ` · ${sessionTokens} tokens` : ""}`
@@ -117,13 +112,9 @@ export async function formatSessionUsageCostSummary(
 
   const todayKey = new Date(endMs).toLocaleDateString("en-CA");
   const todayEntry = summary.daily.find((entry) => entry.date === todayKey);
-  const todayCost = formatUsd(todayEntry?.totalCost);
-  const todaySuffix = (todayEntry?.missingCostEntries ?? 0) > 0 ? " (partial)" : "";
-  const todayLine = `Today ${todayCost ?? "n/a"}${todaySuffix}`;
+  const todayLine = `Today ${formatUsageCostTotal(todayEntry) ?? "n/a"}`;
 
-  const last30Cost = formatUsd(summary.totals.totalCost);
-  const last30Suffix = summary.totals.missingCostEntries > 0 ? " (partial)" : "";
-  const last30Line = `Last 30d ${last30Cost ?? "n/a"}${last30Suffix}`;
+  const last30Line = `Last 30d ${formatUsageCostTotal(summary.totals) ?? "n/a"}`;
 
   const cachePrefix = formatCostUsageCachePrefix(summary.cacheStatus);
   return `💸 Usage cost\n${sessionLine}\n${cachePrefix}${todayLine}\n${last30Line}`;

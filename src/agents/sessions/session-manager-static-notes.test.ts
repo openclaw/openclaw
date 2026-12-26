@@ -435,7 +435,7 @@ it("captures static note inputs before waiting and retains FIFO custody through 
     const originalConfig = structuredClone(config);
     const committedGate = createEnteredGate();
     const queued = createDeferredCore();
-    let commands = 0;
+    const commands: PropertyKey[] = [];
     let admissions = 0;
     const admissionSpy = watchAdmission(() => {
       if (++admissions === 2) {
@@ -456,11 +456,12 @@ it("captures static note inputs before waiting and retains FIFO custody through 
               operation({
                 execute: async (command, options) => {
                   const selected =
-                    command.type === "database.domain.execute" &&
+                    (command.type === "database.domain.execute" ||
+                      command.type === "database.domain.publish") &&
                     isRecord(command.input) &&
                     isRecord(command.input.command) &&
                     command.input.command.type === "session.transcript.appendMessage";
-                  const hold = selected && ++commands === 1;
+                  const hold = selected && commands.push(command.type) === 1;
                   const result = await scope.execute(command, options);
                   if (hold) {
                     await committedGate.hold();
@@ -496,9 +497,10 @@ it("captures static note inputs before waiting and retains FIFO custody through 
       });
       await awaitGate(queued.promise, second, "Admission queue bypassed");
       expect(secondSettled).toBe(false);
-      expect(commands).toBe(1);
+      expect(commands).toHaveLength(1);
       committedGate.release();
       const [firstResult, secondResult] = await Promise.all([first, second]);
+      expect(commands).toEqual(["database.domain.publish", "database.domain.publish"]);
       const firstId = firstResult.messageId;
       const secondId = secondResult.messageId;
       const beforeReplay = await readEvents(originalTarget);

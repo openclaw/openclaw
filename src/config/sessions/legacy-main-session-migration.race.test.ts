@@ -7,6 +7,7 @@ import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
@@ -160,8 +161,7 @@ it.each(["import queue", "in-place queue", "cleanup queue", "ledger"] as const)(
       const beforePersistentApply = resolveAdmittedRunActiveAssertion(
         await admission.admit("embedded"),
       )!;
-      const entered = createDeferred();
-      const resume = createDeferred();
+      const enteredGate = createEnteredGate();
       const queued = createDeferred();
       let blocker: Promise<void> | undefined;
       let migration: Promise<unknown> | undefined;
@@ -187,13 +187,10 @@ it.each(["import queue", "in-place queue", "cleanup queue", "ledger"] as const)(
               path: blockedPath,
               env: state.env,
             },
-            async () => {
-              entered.resolve();
-              await resume.promise;
-            },
+            enteredGate.wait,
             "session-migration.legacy-main-in-place",
           );
-          await entered.promise;
+          await enteredGate.entered;
           race.queued = (pathname) => {
             if (pathname === blockedPath) {
               race.queued = undefined;
@@ -223,7 +220,7 @@ it.each(["import queue", "in-place queue", "cleanup queue", "ledger"] as const)(
           );
           beforePersistentApply();
           admission.close();
-          resume.resolve();
+          enteredGate.release();
         }
         expect.soft(await migration).toMatchObject({
           error: new Error("This agent run is no longer active. Start a new turn to retry."),
@@ -259,7 +256,7 @@ it.each(["import queue", "in-place queue", "cleanup queue", "ledger"] as const)(
       } finally {
         race.queued = undefined;
         race.afterDelete = undefined;
-        resume.resolve();
+        enteredGate.release();
         await blocker;
         await migration;
         admission.close();

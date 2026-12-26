@@ -10,9 +10,20 @@ import {
   listAgentRunsForSession,
   validateAgentRunDelegatedAuthority,
 } from "./agent-run-registry.js";
-import type { AutomationResult } from "./agent-run-registry.types.js";
+import type { AgentRunContext, AutomationResult } from "./agent-run-registry.types.js";
 
 export const CRON_RUN_ENDED_ERROR = "cron run has ended; inspect the result in its run record";
+
+export function readAutomationCreationPlans(
+  runId: string | undefined,
+): NonNullable<AgentRunContext["automationCreationPlans"]> | undefined {
+  const context = runId ? getAgentRunContext(runId) : undefined;
+  if (!context) {
+    return undefined;
+  }
+  context.automationCreationPlans ??= { pending: new Map() };
+  return context.automationCreationPlans;
+}
 
 export function isEndedCronRun(sessionKey: string): boolean {
   return (

@@ -30,7 +30,11 @@ function recoveryCounts(trust: ClientTrust, source: ClientRecoveryTrustSource, n
   };
   for (const { registration, devices, pending } of trust.subjects) {
     const grant = source.liveGrant(trust.binding, registration.accountId);
-    if (!grant || !matchesRecoveryRegistration(trust.binding, registration, grant)) {
+    if (
+      !registration.recoveryKey ||
+      !grant ||
+      !matchesRecoveryRegistration(trust.binding, registration, grant)
+    ) {
       continue;
     }
     const { role, scopeDigest } = grant;
@@ -38,13 +42,7 @@ function recoveryCounts(trust: ClientTrust, source: ClientRecoveryTrustSource, n
     counts[role === "owner" ? "ownerDevices" : "memberDevices"] += devices.filter(
       (device) => device.scopeDigest === scopeDigest,
     ).length;
-    if (
-      pending &&
-      pending.expiresAtMs > nowMs &&
-      pending.scopeDigest === scopeDigest &&
-      pending.predecessorRevision === trust.revision &&
-      pending.predecessorDigest === trust.digest
-    ) {
+    if (pending && pending.expiresAtMs > nowMs && pending.scopeDigest === scopeDigest) {
       counts.pendingRequests++;
     }
   }

@@ -127,18 +127,25 @@ function installFingerprintObservers(destination: string) {
     ],
   ]);
   const scanner = "src/gateway/worker-environments/workspace-actual-manifest.ts";
-  const reuse = fs
-    .readFileSync(path.join(destination, scanner), "utf8")
-    .includes("params.reuseFile?.(relative, stats)")
+  const scannerSource = fs.readFileSync(path.join(destination, scanner), "utf8");
+  const reuse = scannerSource.includes("params.reuseFile?.(relative, stats)")
     ? "      const reusable = params.reuseFile?.(relative, stats);"
     : "      const reusable = params.reuseFile?.(relative, identity, stats);";
-  rewrite(scanner, [
-    [
-      "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
-      `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  const contentHashHook: [string, string] = scannerSource.includes("function recordContentHash(")
+    ? [
+        "  if (metrics) {\n    metrics.contentHashCount += 1;\n  }",
+        `  const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
+  if (metrics) { metrics.contentHashCount += 1; }`,
+      ]
+    : [
+        "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
+        `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
       if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
       if (metrics) { metrics.contentHashCount += 1; }`,
-    ],
+      ];
+  rewrite(scanner, [
+    contentHashHook,
     [
       reuse,
       `${reuse}
@@ -1178,20 +1185,23 @@ ${anchor}
     }
     if (relative === "src/gateway/worker-environments/local-workspace-store.ts") {
       code ??= fs.readFileSync(path.join(root, relative), "utf8");
-      const anchor =
-        'const readManifest: LocalWorkspaceStore["manifest"] = async (previous, action) => {';
+      const paired = "const requested = !firstRead && nextProbe ? nextProbe() : action;";
+      const anchor = code.includes(paired)
+        ? paired
+        : 'const readManifest: LocalWorkspaceStore["manifest"] = async (previous, action) => {';
+      const actionName = anchor === paired ? "requested" : "action";
       assert(code.includes(anchor));
       code = code.replace(
         "const env = params.env ?? process.env;",
         "globalThis.__checkpointMeasure();\nconst env = params.env ?? process.env;",
       );
-      code = code.replace(anchor, anchor + "\nglobalThis.__checkpointMeasure(action.kind);");
+      code = code.replace(anchor, anchor + `\nglobalThis.__checkpointMeasure(${actionName}.kind);`);
       if (turnLoop) {
         const manifestOwner = "manifest: readManifest,";
         assert(code.includes(manifestOwner));
         code = code.replace(
           manifestOwner,
-          'manifest: (previous, action) => globalThis.__checkpointPhase("localWorkspace.manifest:" + action.kind, () => readManifest(previous, action)),',
+          'manifest: (...args) => globalThis.__checkpointPhase("localWorkspace.manifest:" + args[1].kind, () => readManifest(...args)),',
         );
       }
       const snapshotAnchor = code.includes("return result.snapshot;")
@@ -1200,7 +1210,8 @@ ${anchor}
       assert(code.includes(snapshotAnchor));
       code = code.replace(
         snapshotAnchor,
-        "globalThis.__manifestReadMeasure(action, result.snapshot.byteLength);\n" + snapshotAnchor,
+        `globalThis.__manifestReadMeasure(${actionName}, result.snapshot.byteLength);\n` +
+          snapshotAnchor,
       );
       assert(code.includes("(lease) => {") && code.includes("row = undefined;"));
       code = code.replace(

@@ -32,6 +32,7 @@ import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
+import { formatCliFailureLines } from "./failure-output.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { addNodeCommandOptions } from "./node-cli/command-options.js";
 import { runNodeDaemonInstall } from "./node-cli/daemon.js";
@@ -47,6 +48,7 @@ type ConnectCommandOptions = {
   displayName?: string;
   commands?: string[];
   allCommands?: boolean;
+  debug?: boolean;
 };
 
 type PairingSetupPayload = ReturnType<typeof decodePairingSetupCode>;
@@ -239,6 +241,7 @@ export function registerConnectCli(program: Command): void {
     .option("--target-file <path>", "Read the connect target from a private file and remove it")
     .option("--display-name <name>", "Override the node display name")
     .option("--discovery-url <url>", "Discovery API origin for an openclaw-node invitation")
+    .option("--debug", "Show stack traces and nested error details on startup failure", false)
     .addHelpText(
       "after",
       () =>
@@ -348,6 +351,7 @@ export function registerConnectCli(program: Command): void {
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,
+          ...(opts.targetFile || joinTarget ? { targetConsumed: true } : {}),
         };
 
         if (!opts.service) {
@@ -377,7 +381,13 @@ export function registerConnectCli(program: Command): void {
           force: true,
         });
       } catch (error) {
-        defaultRuntime.error(error instanceof Error ? error.message : String(error));
+        for (const line of formatCliFailureLines({
+          title: "OpenClaw failed to connect.",
+          error,
+          argv: [process.execPath, "openclaw", "connect", ...(opts.debug ? ["--debug"] : [])],
+        })) {
+          defaultRuntime.error(line);
+        }
         defaultRuntime.exit(1);
       }
     });

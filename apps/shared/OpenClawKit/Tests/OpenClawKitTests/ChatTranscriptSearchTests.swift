@@ -73,11 +73,7 @@ struct ChatTranscriptSearchTests {
     }
 
     private func message(_ text: String, role: String = "assistant") -> OpenClawChatMessage {
-        OpenClawChatMessage(
-            role: role,
-            content: [OpenClawChatMessageContent(
-                type: "text", text: text, mimeType: nil, fileName: nil, content: nil)],
-            timestamp: 1)
+        testChatText(role: role, text: text, at: 1)
     }
 }
 #endif

@@ -43,6 +43,11 @@ export class SidebarProjectionMemo<T> {
   #value!: T;
   #revision = 0;
 
+  /** The last projected value, without checking its inputs. */
+  get current(): T | undefined {
+    return this.#slots ? this.#value : undefined;
+  }
+
   readRevision(
     inputs: () => readonly unknown[],
     project: () => T,

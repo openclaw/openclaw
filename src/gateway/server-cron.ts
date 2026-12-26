@@ -51,6 +51,7 @@ import {
   type CronExitWatchers,
 } from "./cron-exit-watchers.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { assertCronOwnerSignIn } from "./cron-operator-source.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
 import {
   createScheduledGatewayRunner,
@@ -341,7 +342,10 @@ export function buildGatewayCronService(params: {
     cronConfig: params.cfg.cron,
     hostExecutionDisabled,
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
-    admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
+    admitScheduledOccurrence: async ({ job }) => {
+      await assertCronOwnerSignIn(job, scheduledGatewayContextResolver?.());
+      return await admitGatewayCronOccurrence(job, resolveCronAgent);
+    },
     ...(scriptRuntime ? { evaluateCronTrigger: scriptRuntime.evaluateTrigger } : {}),
     ...(defaultAgentId ? { defaultAgentId } : {}),
     resolveDefaultAgentId: () => tryResolveAmbientOwnerAgentId(getRuntimeConfig()),
@@ -390,11 +394,12 @@ export function buildGatewayCronService(params: {
     runCommandJob: async (run) => {
       const { job, abortSignal, deliveryAttemptFence } = run;
       const result = await runCronCommandUnderSource(run, scheduledGatewayContextResolver);
+      const silent = result.replyDisposition === "silent";
       const completion = await finalizeCronCompletionAnnouncement({
         deliveryAttemptFence,
         job,
-        text: redactCronCommandSummaryForExternalDelivery(result.summary ?? ""),
-        suppressionReason: result.replyDisposition === "silent" ? "silent" : undefined,
+        text: silent ? "" : redactCronCommandSummaryForExternalDelivery(result.summary ?? ""),
+        suppressionReason: silent ? "silent" : undefined,
         diagnostics: result.diagnostics,
         runStartedAtMs: job.state.runningAtMs,
         abortSignal,

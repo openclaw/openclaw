@@ -3,11 +3,8 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { setupCronRegressionFixtures } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { SqliteWorkerReply, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -114,7 +111,7 @@ it.for(schedulerRecoveryOutcomes)(
           })
         : undefined;
     const committed = createDeferred<string>();
-    const cancellation = createDeferred();
+    const cancellation = createTestCheckpoint();
     let holdCancellation = outcome === "stop-before-adoption";
     let forwardCancellation: (() => void) | undefined;
     const workers: Worker[] = [];
@@ -200,11 +197,7 @@ it.for(schedulerRecoveryOutcomes)(
         expect(runQueue.listLiveCronRunReceiptIds(state)).not.toContain(receiptId);
         await atPhase(
           "cancellation dispatch",
-          awaitGateBeforeSettlement(
-            cancellation.promise,
-            stoppedDrain!,
-            "shutdown dropped the committed receipt",
-          ),
+          cancellation.waitBefore(stoppedDrain!, "shutdown dropped the committed receipt"),
         );
         void stoppedDrain!.then(() => {
           stoppedDrainSettled = true;

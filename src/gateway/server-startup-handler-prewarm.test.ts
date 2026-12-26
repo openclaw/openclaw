@@ -274,6 +274,29 @@ it("retries dependency preparation after startup pressure and a failed idle pass
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
 });
 
+it("retries dependency preparation promptly after the idle pass hits I/O pressure", async () => {
+  vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+  const hasIoPressure = vi.fn(async () => true);
+  vi.spyOn(hostIo, "createHostIoPressureProbe").mockReturnValue(hasIoPressure);
+  const observed: boolean[] = [];
+  mocks.prewarmLocalWorkspaceTemplates.mockImplementation(async ({ shouldDefer }) => {
+    observed.push((await shouldDefer?.()) ?? false);
+  });
+  scheduleDependencyPreparation();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.dynamicImportSettled();
+  expect(observed).toEqual([true]);
+
+  hasIoPressure.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(observed).toEqual([true, false]);
+
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(observed).toEqual([true, false]);
+  await vi.advanceTimersByTimeAsync(58_000);
+  expect(observed).toEqual([true, false, false]);
+});
+
 it.each(["close", "restart"] as const)(
   "cancels dependency preparation on %s and joins installer cleanup",
   async (kind) => {

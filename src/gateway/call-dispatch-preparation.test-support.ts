@@ -139,6 +139,7 @@ export function registerGatewayCallDispatchPreparationTests(
     }
     const controller = new AbortController();
     const onSignalAbort = vi.fn();
+    const onDispatch = vi.fn();
     let current = false;
     const assertCurrent = vi.fn(() => {
       if (!current) {
@@ -147,6 +148,7 @@ export function registerGatewayCallDispatchPreparationTests(
     });
     const { call, entered, prepared, request, close } = preparing({
       assertDispatchCurrent: assertCurrent,
+      onDispatch,
       ...(interrupted ? { timeoutMs: 50, signal: controller.signal, onSignalAbort } : {}),
     });
     const result =
@@ -179,6 +181,7 @@ export function registerGatewayCallDispatchPreparationTests(
       expect(request()?.method).toBe(outcome === "current" ? "agent" : undefined);
     }
     expect(assertCurrent).toHaveBeenCalledTimes(interrupted || outcome === "rejected" ? 0 : 1);
+    expect(onDispatch).toHaveBeenCalledTimes(outcome === "current" ? 1 : 0);
   });
 
   it.each(["resolve", "reject"])("ignores stale %s after replacement hello", async (outcome) => {

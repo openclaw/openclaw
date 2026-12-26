@@ -8,6 +8,7 @@ export type KnowledgeLocation = {
   scribe: string;
   section: "stores" | "vocab" | "status" | "maintenance";
   kind: "page" | "claim" | "relationship";
+  kindExplicit: boolean;
   type: string;
   query: string;
   filter: string;
@@ -65,6 +66,7 @@ export function readLocation(params: Readonly<Record<string, string>> = {}): Kno
         ? params.section
         : "stores",
     kind: params.kind === "claim" || params.kind === "relationship" ? params.kind : "page",
+    kindExplicit: ["page", "claim", "relationship"].includes(params.kind ?? ""),
     type: text(params.type, 64),
     query: text(params.q, 200),
     filter: text(params.filter, 200),
@@ -92,7 +94,7 @@ export function locationParams(state: KnowledgeLocation): Record<string, string>
       record: state.record,
       scribe: state.tab === "scribes" ? state.scribe : "",
       section: state.tab === "settings" && state.section !== "stores" ? state.section : "",
-      kind: state.kind === "page" ? "" : state.kind,
+      kind: state.kindExplicit ? state.kind : "",
       type: state.type,
       q: state.query,
       filter: state.filter,

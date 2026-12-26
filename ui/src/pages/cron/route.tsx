@@ -2,8 +2,7 @@ import { definePage } from "@openclaw/uirouter";
 import { routePageSpec } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { readCronInventory } from "../../lib/cron/inventory.ts";
-import { buildCronJobsListParams, DEFAULT_CRON_JOBS_FILTERS } from "../../lib/cron/list-params.ts";
+import { readFullCronInventory } from "../../lib/cron/inventory-source.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 
 type CronRouteContext = Pick<ApplicationContext, "gateway"> & {
@@ -29,11 +28,11 @@ export const page = definePage({
       );
     };
     if (cause === "navigation" && !deps && client && canRead()) {
-      const params = buildCronJobsListParams(
-        { ...DEFAULT_CRON_JOBS_FILTERS, cronAgentId: scopeId },
-        { tableFilters: true },
-      );
-      void readCronInventory(client, params, { signal, canRead }).catch(() => {});
+      void readFullCronInventory(
+        client,
+        { agentId: scopeId || undefined, includeDeliveryPreviews: false },
+        { signal, canRead },
+      ).catch(() => {});
     }
     return deps;
   },

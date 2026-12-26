@@ -240,6 +240,20 @@ it("is opt-in so existing evidence and attestations remain stable", () => {
   expect(collectPolicyEvidence(cfg, { routing: {} })).toHaveProperty("routing");
 });
 describe("scanPolicyTools", () => {
+  it("keeps tools with non-English names", () => {
+    const evidence = scanPolicyTools(
+      "- 部署: 发布网站",
+      "- 备份: risk:high owner:ops",
+      "### R\u00e9sum\u00e9 risk:low",
+    );
+    expect(evidence).toEqual([
+      partial({ id: "部署", source: "oc://AGENTS.md/tools/部署" }),
+      partial({ id: "备份", risk: "high", owner: "ops" }),
+      partial({ id: "r-sum", risk: "low" }),
+    ]);
+    expect(evidence[0]).not.toHaveProperty("risk");
+  });
+
   it("scans documented bullet tool declarations", () => {
     const evidence = scanPolicyTools(
       "- deploy_tool: risk: critical sensitivity: restricted owner: ops IRREVERSIBLE_EXTERNAL",

@@ -71,7 +71,7 @@ function recover(db: EngineConnection, storeKey: string, receiptId: string, star
     receiptId,
   });
 }
-function historyRecord(id: string, fields: Partial<CronRunRecord> = {}): CronRunRecord {
+function historyRecord(id: string, fields: Partial<CronRunRecord>): CronRunRecord {
   return {
     id,
     jobId: "job",
@@ -146,6 +146,23 @@ function outcome(storeKey: string, receipt: string): CronRunHistoryWrite {
     }),
   };
 }
+
+it("matches Greek sigma variants in job names in memory and SQLite", () =>
+  withHistoryDatabase((db, storeKey) => {
+    recordCronRunInDatabase(db, outcome(storeKey, "first"));
+    const jobNameById = { job: "ΚΟΣΜΟΣ Backup" };
+    const query = "ΚΟΣ";
+    const { records, queryMatches } = readCronRunHistoryCandidatesInDatabase(
+      db,
+      storeKey,
+      "job",
+      query,
+      jobNameById,
+    );
+    const page = projectCronRunHistoryPage(records, { storeKey, query, jobNameById });
+    expect.soft(page.total).toBe(1);
+    expect(queryMatches).toHaveLength(1);
+  }));
 
 it.each(["asc", "desc"] as const)("orders history timestamps and ties %s", (sortDir) => {
   const records: CronRunRecord[] = [

@@ -162,15 +162,21 @@ function recordDeviceTokenUse(
   };
   uses.set(key, entry);
   entry.done = (async () => {
-    while (entry.input) {
-      const next = entry.input;
-      entry.input = undefined;
-      await executeDevicePairingMutation(
-        { type: "devicePairing.verifyToken", input: next },
-        { context },
-      );
+    try {
+      while (entry.input) {
+        const next = entry.input;
+        entry.input = undefined;
+        try {
+          await executeDevicePairingMutation(
+            { type: "devicePairing.verifyToken", input: next },
+            { context },
+          );
+        } catch (error) {
+          log.warn(`Device token last-use recording failed: ${String(error)}`);
+        }
+      }
+    } finally {
+      uses.delete(key);
     }
-  })()
-    .catch((error: unknown) => log.warn(`Device token last-use recording failed: ${String(error)}`))
-    .finally(() => uses.delete(key));
+  })();
 }

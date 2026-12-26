@@ -1,5 +1,10 @@
 import type { AnnotationStroke } from "./browser-annotation.ts";
-import type { BrowserInspectedNode, BrowserPanelTab, BrowserSelectMenu } from "./browser-client.ts";
+import type {
+  BrowserLogin,
+  BrowserInspectedNode,
+  BrowserPanelTab,
+  BrowserSelectMenu,
+} from "./browser-client.ts";
 import type { BrowserPanelView } from "./browser-panel-surface.ts";
 
 export type BrowserPanelMode = "interact" | "annotate" | "inspect";
@@ -22,6 +27,7 @@ export type BrowserPanelState = {
   evaluateUnavailable: boolean;
   screenshotUnavailable: boolean;
   controlling: boolean;
+  login: (BrowserLogin & { sending?: boolean; releaseElsewhere?: true }) | null;
   controlAvailable: boolean;
   urlDraft: string;
   pendingNewTab: boolean;
@@ -56,6 +62,7 @@ export function initialBrowserPanelState(): BrowserPanelState {
     evaluateUnavailable: false,
     screenshotUnavailable: false,
     controlling: false,
+    login: null,
     controlAvailable: false,
     urlDraft: "",
     pendingNewTab: false,

@@ -10,40 +10,29 @@ title: "1Password plugin"
 
 # 1Password
 
-The bundled `onepassword` plugin has two independent, opt-in surfaces:
+The bundled `onepassword` plugin does two separate things. You opt in to each:
 
-- a managed exec provider that resolves configured [SecretRefs](/gateway/secrets)
-  during Gateway startup, reload, audit, and apply preflight
-- a policy-controlled agent tool that reads a curated set of 1Password fields
+- resolves configured [SecretRefs](/gateway/secrets) from 1Password
+- gives agents a policy-controlled tool that reads a fixed list of 1Password fields
 
-Both use the official `op` CLI and the same service-account token file. Enabling
-the plugin alone does not expose the agent tool: that surface also requires a
-configured item registry.
+Both use the official `op` CLI and the same service-account token file. Enabling the
+plugin alone does not expose the agent tool; you must also register items.
 
 ## Security model
 
 - Service-account authentication only. The token stays in a local credentials
   file and is never accepted in `openclaw.json`.
-- Curated agent registry only. Agents can list configured slugs, but the plugin
-  never enumerates a 1Password vault. SecretRef reads are limited to references
-  explicitly stored on registered OpenClaw credential targets.
-- Per-slug `auto`, `approve`, or `deny` policy.
-- Approval grants expire. A cached value never bypasses current policy.
-- Every access attempt is recorded in OpenClaw's shared SQLite state. Audit
-  rows include the supplied reason; keep reasons non-sensitive. The broker
-  never copies a fetched value or the service token into an audit row.
-- A successful `get` value reaches the model and remains in tool results and
-  persisted transcripts without secret masking. Later tool calls and replies
-  can also contain it. Keep policies narrow, protect transcripts, and review
-  conversation text before sharing it.
-- The plugin invokes `op` once per cache miss. It does not retry rate limits or
-  other failures.
-- Stopping the agent turn cancels an active `op` read. The configured CLI timeout
-  still applies independently.
-- Each `op` call runs with a minimal environment that disables 1Password
-  desktop-app integration (`OP_LOAD_DESKTOP_APP_SETTINGS=false`,
-  `OP_BIOMETRIC_UNLOCK_ENABLED=false`), so a 1Password app installed on the
-  Gateway host never triggers biometric or macOS permission dialogs.
+- Agents can list and read only the slugs you register, never a whole vault.
+- Each slug has an `auto`, `approve`, or `deny` policy.
+- Every access attempt is recorded, including the reason the agent gave. Keep
+  reasons non-sensitive. Secret values and the token are never written to the audit
+  log.
+
+<Warning>
+A successful `get` value reaches the model and stays in tool results and saved
+transcripts without masking. Later tool calls and replies can also contain it. Keep
+policies narrow, protect transcripts, and review conversation text before sharing it.
+</Warning>
 
 Give the service account read access only to the vaults and items used by
 registered SecretRefs and agent-tool slugs.
@@ -102,11 +91,8 @@ openclaw secrets audit --check --allow-exec
 openclaw secrets reload
 ```
 
-Before apply, status can report that the provider itself is not configured yet;
-`prerequisites ready: yes` confirms that the trusted `op` executable and an
-accepted non-empty token file are ready. After apply, `ready: yes` confirms both the
-provider wiring and prerequisites. Missing or unsafe prerequisites produce
-actionable next steps without printing the token or raw resolver errors.
+Before apply, `prerequisites ready: yes` means the `op` executable and token file are
+ready. After apply, `ready: yes` means the provider is configured too.
 
 Manual provider configuration uses the existing plugin id:
 
@@ -143,19 +129,12 @@ Manual provider configuration uses the existing plugin id:
 ```
 
 References use `op://<vault>/<item>/<field>` or
-`op://<vault>/<item>/<section>/<field>`. Vault, item, section, and field names
-may contain spaces. The setup command stores references that do not fit
-OpenClaw's shared exec-id grammar in a plugin-local opaque form and decodes them
-only inside the resolver. Very long references should use stable 1Password IDs;
-they are shorter and reduce the number of 1Password API requests.
+`op://<vault>/<item>/<section>/<field>`. Names may contain spaces. The setup command
+may store a reference in an encoded form. For very long references, use 1Password IDs;
+they also need fewer 1Password API requests.
 
-The SecretRef resolver runs at most four `op read` processes concurrently,
-disables the 1Password CLI cache so reloads observe rotated values, never uses
-desktop-app integration, and does not expose an agent tool for arbitrary reads.
-Before passing the service-account token, both plugin surfaces
-resolve the executable and reject paths that another local account can replace;
-Windows ACL verification must also succeed. Check provider wiring and local
-readiness with:
+Both features refuse an `op` executable that another local account could replace. On
+Windows, OpenClaw must also be able to verify its ACLs. Check readiness with:
 
 ```bash
 openclaw onepassword secretref status --json
@@ -197,13 +176,26 @@ Add plugin config to `openclaw.json`:
 }
 ```
 
-Slugs use lowercase letters, numbers, and hyphens, start with a letter or
-number, and contain at most 64 characters. A registry can contain up to 32
-slugs; descriptions can contain up to 200 characters. `field` accepts one field
-label or ID, must not contain a comma, and defaults to `credential`.
-An item-level `vault` overrides the default vault. `opBin` can set an absolute
-path to the `op` executable; otherwise the plugin resolves `op` from `PATH`.
-Item titles must not start with a hyphen.
+| Key               | Type   | Default          | Purpose                                                            |
+| ----------------- | ------ | ---------------- | ------------------------------------------------------------------ |
+| `vault`           | string | required         | Default vault. Must be set together with `items`.                  |
+| `items`           | object | required         | Up to 32 registered slugs.                                         |
+| `defaultPolicy`   | string | `approve`        | `auto`, `approve`, or `deny`.                                      |
+| `cacheTtlSeconds` | number | `300`            | How long a fetched value is kept in memory. `0` turns caching off. |
+| `grantTtlHours`   | number | `720`            | How long an **allow always** approval lasts.                       |
+| `opTimeoutMs`     | number | `15000`          | Time limit for each `op` call.                                     |
+| `opBin`           | string | `op` from `PATH` | Absolute path to the `op` executable.                              |
+
+Slugs use lowercase letters, numbers, and hyphens, start with a letter or number, and
+have at most 64 characters. Each item accepts:
+
+| Key           | Default         | Purpose                                                     |
+| ------------- | --------------- | ----------------------------------------------------------- |
+| `item`        | required        | Item title. Must not start with a hyphen.                   |
+| `field`       | `credential`    | One field label or ID, without a comma.                     |
+| `vault`       | top-level vault | Vault for this item.                                        |
+| `policy`      | `defaultPolicy` | Policy for this item.                                       |
+| `description` | none            | Text shown when an agent lists slugs, up to 200 characters. |
 
 ## Use the agent tool
 
@@ -215,8 +207,8 @@ List registered slugs:
 { "action": "list" }
 ```
 
-The result contains only the slug, description, policy, and whether a standing
-grant is active. It never contains a secret value and does not query 1Password.
+The result contains the slug, description, policy, and whether a standing grant is
+active. It never contains a secret value.
 
 Request one secret:
 
@@ -232,10 +224,7 @@ Request one secret:
 successful `get` returns the value plus the configured slug, item title, and
 field label.
 
-The tool schema also declares an internal `authorizationNonce` parameter. The
-policy layer injects it after evaluating the request to hand the authorization
-to the executing tool call. Never set it manually: the policy hook overwrites
-any supplied value, and an unknown value fails the request.
+Do not set the schema's `authorizationNonce` parameter. OpenClaw fills it in.
 
 ## Policy tiers and approvals
 
@@ -244,30 +233,16 @@ any supplied value, and an unknown value fails the request.
 - `approve`: use an unexpired standing grant, or ask a human to allow once,
   always, or deny.
 
-Allow once authorizes only the current tool call. Allow always writes a standing
-grant for that agent and slug to SQLite; other agents must receive their own
-approval. OpenClaw offers allow always only when the caller has a concrete agent
-identity. The grant expires after `grantTtlHours`, which defaults to 720 hours.
-An unresolved or timed-out approval denies the request; the maximum approval
-wait is 600 seconds. The plugin retains up to 1,024 standing grants; at that
-bound, the oldest grant is evicted and its agent must approve the next access.
+**Allow once** covers only the current tool call. **Allow always** covers that agent
+and slug until `grantTtlHours` passes; other agents need their own approval. It is
+offered only when OpenClaw can identify the agent. The plugin keeps up to 1,024
+standing grants and drops the oldest beyond that.
 
-Each evaluated authorization is single-use and is handed to the executing tool
-call through shared SQLite state, so the handoff also works when more than one
-plugin instance is active in the gateway process. Unused authorizations expire
-after the 600-second approval window.
+An unresolved approval is denied after at most 600 seconds.
 
-Pending authorization reads and writes run on the SQLite worker. Tool execution
-waits for an approval's pending write to finish before consuming it; a failed
-write fails the request without retrieving a secret. Existing pending rows and
-their expiry remain compatible across updates.
-
-The in-memory cache defaults to 300 seconds and is bounded by the configured
-slug registry. Set `cacheTtlSeconds` to `0` to disable it. Policy is evaluated
-before every cache lookup, and cache hits are audited. Runtime config reloads
-take effect at each policy and execution boundary; disabling the plugin or
-removing, denying, or retargeting a slug invalidates pending authorization and
-cached values.
+Policy is checked before every read, including cached ones. Disabling the plugin, or
+removing, denying, or retargeting a slug, takes effect without waiting for the cache to
+expire.
 
 ## Inspect status and audit history
 
@@ -277,9 +252,8 @@ Show readiness and registry counts:
 openclaw onepassword status
 ```
 
-This reports whether the token file exists, whether `op` resolved and its path,
-the registered item count, and per-policy counts. It never reads or prints the
-token or secret values.
+This reports whether the token file exists, the `op` path, and item counts per policy.
+It never prints the token or secret values.
 
 Show the 50 most recent audit rows:
 
@@ -289,32 +263,23 @@ openclaw onepassword audit --limit 100
 ```
 
 Rows are newest first and show timestamp, agent, slug, outcome, an `errorCode`
-when the attempt failed, and a truncated reason. The reason is stored as
-supplied; the broker never adds the fetched value to the audit log.
+when the attempt failed, and a truncated reason.
 
-## 1Password CLI behavior
+<a id="1password-cli-behavior" />
 
-The SecretRef resolver runs `op read`. On a nonzero exit, its protocol error
-includes up to 512 characters from the end of stderr after secret redaction.
-It removes the service-account token and any captured secret stdout from that
-detail. Both output streams are capped at 64 KiB; exceeding either cap stops
-the read and returns an output-limit error without child output. Gateway
-degradation warnings still use generic provider failure reasons. After fixing
-the underlying problem, run `openclaw secrets reload` to retry cold owners.
+## Fix failed reads
 
-Each cache miss runs `op item get` with the configured item, vault, and exact
-field selector, JSON output, a bounded timeout, and `--cache=false`. The child
-receives only that field rather than the full item. Only
-`OP_SERVICE_ACCOUNT_TOKEN` and `HOME` are present in the child environment.
+- **SecretRefs**: a value larger than 64 KiB is refused. Fix the underlying problem, then run
+  `openclaw secrets reload`.
+- **Agent tool**: OpenClaw does not retry failed reads. After `RATE_LIMITED`, wait
+  before asking the agent again.
 
-The plugin makes one attempt. `RATE_LIMITED` errors should be handled by waiting
-before a later agent request; the plugin does not create an automatic retry
-loop.
+A 1Password app on the Gateway host never shows biometric or permission dialogs for
+these reads.
 
 ## Error codes
 
-Failed attempts carry one closed error code in the tool result and the audit
-row.
+Failed attempts carry one of these codes in the tool result and the audit row.
 
 1Password access errors:
 
@@ -344,5 +309,5 @@ Policy and validation errors:
 ## Related
 
 - [Secrets management](/gateway/secrets)
-- [1Password](/gateway/1password) — the built-in `op://` secret source, and how the plugin, skill, and MCP options compare
+- [1Password](/gateway/1password): the built-in `op://` secret source, and how the plugin, skill, and MCP options compare
 - [`openclaw secrets`](/cli/secrets) — store, reload, audit, configure, and apply SecretRefs from the CLI

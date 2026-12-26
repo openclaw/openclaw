@@ -117,6 +117,33 @@ it("hands unverified bootstrap credentials to their owner in the rendered prefli
   }
 });
 
+it.each([
+  [version, "beta", true],
+  ["2026.11.5", "latest", false],
+] as const)(
+  "rejects selected core scope before dispatch for %s",
+  async (release, npmDistTag, beta) => {
+    const report = await runReleasePublishPreflight({
+      repo: "openclaw/openclaw",
+      tag: `v${release}`,
+      workflowRef,
+      npmDistTag,
+      pluginPublishScope: "selected",
+      fullReleaseValidationRunId: "111",
+    });
+    expect(report.failed).toBe(true);
+    expect(report.rows).toHaveLength(1);
+    expect(report.command).not.toContain("gh workflow run");
+    const rendered = formatReleasePublishPreflight(report);
+    expect(rendered).toContain("--plugin-publish-scope all-publishable");
+    expect(rendered.includes("prepared_plugins.corePluginDeferrals")).toBe(beta);
+    if (beta) {
+      expect(rendered).toContain("npm-release approval receipt");
+      expect(rendered).toContain("original Actions job URL");
+    }
+  },
+);
+
 describe("release publish preflight core npm resume", () => {
   it.each([true, false])("reads the live registry when published=%s", async (published) => {
     vi.spyOn(console, "error").mockImplementation(() => {});

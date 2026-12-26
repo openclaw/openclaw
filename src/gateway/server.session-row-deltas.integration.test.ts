@@ -348,8 +348,10 @@ test("capable and legacy sockets produce identical session payloads and consumer
     }
   };
   await drain();
+  // Legacy encoding is the baseline here, so it requests the bodies capable exact observers get.
+  await request(capable.ws, "sessions.subscribe");
+  await request(legacy.ws, "sessions.subscribe", { includeMessageBodies: true });
   for (const { ws } of [capable, legacy]) {
-    await request(ws, "sessions.subscribe");
     await request(ws, "sessions.messages.subscribe", { key });
   }
   await request(roster.ws, "sessions.subscribe");
@@ -869,3 +871,79 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
   );
   expect(rosterChangeFrames).toHaveLength(roster.length * keys.length);
 }, 45_000);
+
+test("roster frames omit custom bodies unless the client subscribed exactly or requested bodies", async () => {
+  const key = "agent:main:roster-custom-bodies";
+  const clients = await Promise.all([
+    harness.openClient(),
+    harness.openClient(),
+    harness.openClient(),
+  ]);
+  onTestFinished(async () => {
+    await Promise.all(clients.map(({ ws }) => closeSessionRowSocket(ws)));
+  });
+  const [roster, full, exact] = clients.map(({ ws }) => ws) as [WebSocket, WebSocket, WebSocket];
+  await request(roster, "sessions.create", { key });
+  await Promise.all([
+    request(roster, "sessions.subscribe"),
+    request(full, "sessions.subscribe", { includeMessageBodies: true }),
+    // The Android open chat sends this exact subscription.
+    request(exact, "sessions.messages.subscribe", {
+      key,
+      agentId: "main",
+      subscriptionId: "android-chat",
+    }),
+  ]);
+  const target = await sessionTarget(key);
+  const deliver = async (
+    entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
+  ) => {
+    let seen: Promise<{ payload?: unknown }[]> | undefined;
+    await persistSessionTranscriptTurn(target, {
+      touchSessionEntry: true,
+      runId: "roster-custom-run",
+      messages: [entry],
+      onMessageCommitted: ({ messageId }) => {
+        seen = Promise.all(
+          [roster, full, exact].map((ws) =>
+            onceMessage(
+              ws,
+              (frame) =>
+                frame.event === "session.message" && frame.payload?.messageId === messageId,
+            ),
+          ),
+        );
+        void seen.catch(() => undefined);
+      },
+    });
+    return (await expectDefined(seen, "session.message deliveries")).map(({ payload }) =>
+      expectDefined(asOptionalRecord(payload), "session.message payload"),
+    );
+  };
+  const custom = await deliver({
+    eventId: "roster-custom-nested",
+    message: createNestedToolActivity({
+      runId: "roster-custom-run",
+      scopeId: "roster-custom-scope",
+      afterEntryId: null,
+      startOrder: 0,
+      parentToolCallId: "roster-custom-call",
+      toolCallId: "roster-custom-call-nested",
+      toolName: "read",
+      input: { path: "fixture.txt" },
+      result: { content: textContent("Synthetic nested output.") },
+      isError: false,
+      startedAt: Date.now(),
+      timestamp: Date.now(),
+    }),
+  });
+  expect(custom[0]).not.toHaveProperty("message");
+  expect(custom[0]).toMatchObject({ sessionKey: key });
+  for (const payload of custom.slice(1)) {
+    expect(payload.message).toMatchObject({ role: "custom" });
+  }
+  const [rosterUser] = await deliver(
+    transcriptEvent("roster-custom-user", "user", textContent("Synthetic question")),
+  );
+  expect(rosterUser?.message).toMatchObject({ role: "user" });
+});

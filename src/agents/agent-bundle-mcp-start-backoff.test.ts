@@ -51,7 +51,7 @@ let initializeLimit: string | undefined;
 let initializeLimitAt = 3;
 let listRateLimit: string | null | undefined;
 let listRequests = 0;
-let listToolsGate: Promise<void> | undefined;
+let listToolsGate: Promise<string | void> | undefined;
 let oauthRequired = false;
 let oauthRequesterScope: SessionMcpRequesterScope | undefined;
 
@@ -105,6 +105,7 @@ beforeEach(() => {
       if (message.id === undefined) {
         return new Response(null, { status: 202 });
       }
+      let nextCursor: string | undefined;
       if (message.method === "tools/list" && serverName === "remote") {
         listRequests += 1;
         if (listRateLimit !== undefined) {
@@ -113,7 +114,7 @@ beforeEach(() => {
             ...(listRateLimit === null ? {} : { headers: { "retry-after": listRateLimit } }),
           });
         }
-        await listToolsGate;
+        nextCursor = (await listToolsGate) ?? undefined;
       }
       if (message.method === "tools/call") {
         return Response.json({ jsonrpc: "2.0", id: message.id, result: { content: [] } });
@@ -129,6 +130,7 @@ beforeEach(() => {
                 serverInfo: { name: "fixture", version: "1" },
               }
             : {
+                ...(nextCursor ? { nextCursor } : {}),
                 tools: [
                   {
                     name: serverName === "remote" ? remoteToolName : "healthy_tool",
@@ -596,6 +598,47 @@ it("shares the cooldown with a native view that stays acquired", async () => {
   } finally {
     await view.release();
   }
+});
+
+it("checks a sibling's cooldown before requesting another tool page", async () => {
+  reachable = true;
+  const first = makeRuntime();
+  const sibling = makeRuntime();
+  expect(toolNames(await first.getCatalog())).toEqual(["probe"]);
+  await sibling.getCatalog();
+
+  const page = Promise.withResolvers<string>();
+  listToolsGate = page.promise;
+  remoteToolName = "partial";
+  transports[0]!.onmessage?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  await vi.advanceTimersByTimeAsync(0);
+  await discover(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(listRequests).toBe(3);
+
+  listRateLimit = "30";
+  await expect(sibling.listTools!("remote")).rejects.toThrow("HTTP 429");
+  listRateLimit = undefined;
+  listToolsGate = undefined;
+  page.resolve("more");
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(listRequests).toBe(4);
+  const held = await first.getCatalog();
+  expect(held.diagnostics?.[0]?.message).toContain("HTTP 429");
+  expect(toolNames(held)).toEqual(["probe"]);
+  await first.callTool("remote", "probe", {});
+
+  remoteToolName = "replacement";
+  await vi.advanceTimersByTimeAsync(29_999);
+  await discover(first);
+  expect(listRequests).toBe(4);
+  await vi.advanceTimersByTimeAsync(1);
+  await discover(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames(await first.getCatalog())).toEqual(["replacement"]);
+  expect(listRequests).toBe(5);
+  expect(initializes).toBe(2);
 });
 
 it("holds connected catalog refreshes during a shared cooldown without blocking cached tools", async () => {

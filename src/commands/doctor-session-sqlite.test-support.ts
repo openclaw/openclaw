@@ -303,8 +303,10 @@ export function useDoctorSessionSqliteTestFixture() {
 
   async function createVerifiedRecoveryStore(
     transcriptLines: readonly string[] = RECOVERY_TRANSCRIPT_LINES,
+    beforeImport?: (store: TestStore) => void,
   ) {
     const store = createLegacyStore({ transcriptLines });
+    beforeImport?.(store);
     const imported = await importLegacyStore(store);
     expect(imported.targets[0]?.issues).toEqual([]);
     const manifestPath = requireMigrationManifestPath(imported.migrationRun?.manifestPath);

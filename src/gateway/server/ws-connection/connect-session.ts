@@ -1,12 +1,16 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { ConnectErrorDetailCodes } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import { ErrorCodes, PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
 import { getRuntimeConfig } from "../../../config/io.js";
-import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
+import {
+  captureAuthenticatedNodePairingState,
+  type AuthenticatedNodePairing,
+} from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
 import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
 import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
@@ -39,7 +43,10 @@ import {
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
 import { serializeEventPayload } from "../../node-registry.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
-import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
+import {
+  browserChannelGuard,
+  openclawIdSubjectRolePolicy,
+} from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
 import { operatorRoleSubject } from "../../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../operator-role-policy.js";
@@ -86,7 +93,7 @@ import type {
 type AuthenticatedNodePairingAdmission = NonNullable<
   Awaited<ReturnType<typeof captureAuthenticatedNodePairingState>>
 > & {
-  authenticated: { nodeId: string; publicKey: string; token: string };
+  authenticated: AuthenticatedNodePairing;
 };
 
 export async function attachAuthenticatedGatewayConnect(
@@ -155,19 +162,37 @@ export async function attachAuthenticatedGatewayConnect(
   let admittedNodePairing: AuthenticatedNodePairingAdmission | undefined;
   if (role === "node") {
     const nodeId = device?.id ?? connectParams.client.id;
-    const authenticatedNodeToken =
-      authMethod === "device-token"
-        ? normalizeOptionalString(connectParams.auth?.deviceToken ?? connectParams.auth?.token)
-        : deviceToken?.token;
-    if (!device || !devicePublicKey || !authenticatedNodeToken) {
+    if (!device || !devicePublicKey) {
       await rejectNodePairing("authenticated node pairing identity unavailable");
       return;
     }
-    const authenticatedNodePairing = {
-      nodeId,
-      publicKey: devicePublicKey,
-      token: authenticatedNodeToken,
-    };
+    const principal = authResult.openclawId;
+    let authenticatedNodePairing: AuthenticatedNodePairing;
+    if (principal?.kind === "node" && principal.authority && "v" in principal.authority) {
+      if (authMethod !== "trusted-proxy" || !browserChannelGuard(principal)?.()) {
+        await rejectNodePairing("A current OpenClaw ID node channel is required");
+        return;
+      }
+      authenticatedNodePairing = {
+        nodeId,
+        publicKey: devicePublicKey,
+        approval: {
+          approvedVia: "openclaw-id-node",
+          peerKey: principal.peerKey,
+          authority: principal.authority,
+        },
+      };
+    } else {
+      const token =
+        authMethod === "device-token"
+          ? normalizeOptionalString(connectParams.auth?.deviceToken ?? connectParams.auth?.token)
+          : deviceToken?.token;
+      if (!token) {
+        await rejectNodePairing("authenticated node pairing identity unavailable");
+        return;
+      }
+      authenticatedNodePairing = { nodeId, publicKey: devicePublicKey, token };
+    }
     const admittedPairingState =
       await captureAuthenticatedNodePairingState(authenticatedNodePairing);
     if (!admittedPairingState) {
@@ -474,6 +499,11 @@ export async function attachAuthenticatedGatewayConnect(
       `legacy node protocol accepted conn=${connId} client=${formatPeerTextForLog(clientLabel)} v${formatPeerTextForLog(connectParams.client.version)} min=${minProtocol} max=${maxProtocol} current=${PROTOCOL_VERSION}; upgrade recommended`,
     );
   }
+  const { ingressAttribution } = context.handler;
+  const browserOrigin =
+    authenticatedOperator && context.browserOrigin && ingressAttribution.kind === "direct-remote"
+      ? { ...context.browserOrigin, directOperatorIp: ingressAttribution.clientIp }
+      : context.browserOrigin;
   const nextClient: GatewayWsClient = {
     remoteControlUiIngress: getRemoteControlUiIngressContext(context.handler.upgradeReq),
     socket,
@@ -489,6 +519,13 @@ export async function attachAuthenticatedGatewayConnect(
     sharedGatewaySessionGeneration: sessionSharedGatewaySessionGeneration,
     authPolicy: state.authPolicy,
     presenceKey,
+    presenceDeferred:
+      role === "operator" &&
+      connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+      connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF) &&
+      connectParams.caps.includes(GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS)
+        ? connectParams.caps.includes(GATEWAY_CLIENT_CAPS.PRESENCE_ON_DEMAND)
+        : undefined,
     ...(authenticatedUserId ? { authenticatedUserId } : {}),
     ...(authenticatedFactoryGitHubAccountId ? { authenticatedFactoryGitHubAccountId } : {}),
     ...(repositoryIdentity
@@ -501,7 +538,7 @@ export async function attachAuthenticatedGatewayConnect(
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     authenticatedUserIsGuest: resolveClientPresenceGuest(rolePolicy),
     clientIp: reportedClientIp,
-    ...(context.browserOrigin ? { browserOrigin: context.browserOrigin } : {}),
+    ...(browserOrigin ? { browserOrigin } : {}),
     ...(Object.keys(internal).length > 0 ? { internal } : {}),
     ...(Object.keys(pluginSurfaceUrls).length > 0 ? { pluginSurfaceUrls } : {}),
     ...(Object.keys(pluginNodeCapabilitySurfaces).length > 0

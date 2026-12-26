@@ -121,6 +121,19 @@ it("rejects a reset between preparation and commit even when the replacement byt
     expect(rewrite.rows().at(-1)?.eventJson).toBe(expected.eventJson);
   }));
 
+it("accepts an exact anchor that carries the writer's display stamps", () =>
+  withActor((f) => {
+    const rewrite = fixture(f);
+    const target = rewrite.selection.target;
+    const stamped = {
+      ...target,
+      anchor: { ...target.anchor, displaySeq: 1, recordTimestampMs: 1, activityAfterRawSeq: null },
+    };
+    const updated = { ...message, __openclaw: { steerTargetRunId: "stamped-run" } };
+    rewrite.commit(rewrite.prepare(stamped), updated);
+    expect(rewrite.prepare().event.message).toEqual(updated);
+  }));
+
 it("rejects a missing anchor in the current resident facts", () =>
   withActor((f) => {
     const rewrite = fixture(f);

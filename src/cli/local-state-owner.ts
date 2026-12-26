@@ -101,6 +101,7 @@ export async function runWithLocalStateOwner<T>(params: {
     | "refuse"
     | ((scope: Omit<LocalMutationScope, "config"> & { requestOwner: OwnerRequest }) => Promise<T>);
   assertTargetCurrent?: () => void;
+  assertLocalReady?: () => Promise<void>;
   runLocal: (scope: LocalMutationScope) => Promise<T>;
   signal?: AbortSignal;
 }): Promise<T> {
@@ -312,12 +313,14 @@ export async function runWithLocalStateOwner<T>(params: {
             error.details !== null &&
             "mutationAccepted" in error.details &&
             error.details.mutationAccepted === false;
+          // An explicit refusal already explains why the Gateway declined the request.
+          const admissionHint = dispatched ? "" : ` ${guidance}`;
           throw new LocalStateOwnerError(
             dispatched && !refused ? "OUTCOME_UNKNOWN" : "OWNER_REFUSED",
             `Gateway owning ${paths.stateDir} on local port ${port} could not complete ${gatewayMethod} for ${params.target}: ${redactSensitiveUrlLikeString(formatErrorMessage(error))}. ` +
               (dispatched && !refused
                 ? `The outcome may be partial; inspect ${params.recoveryCommand ?? "the operation's status"} and the target before retrying. No local fallback was attempted.`
-                : `No local mutation was attempted. ${guidance}`),
+                : `No local mutation was attempted.${admissionHint}`),
             error,
           );
         }
@@ -349,6 +352,14 @@ export async function runWithLocalStateOwner<T>(params: {
     };
     assertTargetCurrent();
     const hosted = captureGatewayStateOwner(databasePath);
+    const owner = hosted || databasePortRecovery ? undefined : await discover();
+    if (owner) {
+      return await route(owner);
+    }
+    if (params.assertLocalReady) {
+      await params.assertLocalReady();
+      assertTargetCurrent();
+    }
     if (hosted) {
       if (databasePortRecovery) {
         return refuse(new Error("Database port recovery requires exclusive offline ownership"));
@@ -357,10 +368,6 @@ export async function runWithLocalStateOwner<T>(params: {
         return refuse(new Error("Config-only repair requires exclusive offline ownership"));
       }
       return await runLocal(hosted.assertCurrent);
-    }
-    const owner = databasePortRecovery ? undefined : await discover();
-    if (owner) {
-      return await route(owner);
     }
     let lock;
     try {

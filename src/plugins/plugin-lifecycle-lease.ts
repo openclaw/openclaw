@@ -345,7 +345,9 @@ export async function withPluginLifecycleLease<T>(
 }
 
 export async function withPluginLifecycleLeaseAsync<T>(
-  options: Omit<PluginLifecycleLeaseOptions, "schemaPolicy">,
+  options: Omit<PluginLifecycleLeaseOptions, "schemaPolicy"> & {
+    onHeld?: (elapsedMs: number) => void;
+  },
   run: (lease: PluginMetadataLeaseContext) => Promise<T>,
 ): Promise<T> {
   const active = activePluginLifecycleLease.getStore();
@@ -403,6 +405,7 @@ export async function withPluginLifecycleLeaseAsync<T>(
       {
         ...PLUGIN_LIFECYCLE_LEASE_IDENTITY,
         prepareCommand: options.prepareCommand,
+        onHeld: options.onHeld,
         leaseMs: options.leaseMs ?? DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS,
         waitMs,
         processBound: options.processBound,

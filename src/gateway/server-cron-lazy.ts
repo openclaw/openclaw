@@ -203,6 +203,11 @@ export function createLazyGatewayCronState(
     acceptsScriptPayload(job, script) {
       return loaded?.cron.acceptsScriptPayload(job, script) ?? false;
     },
+    async stopOpenClawIdRuns(lineage) {
+      return loaded && !stopped && !closed
+        ? runWithInstallation(() => loaded?.cron.stopOpenClawIdRuns?.(lineage))
+        : undefined;
+    },
     async suspendOpenClawIdJobs(lineage, assertCurrent) {
       const captured = { ...lineage };
       assertCurrent();
@@ -222,6 +227,9 @@ export function createLazyGatewayCronState(
     },
     readJob: bindCron((state) => state.cron.readJob.bind(state.cron)),
     recordReview: bindCron((state) => state.cron.recordReview.bind(state.cron)),
+    async resolveLastDeliveryChannel(job, patch) {
+      return await loaded?.cron.resolveLastDeliveryChannel?.(job, patch);
+    },
     async readScratch(id, options) {
       options?.assertCurrent?.();
       const current = await load();

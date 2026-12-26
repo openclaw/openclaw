@@ -1,5 +1,9 @@
 import { listLoadedChannelPlugins } from "../channels/plugins/registry-loaded.js";
-import { listCoreAdvertisedGatewayMethodNames } from "./methods/core-method-policy.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
+import {
+  isGatewayMethodAvailable,
+  listCoreAdvertisedGatewayMethodNames,
+} from "./methods/core-method-policy.js";
 
 export function listGatewayMethods(): string[] {
   const coreMethods = listCoreAdvertisedGatewayMethodNames();
@@ -10,5 +14,7 @@ export function listGatewayMethods(): string[] {
       methods.push(descriptor.name);
     }
   }
-  return Array.from(new Set([...coreMethods, ...methods]));
+  return Array.from(new Set([...coreMethods, ...methods])).filter((name) =>
+    isGatewayMethodAvailable(name, gatewaySubsystems),
+  );
 }
