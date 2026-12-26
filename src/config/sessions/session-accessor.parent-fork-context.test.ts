@@ -48,6 +48,7 @@ async function fork(
   compacted = true,
   within: Row[] = [],
   config: OpenClawConfig = {},
+  unindexed = false,
 ) {
   const storePath = path.join(dirs.make(), "parent.sqlite");
   const sessionId = "parent";
@@ -94,25 +95,17 @@ async function fork(
       },
     },
   ]);
-  const target = (key: string) => ({ canonicalKey: key, storeKeys: [key] });
-  const forked = await forkSessionEntryFromParentTarget({
-    storePath,
-    parentTarget: target(sessionKey),
-    sessionTarget: target("agent:main:child"),
-    fallbackEntry: { sessionId: "", updatedAt: 1 },
-  });
-  assert(forked.status === "forked");
   const database = openOpenClawAgentDatabase(scope);
+  if (unindexed) {
+    database.db
+      .prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= 2")
+      .run(sessionId);
+  }
   const planned = planSqliteParentForkSource(database, sessionId);
   assert(planned);
   const full = planned.branchEntries
     .map((event) => hydrateSqliteParentForkEvent(database, sessionId, event))
     .filter(isIndexedSessionEntry);
-  const entries = (childId: string, databasePath = storePath) =>
-    loadTranscriptEventsFromDatabase(
-      openOpenClawAgentDatabase({ agentId: "main", path: databasePath }),
-      childId,
-    ).filter(isIndexedSessionEntry);
   const parent = {
     agentId: "main",
     parentEntry: { sessionId, updatedAt: 1 },
@@ -120,23 +113,25 @@ async function fork(
     storePath,
     config,
   };
-  const targetStorePath = path.join(dirs.make(), "thread.sqlite");
   const thread = await forkSessionFromParent({ ...parent, sessionKey: "agent:main:thread" });
-  const moved = await forkSessionFromParent({
-    ...parent,
-    sessionKey: "agent:main:moved",
-    targetStorePath,
-  });
+  assert(thread);
+  return { full, recent: readEntries(thread.sessionId, storePath), parent, thread };
+}
+
+function readEntries(sessionId: string, databasePath: string) {
+  return loadTranscriptEventsFromDatabase(
+    openOpenClawAgentDatabase({ agentId: "main", path: databasePath }),
+    sessionId,
+  ).filter(isIndexedSessionEntry);
+}
+
+async function forkOrdinary(parent: Awaited<ReturnType<typeof fork>>["parent"]) {
   const ordinary = await forkSessionFromParentTranscript({
     ...parent,
     sessionKey: "agent:main:ordinary",
   });
-  assert(thread && moved && ordinary.status === "created");
-  const recent = entries(thread.sessionId);
-  expect(entries(forked.fork.sessionId)).toEqual(full);
-  expect(entries(moved.sessionId, targetStorePath)).toEqual(recent);
-  expect(entries(ordinary.transcript.sessionId)).toEqual(full);
-  return { full, recent, storePath, thread, ordinary: ordinary.transcript };
+  assert(ordinary.status === "created");
+  return ordinary.transcript;
 }
 
 async function copies(older: Row[]) {
@@ -292,6 +287,107 @@ it.each([
   }
 });
 
+it("shortens threads in either store and leaves other forks complete", async () => {
+  const { full, recent, parent } = await copies([]);
+  const { storePath } = parent;
+  const targetStorePath = path.join(dirs.make(), "thread.sqlite");
+  const moved = await forkSessionFromParent({
+    ...parent,
+    sessionKey: "agent:main:moved",
+    targetStorePath,
+  });
+  assert(moved);
+  expect(readEntries(moved.sessionId, targetStorePath)).toEqual(recent);
+  const target = (key: string) => ({ canonicalKey: key, storeKeys: [key] });
+  const forked = await forkSessionEntryFromParentTarget({
+    storePath,
+    parentTarget: target(parent.parentSessionKey),
+    sessionTarget: target("agent:main:child"),
+    fallbackEntry: { sessionId: "", updatedAt: 1 },
+  });
+  assert(forked.status === "forked");
+  expect(readEntries(forked.fork.sessionId, storePath)).toEqual(full);
+  const ordinary = await forkOrdinary(parent);
+  expect(readEntries(ordinary.sessionId, storePath)).toEqual(full);
+});
+
+const mark = (id: string, parentId: string, targetId: string, label?: string) => ({
+  type: "label",
+  id,
+  parentId,
+  timestamp,
+  targetId,
+  label,
+});
+const branch = (id: string) => ({
+  type: "message",
+  id,
+  parentId: "last",
+  timestamp,
+  message: { role: "assistant", content: [{ type: "text", text: id }] },
+});
+
+it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?: boolean }>([
+  {
+    name: "set on a deselected branch",
+    after: [mark("m1", "last", "e2", "keep"), branch("b")],
+    labels: { e2: "keep" },
+  },
+  {
+    name: "set and removed on deselected branches",
+    after: [mark("m1", "last", "e2", "gone"), mark("m2", "last", "e2"), branch("b")],
+    labels: {},
+  },
+  {
+    name: "set on the selected branch and removed on a deselected one",
+    after: [
+      branch("b"),
+      mark("m1", "b", "e2", "gone"),
+      mark("m2", "last", "e2"),
+      { ...branch("d"), parentId: "m1" },
+    ],
+    labels: {},
+  },
+  {
+    name: "changed on the selected branch afterwards",
+    after: [mark("m1", "last", "e2", "old"), branch("b"), mark("m2", "b", "e2", "new")],
+    labels: { e2: "new" },
+  },
+  {
+    name: "set on a message that stays in the parent",
+    after: [mark("m1", "last", "e0", "older"), branch("b")],
+    labels: {},
+  },
+  {
+    name: "set in a chat with unindexed rows",
+    after: [mark("m1", "last", "e2", "keep"), branch("b")],
+    labels: { e2: "keep" },
+    unindexed: true,
+  },
+])("gives a thread the bookmarks of a full copy when one was $name", async (test) => {
+  const { full, recent, parent } = await fork([], test.after, true, [], {}, test.unindexed);
+  const copied = new Set(recent.map(({ id }) => id));
+  const labels = (entries: SessionEntry[]) => {
+    const current = new Map<string, string>();
+    for (const entry of entries) {
+      if (entry.type === "label" && copied.has(entry.targetId)) {
+        if (entry.label) {
+          current.set(entry.targetId, entry.label);
+        } else {
+          current.delete(entry.targetId);
+        }
+      }
+    }
+    return Object.fromEntries(current);
+  };
+  const ordinary = await forkOrdinary(parent);
+  expect(copied).toContain("e2");
+  expect(labels(recent)).toEqual(test.labels);
+  expect(labels(readEntries(ordinary.sessionId, parent.storePath))).toEqual(test.labels);
+  expect(copied.has("e0")).toBe(Boolean(test.unindexed));
+  expect(full.map(({ id }) => id)).toContain("e0");
+});
+
 it("copies a chat that was never compacted exactly as before", async () => {
   const { full, recent } = await fork([{ type: "custom", customType: "note", data: 1 }], [], false);
   expect(recent).toEqual(full);
@@ -368,7 +464,9 @@ it("drops reasoning from before a model switch the parent made before its compac
 });
 
 it("gives a CLI thread the same history as a full copy", async () => {
-  const { storePath, thread, ordinary } = await copies([]);
+  const { parent, thread } = await copies([]);
+  const { storePath } = parent;
+  const ordinary = await forkOrdinary(parent);
   const load = async (sessionId: string, name: string) => {
     const target = { agentId: "main", sessionId, sessionKey: `agent:main:${name}`, storePath };
     const sessionEntry = { sessionId, updatedAt: 1 };

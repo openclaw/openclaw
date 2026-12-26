@@ -18,6 +18,7 @@ import { countSettledForkEntries, isCompletedForkEntry } from "./session-parent-
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   readTranscriptPayload,
+  transcriptEventJsonSql,
   transcriptEventModelNavigationSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
@@ -125,6 +126,25 @@ export function* iterateUnindexedForkRows(
     if (asOptionalRecord(JSON.parse(row.navigation_json))?.type === type) {
       yield row;
     }
+  }
+}
+
+export function* iterateForkLabels({ database, resolved }: CurrentTranscriptProjection) {
+  for (const row of iterateSqliteQuerySync(
+    database.db,
+    getActiveTranscriptKysely(database)
+      .selectFrom("transcript_event_identities as identity")
+      .innerJoin("transcript_events as event", (join) =>
+        join
+          .onRef("event.session_id", "=", "identity.session_id")
+          .onRef("event.seq", "=", "identity.seq"),
+      )
+      .select(transcriptEventJsonSql(database.db, "event").as("event_json"))
+      .where("identity.session_id", "=", resolved.sessionId)
+      .where("identity.event_type", "=", "label")
+      .orderBy("identity.seq", "asc"),
+  )) {
+    yield JSON.parse(row.event_json) as unknown;
   }
 }
 

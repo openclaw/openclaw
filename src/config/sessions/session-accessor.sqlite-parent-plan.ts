@@ -8,6 +8,7 @@ import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-bud
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { createSessionTranscriptActiveContextReader } from "./session-accessor.sqlite-active-context-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { iterateForkLabels } from "./session-accessor.sqlite-parent-fork-read.js";
 import {
   resolveParentForkContextSource,
   resolveParentForkSourceTranscript,
@@ -155,21 +156,23 @@ export function readSqliteParentForkContextSource(
   options: { forkFrom?: "last-completed"; carryCustomEntries?: boolean } = {},
 ) {
   try {
-    const snapshot = readCurrentProjectionSnapshot(
-      database,
-      scope,
-      createSessionTranscriptActiveContextReader(
-        {
-          compaction: true,
-          carryCustomEntries: options.carryCustomEntries,
-          forkFrom: options.forkFrom ?? "current",
-          ignoreReadFence: true,
-          maxMaterializedBytes: MAX_CONTEXT_FORK_BYTES,
-        },
-        true,
+    const readContext = createSessionTranscriptActiveContextReader(
+      {
+        compaction: true,
+        carryCustomEntries: options.carryCustomEntries,
+        forkFrom: options.forkFrom ?? "current",
+        ignoreReadFence: true,
+        maxMaterializedBytes: MAX_CONTEXT_FORK_BYTES,
+      },
+      true,
+    );
+    const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
+      resolveParentForkContextSource(
+        readContext(projection),
+        options.carryCustomEntries ? iterateForkLabels(projection) : undefined,
       ),
     );
-    return snapshot.kind === "value" ? resolveParentForkContextSource(snapshot.value) : null;
+    return snapshot.kind === "value" ? snapshot.value : null;
   } catch (error) {
     if (error instanceof SqliteJsonlReadBudgetExceededError) {
       return null;

@@ -241,7 +241,10 @@ export function createSessionTranscriptActiveContextReader(
           database: projection.database,
           ...projection.resolved,
         });
-    const requiresFullFork = forkFrom !== undefined && hasForkRowsStoredBeforeParents(projection);
+    const requiresFullFork =
+      forkFrom !== undefined &&
+      ((options.carryCustomEntries && projection.hasUnindexedPrefix) ||
+        hasForkRowsStoredBeforeParents(projection));
     const fence =
       (forkFrom === "last-completed" && !requiresFullFork
         ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)

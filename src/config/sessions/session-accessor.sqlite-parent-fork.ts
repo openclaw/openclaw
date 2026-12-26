@@ -41,7 +41,7 @@ export type ParentForkSourceTranscript = {
   storedFields?: ReadonlyMap<string, Record<string, unknown>>;
   cwd?: string;
   version: number;
-  labelsToWrite: Array<{ targetId: string; label: string; timestamp: string }>;
+  labelsToWrite: Array<{ targetId: string; label?: string; timestamp: string }>;
   leafId: string | null;
   preserveLeafControl: boolean;
 };
@@ -259,6 +259,7 @@ function readTranscriptContextUsage(
 export function resolveParentForkSourceTranscript(
   fileEntries: readonly TranscriptEvent[],
   forkFrom?: "last-completed",
+  labels?: Iterable<TranscriptEvent>,
 ): ParentForkSourceTranscript | null {
   if (fileEntries.length === 0) {
     return null;
@@ -305,22 +306,34 @@ export function resolveParentForkSourceTranscript(
     branchEntries,
     cwd: typeof header?.cwd === "string" ? header.cwd : undefined,
     version: header?.version ?? MIN_READABLE_SESSION_VERSION,
-    labelsToWrite: entries.flatMap((entry) =>
-      isRecord(entry) &&
-      entry.type === "label" &&
-      typeof entry.label === "string" &&
-      typeof entry.targetId === "string" &&
-      typeof entry.id === "string" &&
-      !pathEntryIds.has(entry.id) &&
-      pathEntryIds.has(entry.targetId) &&
-      typeof entry.timestamp === "string"
-        ? [{ targetId: entry.targetId, label: entry.label, timestamp: entry.timestamp }]
-        : [],
-    ),
+    labelsToWrite: selectForkLabels(labels ?? entries, pathEntryIds),
     leafId: forkFrom === "last-completed" ? lastBranchEntryId : tree.leafId,
     preserveLeafControl:
       forkFrom !== "last-completed" && isSessionTranscriptLeafControl(lastLeafUpdateNode?.entry),
   };
+}
+
+function selectForkLabels(entries: Iterable<TranscriptEvent>, copiedIds: ReadonlySet<string>) {
+  const latest = new Map<string, ParentForkSourceTranscript["labelsToWrite"][number]>();
+  const copied = new Map<string, string | undefined>();
+  for (const entry of entries) {
+    if (
+      isRecord(entry) &&
+      entry.type === "label" &&
+      typeof entry.id === "string" &&
+      typeof entry.targetId === "string" &&
+      copiedIds.has(entry.targetId) &&
+      typeof entry.timestamp === "string"
+    ) {
+      const { targetId, timestamp } = entry;
+      const label = typeof entry.label === "string" && entry.label ? entry.label : undefined;
+      latest.set(targetId, { targetId, label, timestamp });
+      if (copiedIds.has(entry.id)) {
+        copied.set(targetId, label);
+      }
+    }
+  }
+  return [...latest.values()].filter(({ targetId, label }) => copied.get(targetId) !== label);
 }
 
 function readForkContextEvents(
@@ -415,9 +428,10 @@ function readForkContextEvents(
 
 export function resolveParentForkContextSource(
   snapshot: SessionTranscriptBoundedActiveContext,
+  labels?: Iterable<TranscriptEvent>,
 ): ParentForkSourceTranscript | null {
   const context = snapshot.requiresFullFork ? null : readForkContextEvents(snapshot);
-  const source = context && resolveParentForkSourceTranscript(context.events);
+  const source = context && resolveParentForkSourceTranscript(context.events, undefined, labels);
   return source && { ...source, contextOnly: true, storedFields: context.storedFields };
 }
 
