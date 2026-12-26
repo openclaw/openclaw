@@ -12,7 +12,11 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
-import { normalizePathForComparison, resolveStateDir } from "../../config/paths.js";
+import {
+  normalizePathForComparison,
+  resolveConfigPath,
+  resolveStateDir,
+} from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -40,7 +44,10 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
-import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
+import {
+  hasEnvironmentFileSource,
+  omitProcessLocalServiceEnv,
+} from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
@@ -107,10 +114,14 @@ function renderNodeServiceStartHints(): string[] {
 function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
+  configPath: string,
 ): string[] {
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
+    ...(env.OPENCLAW_CONFIG_PATH?.trim()
+      ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
+      : []),
   ];
 }
 
@@ -209,14 +220,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
           opts.runtime !== undefined || opts.runtimePath !== undefined,
         )
       : {};
-  const installedInlineConfigPath =
-    (existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline") === "inline"
-      ? existingManagedCommand?.environment?.OPENCLAW_CONFIG_PATH
-      : undefined;
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
     OPENCLAW_HOME: process.env.OPENCLAW_HOME,
-    OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH ?? installedInlineConfigPath,
+    OPENCLAW_CONFIG_PATH: hasEnvironmentFileSource(
+      existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH,
+    )
+      ? undefined
+      : process.env.OPENCLAW_CONFIG_PATH,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ??
       existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
@@ -318,7 +329,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
     const keep = [
-      ...formatNodeStateSelectors(serviceEnv, serviceState).map((value) => `${value} set`),
+      ...formatNodeStateSelectors(serviceEnv, serviceState, resolveConfigPath(serviceEnv)).map(
+        (value) => `${value} set`,
+      ),
       ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
         .filter((key) => process.env[key] && !serviceEnv[key])
         .map((key) => `${key} unset`),
@@ -330,6 +343,21 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
           ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
           : []),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+      ],
+    );
+    return;
+  }
+  const serviceConfig = resolveConfigPath(serviceEnv);
+  const shellConfig = resolveConfigPath(process.env);
+  if (
+    existingManagedCommand &&
+    normalizePathForComparison(serviceConfig) !== normalizePathForComparison(shellConfig)
+  ) {
+    fail(
+      `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
+      [
+        `To keep the service's config, reinstall the node with OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} set. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
+        `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
     return;
@@ -437,7 +465,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const installedCaSource =
     existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
   const updateSelectors =
-    process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
+    process.platform === "win32"
+      ? []
+      : formatNodeStateSelectors(
+          { ...environment, OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH },
+          shellState,
+          shellConfig,
+        );
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
     "openclaw",
     "npx -y openclaw@latest",

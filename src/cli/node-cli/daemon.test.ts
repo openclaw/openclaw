@@ -350,21 +350,16 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
-  it.each([
-    ["keeps the installed config path", undefined, "inline", "/srv/node/openclaw.json"],
-    ["leaves a config path to its env file", undefined, "file", undefined],
-    ["uses the shell's config path", "/home/pi/other.json", "inline", "/home/pi/other.json"],
-    ["adds no config path", undefined, undefined, undefined],
-  ] as const)("%s on reinstall", async (_case, shell, source, expected) => {
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", shell);
+  it("leaves a config path set in an env file to that file", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
-      environment: source ? { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" } : {},
-      ...(source ? { environmentValueSources: { OPENCLAW_CONFIG_PATH: source } } : {}),
+      environment: { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" },
+      environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(expected);
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBeUndefined();
   });
 
   it.each([
@@ -634,6 +629,25 @@ describe("runNodeDaemonInstall", () => {
       stops: false,
     },
     {
+      name: "stops when only the service has a config path",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      stops: true,
+      keep: `reinstall the node with OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} set`,
+    },
+    {
+      name: "stops when the shell has another config path",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      shell: { OPENCLAW_CONFIG_PATH: "a/.openclaw/other.json" },
+      stops: true,
+      keep: `reinstall the node with OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} set`,
+    },
+    {
+      name: "accepts the service's config path from the shell",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      shell: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      stops: false,
+    },
+    {
       name: "without --force leaves a loaded service alone",
       shell: { OPENCLAW_HOME: "b" },
       force: false,
@@ -654,7 +668,12 @@ describe("runNodeDaemonInstall", () => {
     });
 
     await withEnvAsync(
-      { OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: undefined, ...env(shell) },
+      {
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        ...env(shell),
+      },
       () => runNodeDaemonInstall({ force }),
     );
 
