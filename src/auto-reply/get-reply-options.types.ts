@@ -109,6 +109,8 @@ export type QueuedFollowupReplyBatch = {
         kind: "failed";
         error: string;
         notice?: string;
+        /** The notice is fixed text that holds no host detail, so an outside peer may read it. */
+        noticeIsPeerSafe?: true;
         stopReason?: string;
         errorKind?: "timeout";
       }

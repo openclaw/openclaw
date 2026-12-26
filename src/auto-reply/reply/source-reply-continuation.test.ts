@@ -1,0 +1,270 @@
+import { expect, it, vi } from "vitest";
+import {
+  addSession,
+  deleteSession,
+  markExitNoticeAdopted,
+  markProcessAwaitedByYield,
+  settleNotifyOnExit,
+} from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
+import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
+import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
+import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import { createMockFollowupRun } from "./test-helpers.js";
+
+// The record write is the one part that a test cannot fail from outside.
+vi.mock("./dispatch-from-config.pending-final.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./dispatch-from-config.pending-final.js")>();
+  return {
+    ...actual,
+    settleReplyPendingFinalDelivery: vi.fn(actual.settleReplyPendingFinalDelivery),
+  };
+});
+
+const sessionKey = "agent:main:a2a:default:direct:peer:ctx";
+const yielded = {
+  outcome: { kind: "settled", status: "ok", result: { meta: { yielded: true } } },
+} as unknown as AgentTurnExecutionResult;
+
+it.each(["answers", "yields again", "is lost", "is shared"] as const)(
+  "keeps the source request open until the command's wake %s",
+  async (wake) => {
+    const reply = () => Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
+    const [source, second] = [reply(), reply()];
+    const startCommand = async (runId: string, deliver: QueuedFollowupReplyDelivery) => {
+      const command = createProcessSessionFixture({ id: runId, backgrounded: true });
+      command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+      addSession(command);
+      await markProcessAwaitedByYield(command, runId);
+      const followupRun = createMockFollowupRun({
+        originatingChannel: "a2a",
+        queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver },
+      });
+      await prepareSourceReplyContinuation({ followupRun, sessionKey }, runId)?.settle(yielded);
+      return command;
+    };
+    const finish = (command: Awaited<ReturnType<typeof startCommand>>, text?: string) => {
+      command.yieldedSourceReplies?.forEach(({ finals }) =>
+        finals.push(...(text ? [{ text }] : [])),
+      );
+      if (wake !== "is lost") {
+        markExitNoticeAdopted(command);
+      }
+      settleNotifyOnExit(command);
+      deleteSession(command.id);
+    };
+    let command = await startCommand("first", source);
+    if (wake === "is shared") {
+      await markProcessAwaitedByYield(command, "later");
+      finish(await startCommand("later", second), "other");
+      await vi.waitFor(() => expect(second).toHaveBeenCalledOnce());
+    }
+    if (wake === "yields again") {
+      const next = await startCommand("second", [...command.yieldedSourceReplies!][0]!.deliver);
+      finish(command);
+      command = next;
+    }
+    await new Promise(setImmediate);
+    expect(source).not.toHaveBeenCalled();
+    finish(command, wake === "is lost" ? undefined : "answer");
+    await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
+    expect(source.mock.calls[0]![0]).toMatchObject(
+      wake === "is lost"
+        ? { payloads: [], completion: { kind: "failed", notice: expect.stringContaining("retry") } }
+        : { payloads: [{ text: "answer" }], completion: { kind: "completed" } },
+    );
+    expect(second).toHaveBeenCalledTimes(wake === "is shared" ? 1 : 0);
+  },
+);
+
+it("keeps the request open when the first wake answers nothing", async () => {
+  const source = Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
+  const start = (id: string) => {
+    const command = createProcessSessionFixture({ id, backgrounded: true });
+    command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+    command.startedByRunId = "quiet-run";
+    addSession(command);
+    return command;
+  };
+  const commands = [start("quiet-first"), start("quiet-second")];
+  for (const command of commands) {
+    await markProcessAwaitedByYield(command, "quiet-run");
+  }
+  const followupRun = createMockFollowupRun({
+    originatingChannel: "a2a",
+    queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver: source },
+  });
+  await prepareSourceReplyContinuation({ followupRun, sessionKey }, "quiet-run")?.settle(yielded);
+  const finish = (command: (typeof commands)[number], text?: string) => {
+    command.yieldedSourceReplies?.forEach(({ finals }) => finals.push(...(text ? [{ text }] : [])));
+    markExitNoticeAdopted(command);
+    settleNotifyOnExit(command);
+    deleteSession(command.id);
+  };
+
+  finish(commands[0]!);
+  await new Promise(setImmediate);
+  expect(source).not.toHaveBeenCalled();
+  const [waiting] = commands[1]!.yieldedSourceReplies!;
+  finish(commands[1]!, "both results");
+  await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
+  expect(source.mock.calls[0]![0]).toMatchObject({ payloads: [{ text: "both results" }] });
+  // A later wake that still holds the request has nothing left to hand it.
+  await expect(waiting!.send()).resolves.toBe(false);
+});
+
+it("gives a later request only the answer of its own command", async () => {
+  const reply = () => Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
+  const start = (id: string, runId: string) => {
+    const command = createProcessSessionFixture({ id, backgrounded: true });
+    command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+    command.startedByRunId = runId;
+    addSession(command);
+    return command;
+  };
+  const wait = async (runId: string, deliver: QueuedFollowupReplyDelivery) => {
+    const followupRun = createMockFollowupRun({
+      originatingChannel: "a2a",
+      queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver },
+    });
+    await prepareSourceReplyContinuation({ followupRun, sessionKey }, runId)?.settle(yielded);
+  };
+  const finish = (command: ReturnType<typeof start>, text: string) => {
+    command.yieldedSourceReplies?.forEach(({ finals }) => finals.push({ text }));
+    markExitNoticeAdopted(command);
+    settleNotifyOnExit(command);
+    deleteSession(command.id);
+  };
+  const [first, second] = [reply(), reply()];
+  const older = start("older", "run-a");
+  await markProcessAwaitedByYield(older, "run-a");
+  await wait("run-a", first);
+  const newer = start("newer", "run-b");
+  await markProcessAwaitedByYield(older, "run-b");
+  await markProcessAwaitedByYield(newer, "run-b");
+  await wait("run-b", second);
+
+  finish(older, "older answer");
+  await vi.waitFor(() => expect(first).toHaveBeenCalledOnce());
+  expect(second).not.toHaveBeenCalled();
+  finish(newer, "newer answer");
+  await vi.waitFor(() => expect(second).toHaveBeenCalledOnce());
+  expect(second.mock.calls[0]![0]).toMatchObject({ payloads: [{ text: "newer answer" }] });
+});
+
+it.each(["stores", "rejects"] as const)(
+  "counts the wake's answer as delivered only when the task %s it",
+  async (store) => {
+    const stored = Promise.withResolvers<boolean>();
+    const onDelivered = vi.fn();
+    const sources = new Set([
+      { finals: [] as { text: string }[], deliver: vi.fn(), send: () => stored.promise },
+    ]);
+    const delivery = createSessionEventReplyDelivery({
+      options: {
+        agentId: "main",
+        sessionKey,
+        source: "exec",
+        readYieldedSourceReplies: () => sources,
+      },
+      agentId: "main",
+      sessionKey,
+      signal: new AbortController().signal,
+      target: () => undefined,
+      route: () => undefined,
+      prepareCurrent: async () => {},
+      assertCurrent: () => {},
+      assertEffectCurrent: () => {},
+      sourceReplyDelivered: () => false,
+      onDelivered,
+    });
+    // The reply dispatcher must not record the buffered answer as sent.
+    await expect(delivery.deliver({ text: "answer" }, "final")).resolves.toMatchObject({
+      visibleReplySent: false,
+      suppression: { reason: "adapter_returned_no_identity" },
+    });
+    const confirmed = delivery.confirmSources();
+    expect(delivery.delivered).toBe(false);
+    expect(onDelivered).not.toHaveBeenCalled();
+    if (store === "stores") {
+      stored.resolve(true);
+    } else {
+      stored.reject(new Error("store is full"));
+    }
+    await confirmed;
+    expect(delivery.delivered).toBe(store === "stores");
+    expect(onDelivered).toHaveBeenCalledTimes(store === "stores" ? 1 : 0);
+  },
+);
+
+it("records the delivery of one task when another task's write is refused", async () => {
+  const onDelivered = vi.fn();
+  const source = (send: () => Promise<boolean>) => ({
+    finals: [] as { text: string }[],
+    deliver: vi.fn(),
+    send,
+  });
+  const sources = new Set([
+    source(async () => true),
+    source(async () => {
+      throw new Error("store is full");
+    }),
+  ]);
+  const delivery = createSessionEventReplyDelivery({
+    options: {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      readYieldedSourceReplies: () => sources,
+    },
+    agentId: "main",
+    sessionKey,
+    signal: new AbortController().signal,
+    target: () => undefined,
+    route: () => undefined,
+    prepareCurrent: async () => {},
+    assertCurrent: () => {},
+    assertEffectCurrent: () => {},
+    sourceReplyDelivered: () => false,
+    onDelivered,
+  });
+  await delivery.deliver({ text: "answer" }, "final");
+  vi.mocked(settleReplyPendingFinalDelivery).mockClear();
+  await delivery.confirmSources();
+  expect(delivery.deliveryError).toBe("store is full");
+  expect(delivery.delivered).toBe(true);
+  expect(settleReplyPendingFinalDelivery).toHaveBeenCalledOnce();
+  expect(onDelivered).toHaveBeenCalledOnce();
+});
+
+it("settles the wake when the delivery record cannot be written", async () => {
+  const onDelivered = vi.fn();
+  const sources = new Set([
+    { finals: [] as { text: string }[], deliver: vi.fn(), send: async () => true },
+  ]);
+  const delivery = createSessionEventReplyDelivery({
+    options: {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      readYieldedSourceReplies: () => sources,
+    },
+    agentId: "main",
+    sessionKey,
+    signal: new AbortController().signal,
+    target: () => undefined,
+    route: () => undefined,
+    prepareCurrent: async () => {},
+    assertCurrent: () => {},
+    assertEffectCurrent: () => {},
+    sourceReplyDelivered: () => false,
+    onDelivered,
+  });
+  await delivery.deliver({ text: "answer" }, "final");
+  vi.mocked(settleReplyPendingFinalDelivery).mockRejectedValueOnce(new Error("database is gone"));
+  await expect(delivery.confirmSources()).resolves.toBeUndefined();
+  expect(delivery.deliveryError).toBe("database is gone");
+  expect(onDelivered).toHaveBeenCalledOnce();
+});

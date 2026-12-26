@@ -2,6 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
+  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
@@ -654,6 +655,7 @@ async function notifyOnExit(
               assertCurrent,
               requester,
             );
+          const sourceReplies = new Set<YieldedSourceReply>();
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,
@@ -669,7 +671,14 @@ async function notifyOnExit(
                   );
                   return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
-            options: eventOptions,
+            options: {
+              ...eventOptions,
+              readYieldedSourceReplies: () => {
+                session.yieldedSourceReplies?.forEach((reply) => sourceReplies.add(reply));
+                return sourceReplies;
+              },
+              peekYieldedSourceReplies: () => new Set(session.yieldedSourceReplies ?? []),
+            },
           };
           const release = holdRequester(authority);
           session.exitNoticeStored = stored;
