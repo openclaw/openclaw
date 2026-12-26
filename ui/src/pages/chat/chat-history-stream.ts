@@ -1,8 +1,9 @@
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionRunStateActive, sessionRunStartedAt } from "../../lib/session-run-state.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
@@ -226,6 +227,10 @@ export function applyHistoryRun(
     historyRun.isCurrent() &&
     !hasOtherSendingRun(inFlightRunId),
   );
+  // Adoption can reset the clock even for the same run when its stream has no text.
+  const sameRunStartedAt =
+    state.chatRunId === inFlightRunId ? asFiniteNumber(state.chatStreamStartedAt) : undefined;
+  const fallbackStartedAt = sameRunStartedAt ?? sessionRunStartedAt(sessionInfo, inFlightRunId);
   if (
     (resetStream &&
       (!state.chatRunId || replacesOwnedRun) &&
@@ -234,7 +239,11 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    adoptStartedChatRun(state, inFlightRunId, Date.now());
+    adoptStartedChatRun(
+      state,
+      inFlightRunId,
+      asFiniteNumber(run?.startedAt) ?? fallbackStartedAt ?? Date.now(),
+    );
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;
@@ -246,5 +255,6 @@ export function applyHistoryRun(
     live,
     replacesOwnedRun || previousRunProjections[inFlightRunId]?.message === live?.message,
     observedRunActivity,
+    fallbackStartedAt,
   );
 }
