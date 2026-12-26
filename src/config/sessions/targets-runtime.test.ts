@@ -671,6 +671,13 @@ it.each([
   "different metadata",
   "legacy parent",
   "legacy JSON",
+  "legacy only",
+  "legacy cold",
+  "legacy child",
+  "renamed destination",
+  "renamed previous generation",
+  "renamed foreign",
+  "renamed malformed",
 ] as const)(
   "keeps divergent retained histories readable across Doctor passes (%s)",
   async (scenario) => {
@@ -678,23 +685,39 @@ it.each([
       const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
       const env = state.env;
       const agentId = "scribe";
-      const legacy = scenario === "legacy parent" || scenario === "legacy JSON";
+      const legacy = scenario.startsWith("legacy ");
+      const renamed = scenario.startsWith("renamed ");
+      const foreign = scenario === "renamed foreign";
+      if (foreign) {
+        cfg.agents = { ownership: "explicit", entries: { scribe: {}, editor: {} } };
+      }
       const suffix = scenario === "legacy JSON" ? "main" : "chat";
       if (scenario === "legacy JSON") {
         cfg.session = { mainKey: "work" };
       }
       const current =
-        legacy || scenario === "ordinary key"
-          ? `agent:scribe:${suffix}`
-          : "agent:scribe:legacy-main-conflict-1";
-      const previous = legacy ? `agent:main:${suffix}` : current;
+        renamed || scenario === "legacy only"
+          ? "agent:scribe:renamed"
+          : legacy || scenario === "ordinary key"
+            ? `agent:scribe:${suffix}`
+            : "agent:scribe:legacy-main-conflict-1";
+      const previous = legacy
+        ? `agent:main:${suffix}`
+        : foreign
+          ? "agent:scribe:legacy-main-conflict-1"
+          : renamed
+            ? "agent:scribe:chat"
+            : current;
       const directories =
-        scenario === "ordinary key" ? ["earlier", "former"] : ["scribe", "former"];
+        scenario === "ordinary key"
+          ? ["earlier", "former"]
+          : ["scribe", foreign ? "editor" : "former"];
       const stores = directories.map((directory, index) => {
         const path = state.statePath("agents", directory, "agent", "openclaw-agent.sqlite");
-        const sessionId = legacy && index ? "historical" : "shared";
+        const sessionId =
+          (legacy || scenario === "renamed malformed") && index ? "historical" : "shared";
         const sessionKey = index ? previous : current;
-        const scope = { agentId, env, path };
+        const scope = { agentId: foreign && index ? "editor" : agentId, env, path };
         const db = openOpenClawAgentDatabase(scope);
         runOpenClawAgentWriteTransaction((database) => {
           if (scenario === "ordinary key" && !index) {
@@ -720,18 +743,37 @@ it.each([
             { allowStoredAliases: true, previousEntry: null },
           );
           const events =
-            index && (scenario === "reordered events" || scenario === "ordinary key")
+            index && (renamed || scenario === "reordered events" || scenario === "ordinary key")
               ? ["second", "first"]
               : ["first", "second"];
           for (const id of events) {
             appendTranscriptEventInTransaction(
               database,
-              { agentId, path, sessionId, sessionKey },
+              { agentId: scope.agentId, path, sessionId, sessionKey },
               { type: "message", id },
               { allowStoredAlias: true },
             );
           }
+          if (!index && scenario === "renamed previous generation") {
+            replaceSessionEntryInDatabase(database, sessionKey, {
+              sessionId: "newer",
+              previousSessionId: sessionId,
+              updatedAt: 2,
+            });
+          }
           if (index) {
+            if (scenario === "renamed malformed") {
+              database.db
+                .prepare(
+                  "UPDATE session_windows SET previous_session_id='shared' WHERE session_id=?",
+                )
+                .run(sessionId);
+              database.db
+                .prepare(
+                  "UPDATE session_nodes SET entry_json='{', entry_valid=0 WHERE session_key=?",
+                )
+                .run(sessionKey);
+            }
             if (scenario === "delivery") {
               database.db.exec(
                 "INSERT INTO conversations (conversation_id, channel, account_id, kind, peer_id, delivery_target, metadata_json, created_at, updated_at) VALUES ('chat','webchat','default','direct','peer','peer','{}',1,1)",
@@ -756,7 +798,7 @@ it.each([
                 )
                 .run(sessionKey);
             }
-            if (scenario === "cold archive") {
+            if (scenario === "cold archive" || scenario === "legacy cold") {
               // A deferred collision must not even require the external file to be mounted.
               database.db
                 .prepare(
@@ -765,12 +807,16 @@ it.each([
                 .run(sessionId, "a".repeat(64) + ".jsonl.zst", "a".repeat(64));
             }
             if (legacy) {
-              replaceSessionEntryInDatabase(database, "agent:scribe:child", {
-                sessionId: "child",
-                updatedAt: 1,
-                parentSessionKey: previous,
-                spawnedBy: previous,
-              });
+              replaceSessionEntryInDatabase(
+                database,
+                scenario === "legacy child" ? "agent:main:child" : "agent:scribe:child",
+                {
+                  sessionId: "child",
+                  updatedAt: 1,
+                  parentSessionKey: previous,
+                  spawnedBy: previous,
+                },
+              );
               if (scenario === "legacy JSON") {
                 database.db
                   .prepare(
@@ -798,6 +844,11 @@ it.each([
             .prepare("SELECT session_key, tab_id, title FROM board_tabs ORDER BY tab_id")
             .all(),
           receipts: db.db.prepare("SELECT * FROM session_input_completions").all(),
+          windows: db.db
+            .prepare(
+              "SELECT session_key, session_id FROM session_windows WHERE session_id <> 'independent' ORDER BY session_id",
+            )
+            .all(),
           deliveries: db.db.prepare("SELECT * FROM conversation_deliveries").all(),
           events:
             readSessionColdTranscript(db.db, sessionId) ??
@@ -820,7 +871,7 @@ it.each([
           expect(migration.warnings.join(" ")).toContain("parent");
         } else {
           expect(result.deferredRecoveryGroups).toBe(1);
-          expect(compare).toHaveBeenCalledTimes(2);
+          expect(compare).toHaveBeenCalledTimes(renamed ? 0 : 2);
         }
       }
     });

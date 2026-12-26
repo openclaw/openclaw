@@ -363,6 +363,7 @@ function isBlockingOutcome(outcome: LegacyMainSessionMigrationOutcome): boolean 
   return (
     outcome.kind === "legacy-json-store" ||
     outcome.kind === "store-unreadable" ||
+    outcome.kind === "linked-parent" ||
     ((outcome.kind === "divergent-aliases" || outcome.kind === "divergent-canonical") &&
       outcome.resolved !== true)
   );
@@ -576,7 +577,7 @@ async function migrateLegacyMainSessionKeysInternal(
   const {
     legacy: allLegacy,
     canonical: allCanonical,
-    referencedKeys,
+    childrenByKey,
     reservedRecoveryKeys,
   } = readClaimsFromStores(scanParams);
   const destinationArchiveDirectory =
@@ -586,8 +587,43 @@ async function migrateLegacyMainSessionKeysInternal(
           path.join(resolveSessionArtifactDirectory(destinationResolved.path), "cold"),
         );
 
+  // A dependent may itself have a legacy key and sort before its parent.
+  // Resolve the family before either group's first write, including cycles.
+  const linked = new Set<string>();
+  for (const claim of [...allLegacy, ...allCanonical]) {
+    const key = normalizeStoreSessionKey(claim.key);
+    if (
+      childrenByKey.has(key) &&
+      (claim.key !== claim.canonicalKey || !samePhysicalStore(claim.store, destination))
+    ) {
+      linked.add(key);
+    }
+  }
+  for (const parent of linked) {
+    for (const child of childrenByKey.get(parent) ?? []) {
+      linked.add(child);
+    }
+  }
+
   for (const [canonicalKey, aliases] of groupRecords(allLegacy, (claim) => claim.canonicalKey)) {
     const canonicalClaims = allCanonical.filter((claim) => claim.key === canonicalKey);
+    // Both quarantine and an ordinary rename can remove a referenced key.
+    // Decide before restoring cold history, which itself changes the source.
+    const sources = [
+      ...aliases,
+      ...canonicalClaims.filter((claim) => !samePhysicalStore(claim.store, destination)),
+    ];
+    if (sources.some((claim) => linked.has(normalizeStoreSessionKey(claim.key)))) {
+      warnings.push(
+        `session: preserved linked legacy parent for ${canonicalKey}. Verify parent links and retain both database copies before retrying Doctor.`,
+      );
+      outcomes.push({
+        kind: "linked-parent",
+        canonicalKey,
+        sourceKeys: sources.map((claim) => claim.key),
+      });
+      continue;
+    }
     if (
       params.mode === "doctor-fix" &&
       [...aliases, ...canonicalClaims].some(
@@ -608,19 +644,6 @@ async function migrateLegacyMainSessionKeysInternal(
     );
     if (divergence) {
       const outcome = describeDivergentClaims(divergence, canonicalKey, divergentClaims);
-      if (
-        divergentClaims.some(
-          (claim) =>
-            claim !== destinationCanonical &&
-            referencedKeys.has(normalizeStoreSessionKey(claim.key)),
-        )
-      ) {
-        warnings.push(
-          `session: preserved linked legacy parent for ${canonicalKey}. Verify parent links and retain both database copies before retrying Doctor.`,
-        );
-        outcomes.push(outcome);
-        continue;
-      }
       if (params.mode === "doctor-fix") {
         const repaired = await repairDivergentClaims({
           reservedRecoveryKeys,

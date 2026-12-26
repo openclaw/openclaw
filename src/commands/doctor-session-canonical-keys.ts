@@ -15,14 +15,21 @@ import {
   type SessionEntryLifecycleRemoval,
 } from "../config/sessions/session-accessor.js";
 import { writeTranscriptArchive } from "../config/sessions/session-accessor.sqlite-archive-artifact.js";
+import { readSqliteSessionGenerationWindows } from "../config/sessions/session-accessor.sqlite-generation-copy.js";
 import {
   copySessionNodeArtifactsForRepair,
   deleteSessionMembersForRepair,
   readSessionNodeArtifactFingerprint,
 } from "../config/sessions/session-accessor.sqlite-node-artifacts.js";
 import { replaceSessionOwnerInTransaction } from "../config/sessions/session-accessor.sqlite-owner.js";
-import { UnreadableInputCompletionError } from "../config/sessions/session-accessor.sqlite-pending-inputs-repair.js";
-import { collectSessionStateIdsForEntry } from "../config/sessions/session-accessor.sqlite-references.js";
+import {
+  readSessionInputArtifactRows,
+  UnreadableInputCompletionError,
+} from "../config/sessions/session-accessor.sqlite-pending-inputs-repair.js";
+import {
+  collectSessionStateIdsForEntry,
+  readSessionGenerationIdsForKeys,
+} from "../config/sessions/session-accessor.sqlite-references.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   readStoredCanonicalSessionMainKey,
@@ -422,10 +429,94 @@ function readRetainedCopy(candidate: CanonicalSessionCandidateFact, env: NodeJS.
   return result.found ? result.value : undefined;
 }
 
+function assertNoConflictingReceipts(
+  source: Pick<OpenClawAgentDatabase, "db">,
+  target: Pick<OpenClawAgentDatabase, "db">,
+  row: CanonicalSessionCandidate,
+  sessionId: string,
+) {
+  const keys = new Set<string>();
+  for (const receipt of readSessionInputArtifactRows(source, sessionId).inputCompletions) {
+    if (receipt.session_key === row.sessionKey) {
+      keys.add(receipt.idempotency_key);
+    }
+  }
+  if (!keys.size) {
+    return;
+  }
+  for (const receipt of readSessionInputArtifactRows(target, sessionId).inputCompletions) {
+    if (keys.has(receipt.idempotency_key) && receipt.session_key !== row.canonicalKey) {
+      throw new Error("Canonical repair found conflicting input completions");
+    }
+  }
+}
+
+function retainedWindowsAreAvailable(
+  candidates: readonly CanonicalSessionCandidateFact[],
+  params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
+) {
+  const first = candidates[0]!;
+  const destination = resolveCanonicalSessionDestination({
+    ...params,
+    canonicalKey: first.canonicalKey,
+    sourceAgentId: first.agentId,
+  });
+  const sameFile = createOpenClawAgentDatabasePathMatcher();
+  const localKeys = new Set<string>();
+  const incoming = candidates.filter((row) => {
+    if (!sameFile(row.sqlitePath, destination.sqlitePath)) {
+      return true;
+    }
+    localKeys.add(row.sessionKey);
+    return false;
+  });
+  // Use the writer's projection, including the fallback for malformed JSON.
+  for (const row of hydrateCanonicalSessionCandidates(incoming, params.env)) {
+    const source = withOpenClawAgentDatabaseReadOnly(
+      (db) => {
+        const ids = new Set([
+          ...readSessionGenerationIdsForKeys(db, [row.sessionKey], { exactStoredKeys: true }),
+          ...collectSessionStateIdsForEntry(row.entry),
+        ]);
+        if (!ids.size) {
+          return true;
+        }
+        // The writer upserts by generation ID, not by key. A renamed session may
+        // already own this window outside the group being compared.
+        const existing = withOpenClawAgentDatabaseReadOnly(
+          (target) => {
+            const windows = readSqliteSessionGenerationWindows(target, [], [...ids]);
+            let available = true;
+            for (const window of windows) {
+              if (localKeys.has(window.session_key)) {
+                continue;
+              }
+              available = false;
+              // Preserve the writer's hard failure for conflicting receipts.
+              assertNoConflictingReceipts(db, target, row, window.session_id);
+            }
+            return available;
+          },
+          resolveTargetSqliteOptions(destination, params.env),
+        );
+        return existing.found ? existing.value : existing.reason === "database-missing";
+      },
+      { agentId: row.agentId, env: params.env, path: row.sqlitePath },
+    );
+    if (!source.found || !source.value) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function safeToConsolidate(
   candidates: readonly CanonicalSessionCandidateFact[],
-  env: NodeJS.ProcessEnv,
+  params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
 ) {
+  if (!retainedWindowsAreAvailable(candidates, params)) {
+    return false;
+  }
   if (candidates.length < 2) {
     return true;
   }
@@ -441,7 +532,7 @@ function safeToConsolidate(
   }
   let first: ReturnType<typeof readRetainedCopy>;
   for (const candidate of candidates) {
-    const claim = readRetainedCopy(candidate, env);
+    const claim = readRetainedCopy(candidate, params.env);
     if (!claim) {
       return false;
     }
@@ -690,7 +781,9 @@ export async function repairCanonicalSessionKeys(params: {
     if (
       !outcome.resolved &&
       outcome.canonicalKey &&
-      (outcome.kind === "divergent-canonical" || outcome.kind === "divergent-aliases")
+      (outcome.kind === "linked-parent" ||
+        outcome.kind === "divergent-canonical" ||
+        outcome.kind === "divergent-aliases")
     ) {
       deferredKeys.add(outcome.canonicalKey);
       for (const source of outcome.sourceKeys ?? []) {
@@ -705,7 +798,7 @@ export async function repairCanonicalSessionKeys(params: {
   if (params.apply) {
     const before = deferredKeys.size;
     for (const group of plan.groups) {
-      if (!safeToConsolidate(group.candidates, env)) {
+      if (!safeToConsolidate(group.candidates, repairContext)) {
         deferredKeys.add(group.groupKey);
       }
     }
@@ -741,7 +834,7 @@ export async function repairCanonicalSessionKeys(params: {
         continue;
       }
       const nextGroup = plan.groups[0]!;
-      if (repairBatches && !safeToConsolidate(nextGroup.candidates, env)) {
+      if (repairBatches && !safeToConsolidate(nextGroup.candidates, repairContext)) {
         deferredKeys.add(nextGroup.groupKey);
         removedRows -= nextGroup.removedRows;
         plan = collectCanonicalSessionRepairPlan(repairContext, stores);

@@ -132,11 +132,11 @@ export function readClaimsFromStores(params: {
 }): {
   canonical: SessionClaim[];
   legacy: SessionClaim[];
-  referencedKeys: Set<string>;
+  childrenByKey: Map<string, Set<string>>;
   reservedRecoveryKeys: Set<string>;
 } {
   const targets = new Set<string>();
-  const referencedKeys = new Set<string>();
+  const childrenByKey = new Map<string, Set<string>>();
   const reservedRecoveryKeys = new Set<string>();
   const recoveryPrefix = `agent:${params.ownerAgentId}:legacy-main-conflict-`;
   const candidates = new Map<PhysicalStore, Array<{ key: string; canonicalKey: string }>>();
@@ -198,7 +198,13 @@ export function readClaimsFromStores(params: {
         reserveRecoveryKeys(database, store.databaseAgentId, reservedRecoveryKeys);
         const rows = getSessionKysely(database.db)
           .selectFrom("session_nodes")
-          .select(["entry_json", "parent_session_key", "spawned_by", "fork_source_session_key"]);
+          .select([
+            "session_key",
+            "entry_json",
+            "parent_session_key",
+            "spawned_by",
+            "fork_source_session_key",
+          ]);
         for (const row of iterateSqliteQuerySync(database.db, rows)) {
           const entry = parseSqliteSessionEntryRecord(row);
           const fork = isRecord(entry?.forkSource) ? entry.forkSource.sessionKey : undefined;
@@ -211,7 +217,10 @@ export function readClaimsFromStores(params: {
             fork,
           ]) {
             if (typeof key === "string" && key) {
-              referencedKeys.add(normalizeStoreSessionKey(key));
+              const parent = normalizeStoreSessionKey(key);
+              const children = childrenByKey.get(parent) ?? new Set<string>();
+              children.add(normalizeStoreSessionKey(row.session_key));
+              childrenByKey.set(parent, children);
             }
           }
         }
@@ -231,7 +240,7 @@ export function readClaimsFromStores(params: {
       (claim.key === claim.canonicalKey ? canonical : legacy).push(claim);
     }
   }
-  return { canonical, legacy, referencedKeys, reservedRecoveryKeys };
+  return { canonical, legacy, childrenByKey, reservedRecoveryKeys };
 }
 
 export function prepareComparisonClaimsFromStores(params: {
