@@ -17,6 +17,7 @@ struct ChatInfoPage: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var scrolled = false
     @State private var avatarScroll = ChatInfoAvatarScroll()
+    @State private var visibleHeight: CGFloat = 0
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
@@ -89,10 +90,11 @@ struct ChatInfoPage: View {
     }
 
     private var page: some View {
-        ScrollView(.vertical) { self.sections }
+        ScrollView(.vertical) { self.sections.modifier(ChatInfoCollapseRoom(visibleHeight: self.visibleHeight)) }
             // Both headers carry the title in the page; the bar shows it once the header scrolls away.
                 .onScrollGeometryChange(for: Bool.self) {
-                    $0.contentOffset.y + $0.contentInsets.top > (self.visit.isProfile ? 102 : 72)
+                    $0.contentOffset.y + $0.contentInsets.top >
+                        (self.visit.isProfile ? ChatInfoAvatarMotion.titleHandoff : 72)
                 } action: { _, collapsed in self.scrolled = collapsed }
                 .onScrollGeometryChange(for: CGFloat.self) {
                     // Past its own height the avatar is gone, so further scrolling has nothing to update.
@@ -100,6 +102,10 @@ struct ChatInfoPage: View {
                         ? min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
                         : 0
                 } action: { _, offset in self.avatarScroll.offset = offset }
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    // Already without the safe area and the navigation bar.
+                    self.visit.isProfile ? $0.containerSize.height : 0
+                } action: { _, height in self.visibleHeight = height }
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .overlay {
                     if self.visit.isProfile {
@@ -241,9 +247,7 @@ struct ChatInfoPage: View {
         if self.visit.isProfile {
             VStack(spacing: 14) {
                 Color.clear.frame(height: ChatInfoAvatarMotion.size).accessibilityHidden(true)
-                Text(verbatim: self.title).font(OpenClawType.title2)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
+                ChatInfoAgentTitle(name: self.title, scroll: self.avatarScroll)
             }.frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 6) {

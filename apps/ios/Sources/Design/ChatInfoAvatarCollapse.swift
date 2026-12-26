@@ -11,6 +11,8 @@ final class ChatInfoAvatarScroll {
 /// of the scrolled content. Every value comes from the offset, so scrolling back retraces the same path.
 struct ChatInfoAvatarMotion: Equatable {
     static let size: CGFloat = 104
+    /// The name leaves the page and appears in the bar at this one offset, so the two never overlap.
+    static let titleHandoff: CGFloat = 96
     /// iOS keeps this distance between the Dynamic Island and the content below it on every iPhone that has one.
     /// The Island's width differs by model and grows with a Live Activity, so nothing here depends on it.
     static let islandClearance: CGFloat = 11
@@ -49,6 +51,18 @@ struct ChatInfoAvatarMotion: Equatable {
             self.diameter = Self.size + end * progress
             self.opacity = 1 - Self.ease(progress, from: 0.35, to: 0.95)
         }
+    }
+
+    /// A page that ends partway through would rest with the avatar half drawn in. It gets the missing distance
+    /// at its end. A page that fits on the screen gets none and stays still.
+    static func missingScroll(content: CGFloat, visible: CGFloat) -> CGFloat {
+        let distance = content - visible
+        guard visible > 0, distance > 0 else { return 0 }
+        return max(0, self.titleHandoff + 4 - distance)
+    }
+
+    static func titleOpacity(offset: CGFloat) -> CGFloat {
+        1 - self.ease(offset, from: 76, to: self.titleHandoff)
     }
 
     static func ease(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
@@ -124,6 +138,32 @@ extension Path {
             startAngle: .radians(start),
             endAngle: .radians(end),
             clockwise: clockwise)
+    }
+}
+
+struct ChatInfoCollapseRoom: ViewModifier {
+    let visibleHeight: CGFloat
+    @State private var contentHeight: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { self.contentHeight = $0 }
+            .padding(
+                .bottom,
+                ChatInfoAvatarMotion.missingScroll(content: self.contentHeight, visible: self.visibleHeight))
+    }
+}
+
+/// The agent's name in the page. It reads the offset itself, so scrolling leaves the rest of the page alone.
+struct ChatInfoAgentTitle: View {
+    let name: String
+    let scroll: ChatInfoAvatarScroll
+
+    var body: some View {
+        Text(verbatim: self.name).font(OpenClawType.title2)
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .opacity(ChatInfoAvatarMotion.titleOpacity(offset: self.scroll.offset))
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
     }
 }
 
