@@ -242,22 +242,25 @@ it.each([
   expect(run.warn).toHaveBeenCalledExactlyOnceWith(
     reason
       ? `advisor: review skipped for session agent:main:main: ${reason}`
-      : "advisor: review failed for session agent:main:main: fork_failed (Codex-native /btw side-question mode is unavailable because an unexpected failure occurred.)",
+      : "advisor: review failed for session agent:main:main: fork_failed",
   );
   expect(run.steer).not.toHaveBeenCalled();
 });
 
-it("keeps account ids and tokens out of the failure warning", async () => {
+it.each([
+  "Fork failed for person@example.invalid while using token fixture-token-1234",
+  "Gateway proxy failed: api_key=fixture-key-1234 token=fixture-token-1234",
+  "Upstream rejected x-api-key:fixture-key-1234",
+  "Unexpected response with sk-proj-fixture-key-1234",
+])("keeps raw fork diagnostics out of the failure warning: %s", async (message) => {
   const run = await startAdvisor();
   run.forkSession.mockRejectedValueOnce(
-    new Error("Fork blew up for person@example.com while using token abcdef123456789"),
+    Object.assign(new Error(message), { code: "fixture-private-code-1234" }),
   );
   await run.tool(1);
-  const line = run.warn.mock.calls[0]?.[0] as string;
-  expect(line).not.toContain("person@example.com");
-  expect(line).not.toContain("abcdef123456789");
-  expect(line).toContain("<account>");
-  expect(line).toContain("token <redacted>");
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    "advisor: review failed for session agent:main:main: fork_failed",
+  );
 });
 it("reports the review deadline when the fork wraps the timeout in another error", async () => {
   const run = await startAdvisor();
@@ -270,7 +273,7 @@ it("reports the review deadline when the fork wraps the timeout in another error
   await run.tool(1);
   expect(run.forkSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
   expect(run.warn).toHaveBeenCalledExactlyOnceWith(
-    "advisor: review failed for session agent:main:main: timeout (Compaction failed)",
+    "advisor: review failed for session agent:main:main: timeout",
   );
   expect(run.steer).not.toHaveBeenCalled();
 });

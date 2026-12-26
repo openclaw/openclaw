@@ -102,20 +102,6 @@ function structuredRefusalReason(error: unknown): ReviewFailureReason | undefine
 }
 
 /**
- * A provider error carries the selected auth-profile ID, which is often an email address, and the
- * routed model ID. The Gateway log reaches local files and log collectors before any export
- * redaction, so account-linked values must not travel into it.
- */
-function redactReviewDiagnostic(message: string): string {
-  return message
-    .replace(/[\w.+-]+@[\w.-]+\.\w+/gu, "<account>")
-    .replace(/(bearer|token|api[_-]?key|key)\s+[A-Za-z0-9._~+/-]{8,}/giu, "$1 <redacted>")
-    .slice(0, 160)
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-/**
  * Classify a failed fork review from the error the provider or host actually raised. The patterns are
  * the production strings seen in the fleet's gateway logs; a wrong guess degrades to `fork_failed`,
  * which keeps the WARN line.
@@ -270,14 +256,12 @@ export default definePluginEntry({
             (error instanceof Error && error.name === "TimeoutError") ||
             (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
           const reason = classifyReviewFailure(error, timedOut);
-          const { message, code } = reviewFailureText(error);
           // Every failed fork warns, as it does on main: an operator monitoring warnings still sees
-          // each failure, and the reason says what to do about it. Provider text is never echoed,
-          // because it names the auth profile and the routed model.
+          // each failure. Raw error messages and codes can contain credentials or account IDs.
           api.logger.warn(
             reason === "provider_unavailable"
               ? `advisor: review failed for session ${sessionKey}: ${reason}; the provider rejected the review request (cooldown, quota or an expired sign-in). Check the session model's auth profile, then retry.`
-              : `advisor: review failed for session ${sessionKey}: ${reason} (${redactReviewDiagnostic(message)}${code ? ` code=${code}` : ""})`,
+              : `advisor: review failed for session ${sessionKey}: ${reason}`,
           );
         }
         return;
@@ -409,7 +393,6 @@ export default definePluginEntry({
         scheduler = undefined;
         forget("plugin_stop");
         contextBlocked.clear();
-        loggedFailures.clear();
       },
     });
 
