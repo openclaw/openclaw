@@ -257,7 +257,7 @@ entry overrides those defaults for one group. Group settings:
 | `name`                | openid prefix    | Friendly label used in logs and group context.                                                 |
 | `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                       |
 
-Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`, which turns off tools for messages in that group. Automations created in that group then fail, even ones that only send text. To keep them, recreate them in another chat or set `toolPolicy: "full"`, which allows all tools in the group. If the group ID has uppercase letters, set it under both IDs.
+Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`, which turns off tools for messages in that group. Automations created in that group then fail, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set `toolPolicy: "full"` under its own ID, and under the lowercase ID too if it has uppercase letters. Under `"*"`, `full` would apply to every group without its own policy.
 
 `toolPolicy: "restricted"`, also the default, doesn't block any tools with plugin versions 2.0.3 and 2.0.5. Set `none` for groups that shouldn't use tools.
 

@@ -335,12 +335,16 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ["everything denied", { tools: { deny: ["*"] } }, true],
     ["no limit", { tools: {} }, false],
   ])("says that the group's automations fail after migrating %s", (_name, group, fails) => {
-    const { changes } = migrateChannel({ groups: { G1: group } });
-    expect(
-      changes.filter((change) =>
-        change.startsWith("Automations created in channels.qqbot.groups.G1 fail"),
-      ),
-    ).toHaveLength(fails ? 1 : 0);
+    const { changes } = migrateChannel({ groups: { G1: group, "*": group } });
+    for (const groupId of ["G1", "*"]) {
+      const notices = changes.filter((change) =>
+        change.startsWith(
+          `Automations created in a group that uses channels.qqbot.groups.${groupId} fail`,
+        ),
+      );
+      expect(notices).toHaveLength(fails ? 1 : 0);
+      expect(notices.every((notice) => notice.includes("for that group only"))).toBe(true);
+    }
   });
 
   it.each<[string, Record<string, unknown>, Record<string, unknown>, boolean, RegExp]>([

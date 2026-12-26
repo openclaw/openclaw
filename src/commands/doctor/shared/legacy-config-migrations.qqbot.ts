@@ -345,7 +345,7 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       params.changes.push(notice);
     }
     params.changes.push(
-      `Automations created in ${params.path}.groups.${groupId} fail while its tools are off, even ones that only send text. To keep them, recreate them in another chat or set toolPolicy "full" (under both IDs if the ID has uppercase letters).`,
+      `Automations created in a group that uses ${params.path}.groups.${groupId} fail while its tools are off, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set toolPolicy "full" under its own ID, and under the lowercase ID too if it has uppercase letters.`,
     );
   }
 }
