@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
@@ -32,11 +33,17 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     let holding = true;
     let step = 0;
     let resendNotices = 0;
-    const resend: {
-      toolRequested?: number;
-      senderStepFive?: number;
-      recipientSawMessage?: number;
-    } = {};
+    let tracing = false;
+    let requestedAt = 0;
+    const timeline: string[] = [];
+    const mark = (event: string, detail = "", at = Date.now()) => {
+      if (!tracing) {
+        return;
+      }
+      const line = new Date(at).toISOString() + " " + event + " " + detail;
+      timeline.push(line);
+      process.stderr.write("[steer-global] " + line + "\n");
+    };
     const sendRunIds: string[] = [];
     const requests: Array<{ busy: boolean; waiting: number; started: number }> = [];
     const count = (body: string, text: string) => body.split(text).length - 1;
@@ -56,6 +63,53 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
         };
         const offersTools =
           !isCompletionCheckRequest(body) && restartToolNames(JSON.parse(body)).length > 0;
+        if (tracing) {
+          const items: Array<{ type?: string; output?: unknown }> = JSON.parse(body).input ?? [];
+          const output = items.findLast((item) => item.type === "function_call_output")?.output;
+          const result = typeof output === "string" ? output : JSON.stringify(output ?? "");
+          const status =
+            /"status"\s*:\s*"(accepted|queued|timeout|denied|forbidden|error|ok)"/u.exec(
+              result,
+            )?.[1];
+          const disposition = /"targetDisposition"\s*:\s*"(queued|steered)"/u.exec(result)?.[1];
+          const failure = [
+            "timeout",
+            "timed out",
+            "busy",
+            "admission",
+            "denied",
+            "unavailable",
+            "locked",
+            "conflict",
+            "permission",
+            "session not found",
+            "aborted",
+            "cancelled",
+            "self",
+            "stale",
+            "forbidden",
+            "invalid",
+            "restart",
+            "queue",
+            "not allowed",
+            "unread",
+            "interrupted",
+          ].filter((term) => result.toLowerCase().includes(term));
+          mark(
+            "model",
+            JSON.stringify({
+              tools: offersTools,
+              sender: body.includes("SENDER-TASK"),
+              correction: body.includes("RESEND-CORRECTION"),
+              busy: body.includes("BUSY-TASK"),
+              copies: count(body, WAITING),
+              step,
+              status,
+              disposition,
+              failure: status === "accepted" ? [] : failure,
+            }),
+          );
+        }
         if (!offersTools) {
           reply("Title");
           return;
@@ -86,7 +140,8 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
           if (body.includes("RESEND-CORRECTION")) {
             resendNotices = count(body, "did not deliver a message this chat sent");
             if (step === 4) {
-              resend.toolRequested = Date.now();
+              requestedAt = Date.now();
+              mark("resend-requested", "followup", requestedAt);
               writeToolCall(response, "sessions_send", {
                 sessionKey: chat("busy"),
                 message: WAITING,
@@ -96,7 +151,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
               return;
             }
             if (step === 5) {
-              resend.senderStepFive = Date.now();
+              mark("sender-tool-result");
             }
           }
           reply("Sent.");
@@ -107,8 +162,8 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
           waiting: count(body, WAITING),
           started: count(body, STARTED),
         });
-        if (resend.toolRequested && requests.at(-1)?.waiting === 1) {
-          resend.recipientSawMessage ??= Date.now();
+        if (requestedAt && requests.at(-1)?.waiting === 1) {
+          mark("recipient-receipt");
         }
         if (holding && !(body.includes("IDLE-TASK") && !body.includes(STARTED))) {
           await release.promise;
@@ -296,34 +351,103 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
           { timeout: 60_000 },
         );
       }
-      expect(await undeliveredNotices()).toHaveLength(1);
-      const snapshotReturned = Date.now();
+      tracing = global;
+      const statements = channel("openclaw.database.statement");
+      const observe = (message: unknown) => {
+        if (
+          message &&
+          typeof message === "object" &&
+          "sql" in message &&
+          (message.sql === "COMMIT" || message.sql === "ROLLBACK")
+        ) {
+          mark("snapshot-close", message.sql);
+        }
+      };
+      if (global) {
+        statements.subscribe(observe);
+      }
+      try {
+        expect(await undeliveredNotices()).toHaveLength(1);
+      } finally {
+        if (global) {
+          statements.unsubscribe(observe);
+        }
+      }
+      mark("snapshot-return");
       expect(step).toBe(3);
       const resendStart = requests.length;
       await send("sender", "RESEND-CORRECTION: it still matters; send it again.");
-      const chatSendReturned = Date.now();
+      mark("chat.send-return");
+      const db = global
+        ? openNodeSqliteDatabase(
+            path.join(instance.state.agentDir(recipientAgentId), "openclaw-agent.sqlite"),
+            { readOnly: true },
+          )
+        : undefined;
+      const pending = db?.prepare(
+        "SELECT accepted_at, state, consumed_event_id IS NOT NULL AS consumed FROM session_pending_inputs WHERE accepted_at >= ? AND instr(message_json, ?) > 0 ORDER BY seq DESC LIMIT 1",
+      );
+      let seen = "";
       try {
         await vi.waitUntil(
-          () => step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1),
+          () => {
+            if (pending && requestedAt && !seen) {
+              try {
+                const row = pending.get(requestedAt, WAITING);
+                if (row && typeof row.accepted_at === "number") {
+                  seen = String(row.state);
+                  mark("resend-enqueued", seen, row.accepted_at);
+                }
+              } catch {
+                mark("queue-observer-unavailable");
+                seen = "unknown";
+              }
+            }
+            return step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1);
+          },
           { timeout: 60_000 },
         );
       } catch (error) {
-        try {
-          const pending = inputs()
-            .filter((input) => input.kind === "waited" && input.acceptedAt >= snapshotReturned)
-            .map(({ acceptedAt, state, consumed }) => ({ acceptedAt, state, consumed }));
-          console.error("Restart resend pending inputs", JSON.stringify(pending));
-        } catch {
-          console.error("Restart resend pending inputs unavailable");
+        if (!global) {
+          throw error;
         }
-        throw error;
+        mark(
+          "timeout",
+          JSON.stringify({ step, resendNotices, recipientRequests: requests.slice(resendStart) }),
+        );
+        throw new Error("steer-global resend: " + timeline.join(" | "), { cause: error });
       } finally {
-        if (global) {
-          console.info(
-            "Restart resend timeline (Unix ms)",
-            JSON.stringify({ snapshotReturned, chatSendReturned, ...resend, step }),
-          );
+        if (db) {
+          try {
+            const stored = db
+              .prepare(
+                "SELECT created_at FROM transcript_events WHERE message_role = 'user' AND created_at >= ? AND instr(event_json, ?) > 0 ORDER BY created_at LIMIT 1",
+              )
+              .get(requestedAt, WAITING);
+            if (stored && typeof stored.created_at === "number") {
+              mark("resend-delivered-to-transcript", "", stored.created_at);
+            }
+            mark(
+              "settled",
+              JSON.stringify({
+                step,
+                resendNotices,
+                queued: inputs()
+                  .filter((row) => row.acceptedAt >= requestedAt)
+                  .map(({ acceptedAt, state, consumed, kind }) => ({
+                    acceptedAt,
+                    state,
+                    consumed,
+                    kind,
+                  })),
+              }),
+            );
+          } catch {
+            mark("transcript-observer-unavailable");
+          }
+          db.close();
         }
+        tracing = false;
       }
       expect(resendNotices).toBe(1);
       expect(Math.max(...requests.slice(resendStart).map((entry) => entry.waiting))).toBe(1);
