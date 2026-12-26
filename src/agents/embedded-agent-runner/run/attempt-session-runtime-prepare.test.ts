@@ -621,7 +621,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       agentState.messages = [sent];
       const next = await turn("chat", "## Policy\nC");
       expect(next).toMatchObject({ series: "pinned", tools: [{ name: "exec" }] });
-      expect(next.prompt.systemPrompt).toBe("## Policy\nA");
+      expect([next.prompt.systemPrompt, agentState.messages]).toEqual(["## Policy\nA", [sent]]);
       expect(next.prompt.update?.content).toContain("## Policy\nC");
     },
   );
