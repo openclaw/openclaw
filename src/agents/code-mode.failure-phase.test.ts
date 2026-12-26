@@ -467,7 +467,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
           const { failureCode, failureKind, callableName } = record["1"];
           return [record._meta.logLevelName, failureCode, failureKind, callableName];
         }),
-      ).toEqual([["ERROR", "tool_error", "timeout", "publish_fixture"]]);
+      ).toEqual([["WARN", "tool_error", "timeout", "publish_fixture"]]);
     } finally {
       setLoggerOverride(null);
     }
