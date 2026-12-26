@@ -9,7 +9,6 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { OUTSIDE_CRON_ACTIVE_HOURS } from "../cron/active-hours.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
@@ -602,10 +601,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             agentId,
             jobId: params.job.id,
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
-            idempotencyKey: failureAlertKey(
-              params.job.id,
-              params.job.state.lastFailureNotificationId ?? params.runAtMs,
-            ),
+            idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
             conversation: { sessionKey: conversationKey },
             payloads: [payload],
             signal: abortController.signal,
@@ -673,10 +669,6 @@ async function sendGatewayCronFailureAlertUnderAdmission(
   }
 }
 
-function failureAlertKey(jobId: string, notificationId: string | number | undefined) {
-  return `cron-failure-alert:${jobId}:${notificationId}`;
-}
-
 export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
@@ -692,6 +684,11 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     params.job &&
     params.resolveCronAgent &&
     !params.quietTrigger &&
+    !(
+      params.evt.status === "skipped" &&
+      params.evt.triggerFired &&
+      params.evt.failureNotificationDelivery
+    ) &&
     (!params.admissionDeferredReason || params.evt.triggerFired === true) &&
     ((params.evt.status === "skipped" &&
       !(
@@ -721,22 +718,14 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
-      const { error, summary, status } = params.evt;
-      const outsideHours =
-        status === "skipped" &&
-        (params.admissionDeferredReason === "active-hours" ||
-          summary === OUTSIDE_CRON_ACTIVE_HOURS ||
-          summary === `Resumed after restart.\n${OUTSIDE_CRON_ACTIVE_HOURS}`);
-      const recovery = outsideHours
-        ? `${OUTSIDE_CRON_ACTIVE_HOURS}.`
-        : params.admissionDeferredReason === "busy"
-          ? "The agent was busy when the main task was due to start."
-          : error === CRON_OWNER_TRANSFER_RECOVERY
-            ? CRON_OWNER_TRANSFER_RECOVERY
-            : error === "cron: job disabled before launch" ||
-                error === "cron: queued job schedule changed or was disabled"
-              ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
-              : cronOperatorRecoveryGuidance(error);
+      const { error } = params.evt;
+      const recovery =
+        error === CRON_OWNER_TRANSFER_RECOVERY
+          ? CRON_OWNER_TRANSFER_RECOVERY
+          : error === "cron: job disabled before launch" ||
+              error === "cron: queued job schedule changed or was disabled"
+            ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
+            : cronOperatorRecoveryGuidance(error);
       const guidance =
         [recovery, params.evt.failureGuidance].filter(Boolean).join("\n") ||
         (params.runNotStarted
@@ -747,13 +736,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         agentId,
         jobId: job.id,
         runStartedAt: params.evt.runAtMs,
-        idempotencyKey:
-          status === "skipped" &&
-          params.evt.triggerFired &&
-          params.evt.failureNotificationDelivery &&
-          job.state.lastFailureNotificationId
-            ? failureAlertKey(job.id, job.state.lastFailureNotificationId)
-            : `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`,
+        idempotencyKey: `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`,
         conversation: { sessionKey },
         payloads: [
           {

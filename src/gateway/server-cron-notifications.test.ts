@@ -10,6 +10,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { cronFailureGuidance } from "../cron/failure-notification-text.js";
 import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
@@ -268,8 +269,23 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       expected: /reauthorize it/i,
     },
     {
+      name: "configured skip alert owns delivery",
+      status: "skipped",
+      triggerFired: true,
+      deferred: "active-hours",
+      alert: true,
+      notice: false,
+    },
+    {
+      name: "invalid saved definition",
+      status: "error",
+      error: new CronOperatorSourceError(new Error("model.invalid:1234")).message,
+      notice: true,
+      expected: /recreate.*authenticated/i,
+    },
+    {
       name: "runner window closed",
-      alertId: "current-skip",
+
       status: "skipped",
       triggerFired: true,
       deferred: "active-hours",
@@ -313,12 +329,10 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     async ({ status, notice, ...admission }) => {
       const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
       const logger = { warn: vi.fn() };
-      const alertId = "alertId" in admission ? admission.alertId : undefined;
-      if (alertId) {
-        job.state.lastFailureNotificationId = alertId;
-      }
       const evt = {
-        ...(alertId ? { failureNotificationDelivery: { status: "unknown" as const } } : {}),
+        ...("alert" in admission
+          ? { failureNotificationDelivery: { status: "unknown" as const } }
+          : {}),
         jobId: job.id,
         action: "finished" as const,
         status,
@@ -328,8 +342,13 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         ...("triggerFired" in admission
           ? {
               triggerFired: true,
-              failureGuidance:
-                "The trigger ran, but the main task did not start. Running again can repeat work.",
+              failureGuidance: cronFailureGuidance({
+                status,
+                executionStarted: false,
+                triggerEval: { fired: true, stateChanged: false },
+                admissionDeferredReason: "deferred" in admission ? admission.deferred : undefined,
+                summary: "summary" in admission ? admission.summary?.split("\n").at(-1) : undefined,
+              }),
             }
           : {}),
         error:
@@ -356,9 +375,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         ).not.toContain("model.invalid");
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
-            idempotencyKey: alertId
-              ? `cron-failure-alert:${job.id}:${alertId}`
-              : `cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`,
+            idempotencyKey: `cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`,
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
             payloads: [
               {

@@ -670,7 +670,11 @@ function buildFailureAlertPayload(params: {
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
           ...(refusal ? [automationRefusalGuidance(refusal)] : []),
-          `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+          ...(params.status === "skipped" && params.failureGuidance && !params.error?.trim()
+            ? []
+            : [
+                `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+              ]),
         ]
       : params.localProviderUnavailable
         ? [

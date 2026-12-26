@@ -202,13 +202,17 @@ export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
 }
 
 export function automationRefusalGuidance(cause: OperatorRefusalCause): string {
-  return cause === "sign-in-ended" ? refusalCauses[cause].why : operatorRefusalGuidance(cause);
+  return cause === "sign-in-ended"
+    ? `${refusalCauses[cause].why} Ask an administrator to restore the owner's access, then review the automation before running it.`
+    : operatorRefusalGuidance(cause);
 }
 
-export function isOperatorRefusalGuidance(text: string): boolean {
-  return Object.keys(refusalCauses).some(
-    (cause) => isOperatorRefusalCause(cause) && text === automationRefusalGuidance(cause),
+export function readAutomationRefusalGuidance(text: string): string | undefined {
+  const cause = Object.keys(refusalCauses).find(
+    (key): key is OperatorRefusalCause =>
+      isOperatorRefusalCause(key) && text === operatorRefusalGuidance(key),
   );
+  return cause ? automationRefusalGuidance(cause) : undefined;
 }
 
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {

@@ -1,4 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
+import { OUTSIDE_CRON_ACTIVE_HOURS } from "./active-hours.js";
 import type {
   CronFailureNotificationDetail,
   CronJobExecutionResult,
@@ -98,7 +99,12 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureGuidance(
   result: Pick<
     CronJobExecutionResult,
-    "status" | "executionStarted" | "triggerEval" | "hadPotentialSideEffects"
+    | "status"
+    | "executionStarted"
+    | "triggerEval"
+    | "hadPotentialSideEffects"
+    | "admissionDeferredReason"
+    | "summary"
   >,
 ): string | undefined {
   if (
@@ -112,6 +118,15 @@ export function cronFailureGuidance(
   ) {
     return undefined;
   }
+  const skipReason =
+    result.status !== "skipped"
+      ? ""
+      : result.admissionDeferredReason === "busy"
+        ? "The agent was busy when the main task was due to start. "
+        : result.admissionDeferredReason === "active-hours" ||
+            result.summary === OUTSIDE_CRON_ACTIVE_HOURS
+          ? `${OUTSIDE_CRON_ACTIVE_HOURS}. `
+          : "";
   const progress = result.triggerEval?.fired
     ? result.executionStarted === false
       ? "The trigger ran, but the main task did not start. "
@@ -123,7 +138,7 @@ export function cronFailureGuidance(
       : result.hadPotentialSideEffects
         ? "This run may have made changes, so it was not retried."
         : "If an automatic retry is pending, wait for it.";
-  return `${progress}${recovery} Before using Run now, check Automation history and verify what changed. Running again can repeat work.`;
+  return `${skipReason}${progress}${recovery} Before using Run now, check Automation history and verify what changed. Running again can repeat work.`;
 }
 
 export function cronFailureDetailLines(

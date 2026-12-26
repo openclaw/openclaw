@@ -18,8 +18,12 @@ export function cronOperatorRecoveryGuidance(error: string | undefined) {
   const cause = readOperatorRefusalCause(
     refused ? text.slice(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX.length) : text,
   );
-  if (refused && cause === "sign-in-ended") {
-    return "Recreate this automation from an authenticated turn.";
+  if (refused) {
+    const guidance =
+      cause && cause !== "sign-in-ended" ? automationRefusalGuidance(cause) : undefined;
+    return [guidance, "Recreate this automation from an authenticated turn."]
+      .filter(Boolean)
+      .join("\n");
   }
   return cause ? automationRefusalGuidance(cause) : undefined;
 }
