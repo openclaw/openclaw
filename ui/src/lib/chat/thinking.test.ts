@@ -276,6 +276,7 @@ it("uses confirmed catalog levels over a startup fallback roster with an auto ru
   const session = {
     ...sessionFor(entry),
     agentRuntime: { id: "auto", source: "implicit" as const },
+    thinkingLevel: "high",
     thinkingLevels: [
       { id: "high", label: "high", fallback: true },
       { id: "ultra", label: "ultra" },
@@ -283,7 +284,7 @@ it("uses confirmed catalog levels over a startup fallback roster with an auto ru
   };
   const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
   expect(state.options.map(({ value }) => value)).toEqual(["low", "medium", "high"]);
-  expect(state.defaultOnly).toBe(false);
+  expect(state.selection).toMatchObject({ kind: "anchored", value: "high", index: 2 });
 });
 
 it("uses a partially confirmed catalog over a startup fallback roster", () => {
@@ -298,6 +299,7 @@ it("uses a partially confirmed catalog over a startup fallback roster", () => {
   const session = {
     ...sessionFor(entry),
     agentRuntime: { id: "auto", source: "implicit" as const },
+    thinkingLevel: "high",
     thinkingLevels: [
       { id: "medium", label: "medium", fallback: true },
       { id: "ultra", label: "ultra" },
@@ -305,6 +307,7 @@ it("uses a partially confirmed catalog over a startup fallback roster", () => {
   };
   const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
   expect(state.options.map(({ value }) => value)).toEqual(["low", "high"]);
+  expect(state.selection).toMatchObject({ kind: "anchored", value: "high", index: 1 });
 });
 
 it.each([{ ids: [] as string[] }, { ids: ["ultra"] }])(

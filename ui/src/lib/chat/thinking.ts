@@ -97,10 +97,13 @@ export function resolveThinkingProfileForSession(
   if (!profile) {
     return undefined;
   }
-  const choices = candidates.find(
-    (candidate) =>
-      candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
-  );
+  const choices =
+    profile === first
+      ? candidates.find(
+          (candidate) =>
+            candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
+        )
+      : profile;
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
