@@ -411,6 +411,7 @@ export function resolvePreparedExecEnvironment(params: {
   env: Record<string, string>;
   shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
+  inheritedSecretNames?: ReadonlySet<string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
@@ -561,9 +562,13 @@ export function resolvePreparedExecEnvironment(params: {
       }
     }
   }
+  let inheritedSecretNames: Set<string> | undefined;
   if (params.storeSecretEnv) {
     for (const [key, value] of Object.entries(params.storeSecretEnv)) {
       if (!executionOverrides || !Object.hasOwn(executionOverrides, key)) {
+        if (resolveEnvironmentValue(env, key) !== undefined) {
+          (inheritedSecretNames ??= new Set()).add(key);
+        }
         env[key] = value;
       }
     }
@@ -597,6 +602,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   return {
     env: executionEnv,
+    inheritedSecretNames,
     shellPathBaseline,
     hostAddedEnvKeys:
       params.host === "gateway"

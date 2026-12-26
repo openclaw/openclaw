@@ -917,7 +917,12 @@ describe("processGatewayAllowlist", () => {
     await configurePlanBackedCommand({ command, env });
     const approval = createDeferredCore<"allow-always">();
     approvalDecisionMock.mockReturnValue(approval.promise);
-    mockCompletedProcess();
+    const warning = 'Warning: secret store entry "SERVICE_KEY" overrides the inherited value.';
+    runExecProcessMock.mockResolvedValue({
+      session: { id: "sess-1" },
+      promise: Promise.resolve(completedOutcome("child output")),
+      secretOverrideWarnings: [warning],
+    });
 
     const result = await runGatewayAllowlist({
       approvalFollowupMode: "agent",
@@ -925,6 +930,7 @@ describe("processGatewayAllowlist", () => {
       ask: "on-miss",
       env,
       secretEgressBindings,
+      inheritedSecretNames: new Set(["SERVICE_KEY"]),
       autoReview: false,
       shellPathBaseline: "/login/bin:/usr/bin",
       ...durable,
@@ -941,9 +947,11 @@ describe("processGatewayAllowlist", () => {
     expect(runExecProcessMock).not.toHaveBeenCalled();
     approval.resolve("allow-always");
     await waitForFollowup();
+    expect(requireSentFollowupText()).toContain(`child output\n${warning}`);
     expectCall(runExecProcessMock, {
       env,
       secretEgressBindings,
+      inheritedSecretNames: new Set(["SERVICE_KEY"]),
       shellPathBaseline: "/login/bin:/usr/bin",
       ...durable,
       notifyOnExit: false,

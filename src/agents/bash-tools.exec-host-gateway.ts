@@ -1029,6 +1029,7 @@ export async function processGatewayAllowlist(
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,
               secretEgressBindings: params.secretEgressBindings,
+              inheritedSecretNames: params.inheritedSecretNames,
               durable: params.durable,
               sessionId: params.sessionId,
               githubProfileDir: params.githubProfileDir,
@@ -1118,6 +1119,7 @@ export async function processGatewayAllowlist(
         outcome,
         trigger: params.trigger,
         approvalFollowupText,
+        secretOverrideWarnings: run.secretOverrideWarnings,
       });
       await sendExecApprovalFollowupResult(followupTarget, summary);
     })()

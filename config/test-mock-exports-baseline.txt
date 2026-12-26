@@ -1117,7 +1117,6 @@
 ["src/agents/bash-tools.exec.security-floor.test.ts","./exec-auto-reviewer.js","1a7b34f97a7bc50dcfba37daad65786d702183d434e1316cbe41c5ccb0a90113",1]
 ["src/agents/bash-tools.exec.security-floor.test.ts","./simple-completion-runtime.js","11c6614e9c7060a25edfa4a29a06f6a0ab70e57353164a41582219c2118f976d",1]
 ["src/agents/bash-tools.exec.security-floor.test.ts","./tools/gateway.js","88d8fc35c2b800a9c737d433573b120cc7589c5348f10a6e6aead6ecfcf45794",1]
-["src/agents/bash-tools.exec.store-env.test.ts","../plugins/hook-runner-global.js","bc3183998a68b8cb499e9e9c27592a84ad4d7b04bf8bffeb2de784f04aaadf78",1]
 ["src/agents/bash-tools.notify-on-exit-ack.test.ts","../process/supervisor/index.js","0ec176e47f9e5feea60bfb9b85334c0931cad8e5b4bb09074ad0e5060588774d",1]
 ["src/agents/bash-tools.process.activity.test.ts","../process/supervisor/index.js","02491ba7410aea476f4e672812d338e236fae48d46187570611161b7dbfd1018",1]
 ["src/agents/bash-tools.test.ts","../infra/channel-summary.js","404539aad0bd8d8a3666535f42e38fd1e3b93ed3e94ffad2fc60451a2e588027",1]

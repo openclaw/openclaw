@@ -51,6 +51,8 @@ Store values are not encrypted at rest. They sit in the shared state database (`
 
 The secret egress proxy lets agent commands on the Gateway host use `secret` entries without seeing them. The command gets a placeholder in its environment. A local proxy swaps in the real value as the request leaves, and only for hosts you allow. The proxy is off by default.
 
+If a placeholder replaces an inherited environment variable, `exec` warns you and names the variable. The placeholder changes on every Gateway restart. If a local tool needs a stable value, give the store entry a different name. You won't see this warning if a command or plugin supplies the value instead.
+
 ### Turn it on
 
 Allow a host for the secret, enable the proxy, and restart:
