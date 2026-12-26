@@ -2,6 +2,7 @@ import { resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { VoiceCallConfig } from "./config.js";
+import { callbacksAdmitted } from "./manager/callbacks.js";
 import type { CallRecord } from "./types.js";
 
 export function resolveVoiceCallAgentId(
@@ -17,7 +18,7 @@ export function resolveVoiceCallAgentId(
 }
 
 export function listVoiceCallChatReaderAgentIds(
-  config: Pick<VoiceCallConfig, "agentId" | "numbers" | "callbacks" | "realtime">,
+  config: VoiceCallConfig,
   coreConfig: OpenClawConfig,
 ): string[] {
   let owner: string;
@@ -27,7 +28,7 @@ export function listVoiceCallChatReaderAgentIds(
     return [];
   }
   if (config.realtime.inboundConsultSessionKey) {
-    return config.callbacks.enabled ? [owner] : [];
+    return callbacksAdmitted(config) ? [owner] : [];
   }
   const routed = Object.values(config.numbers).flatMap((route) =>
     route.agentId ? [normalizeAgentId(route.agentId)] : [],
