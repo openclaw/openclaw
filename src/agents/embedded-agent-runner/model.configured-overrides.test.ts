@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import { applyModelDefaults } from "../../config/defaults.js";
+import { parseConfigJson5 } from "../../config/io.read-helpers.js";
 import {
   materializeConfiguredProviderModelRows,
   mergeProviderModelRows,
@@ -8,8 +9,12 @@ import {
 } from "../../config/model-provider-rows.js";
 import { captureRuntimeConfigWithSource } from "../../config/runtime-config-capture-state.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { validateConfigObjectRaw } from "../../config/validation-core.js";
+import { buildOpenAICompatibleLiveModels } from "../../plugin-sdk/provider-catalog-live-normalize.internal.js";
+import { applyProviderConnectionConfig } from "../../plugin-sdk/provider-onboard.js";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { applyProviderAuthConfigPatchWithNormalization } from "../../plugins/provider-auth-choice-helpers.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
 import { completeInlineProviderModel } from "./model.inline-provider.js";
@@ -63,16 +68,30 @@ function outputModel(limit: number | undefined) {
   return row;
 }
 
-it.each<[number | undefined, "direct" | "alias" | "projected" | "merged", number, number]>([
+it.each<
+  [
+    number | undefined,
+    "direct" | "alias" | "projected" | "merged" | "onboard" | "auth",
+    number,
+    number,
+    number?,
+  ]
+>([
   [undefined, "direct", 32_000, 32_768],
   [undefined, "alias", 32_000, 32_768],
   [undefined, "projected", 32_000, 32_768],
   [32_768, "direct", 32_768, 32_768],
   [65_536, "direct", 65_536, 65_536],
   [65_536, "merged", 65_536, 65_536],
-])("preserves output budget %s through %s rows", (limit, variant, off, max) => {
+  [undefined, "onboard", 32_000, 32_768],
+  [32_768, "onboard", 32_768, 32_768],
+  [undefined, "auth", 32_000, 32_768],
+  [undefined, "auth", 16_384, 16_384, 32_768],
+  [65_536, "auth", 65_536, 65_536],
+])("preserves output budget %s through %s rows", (limit, variant, off, max, contextWindow) => {
   const row = outputModel(limit);
-  const source: OpenClawConfig = {
+  row.contextWindow = contextWindow ?? row.contextWindow;
+  let source: OpenClawConfig = {
     models: {
       providers: {
         custom: {
@@ -83,6 +102,49 @@ it.each<[number | undefined, "direct" | "alias" | "projected" | "merged", number
       },
     },
   };
+  if (variant === "onboard" || variant === "auth") {
+    const provider = source.models!.providers!.custom!;
+    const models = buildOpenAICompatibleLiveModels(
+      [
+        {
+          id: row.id,
+          object: "model",
+          capabilities: { chat: true },
+          reasoning: true,
+          context_window: row.contextWindow,
+          ...(limit === undefined ? {} : { max_tokens: limit }),
+        },
+      ],
+      { ...provider, models: [] },
+      undefined,
+      undefined,
+      "account",
+    );
+    const saved =
+      variant === "onboard"
+        ? applyProviderConnectionConfig(
+            { models: { mode: "replace" } },
+            {
+              providerId: "custom",
+              api: "anthropic-messages",
+              baseUrl: provider.baseUrl,
+              catalogModels: models,
+            },
+          )
+        : applyProviderAuthConfigPatchWithNormalization(
+            {},
+            { models: { providers: { custom: { ...provider, models } } } },
+          );
+    const parsed = parseConfigJson5(JSON.stringify(saved));
+    if (!parsed.ok) {
+      throw new Error("Expected serialized provider configuration");
+    }
+    const validated = validateConfigObjectRaw(parsed.parsed);
+    if (!validated.ok) {
+      throw new Error("Expected valid saved provider configuration");
+    }
+    source = validated.config;
+  }
   const runtime = applyModelDefaults(source);
   const provider = runtime.models?.providers?.custom;
   if (!provider) {

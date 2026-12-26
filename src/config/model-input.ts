@@ -97,6 +97,9 @@ export function modelForConfigWrite(
     catalogReasoningEfforts: _catalogReasoningEfforts,
     ...configured
   } = model;
+  if (_maxTokensDefaulted === true) {
+    Reflect.deleteProperty(configured, "maxTokens");
+  }
   return configured;
 }
 

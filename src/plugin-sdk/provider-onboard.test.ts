@@ -95,43 +95,54 @@ it("writes catalog model rows to config without their catalog family", () => {
   expect(validateConfigObjectRaw({ models }).ok).toBe(false);
 });
 
-it.each([false, true])("keeps live catalog facts out of replace mode config (all=%s)", (all) => {
-  const authored = buildCatalogModel("small");
-  const row = Object.freeze({
-    ...authored,
-    maxTokensDefaulted: true,
-    ...(all
-      ? {
-          parameterCount: 8_000_000_000,
-          family: "local",
-          inference: { chat: true },
-          catalogReasoningEfforts: true,
-        }
-      : {}),
-  });
-  const config = applyProviderConnectionConfig(
-    { models: { mode: "replace" } },
-    {
-      providerId: "local-host",
-      api: "openai-completions",
-      baseUrl: "http://localhost:8080/v1",
-      catalogModels: [row],
-    },
-  );
-  expect(config.models?.providers?.["local-host"]?.models).toStrictEqual([authored]);
-  expect(validateConfigObjectRaw({ models: config.models }).ok).toBe(true);
-  expect(
-    validateConfigObjectRaw({
-      models: {
-        providers: { "local-host": { baseUrl: "http://localhost:8080/v1", models: [row] } },
+it.each([
+  [false, true],
+  [true, true],
+  [false, false],
+])(
+  "keeps live catalog facts out of replace mode config (all=%s, defaulted=%s)",
+  (all, defaulted) => {
+    const authored = buildCatalogModel("small", { maxTokens: 32_768 });
+    const row = Object.freeze({
+      ...authored,
+      maxTokensDefaulted: defaulted,
+      ...(all
+        ? {
+            parameterCount: 8_000_000_000,
+            family: "local",
+            inference: { chat: true },
+            catalogReasoningEfforts: true,
+          }
+        : {}),
+    });
+    const config = applyProviderConnectionConfig(
+      { models: { mode: "replace" } },
+      {
+        providerId: "local-host",
+        api: "openai-completions",
+        baseUrl: "http://localhost:8080/v1",
+        catalogModels: [row],
       },
-    }).ok,
-  ).toBe(false);
-  if (all) {
-    expect(row.parameterCount).toBe(8_000_000_000);
-  }
-  expect(row.maxTokensDefaulted).toBe(true);
-});
+    );
+    const { maxTokens: _maxTokens, ...withoutLimit } = authored;
+    expect(config.models?.providers?.["local-host"]?.models).toStrictEqual([
+      defaulted ? withoutLimit : authored,
+    ]);
+    expect(validateConfigObjectRaw({ models: config.models }).ok).toBe(true);
+    expect(
+      validateConfigObjectRaw({
+        models: {
+          providers: { "local-host": { baseUrl: "http://localhost:8080/v1", models: [row] } },
+        },
+      }).ok,
+    ).toBe(false);
+    if (all) {
+      expect(row.parameterCount).toBe(8_000_000_000);
+    }
+    expect(row.maxTokensDefaulted).toBe(defaulted);
+    expect(row.maxTokens).toBe(32_768);
+  },
+);
 
 it.each([{ chat: false }, { chat: true, chatEvidence: "unlikely" }] as const)(
   "rejects a mixed catalog before erasing chat evidence %j",
