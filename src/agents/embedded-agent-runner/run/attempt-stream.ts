@@ -1,5 +1,6 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
+import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
@@ -450,6 +451,7 @@ export function installEmbeddedAttemptStreamGuards(
     (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
     historyKey !== undefined &&
     !isHistoryLimitSessionKey(historyKey) &&
+    resolveMaxActiveTranscriptBytes(attempt.config) === undefined &&
     !sessionManager.getHeader()?.inheritedThrough?.length;
   return {
     normalizeToolCallIds,
@@ -504,6 +506,7 @@ export function installEmbeddedAttemptStreamGuards(
         (request.requestIndex === 1 &&
         (request.prefixUnchanged ||
           (replaysWholeHistory &&
+            !contextGuards.clearedToolResults() &&
             request.requestGapMs === undefined &&
             restoredTools !== undefined &&
             (context.tools ?? []).every(({ name }) => restoredTools.names.has(name)) &&
