@@ -127,6 +127,11 @@ it("falls back from a tracked target that identifies another meeting", async () 
 const missingMicNotice = { notice: "Microphone not found", toggle: "Turn off microphone" };
 it.each<{
   notice?: string;
+  readOnly?: boolean;
+  talkBack?: boolean;
+  disabled?: boolean;
+  ariaDisabled?: boolean;
+  dataMuted?: boolean;
   hidden?: "display" | "visibility" | "opacity";
   chat?: string;
   toggle?: string;
@@ -135,8 +140,33 @@ it.each<{
   hiddenTab?: boolean;
   expected: boolean | undefined;
 }>([
-  { ...missingMicNotice, expected: true },
+  { ...missingMicNotice, devices: "empty", expected: true },
+  { ...missingMicNotice, devices: "present", expected: false },
   { toggle: "Turn off microphone", devices: "empty", expected: true },
+  { toggle: "Turn off microphone", devices: "empty", readOnly: false, expected: true },
+  {
+    toggle: "Turn off microphone",
+    devices: "empty",
+    readOnly: false,
+    talkBack: true,
+    expected: true,
+  },
+  { devices: "empty", expected: true },
+  { toggle: "Turn off microphone", devices: "present", disabled: true, expected: true },
+  {
+    toggle: "Turn off microphone",
+    devices: "present",
+    ariaDisabled: true,
+    readOnly: false,
+    expected: true,
+  },
+  {
+    toggle: "Turn off microphone",
+    devices: "present",
+    dataMuted: true,
+    readOnly: false,
+    expected: true,
+  },
   { toggle: "Turn off microphone", devices: "present", expected: false },
   { toggle: "Turn off microphone", devices: "reject", expected: false },
   { toggle: "Turn off microphone", devices: "timeout", expected: false },
@@ -150,17 +180,50 @@ it.each<{
   { toggle: "Turn on microphone", expected: true },
   { expected: undefined },
 ])(
-  "reports Meet's read-only microphone state: %j",
-  async ({ notice, hidden, chat, toggle, devices, blocked, hiddenTab, expected }) => {
+  "reports Meet's microphone state without a spurious click: %j",
+  async ({
+    notice,
+    hidden,
+    chat,
+    toggle,
+    devices,
+    blocked,
+    hiddenTab,
+    expected,
+    readOnly = true,
+    talkBack,
+    disabled,
+    ariaDisabled,
+    dataMuted,
+  }) => {
     const targetId = "meet-tab";
     const click = vi.fn(unexpected);
     const enumerateDevices = vi.fn(async () => {
-      if (devices === "reject") throw new Error("enumeration unavailable");
-      if (devices === "timeout") return await new Promise(() => {});
+      if (devices === "reject") {
+        throw new Error("enumeration unavailable");
+      }
+      if (devices === "timeout") {
+        return await new Promise(() => {});
+      }
       return devices === "present" ? [{ kind: "audioinput" }] : [];
     });
     const button = (label: string) => ({
-      getAttribute: (name: string) => (name === "aria-label" ? label : null),
+      disabled: label === toggle && Boolean(disabled),
+      getAttribute: (name: string) => {
+        if (name === "aria-label") {
+          return label;
+        }
+        if (label !== toggle) {
+          return null;
+        }
+        if (name === "aria-disabled" && ariaDisabled) {
+          return "true";
+        }
+        if (name === "data-is-muted" && dataMuted) {
+          return "true";
+        }
+        return null;
+      },
       click,
     });
     const gatewayRequest: TestGatewayRequest = async (_method, params) => {
@@ -212,11 +275,17 @@ it.each<{
         }),
       };
     };
-    const recovered = await recover(gatewayRequest);
+    const recovered = await recover(gatewayRequest, {
+      readOnly,
+      mode: talkBack ? "bidi" : "transcribe",
+    });
     expect(recovered.browser?.inCall).toBe(true);
     expect(recovered.browser?.micMuted).toBe(expected);
     expect(click).not.toHaveBeenCalled();
-    if (blocked || hiddenTab) expect(enumerateDevices).not.toHaveBeenCalled();
+    expect(recovered.browser?.notes?.join(" ")).not.toContain("Muted Meet microphone");
+    if (blocked || hiddenTab) {
+      expect(enumerateDevices).not.toHaveBeenCalled();
+    }
   },
 );
 
