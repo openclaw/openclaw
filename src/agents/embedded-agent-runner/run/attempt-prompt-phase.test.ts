@@ -131,17 +131,23 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     },
   );
 
+  type FixtureInput = ReturnType<typeof createFixture>["input"];
+  type FixtureTransport = FixtureInput["prepared"]["sessionRuntime"]["transport"];
+  type FixtureAgent =
+    FixtureInput["prepared"]["sessionRuntime"]["agentSession"]["activeSession"]["agent"];
+
   function setupDetachedMemoryFlush(params: {
-    api?: string;
+    api?: FixtureInput["attempt"]["model"]["api"];
     contextTokenBudget: number;
     copiedCount: number;
     extraParams?: Record<string, unknown>;
     maxTokens: number;
     messages: AgentMessage[];
     preview: (messages: AgentMessage[]) => AgentMessage[];
-    resolveOutputTokens?: (model: unknown, options: unknown) => Promise<unknown>;
-    thinkingBudgets?: Record<string, number>;
-    thinkingLevel?: string;
+    reserveTokens?: number;
+    resolveOutputTokens?: FixtureTransport["resolveOutputTokens"];
+    thinkingBudgets?: FixtureAgent["thinkingBudgets"];
+    thinkingLevel?: FixtureAgent["state"]["thinkingLevel"];
   }) {
     const fixture = createFixture({ pendingImageCount: 0 });
     const { input } = fixture;
@@ -153,6 +159,10 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       contextWindow: params.contextTokenBudget,
       maxTokens: params.maxTokens,
     };
+    if (params.reserveTokens !== undefined) {
+      input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens = () =>
+        params.reserveTokens!;
+    }
     const activeSession = input.prepared.sessionRuntime.agentSession.activeSession;
     activeSession.agent.state.tools = [];
     activeSession.agent.state.thinkingLevel = params.thinkingLevel ?? "off";
@@ -280,6 +290,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       maxTokens: 16_000,
       messages,
       preview: (history) => history,
+      reserveTokens: 8_000,
       resolveOutputTokens,
     });
 
@@ -287,6 +298,40 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
     expect(mocks.handlePromptError).not.toHaveBeenCalled();
     expect(fixture.activeSession.agent.state.messages).toHaveLength(messages.length);
+  });
+
+  it("still applies the compaction reserve to an explicit chat fork", async () => {
+    const messages: AgentMessage[] = [
+      { role: "user", content: "word ".repeat(16_000), timestamp: 1 },
+      createAssistant(testModel, "Old answer."),
+      { role: "user", content: "Remember the recent decision.", timestamp: 2 },
+      createAssistant(testModel, "Recent answer."),
+    ];
+    const resolveOutputTokens = vi.fn(async () => ({
+      contextWindow: 31_999,
+      maxTokens: 16_000,
+      outputClamp: { contextWindow: 31_999, minimumTokens: 2_048 },
+    }));
+    const fixture = setupDetachedMemoryFlush({
+      contextTokenBudget: 32_000,
+      copiedCount: 2,
+      maxTokens: 16_000,
+      messages,
+      preview: (history) => history,
+      reserveTokens: 8_000,
+      resolveOutputTokens,
+    });
+    fixture.input.attempt.trigger = "user";
+    fixture.input.attempt.sessionPersistence = undefined;
+    fixture.input.preparedStreamRuntime.history.explicitChatFork = true;
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(JSON.stringify(fixture.activeSession.agent.state.messages)).not.toContain("Old answer.");
+    expect(JSON.stringify(fixture.activeSession.agent.state.messages)).toContain(
+      "Remember the recent decision.",
+    );
   });
 
   it("reserves the Anthropic thinking budget dispatch will add to the reply cap", async () => {
@@ -298,8 +343,8 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     ];
     const resolveOutputTokens = vi.fn(
       async (
-        _model: unknown,
-        options: { maxTokens?: number; reasoning?: string; thinkingBudgets?: unknown },
+        _model: Parameters<NonNullable<FixtureTransport["resolveOutputTokens"]>>[0],
+        options: Parameters<NonNullable<FixtureTransport["resolveOutputTokens"]>>[1],
       ) => ({
         maxTokens:
           (options.maxTokens ?? 0) +
@@ -350,10 +395,6 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       { role: "user", content: "Remember the recent decision.", timestamp: 9 },
       createAssistant(testModel, "Recent answer."),
     ];
-    // Aggregate projection with the oldest result frozen at its sent size:
-    // five 16,000-char results exceed the 64,000-char aggregate cap, so the
-    // middle result is cleared in the full-history preview and grows back
-    // once the ledger turn is cut.
     const preview = (history: AgentMessage[]) => {
       const ledgerPresent = history.some(
         (message) => message.role === "toolResult" && message.toolCallId === "call-1",

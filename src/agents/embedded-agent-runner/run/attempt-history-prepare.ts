@@ -192,20 +192,16 @@ export async function prepareEmbeddedAttemptHistory(
         : undefined;
     explicitChatFork = inherited !== undefined;
     let copiedHistory = inherited;
-    if (attempt.trigger === "memory" && attempt.sessionPersistence === "detached") {
+    const detachedMemoryFlush =
+      attempt.trigger === "memory" && attempt.sessionPersistence === "detached";
+    if (detachedMemoryFlush || attempt.sessionForkRequest?.recentHistory) {
       const messages = activeSession.messages;
       const lastUser = messages.findLastIndex(
         (message) => message.role === "user" && !message.operatorMessage,
       );
-      copiedHistory = new WeakSet(
-        messages.slice(0, lastUser >= 0 ? lastUser : Math.max(0, messages.length - 1)),
-      );
-    } else if (attempt.sessionForkRequest?.recentHistory) {
-      const messages = activeSession.messages;
-      const lastUser = messages.findLastIndex(
-        (message) => message.role === "user" && !message.operatorMessage,
-      );
-      copiedHistory = new WeakSet(messages.slice(0, Math.max(0, lastUser)));
+      const copiedEnd =
+        lastUser >= 0 ? lastUser : detachedMemoryFlush ? Math.max(0, messages.length - 1) : 0;
+      copiedHistory = new WeakSet(messages.slice(0, copiedEnd));
     }
     const replaySource =
       isSettledTurnFinalization && attempt.settledTurnFinalizationMessages

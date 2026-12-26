@@ -482,10 +482,13 @@ export async function runEmbeddedAttemptPromptPhase(
             Math.min(attempt.model.maxTokens, explicitMaxTokens ?? attempt.model.maxTokens),
             reasoning,
           );
+        const detachedMemoryFlush =
+          attempt.trigger === "memory" && attempt.sessionPersistence === "detached";
         const copiedHistoryBudget = {
           ...compactionRequestBudget,
           contextWindow: transportWindow,
           fixedTokens: compactionRequestBudget.fixedTokens + transportOutput.additionalInputTokens,
+          ...(detachedMemoryFlush ? { reserveTokens: 0 } : {}),
         };
         let history = activeSession.messages;
         for (;;) {
