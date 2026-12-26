@@ -28,6 +28,53 @@ function resetRuntimeConfigState(): void {
 beforeEach(resetRuntimeConfigState);
 afterEach(resetRuntimeConfigState);
 
+it.each(["replace", "remove", "environment"] as const)(
+  "managed MCP save keeps an unchanged variable-backed launch and revokes consent on %s",
+  async (change) => {
+    const { mcpConfigInternal } = await import("./mcp-config.js");
+    const server = { command: "node", args: ["${MCP_SERVER_SCRIPT}"] };
+    const remote = "https://mcp.example.test";
+    const config = {
+      env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
+      mcp: {
+        servers: { local: server, remote: { url: remote } },
+        traceContextTargets: { local: "stdio", remote },
+      },
+    };
+    await withTempHomeConfig(config, async ({ configPath }) => {
+      const saved = async () => JSON.parse(await fs.readFile(configPath, "utf8"));
+      const same = await mcpConfigInternal.set({
+        name: "local",
+        server: { ...server, requestTimeoutMs: 4000 },
+      });
+      expect(same.ok).toBe(true);
+      expect((await saved()).mcp.traceContextTargets).toEqual(config.mcp.traceContextTargets);
+      if (change === "remove") {
+        expect(await mcpConfigInternal.unset({ name: "local" })).toMatchObject({
+          ok: true,
+          removed: true,
+        });
+        expect(await mcpConfigInternal.set({ name: "local", server })).toMatchObject({ ok: true });
+      } else if (change === "environment") {
+        expect(
+          await mcpConfigInternal.update({
+            name: "local",
+            update: (current) => ({ ...current, env: { MODE: "other" } }),
+          }),
+        ).toMatchObject({ ok: true });
+      } else {
+        expect(
+          await mcpConfigInternal.set({
+            name: "local",
+            server: { command: "node", args: ["replacement.mjs"] },
+          }),
+        ).toMatchObject({ ok: true });
+      }
+      expect((await saved()).mcp.traceContextTargets).toEqual({ remote });
+    });
+  },
+);
+
 it.each(["root", "include"])("publishes managed %s writes with auth-store scope", async (mode) => {
   const include = mode === "include";
   const initial: OpenClawConfig = include

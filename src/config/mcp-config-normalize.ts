@@ -24,7 +24,7 @@ export const MCP_SERVER_TIMEOUT_ALIASES = [
 export function withoutReplacedMcpStdioGrants(
   previous: OpenClawConfig,
   next: OpenClawConfig,
-  effective: OpenClawConfig = next,
+  effective: OpenClawConfig,
 ): OpenClawConfig {
   const targets = next.mcp?.traceContextTargets;
   const prior = previous.mcp?.traceContextTargets;

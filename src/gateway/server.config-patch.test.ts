@@ -1011,41 +1011,45 @@ describe("gateway config methods", () => {
     }
   });
 
-  it("preserves unchanged stdio consent on full save and revokes it on Control UI replacement", async () => {
-    const original = await getCurrentConfigObject();
-    const seed = {
-      ...original.config,
-      env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
-      mcp: {
-        servers: { local: { command: "node", args: ["${MCP_SERVER_SCRIPT}"] } },
-        traceContextTargets: { local: "stdio" },
-      },
-    };
-    const saved = async () => JSON.parse(await fs.readFile(original.path, "utf8"));
-    try {
-      await writeJsonFile(original.path, seed);
-      invalidateConfigGetResponseCache();
-      const set = await rpcReq(
-        requireClient(),
-        "config.set",
-        configRawPayload({ ...seed, logging: { level: "debug" } }, await getConfigHash()),
-      );
-      expect(set.ok, set.error?.message).toBe(true);
-      expect((await saved()).mcp.traceContextTargets).toEqual({ local: "stdio" });
-      for (const local of [null, { command: "node", args: ["replacement.mjs"] }]) {
-        const patch = await rpcReq(requireClient(), "config.patch", {
-          ...configRawPayload({ mcp: { servers: { local } } }, await getConfigHash()),
-          ...(local === null ? { replacePaths: ["mcp.servers.local.args"] } : {}),
-        });
-        expect(patch.ok, patch.error?.message).toBe(true);
-        expect((await saved()).mcp?.traceContextTargets?.local).toBeUndefined();
+  it.each(["replace", "remove"] as const)(
+    "preserves unchanged stdio consent on full save and revokes it on Control UI %s",
+    async (change) => {
+      const original = await getCurrentConfigObject();
+      const seed = {
+        ...original.config,
+        env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
+        mcp: {
+          servers: { local: { command: "node", args: ["${MCP_SERVER_SCRIPT}"] } },
+          traceContextTargets: { local: "stdio" },
+        },
+      };
+      const saved = async () => JSON.parse(await fs.readFile(original.path, "utf8"));
+      try {
+        await writeJsonFile(original.path, seed);
+        invalidateConfigGetResponseCache();
+        const set = await rpcReq(
+          requireClient(),
+          "config.set",
+          configRawPayload({ ...seed, logging: { level: "debug" } }, await getConfigHash()),
+        );
+        expect(set.ok, set.error?.message).toBe(true);
+        expect((await saved()).mcp.traceContextTargets).toEqual({ local: "stdio" });
+        const replacement = { command: "node", args: ["replacement.mjs"] };
+        for (const local of change === "remove" ? [null, replacement] : [replacement]) {
+          const patch = await rpcReq(requireClient(), "config.patch", {
+            ...configRawPayload({ mcp: { servers: { local } } }, await getConfigHash()),
+            replacePaths: ["mcp.servers.local.args"],
+          });
+          expect(patch.ok, patch.error?.message).toBe(true);
+          expect((await saved()).mcp?.traceContextTargets?.local).toBeUndefined();
+        }
+        expect((await saved()).mcp.servers.local.args).toEqual(["replacement.mjs"]);
+      } finally {
+        await restoreConfigFileForTest(original);
+        invalidateConfigGetResponseCache();
       }
-      expect((await saved()).mcp.servers.local.args).toEqual(["replacement.mjs"]);
-    } finally {
-      await restoreConfigFileForTest(original);
-      invalidateConfigGetResponseCache();
-    }
-  });
+    },
+  );
 
   it("rejects concurrent config.patch writes that share a stale base hash", async () => {
     const original = await getCurrentConfigObject();

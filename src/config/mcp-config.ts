@@ -1,10 +1,7 @@
 import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "../utils.js";
 import { readSourceConfigSnapshot, readSourceConfigSnapshotForWrite } from "./io.js";
-import {
-  canonicalizeConfiguredMcpServer,
-  withoutReplacedMcpStdioGrants,
-} from "./mcp-config-normalize.js";
+import { canonicalizeConfiguredMcpServer } from "./mcp-config-normalize.js";
 import { replaceConfigFile } from "./mutate.js";
 import { redactSensitiveArgv } from "./redact-argv.js";
 import { REDACTED_SENTINEL, redactConfigObject, restoreRedactedValues } from "./redact-snapshot.js";
@@ -208,7 +205,7 @@ async function mutateConfiguredMcpServer(
     };
   }
 
-  let next = loaded.config;
+  const next = loaded.config;
   const servers: ConfigMcpServers = next.mcp?.servers ?? {};
   if (params.kind === "set") {
     const argvRestored = restoreMcpServerArgvSentinels({
@@ -243,7 +240,6 @@ async function mutateConfiguredMcpServer(
   } else {
     servers[name] = params.update({ ...servers[name] });
   }
-  next = withoutReplacedMcpStdioGrants(snapshot.sourceConfig, next);
   const errorLabel = params.kind === "update" ? params.errorLabel : params.kind;
   const success = params.kind === "set" ? undefined : { [successKey]: true };
   const { assertCurrent, assertCurrentAsync } = params;
