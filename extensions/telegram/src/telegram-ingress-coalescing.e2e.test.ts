@@ -56,6 +56,7 @@ const inboundTurns = vi.hoisted(() => ({
   active: new Set<Promise<void>>(),
 }));
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-telegram-album-ingress-");
+const scheduleStoragePoll = globalThis.setTimeout;
 const saveRemoteMedia = vi.hoisted(() =>
   vi.fn(async (params: { filePathHint?: string }) => ({
     id: path.basename(params.filePathHint ?? "photo"),
@@ -145,12 +146,8 @@ const {
   expectOnlyPending,
   useIngressTimers,
 } = await import("./telegram-ingress-coalescing-fixture.test-support.js");
-const {
-  captureNextDownstreamTurn,
-  awaitSingleDownstreamTurn,
-  holdFirstDownstreamTurn,
-  holdDownstreamLane,
-} = createDownstreamTurnFixture(downstreamTurns);
+const { captureNextDownstreamTurn, holdFirstDownstreamTurn, holdDownstreamLane } =
+  createDownstreamTurnFixture(downstreamTurns);
 
 describe("Telegram durable ingress coalescing", () => {
   const originalStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -193,29 +190,411 @@ describe("Telegram durable ingress coalescing", () => {
     }
   }
 
+  function videoUpdate(id: number, caption: string, group?: string) {
+    const {
+      update_id,
+      message: { text: _text, ...message },
+    } = textUpdate({
+      updateId: id,
+      messageId: id,
+      text: caption,
+    });
+    return {
+      update_id,
+      message: {
+        ...message,
+        caption,
+        ...(group ? { media_group_id: group } : {}),
+        video: {
+          file_id: `video-${id}`,
+          file_unique_id: `video-unique-${id}`,
+          width: 1920,
+          height: 1080,
+          duration: 120,
+          file_size: 340 * 1024 * 1024,
+          file_name: `video-${id}.mp4`,
+          mime_type: "video/mp4",
+        },
+      },
+    };
+  }
+
+  async function createLocalMediaMonitor(responseDelayMs?: number, publicApiRoot?: string) {
+    const filePath = publicApiRoot ? "videos/fixture.mp4" : path.join(stateDir, "fixture.mp4");
+    if (!publicApiRoot) {
+      await fs.writeFile(
+        filePath,
+        Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex"),
+      );
+    }
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    const requests: { id: string; origin: string; startedAt: number; abortedAt?: number }[] = [];
+    const warnings: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname.endsWith("/sendMessage")) {
+        const payload =
+          typeof init?.body === "string" ? (JSON.parse(init.body) as { text: string }) : undefined;
+        warnings.push(payload?.text ?? "");
+      }
+      if (!url.pathname.endsWith("/getFile")) {
+        return Response.json({ ok: true, result: true });
+      }
+      const { file_id: id } =
+        typeof init?.body === "string" ? (JSON.parse(init.body) as { file_id?: string }) : {};
+      const request: (typeof requests)[number] = {
+        id: id ?? "<missing file_id>",
+        origin: url.origin,
+        startedAt: Date.now(),
+      };
+      requests.push(request);
+      const signal = init?.signal;
+      return await new Promise<Response>((resolve, reject) => {
+        const abort = () => {
+          clearTimeout(timer);
+          request.abortedAt = Date.now();
+          const reason: unknown = signal?.reason;
+          reject(
+            reason instanceof Error ? reason : new Error("getFile aborted", { cause: reason }),
+          );
+        };
+        const timer =
+          responseDelayMs === undefined
+            ? undefined
+            : setTimeout(() => {
+                signal?.removeEventListener("abort", abort);
+                resolve(
+                  Response.json({
+                    ok: true,
+                    result: {
+                      file_id: request.id,
+                      file_unique_id: request.id,
+                      file_path: filePath,
+                    },
+                  }),
+                );
+              }, responseDelayMs);
+        if (signal?.aborted) {
+          abort();
+        } else {
+          signal?.addEventListener("abort", abort, { once: true });
+        }
+      });
+    };
+    const resources = await createMonitor({
+      localFileRoot: stateDir,
+      apiRoot: publicApiRoot,
+      telegramTransport: {
+        fetch: fetchImpl,
+        sourceFetch: (input, init) => fetchImpl(input, init),
+        close: async () => {},
+      },
+      pollIntervalMs: 60_000,
+    });
+    resources.monitor.start();
+    return { ...resources, requests, warnings };
+  }
+
+  const slowLocalGetFileMs = 129_000;
+
+  const awaitLocalRequests = (
+    requests: Awaited<ReturnType<typeof createLocalMediaMonitor>>["requests"],
+    expectedIds: readonly string[],
+    signal: AbortSignal,
+  ) =>
+    withinTest(
+      vi.waitFor(
+        () =>
+          expect(
+            requests.map(({ id }) => id),
+            runtimeErrors.map(String).join("\n"),
+          ).toEqual(expectedIds),
+        { timeout: 60_000, interval: 20 },
+      ),
+      signal,
+    );
+
+  async function finishLocalFiles(
+    requests: Awaited<ReturnType<typeof createLocalMediaMonitor>>["requests"],
+    expectedIds: readonly string[],
+    signal: AbortSignal,
+  ) {
+    for (const index of expectedIds.keys()) {
+      await awaitLocalRequests(requests, expectedIds.slice(0, index + 1), signal);
+      const request = requests[index]!;
+      if (index > 0) {
+        expect(request.startedAt - requests[index - 1]!.startedAt).toBeGreaterThanOrEqual(
+          slowLocalGetFileMs,
+        );
+      }
+      expect(request.origin).toBe("http://127.0.0.1:8081");
+      expect(downstreamTurns).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(slowLocalGetFileMs);
+      expect(request.abortedAt).toBeUndefined();
+    }
+  }
+
+  it.for([{ quoted: false }, { quoted: true }])(
+    "delivers a slow local Bot API video with quoted media=$quoted",
+    async ({ quoted }, { signal }) => {
+      const { monitor, requests } = await createLocalMediaMonitor(slowLocalGetFileMs);
+      const dispatched = captureNextDownstreamTurn();
+      const video = videoUpdate(921, "review the video");
+      const update = quoted
+        ? {
+            ...video,
+            message: {
+              ...video.message,
+              reply_to_message: videoUpdate(920, "earlier video").message,
+              quote: { text: "earlier video", position: 0, is_manual: true },
+            },
+          }
+        : video;
+      await withinTest(monitor.admit(update), signal);
+      const expected = quoted ? ["video-921", "video-920"] : ["video-921"];
+      await finishLocalFiles(requests, expected, signal);
+      const turn = await withinTest(dispatched, signal);
+      expect(turn.RawBody).toContain("review the video");
+      expect(turn.media?.filter((media) => media.path).map((media) => media.kind)).toEqual(
+        quoted ? ["video", "video"] : ["video"],
+      );
+      expect(turn.ReplyChain?.[0]).toEqual(
+        quoted
+          ? expect.objectContaining({ isQuote: true, mediaPath: expect.any(String) })
+          : undefined,
+      );
+      expect(saveRemoteMedia).not.toHaveBeenCalled();
+      await withinTest(monitor.waitForIdle(), signal);
+      await tombstones(921);
+      await withinTest(monitor.admit(update), signal);
+      await withinTest(monitor.waitForIdle(), signal);
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(requests.map((request) => request.id)).toEqual(expected);
+    },
+  );
+
+  it("delivers four sequential 129-second local getFile responses in one album turn", async ({
+    signal,
+  }) => {
+    const { monitor, requests } = await createLocalMediaMonitor(slowLocalGetFileMs);
+    const dispatched = captureNextDownstreamTurn();
+    const album = [931, 932, 933, 934].map((id, index) =>
+      videoUpdate(id, index === 0 ? "four videos" : "", "slow-local-videos"),
+    );
+    const expectedIds = album.map(({ message }) => message.video.file_id);
+    for (const update of album) {
+      await withinTest(monitor.admit(update), signal);
+      await withinTest(monitor.waitForIdle(), signal);
+    }
+    await vi.advanceTimersByTimeAsync(40);
+    await finishLocalFiles(requests, expectedIds, signal);
+    const turn = await withinTest(dispatched, signal);
+    expect(turn.RawBody).toContain("four videos");
+    expect(turn.media?.filter((media) => media.path).map((media) => media.kind)).toEqual([
+      "video",
+      "video",
+      "video",
+      "video",
+    ]);
+    await withinTest(monitor.waitForDeferredClaims(), signal);
+    await tombstones(...album.map(({ update_id }) => update_id));
+    expect(requests.map((request) => request.id)).toEqual(expectedIds);
+    expect(downstreamTurns).toHaveBeenCalledOnce();
+  });
+
+  it.for(["video", "album", "quote"] as const)(
+    "bounds stalled local %s hydration and releases the next update without a replay",
+    async (mode, { signal }) => {
+      const { monitor, requests, warnings } = await createLocalMediaMonitor();
+      const queue = openTelegramIngressQueue({ stateDir });
+      const failedTurn = captureNextDownstreamTurn();
+      const nextTurn = captureNextDownstreamTurn();
+      const video = videoUpdate(941, "stalled video");
+      const album = [941, 943, 944, 945].map((id) =>
+        videoUpdate(id, id === 941 ? "stalled video" : "", "stalled-local-videos"),
+      );
+      const text = textUpdate({ updateId: 941, messageId: 941, text: "stalled video" });
+      const quote = {
+        ...text,
+        message: { ...text.message, reply_to_message: videoUpdate(940, "earlier video").message },
+      };
+      const updates = mode === "album" ? album : [mode === "quote" ? quote : video];
+      const sourceIds = new Set(updates.map(({ update_id }) => telegramQueueEventId(update_id)));
+      for (const update of updates) {
+        await withinTest(monitor.admit(update), signal);
+        if (mode === "album") {
+          await withinTest(monitor.waitForIdle(), signal);
+        }
+      }
+      if (mode === "album") {
+        await vi.advanceTimersByTimeAsync(40);
+      }
+      const expectedIds =
+        mode === "album"
+          ? album.map(({ message }) => message.video.file_id)
+          : [mode === "quote" ? "video-940" : "video-941"];
+      await awaitLocalRequests(requests, expectedIds.slice(0, 1), signal);
+      await withinTest(
+        monitor.admit(textUpdate({ updateId: 946, messageId: 946, text: "following text" })),
+        signal,
+      );
+      for (const index of expectedIds.keys()) {
+        await awaitLocalRequests(requests, expectedIds.slice(0, index + 1), signal);
+        const request = requests[index]!;
+        const deadline = request.startedAt + 150_000;
+        await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+        expect(request.abortedAt).toBeUndefined();
+        expect(downstreamTurns).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(request.abortedAt).toBe(deadline);
+      }
+      await withinTest(
+        vi.waitFor(() => expect(downstreamTurns.mock.calls.length).toBeGreaterThan(0), {
+          timeout: 45_000,
+          interval: 20,
+        }),
+        signal,
+      );
+      await withinTest(failedTurn, signal);
+      for (;;) {
+        const [pending, claims] = await withinTest(
+          Promise.all([queue.listPending({ limit: "all" }), queue.listClaims()]),
+          signal,
+        );
+        if (![...pending, ...claims].some(({ id }) => sourceIds.has(id))) {
+          break;
+        }
+        await withinTest(
+          new Promise<void>((resolve) => {
+            scheduleStoragePoll(resolve, 25);
+          }),
+          signal,
+        );
+      }
+      await withinTest(
+        vi.waitFor(() => expect(downstreamTurns).toHaveBeenCalledTimes(2), {
+          timeout: 45_000,
+          interval: 20,
+        }),
+        signal,
+      );
+      await withinTest(nextTurn, signal);
+      await withinTest(monitor.waitForIdle(), signal);
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      expect(downstreamTurns.mock.calls.map(([turn]) => turn.RawBody)).toEqual([
+        "stalled video",
+        "following text",
+      ]);
+      const first = downstreamTurns.mock.calls[0]?.[0];
+      if (mode === "quote") {
+        expect(first?.ReplyChain?.[0]?.body).toBe("earlier video");
+        expect(first?.ReplyChain?.[0]?.mediaPath).toBeUndefined();
+        expect(first?.Body).not.toContain("[media unavailable");
+        expect(warnings).toEqual([]);
+      } else {
+        expect(first?.Body).toContain(
+          mode === "album"
+            ? "[media unavailable: 4 of 4 attachments could not be downloaded]"
+            : "[media unavailable: download failed]",
+        );
+        expect(warnings).toEqual([
+          expect.stringContaining(
+            mode === "album" ? "Received 0 of 4 videos" : "Failed to download media",
+          ),
+        ]);
+      }
+      expect(first?.media?.some((media) => media.path)).not.toBe(true);
+      expect(requests.map(({ id }) => id)).toEqual(expectedIds);
+      await tombstones(...updates.map(({ update_id }) => update_id), 946);
+      for (const update of updates) {
+        await withinTest(monitor.admit(update), signal);
+      }
+      await withinTest(monitor.waitForIdle(), signal);
+      expect(requests.map(({ id }) => id)).toEqual(expectedIds);
+      expect(downstreamTurns).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("downloads a relative getFile path over HTTP on a public API root with trusted roots", async ({
+    signal,
+  }) => {
+    const apiRoot = "https://fixture.example";
+    const { monitor, requests } = await createLocalMediaMonitor(10_000, apiRoot);
+    const dispatched = captureNextDownstreamTurn();
+    saveRemoteMedia.mockResolvedValueOnce({
+      id: "fixture.mp4",
+      path: path.join(stateDir, "fixture.mp4"),
+      size: 4,
+      contentType: "video/mp4",
+    });
+    await withinTest(monitor.admit(videoUpdate(961, "remote video")), signal);
+    await awaitLocalRequests(requests, ["video-961"], signal);
+    expect(requests[0]?.origin).toBe(apiRoot);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const turn = await withinTest(dispatched, signal);
+    expect(turn.media).toEqual([
+      expect.objectContaining({ kind: "video", path: expect.any(String) }),
+    ]);
+    expect(saveRemoteMedia).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: `${apiRoot}/file/bottok/videos/fixture.mp4` }),
+    );
+    await withinTest(monitor.waitForIdle(), signal);
+    await tombstones(961);
+  });
+
+  it("cancels an in-flight local getFile without dispatching or completing the update", async ({
+    signal,
+  }) => {
+    const { abortController, monitor, requests } =
+      await createLocalMediaMonitor(slowLocalGetFileMs);
+    const video = videoUpdate(951, "cancel this video");
+    await withinTest(monitor.admit(video), signal);
+    await awaitLocalRequests(requests, ["video-951"], signal);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(requests[0]?.abortedAt).toBeUndefined();
+    await monitor.pause();
+    const canceledAt = Date.now();
+    abortController.abort(new Error("Telegram account stopped"));
+    await withinTest(monitor.waitForIdle(), signal);
+    expect(requests[0]?.abortedAt).toBe(canceledAt);
+    await vi.advanceTimersByTimeAsync(slowLocalGetFileMs);
+    expect(requests).toHaveLength(1);
+    expect(downstreamTurns).not.toHaveBeenCalled();
+    await expectOnlyPending(openTelegramIngressQueue({ stateDir }), [
+      { id: telegramQueueEventId(951), payload: { update: video } },
+    ]);
+  });
+
   function createHangingGetFileTransport() {
-    const firstGetFile = createDeferred<void>();
+    const firstGetFile = createDeferred<number>();
     const getFileCalls: string[] = [];
+    const getFileAborts: number[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
       if (!url.includes("/getFile")) {
         return Response.json({ ok: true, result: true });
       }
       getFileCalls.push(url);
-      firstGetFile.resolve();
+      firstGetFile.resolve(Date.now());
       return await new Promise<Response>((_resolve, reject) => {
         const requestSignal = init?.signal;
-        if (requestSignal?.aborted) {
+        const abort = () => {
+          getFileAborts.push(Date.now());
           reject(new Error("getFile aborted"));
+        };
+        if (requestSignal?.aborted) {
+          abort();
+        } else {
+          requestSignal?.addEventListener("abort", abort, { once: true });
         }
-        requestSignal?.addEventListener("abort", () => reject(new Error("getFile aborted")), {
-          once: true,
-        });
       });
     }) as unknown as typeof fetch;
     return {
       firstGetFile: firstGetFile.promise,
       getFileCalls,
+      getFileAborts,
       telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
     };
   }
@@ -225,6 +604,45 @@ describe("Telegram durable ingress coalescing", () => {
       await withinTest(vi.advanceTimersByTimeAsync(5_000), signal);
     }
   }
+
+  it.for([
+    { label: "public", hostname: "api.telegram.org", trusted: false },
+    {
+      label: "public with roots",
+      hostname: "fixture.example",
+      trusted: true,
+      apiRoot: "https://fixture.example",
+    },
+    {
+      label: "loopback without roots",
+      hostname: "127.0.0.1",
+      trusted: false,
+      apiRoot: "http://127.0.0.1:8081",
+    },
+  ])("$label keeps its 30-second getFile cutoff", async (fixture, { signal }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { firstGetFile, getFileCalls, getFileAborts, telegramTransport } =
+      createHangingGetFileTransport();
+    const { bot } = await createMonitor({
+      telegramTransport,
+      apiRoot: fixture.apiRoot,
+      localFileRoot: fixture.trusted ? stateDir : undefined,
+    });
+    const request = bot.api.getFile("fixture");
+    const rejection = expect(request).rejects.toThrow();
+    await withinTest(
+      vi.waitFor(() => expect(getFileCalls).toHaveLength(1), { timeout: 30_000, interval: 20 }),
+      signal,
+    );
+    const startedAt = await withinTest(firstGetFile, signal);
+    expect(new URL(getFileCalls[0]!).hostname).toBe(fixture.hostname);
+    await vi.advanceTimersByTimeAsync(startedAt + 29_999 - Date.now());
+    expect(getFileAborts).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getFileAborts).toEqual([startedAt + 30_000]);
+    await rejection;
+    expect(getFileCalls).toHaveLength(1);
+  });
 
   it("delivers a voice note whose getFile hangs as text and does not hold the chat behind it", async ({
     signal,
@@ -241,6 +659,7 @@ describe("Telegram durable ingress coalescing", () => {
     });
     const queue = openTelegramIngressQueue({ stateDir });
     try {
+      const dispatched = captureNextDownstreamTurn();
       monitor.start();
       await withinTest(monitor.admit(voiceUpdate({ updateId: 901, messageId: 1 })), signal);
       await withinTest(
@@ -251,18 +670,13 @@ describe("Telegram durable ingress coalescing", () => {
       expect(getFileCalls).toHaveLength(1);
       await advanceInsideWatchdog(130_000, signal);
       expect(getFileCalls).toHaveLength(3);
-      await withinTest(
-        vi.waitFor(
-          async () => {
-            monitor.requestDrain();
-            await vi.advanceTimersByTimeAsync(1_000);
-            expect(await queue.listPending({ limit: "all" })).toEqual([]);
-            expect(await queue.listClaims()).toEqual([]);
-          },
-          { timeout: 10_000 },
-        ),
-        signal,
-      );
+      await withinTest(dispatched, signal);
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      monitor.requestDrain();
+      await withinTest(monitor.waitForIdle(), signal);
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      expect(await queue.listClaims()).toEqual([]);
       expect(getFileCalls).toHaveLength(3);
       const bodies = downstreamTurns.mock.calls.map(([ctx]) => ctx.Body).join("\n");
       expect(bodies).toContain("[media unavailable: download failed]");
@@ -279,7 +693,7 @@ describe("Telegram durable ingress coalescing", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
     });
-    const { getFileCalls, telegramTransport } = createHangingGetFileTransport();
+    const { firstGetFile, getFileCalls, telegramTransport } = createHangingGetFileTransport();
     const { monitor } = await createMonitor({
       telegramTransport,
       adoptionStallTimeoutMs: 300_000,
@@ -298,34 +712,86 @@ describe("Telegram durable ingress coalescing", () => {
     });
     try {
       monitor.start();
+      const dispatched = captureNextDownstreamTurn();
       for (const update of album) {
         await withinTest(monitor.admit(update), signal);
+        await withinTest(monitor.waitForIdle(), signal);
       }
-      await withinTest(
-        vi.waitFor(async () => {
-          await vi.advanceTimersByTimeAsync(40);
-          expect(getFileCalls).toHaveLength(1);
-        }),
-        signal,
-      );
+      await vi.advanceTimersByTimeAsync(40);
+      const startedAt = await withinTest(firstGetFile, signal);
+      expect(getFileCalls).toHaveLength(1);
       await advanceInsideWatchdog(140_000, signal);
-      await withinTest(
-        vi.waitFor(
-          async () => {
-            monitor.requestDrain();
-            await vi.advanceTimersByTimeAsync(1_000);
-            expect(await queue.listPending({ limit: "all" })).toEqual([]);
-            expect(await queue.listClaims()).toEqual([]);
-          },
-          { timeout: 10_000 },
-        ),
-        signal,
-      );
+      await withinTest(dispatched, signal);
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      expect(Date.now() - startedAt).toBeLessThan(300_000);
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      expect(await queue.listClaims()).toEqual([]);
       expect(downstreamTurns).toHaveBeenCalledOnce();
       expect(downstreamTurns.mock.calls[0]?.[0].Body).toContain(
         "[media unavailable: 4 of 4 attachments could not be downloaded]",
       );
       await tombstones(911, 912, 913, 914);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("lets the ingress watchdog cancel a local getFile flood wait before retry", async ({
+    signal,
+  }) => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    const firstLookup = createDeferred<void>();
+    let lookups = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (!url.pathname.endsWith("/getFile")) {
+        return Response.json({ ok: true, result: true });
+      }
+      lookups += 1;
+      firstLookup.resolve();
+      return Response.json(
+        {
+          ok: false,
+          error_code: 429,
+          description: "Too Many Requests: retry after 90",
+          parameters: { retry_after: 90 },
+        },
+        { status: 429 },
+      );
+    };
+    const { monitor } = await createMonitor({
+      localFileRoot: stateDir,
+      adoptionStallTimeoutMs: 60_000,
+      pollIntervalMs: 180_000,
+      onRuntimeError: vi.fn(),
+      telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
+    });
+    const queue = openTelegramIngressQueue({ stateDir });
+    monitor.start();
+    try {
+      await withinTest(monitor.admit(videoUpdate(951, "rate limited video")), signal);
+      await withinTest(firstLookup.promise, signal);
+      await vi.advanceTimersByTimeAsync(60_001);
+      await withinTest(
+        vi.waitFor(
+          () =>
+            expectOnlyPending(queue, [
+              {
+                id: telegramQueueEventId(951),
+                attempts: 1,
+                lastError: expect.stringContaining("handler-timeout"),
+              },
+            ]),
+          { timeout: 5_000 },
+        ),
+        signal,
+      );
+      await monitor.pause();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(lookups).toBe(1);
+      expect(downstreamTurns).not.toHaveBeenCalled();
     } finally {
       await monitor.stop();
     }
@@ -1224,11 +1690,12 @@ describe("Telegram durable ingress coalescing", () => {
     expect(saveRemoteMedia).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
 
-    const turn = await awaitSingleDownstreamTurn();
-    expect(turn.Body).toContain("First note");
-    expect(turn.media).toMatchObject([{ path: "/tmp/photo-1.jpg", kind: "image" }]);
     await monitor.waitForDeferredClaims();
+    expect(runtimeErrors).toEqual([]);
     expect(downstreamTurns).toHaveBeenCalledOnce();
+    const turn = downstreamTurns.mock.calls[0]?.[0];
+    expect(turn?.Body).toContain("First note");
+    expect(turn?.media).toMatchObject([{ path: "/tmp/photo-1.jpg", kind: "image" }]);
     await tombstones(301, 302);
 
     await monitor.stop();

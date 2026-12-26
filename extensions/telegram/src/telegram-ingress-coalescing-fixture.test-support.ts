@@ -87,16 +87,6 @@ export function createDownstreamTurnFixture(
     return dispatched.promise;
   }
 
-  async function awaitSingleDownstreamTurn(): Promise<MsgContext & Record<string, unknown>> {
-    await vi.waitFor(
-      () => {
-        expect(downstreamTurns, runtimeErrors.map(String).join("\n")).toHaveBeenCalledTimes(1);
-      },
-      { timeout: 5_000, interval: 5 },
-    );
-    return downstreamTurns.mock.calls[0]?.[0] as MsgContext & Record<string, unknown>;
-  }
-
   function holdTurns(serial: boolean) {
     const releaseHead = createDeferred<void>();
     const turnsDeferred = [createDeferred<void>(), createDeferred<void>()] as const;
@@ -135,7 +125,6 @@ export function createDownstreamTurnFixture(
 
   return {
     captureNextDownstreamTurn,
-    awaitSingleDownstreamTurn,
     holdFirstDownstreamTurn: () => holdTurns(false),
     holdDownstreamLane: () => holdTurns(true),
   };
@@ -168,6 +157,8 @@ export function resetTelegramIngressRuntime() {
 export type TelegramIngressMonitorOptions = {
   config?: OpenClawConfig;
   telegramTransport?: TelegramTransport;
+  localFileRoot?: string;
+  apiRoot?: string;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
   onRuntimeError?: (error: unknown) => void;
@@ -181,13 +172,30 @@ export async function createIngressMonitor(
   setRuntimeConfigSnapshot(cfg);
   const telegramTransport = options.telegramTransport ?? createBotApiTransport();
   const abortController = new AbortController();
-  configureTelegramModuleMocks(stateDir, cfg);
+  const config: OpenClawConfig =
+    options.apiRoot || options.localFileRoot
+      ? {
+          ...cfg,
+          channels: {
+            telegram: {
+              ...cfg.channels?.telegram,
+              apiRoot: options.apiRoot ?? "http://127.0.0.1:8081",
+              trustedLocalFileRoots: options.localFileRoot ? [options.localFileRoot] : undefined,
+              mediaMaxMb: 512,
+            },
+          },
+        }
+      : cfg;
+  configureTelegramModuleMocks(stateDir, config);
+  if (config !== cfg) {
+    setRuntimeConfigSnapshot(config);
+  }
   const { createTelegramBot } = await import("./bot.js");
   const bot = await createTelegramBot({
     buildContext: buildChannelInboundEventContext,
     token: "tok",
     botInfo: telegramBotInfoForTest,
-    config: cfg,
+    config,
     telegramTransport,
     fetchAbortSignal: abortController.signal,
     mediaAbortSignal: abortController.signal,
@@ -200,7 +208,7 @@ export async function createIngressMonitor(
           runtimeErrors.push(error);
           throw error instanceof Error ? error : new Error(String(error));
         }),
-      getRuntimeConfig: () => cfg,
+      getRuntimeConfig: () => config,
       exit: () => {
         throw new Error("unexpected runtime exit");
       },
