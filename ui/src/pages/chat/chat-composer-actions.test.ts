@@ -334,6 +334,21 @@ describe("renderChatComposer controls", () => {
     expect(onAbort).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])(
+    "sends new text while the previous message is still being delivered (replying=%s)",
+    (canAbort) => {
+      const view = renderComposer({ sending: true, canAbort, draft: "Next message" });
+      primaryButton(view.container).click();
+      expect(view.onSend).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps a suggestion from being submitted twice", () => {
+    const view = renderComposer({ sending: true, suggestionComposer: true, draft: "Suggestion" });
+    primaryButton(view.container).click();
+    expect(view.onSend).not.toHaveBeenCalled();
+  });
+
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
     const { container } = await renderTalkComposer({
       submitDisabledReason: t("chat.thread.loading"),

@@ -310,6 +310,8 @@ export function renderChatPrimaryActionsSolid(
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
+  const sending = () =>
+    props.sending && (Boolean(props.suggestionComposer) || !hasComposedContent());
   const labels = () =>
     props.suggestionComposer
       ? (["chat.sessionSuggestions.suggest", "chat.sessionSuggestions.suggestMessage"] as const)
@@ -336,16 +338,16 @@ export function renderChatPrimaryActionsSolid(
 
   const sendDisabledReason = () =>
     props.canSend && canSubmitBeforeChatHistory(props.draft) ? null : props.submitDisabledReason;
-  const sendBusy = () => props.sending || Boolean(sendDisabledReason() && props.submitPending);
+  const sendBusy = () => sending() || Boolean(sendDisabledReason() && props.submitPending);
   const sendStatus = () =>
     sendDisabledReason() ??
-    (props.sending
+    (sending()
       ? t("chat.composer.sendingMessage")
       : hasComposedContent()
         ? null
         : t("chat.composer.emptyHint"));
   const hasSendableContent = () =>
-    hasComposedContent() && props.canSend && !props.sending && !sendDisabledReason();
+    hasComposedContent() && props.canSend && !sending() && !sendDisabledReason();
   const showShortcutTooltip = () =>
     !isMobileBrowserPlatform() && !props.preparingAttachments && sendStatus() == null;
   const SendAction = () => (
@@ -384,7 +386,7 @@ export function renderChatPrimaryActionsSolid(
         </span>
       </Show>
       <button
-        class={["chat-send-btn chat-send-btn--send", { "chat-send-btn--sending": props.sending }]}
+        class={["chat-send-btn chat-send-btn--send", { "chat-send-btn--sending": sending() }]}
         onClick={(event) => {
           noteSendClick(event);
           props.onSend(event);
