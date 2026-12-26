@@ -5,6 +5,8 @@ import type { PrefetchedChatHistory } from "./session-prefetch-history.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
+  agentId?: string;
+  readonly conversationHidden?: boolean;
   adoptPrefetchedHistory?: (history: PrefetchedChatHistory, requestedCursor?: string) => void;
   readonly composerElement?: HTMLTextAreaElement | null;
   readonly composerRestored?: Promise<void>;
@@ -17,6 +19,7 @@ export type ChatPaneElement = HTMLElement & {
   captureNavigationFace?: () => BoardFace | undefined;
   routeFace?: BoardFace;
   sessionKey?: string;
+  settleSessionSwitch?: () => void;
   transcriptLoading?: boolean;
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;

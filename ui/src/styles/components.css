@@ -348,7 +348,6 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 }
 
 .session-glyph--bare .session-glyph__ring {
-  --spinner-art: initial;
   inset: 4px;
 }
 
@@ -375,9 +374,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 
 .session-glyph__trace-run {
   stroke: var(--accent);
-  stroke-linecap: round;
-  stroke-dasharray: var(--spinner-trace-dash);
-  animation: session-run-trace 2s steps(60, end) infinite;
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .session-glyph__badge {
@@ -2246,16 +2243,6 @@ openclaw-tooltip:last-child > .refresh-button,
 .data-table {
   --data-table-row-bg: var(--card);
   --data-table-hover-bg: color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--card));
-  --data-table-selected-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-amount),
-    var(--card)
-  );
-  --data-table-selected-hover-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-hover-amount),
-    var(--card)
-  );
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -2277,14 +2264,6 @@ openclaw-tooltip:last-child > .refresh-button,
   user-select: none;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-.data-table th[data-sortable] {
-  transition: color var(--duration-fast) ease;
-}
-
-.data-table th[data-sortable]:hover {
-  color: var(--text);
 }
 
 .channels-item__detail,
@@ -2445,6 +2424,10 @@ openclaw-tooltip:last-child > .refresh-button,
   margin-top: 10px;
   font-size: 13px;
   color: var(--danger);
+}
+
+.confirm-dialog:has(> .oc-dialog__body > .checkbox) {
+  grid-template-rows: auto minmax(4rem, 1fr) auto;
 }
 
 .confirm-dialog .oc-dialog__description {
@@ -3326,6 +3309,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .session-run-spinner {
+  --spinner-art: var(--spinner-mask-small);
   display: inline-block;
   width: 12px;
   height: 12px;
@@ -3336,15 +3320,26 @@ openclaw-tooltip:last-child > .refresh-button,
 
 .session-run-spinner,
 .session-glyph__ring {
+  animation: run-breathe 4.8s ease-in-out infinite;
+}
+
+:where(
+    .agent-chat__goal-icon,
+    .chat-details-goal__pending,
+    .gateway-status__icon,
+    .login-gate__progress,
+    .sidebar-session-pagination__button,
+    .skill-file-hovercard__status
+  )
+  > .session-run-spinner {
+  --spinner-art: var(--spinner-mask);
   animation: btn-spinner-spin 1.6s linear infinite;
 }
 
 .session-glyph__ring--queued,
-.session-glyph__trace--queued .session-glyph__trace-run {
-  animation-play-state: paused;
-}
-
-.session-run-indicator--offscreen {
+:where(.session-glyph__trace--queued) .session-glyph__trace-run {
+  color: var(--muted);
+  stroke: var(--muted);
   animation: none;
 }
 
@@ -3381,9 +3376,9 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 }
 
-@keyframes session-run-trace {
-  to {
-    stroke-dashoffset: -100;
+@keyframes run-breathe {
+  50% {
+    opacity: 0.4;
   }
 }
 
@@ -3611,24 +3606,18 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes chatWorkingClawSnip {
   0%,
-  6%,
-  42%,
+  16.6667%,
+  66.6667%,
   100% {
     transform: rotate(-10deg);
   }
 
-  10% {
+  33.3333% {
     transform: rotate(-26deg);
   }
 
-  16%,
-  32% {
+  50% {
     transform: rotate(4deg);
-  }
-
-  22%,
-  26% {
-    transform: rotate(-24deg);
   }
 }
 

@@ -38,7 +38,9 @@ import {
   isTerminalDiscardedSubagentRun,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
+import { updateSubagentArchiveAtMs } from "./subagent-registry-helpers.js";
 import type {
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
@@ -50,6 +52,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
+  type SubagentRetirementBatch,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
@@ -75,11 +78,20 @@ import {
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRequesterSettleMemberReady } from "./subagent-run-liveness.js";
+import { findSubagentStopMarks, type SubagentStopMark } from "./subagent-stop-mark.js";
 
 const pendingRequesterTransitions = new WeakMap<
   object,
   { scope: string; commit: () => Promise<void> }
 >();
+const recoveringWakeGenerations = new WeakMap<object, number | null>();
+
+function isRecoveringRequesterWake(entry: SubagentRunRecord): boolean {
+  return (
+    recoveringWakeGenerations.get(getSubagentRunRuntimeKey(entry)) ===
+    (entry.requesterSettleWake?.rearmGeneration ?? null)
+  );
+}
 
 function releaseRequesterSettleWakeBatch(
   context: SubagentLifecycleWakeContext,
@@ -95,6 +107,7 @@ function releaseRequesterSettleWakeBatch(
   }
   for (const entry of entries) {
     if (entry.requesterSettleWake === undefined || !params.runs.has(entry.runId)) {
+      recoveringWakeGenerations.delete(getSubagentRunRuntimeKey(entry));
       retireSubagentGatewayBinding(entry);
       clearRequesterSettleWait(context, requesterSettleWakeScope(entry));
       params.resumedRuns.delete(getSubagentRunRuntimeKey(entry));
@@ -121,9 +134,13 @@ export async function retireSubagentObligationsInContext(
     requesterNotified?: boolean;
     detachRequester?: boolean;
     retirePendingDelivery?: boolean;
+    keepUndeliveredResult?: boolean;
+    retirementBatch?: SubagentRetirementBatch;
+    withdrawal?: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   } = {},
 ): Promise<boolean> {
   assertCurrent();
+  let withdrawal = options.withdrawal;
   const ordinaryPending =
     options.retirePendingDelivery === true &&
     !entry.requesterSettleWake &&
@@ -142,9 +159,11 @@ export async function retireSubagentObligationsInContext(
     !pendingLateExecRunId(entry) &&
     !(options.retirePendingDelivery && requesterNotified && hasPendingRequesterDelivery(entry))
   ) {
+    withdrawal?.release();
     return false;
   }
-  const workerContext = captureOpenClawStateWorkerContext();
+  const batch = options.retirementBatch;
+  const workerContext = batch?.context ?? captureOpenClawStateWorkerContext();
   const resumeRetiredDeliveryCleanup = (stateContext = workerContext) => {
     const current = getCurrentSubagentRunOwner(context.options.runs, entry);
     if (
@@ -157,7 +176,6 @@ export async function retireSubagentObligationsInContext(
       context.scheduleResume(current, 0, stateContext, { waitForRegistryOutcome: true });
     }
   };
-  let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   let uncertain = false;
   let retiredPendingDelivery = false;
   const retirement = await mutateSubagentRuns(
@@ -181,7 +199,7 @@ export async function retireSubagentObligationsInContext(
         !wake &&
         hasPendingRequesterDelivery(current);
       if (pendingDelivery) {
-        withdrawal = captureSubagentControllerInputWithdrawal(current);
+        withdrawal ??= captureSubagentControllerInputWithdrawal(current);
         pendingDelivery = withdrawal !== undefined;
       }
       if (!wake && !detach && !pendingDelivery) {
@@ -206,19 +224,37 @@ export async function retireSubagentObligationsInContext(
         !requesterNotified &&
         wake?.requesterYieldBatch === true &&
         Boolean(wake.batchRunIds?.length);
+      const delivered =
+        hasConsumedRequesterInput(next) ||
+        next.delivery?.status === "delivered" ||
+        next.delivery?.disposition === "delivered";
       const continuationRetired =
         newlyCancelled ||
         (requesterNotified && wake?.requesterYieldBatch === true) ||
         (requesterNotified &&
           !isSubagentDeliveryClosed(current) &&
-          !hasConsumedRequesterInput(next) &&
-          next.delivery?.status !== "delivered" &&
-          next.delivery?.disposition !== "delivered" &&
+          !delivered &&
           Boolean(wake || pendingDelivery));
       if (pendingDelivery) {
         // Stop cancels remaining delivery; history already appended stays recorded.
         retiredPendingDelivery = true;
         next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
+      }
+      if (
+        options.keepUndeliveredResult &&
+        continuationRetired &&
+        !delivered &&
+        current.cleanup === "delete" &&
+        current.endedReason !== SUBAGENT_ENDED_REASON_KILLED
+      ) {
+        next.delivery = {
+          ...next.delivery,
+          status: "not_required",
+          disposition: undefined,
+          discardedAt: Date.now(),
+        };
+        next.retireAfterSettle = undefined;
+        updateSubagentArchiveAtMs(next, context.options.getRuntimeConfig());
       }
       if (options.retirePendingDelivery && continuationRetired && current.killReconciliation) {
         // A later completion must retain this decision when it replaces a provisional kill.
@@ -259,6 +295,7 @@ export async function retireSubagentObligationsInContext(
     {
       runs: context.options.runs,
       context: workerContext,
+      commit: batch?.commit,
       assertCurrent,
       onCommitted: (retired) => {
         if (retired?.pendingDelivery) {
@@ -442,6 +479,9 @@ export function scheduleRequesterSettleWake(
   if (scope === undefined) {
     return;
   }
+  if (resume && admittedWake) {
+    recoveringWakeGenerations.set(runtimeKey, admittedWake.rearmGeneration ?? null);
+  }
   for (const [waitingScope, waiting] of context.waitingRequesterSettleWakes) {
     if (waitingScope !== scope && isSameSubagentRunOwner(waiting.entry, entry)) {
       clearRequesterSettleWait(context, waitingScope);
@@ -463,12 +503,31 @@ export function scheduleRequesterSettleWake(
   const requesterSessionKey = entry.requesterSessionKey?.trim();
   if (
     entry.collect ||
+    entry.killIntent ||
     !requesterSessionKey ||
     entry.execution.status === "running" ||
     !hasSubagentRunEnded(entry) ||
     awaitsStoppedPauseRetirement(entry) ||
     isClaimedByLiveRequesterTurn(entry)
   ) {
+    return;
+  }
+  let waitsForStop = false;
+  const resumeAfterStop = (marks: readonly SubagentStopMark[]) => {
+    if (waitsForStop) {
+      return;
+    }
+    waitsForStop = true;
+    void Promise.all(marks.map((mark) => mark.lifted)).then(() => {
+      const current = getCurrentSubagentRunOwner(params.runs, entry);
+      if (current) {
+        scheduleRequesterSettleWake(context, current.runId, current, originalContext, resume);
+      }
+    });
+  };
+  const stopMarks = findSubagentStopMarks(entry);
+  if (stopMarks.length > 0) {
+    resumeAfterStop(stopMarks);
     return;
   }
   const active = context.activeRequesterSettleWakes.get(scope);
@@ -500,6 +559,11 @@ export function scheduleRequesterSettleWake(
       );
       if (pendingSettlement?.scope === scope && pendingSettlement.receipt.committed) {
         return hasPendingRequesterSettlement(context, entry);
+      }
+      const accepted = findSubagentStopMarks(entry).filter((mark) => mark.accepted);
+      if (accepted.length > 0) {
+        resumeAfterStop(accepted);
+        return false;
       }
       return (
         params.runs.get(entry.runId) === entry &&
@@ -539,18 +603,24 @@ export function scheduleRequesterSettleWake(
     if (Boolean(admittedWake?.pauseNotice) !== Boolean(entry.requesterSettleWake?.pauseNotice)) {
       return;
     }
-    settleObserved = createRequesterWakeSettlement({
+    const covered = batch.some((member) => isSameSubagentRunOwner(member, entry))
+      ? undefined
+      : batch[0];
+    const settle = createRequesterWakeSettlement({
       context,
-      scope,
+      scope: covered ? requesterSettleWakeScope(covered) : scope,
       batch,
       rearmGeneration,
       outcome,
       onCommitted,
       stateContext,
-      admittedWake,
+      admittedWake: covered ? covered.requesterSettleWake : admittedWake,
       release: (members) => releaseRequesterSettleWakeBatch(context, members, rearmGeneration),
     });
-    await settleObserved();
+    if (!covered) {
+      settleObserved = settle;
+    }
+    await settle();
   };
   runWithoutOwnedSessionTranscriptWrites(() => {
     void context
@@ -573,6 +643,7 @@ export function scheduleRequesterSettleWake(
               const observedBatch = admittedBatch.map((member) => params.runs.get(member.runId));
               try {
                 await params.maybeWakeRequesterAfterAllChildrenSettled({
+                  isRecovering: isRecoveringRequesterWake,
                   requesterSessionKey,
                   requesterOrigin: entry.requesterOrigin,
                   settledEntry: entry,

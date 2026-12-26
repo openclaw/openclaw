@@ -55,6 +55,7 @@ import {
   createChatPaneSendActions,
   dismissChatError,
   resolveChatPaneFollowUpMode,
+  waitsBehindQuestion,
 } from "./chat-pane-state.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
@@ -70,12 +71,7 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import {
-  chatFailureRunId,
-  dismissChatRunError,
-  hasAbortableSessionRun,
-  hasDirectSessionRun,
-} from "./run-lifecycle.ts";
+import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
@@ -400,6 +396,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       selectedSession,
       this.context.runtimeConfig.state,
     );
+    const activeRunIds = selectedSession?.activeRunIds;
+    const steersPastQuestion =
+      pendingControls.canSteerNow &&
+      waitsBehindQuestion(
+        mode,
+        conversationAttention.gatewayQuestionPrompts,
+        projectionRunId ?? (activeRunIds?.length === 1 ? activeRunIds[0] : undefined),
+      );
     state.chatFollowUpMode =
       state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
     const props: ChatProps = {
@@ -484,6 +488,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         questionState: this.questionPromptState,
         sendActions: createChatPaneSendActions(state, {
           canSend: composerAvailability.canSend,
+          followUpMode: steersPastQuestion ? "steer" : undefined,
           modelRequiredReason: composerAvailability.modelRequiredReason,
           continueSession: catalogKey ? () => this.continueCatalogSession(catalogKey) : undefined,
           addSuggestion: suggestionViewer ? () => this.addCurrentSessionSuggestion() : undefined,
@@ -523,7 +528,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
-      followUpMode: state.chatFollowUpMode,
+      followUpMode: steersPastQuestion ? "steer" : state.chatFollowUpMode,
+      steersPastQuestion,
+      ownsRouteComposer: () => this.ownsRouteComposer,
       draft: state.chatMessage,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {
@@ -662,7 +669,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
-      onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
       ...(chatFailureRunId(state.chatRunError, selectedSession) &&
         this.runRecoveryActions(state, {
           canSend: state.connected && composerAvailability.canSend && nativeConversation,
@@ -698,7 +704,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       pausedQueueIds: new Set(parkedChatQueueRows(state)),
-      onQueueResume: providerPaused ? undefined : () => resumeChatQueue(state),
+      onQueueResume: () => resumeChatQueue(state),
+      providerPaused,
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:

@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { updateSessionStoreAfterAgentRun } from "../agents/command/session-store.js";
 import {
   createRunResult,
@@ -20,9 +19,10 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { appendTranscriptEventSync } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { deriveSessionUnread } from "./session-unread.js";
 
-const sessionDirs = useAutoCleanupTempDirTracker(afterEach);
+const sessionDirs = useSessionStoreTempDirs(afterEach, "openclaw-unread-");
 const sessionKey = "agent:main:dashboard:parent";
 const sessionId = "parent-session";
 
@@ -43,7 +43,7 @@ const assistant = (text: string) => ({
 
 async function runTurnAfterRead(messages: Record<string, unknown>[]) {
   setRuntimeConfigSnapshot({});
-  const dir = sessionDirs.make("openclaw-unread-");
+  const dir = sessionDirs.make();
   const target = {
     agentId: "main",
     sessionId,

@@ -436,8 +436,11 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.reset");
           await selectedSource(page).waitFor({ state: "detached" });
           const chip = page.locator(".chat-selection-annotations__chip");
+          const openedPreview = page.locator(
+            '.chat-comment-preview .tooltip-surface[data-phase="open"]',
+          );
           await chip.hover();
-          await preview.waitFor({ state: "visible" });
+          await openedPreview.waitFor({ state: "visible" });
           expect(await preview.getByText(selectedText, { exact: true }).count()).toBe(2);
           await button(preview, "Edit comment 1").click();
           await comment.fill("Edited after history was cleared.");
@@ -446,6 +449,7 @@ suite.define(() => {
           await preview
             .getByText("Edited after history was cleared.", { exact: true })
             .waitFor({ state: "visible" });
+          await openedPreview.waitFor({ state: "visible" });
           await button(preview, "Delete comment").first().click();
           await pollText(chip).toContain("1 comment");
           await composer.fill(draft);
@@ -555,10 +559,14 @@ suite.define(() => {
       expect(sent.params).toMatchObject({
         sessionKey: homeKey,
         message: `${quotedSelection}\n\nCheck this checklist item.\n\nReport back here.`,
+        workContext: { sessionKey: workKey, title: "Deploy review" },
       });
-      expect(sent.params.workContext ?? {}).not.toHaveProperty("selection");
+      expect(sent.params.workContext).not.toHaveProperty("selection");
       expect(sent.params.attachments ?? []).toHaveLength(0);
       expect(await sourceComposer.inputValue()).toBe(draft);
+
+      await panel.getByText("Report back here.", { exact: true }).waitFor();
+      expect(await panel.locator(".chat-context-attachment").count()).toBe(0);
 
       const homeSource = panel.locator(".chat-bubble .chat-text p").first();
       await homeSource.waitFor({ state: "visible" });

@@ -90,10 +90,10 @@ export function availableLinkPreviewReaders(
 
 export function startLinkReaderRouting(
   snapshot: () => ApplicationGatewaySnapshot,
-  options: { shouldOpenExternally?: () => boolean } = {},
+  options: { shouldOpenExternally?: (hostname: string) => boolean } = {},
 ) {
   const handleClick = (event: MouseEvent) => {
-    if (options.shouldOpenExternally?.() || !shouldHandleNavigationClick(event)) {
+    if (!shouldHandleNavigationClick(event)) {
       return;
     }
     const gateway = snapshot();
@@ -106,6 +106,7 @@ export function startLinkReaderRouting(
     );
     if (
       !anchor ||
+      options.shouldOpenExternally?.(anchor.hostname) ||
       !path.some(
         (element) => element instanceof Element && element.localName === "openclaw-app-shell",
       ) ||

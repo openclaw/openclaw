@@ -207,7 +207,19 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   };
 
   const setAgent = async (id: string) => {
-    await setSession("", normalizeAgentId(id));
+    const agentId = normalizeAgentId(id);
+    const isListed = () => state.agents.some((agent) => agent.id === agentId);
+    // The list may predate an agent that was just added, so reload it before refusing.
+    if (!isListed()) {
+      if (!(await refreshAgents())) {
+        return;
+      }
+      if (!isListed()) {
+        chatLog.addSystem(`unknown agent "${id}"; use /agents to choose one`);
+        return;
+      }
+    }
+    await setSession("", agentId);
     chatLog.addSystem(`agent set to ${state.currentAgentId}; use /openclaw to return`);
   };
 
@@ -522,7 +534,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           incarnation = captureTuiSessionIncarnation(state);
           await refreshSessionInfo();
         } else {
-          await loadHistory();
+          await loadHistory("reset");
         }
         if (incarnation.isCurrent()) {
           chatLog.addSystem(`session ${state.currentSessionKey} reset`);
@@ -1047,8 +1059,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       if (isBtw) {
         if (rekeyed) {
-          forgetRunId?.(runId);
-          noteLocalBtwRunId?.(acceptedRunId);
+          noteLocalBtwRunId?.(acceptedRunId, runId);
         }
         return;
       }

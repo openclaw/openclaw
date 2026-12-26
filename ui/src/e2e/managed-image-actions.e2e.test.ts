@@ -1,6 +1,5 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-download.ts";
 import { createChatFlowE2eSuite, installMockGateway } from "./chat-flow.test-support.ts";
@@ -11,7 +10,11 @@ const suite = createChatFlowE2eSuite();
 const controlUiBasePath = "/rosita";
 
 suite.define(() => {
-  it.each([0, 2])("reuses full image bytes after %i failed download attempts", async (failures) => {
+  it.each([
+    { scenario: "from the mobile viewer", failures: 0, deferPreview: false },
+    { scenario: "before the mobile preview ticket arrives", failures: 0, deferPreview: true },
+    { scenario: "after two failed desktop downloads", failures: 2, deferPreview: false },
+  ])("reuses full image bytes $scenario", async ({ failures, deferPreview }) => {
     const filenamePrefix = "a".repeat(119);
     const imageTitle = `${filenamePrefix}📊`;
     const context = await suite.newBrowserContext({
@@ -27,9 +30,9 @@ suite.define(() => {
     const artifactId = `artifact_managed_image_${attachmentId}`;
     const imageUrl = `/api/chat/media/outgoing/agent%3Amain%3Amain/${attachmentId}/full`;
     const ticketedUrl = `${imageUrl}?mediaTicket=ticket-e2e`;
-    const imageBytes = await readFile(
-      path.join(process.cwd(), "docs/assets/openclaw-banner-dark.png"),
-    );
+    const png = (width: number) =>
+      createSolidPngBuffer(width, Math.round((width * 358) / 1280), { r: 24, g: 180, b: 160 });
+    const imageBytes = png(1280);
     const requestedVariants: string[] = [];
     let remainingFailures = failures;
     await page.route(`**${controlUiBasePath}/api/chat/media/outgoing/**`, async (route) => {
@@ -40,6 +43,13 @@ suite.define(() => {
       expect(request.headers().authorization).toBeUndefined();
       expect(request.headers()["x-openclaw-requester-session-key"]).toBeUndefined();
       const variant = url.pathname.split("/").at(-1) ?? "";
+      if (variant === "thumbnail") {
+        const width = Number(url.searchParams.get("width"));
+        expect([480, 960]).toContain(width);
+        requestedVariants.push(`thumbnail:${width}`);
+        await route.fulfill({ body: png(width), contentType: "image/png" });
+        return;
+      }
       requestedVariants.push(variant);
       if (variant === "full" && remainingFailures > 0) {
         remainingFailures -= 1;
@@ -92,8 +102,12 @@ suite.define(() => {
             element instanceof HTMLImageElement && element.complete ? element.naturalWidth : 0,
           ),
         )
-        .toBe(1280);
-      expect(requestedVariants).toEqual(["thumbnail"]);
+        .toBe(480);
+      expect(requestedVariants).toEqual(["thumbnail:480"]);
+      const viewerWidth = () =>
+        page
+          .locator("openclaw-image-lightbox img")
+          .evaluate((img: HTMLImageElement) => img.naturalWidth);
 
       const imageFrame = page.locator(".chat-image-frame--managed").filter({ has: image });
       const imageActions = imageFrame.locator(".chat-image-actions");
@@ -101,11 +115,17 @@ suite.define(() => {
       let downloadButton;
       if (failures === 0) {
         expect(await imageActions.isVisible()).toBe(false);
+        const after = deferPreview ? await gateway.deferNext("artifacts.download") : undefined;
         await openImage.tap();
         const lightbox = page.getByRole("dialog", { name: `Image preview: ${imageTitle}` });
         await lightbox.waitFor({ state: "visible" });
         downloadButton = lightbox.getByRole("button", { name: "Download image", exact: true });
         await downloadButton.waitFor({ state: "visible" });
+        if (after !== undefined) {
+          await gateway.waitForRequest("artifacts.download", { after });
+        } else {
+          await expect.poll(viewerWidth).toBe(960);
+        }
       } else {
         await page.mouse.move(0, 0);
         expect(await imageActions.evaluate((element) => getComputedStyle(element).opacity)).toBe(
@@ -153,6 +173,10 @@ suite.define(() => {
         return download;
       };
       expect((await downloadImage()).suggestedFilename()).toBe(`${filenamePrefix}.png`);
+      if (deferPreview) {
+        await gateway.resolveDeferred("artifacts.download");
+        await expect.poll(viewerWidth).toBe(1280);
+      }
       expect(await readControlUiE2eDownload(await downloadImage())).toEqual(imageBytes);
 
       if (failures > 0) {
@@ -166,11 +190,10 @@ suite.define(() => {
         .evaluate(finishElementAnimations);
       const viewer = await page.locator("openclaw-image-lightbox .lightbox").boundingBox();
       expect(viewer).toMatchObject({ x: 0, y: 0, ...page.viewportSize() });
-      const previews = failures === 0 ? ["thumbnail", "thumbnail"] : ["thumbnail"];
+      const previews =
+        failures === 0 && !deferPreview ? ["thumbnail:480", "thumbnail:960"] : ["thumbnail:480"];
       expect(requestedVariants).toEqual([...previews, ...Array(failures + 1).fill("full")]);
-      expect(await gateway.getRequests("artifacts.download")).toHaveLength(
-        previews.length + failures + 1,
-      );
+      expect(await gateway.getRequests("artifacts.download")).toHaveLength(failures === 0 ? 3 : 4);
     } finally {
       await suite.closeBrowserContext(context);
     }

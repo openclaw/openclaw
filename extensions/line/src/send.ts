@@ -23,20 +23,17 @@ import { resolveLineChannelAccessToken } from "./channel-access-token.js";
 import { normalizeLineMessagingTarget } from "./messaging-target.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { recordLineSentMessages } from "./outbound-message-log.js";
+import { deliverLinePushBatches } from "./push-recovery.js";
 import { applyLineQuoteToken, withoutLineQuoteTokens } from "./quote-tokens.js";
-import { findLineHttpError, runLinePushWithRetries } from "./send-retry.js";
 import {
-  createFlexMessage,
-  createLocationMessage,
-  createQuickReplyItems,
-} from "./template-messages.js";
+  isDefinitiveLineBadRequest,
+  isLineQuoteOnlyRefusal,
+  runLinePushWithRetries,
+} from "./send-retry.js";
+import { resolveLineTextLimit } from "./text-limit.js";
 import type { LineOutboundMediaKind, LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
-type FlexContainer = messagingApi.FlexContainer;
-type TemplateMessage = messagingApi.TemplateMessage;
-type LineLocation = Parameters<typeof createLocationMessage>[0];
-
 type LineUserProfile = { displayName: string; pictureUrl?: string };
 const PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
 const PROFILE_CACHE_MAX_ENTRIES = 1000;
@@ -128,35 +125,39 @@ async function sendLineProviderMessages(
   operation: "push" | "reply",
   token: string,
   request: LineProviderRequest,
+  {
+    authorize,
+    assertDirectAdapterHandoff,
+  }: Pick<LinePushOpts, "authorize" | "assertDirectAdapterHandoff">,
   retryKey?: string,
-  authorize?: LineSendOpts["authorize"],
-  assertDirectAdapterHandoff?: () => void,
 ): Promise<LineProviderResponse> {
+  const send = (body: LineProviderRequest) => {
+    const post = () =>
+      postLineProviderMessages(
+        operation,
+        token,
+        body,
+        retryKey,
+        authorize,
+        assertDirectAdapterHandoff,
+      );
+    return retryKey ? runLinePushWithRetries(post, "line:push") : post();
+  };
   try {
-    return await postLineProviderMessages(
-      operation,
-      token,
-      request,
-      retryKey,
-      authorize,
-      assertDirectAdapterHandoff,
-    );
+    return await send(request);
   } catch (error) {
-    const unquoted =
-      findLineHttpError(error)?.status === 400
-        ? withoutLineQuoteTokens(request.messages)
-        : undefined;
-    if (!unquoted) {
+    const unquoted = isDefinitiveLineBadRequest(error)
+      ? withoutLineQuoteTokens(request.messages)
+      : undefined;
+    if (
+      !unquoted ||
+      (operation === "push" &&
+        request.messages.some((message) => message.type !== "text") &&
+        !isLineQuoteOnlyRefusal(error))
+    ) {
       throw error;
     }
-    return await postLineProviderMessages(
-      operation,
-      token,
-      { ...request, messages: unquoted },
-      retryKey,
-      authorize,
-      assertDirectAdapterHandoff,
-    );
+    return await send({ ...request, messages: unquoted });
   }
 }
 
@@ -223,8 +224,8 @@ function recordLineOutboundActivity(
   accountId: string,
   delivery: { messageIds: string[]; receipt?: LineSendResult["receipt"] },
 ): void {
-  recordLineSentMessages(accountId, delivery.messageIds);
   try {
+    recordLineSentMessages(accountId, delivery.messageIds);
     recordChannelActivity({
       channel: "line",
       accountId,
@@ -239,24 +240,26 @@ function recordLineOutboundActivity(
   }
 }
 
-function resolveLineReceiptKind(messages: readonly Message[]) {
-  const types = new Set(messages.map((message) => message.type));
-  if (types.has("audio")) {
-    return "voice";
+function resolveLineReceiptKind(type: Message["type"] | undefined) {
+  switch (type) {
+    case "audio":
+      return "voice";
+    case "image":
+    case "video":
+      return "media";
+    case "flex":
+    case "template":
+    case "location":
+      return "card";
+    case "text":
+    case "textV2":
+      return "text";
+    default:
+      return "unknown";
   }
-  if (types.has("image") || types.has("video")) {
-    return "media";
-  }
-  if (types.has("flex") || types.has("template") || types.has("location")) {
-    return "card";
-  }
-  if (types.has("text")) {
-    return "text";
-  }
-  return "unknown";
 }
 
-async function pushLineMessages(
+export async function pushMessagesLine(
   to: string,
   messages: Message[],
   opts: LinePushOpts,
@@ -272,33 +275,28 @@ async function pushLineMessages(
   );
   const retryKey = randomUUID();
 
-  const response = await runLinePushWithRetries(
-    () =>
-      sendLineProviderMessages(
-        "push",
-        token,
-        { to: chatId, messages: normalizedMessages },
-        retryKey,
-        opts.authorize,
-        opts.assertDirectAdapterHandoff,
-      ),
-    "line:push",
+  const response = await sendLineProviderMessages(
+    "push",
+    token,
+    { to: chatId, messages: normalizedMessages },
+    opts,
+    retryKey,
   );
   const { messageId, messageIds } = resolveLineProviderMessageIds(response, "push");
-  const result: LineSendResult = {
-    messageId,
-    chatId,
-    receipt: createMessageReceiptFromOutboundResults({
-      results: messageIds.map((providerMessageId) => ({
-        channel: "line",
-        messageId: providerMessageId,
-        chatId,
-        conversationId: chatId,
-        meta: { messageCount: messages.length },
-      })),
-      kind: resolveLineReceiptKind(messages),
-    }),
-  };
+  const receipt = createMessageReceiptFromOutboundResults({
+    results: messageIds.map((providerMessageId) => ({
+      channel: "line",
+      messageId: providerMessageId,
+      chatId,
+      conversationId: chatId,
+      meta: { messageCount: messages.length },
+    })),
+  });
+  for (const [index, part] of receipt.parts.entries()) {
+    const message = normalizedMessages[normalizedMessages.length === 1 ? 0 : index];
+    part.kind = resolveLineReceiptKind(message?.type);
+  }
+  const result: LineSendResult = { messageId, chatId, receipt };
 
   recordLineOutboundActivity(account.accountId, { messageIds, receipt: result.receipt });
 
@@ -313,16 +311,34 @@ export async function pushMessageLine(
   const chatId = normalizeTarget(to);
   const messages: Message[] = [];
 
+  const caption = text?.trim();
   const mediaUrl = opts.mediaUrl?.trim();
+  let preparationError: Error | undefined;
   if (mediaUrl) {
-    messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
+    try {
+      messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
+    } catch (error) {
+      if (!caption) {
+        throw error;
+      }
+      preparationError =
+        error instanceof Error
+          ? error
+          : new Error("LINE media preparation failed", { cause: error });
+    }
   }
 
-  if (text?.trim()) {
-    messages.push({ type: "text", text: text.trim() });
+  const { quoteToken, ...pushOptions } = opts;
+  if (caption) {
+    messages.push({ type: "text", text: caption, ...(quoteToken ? { quoteToken } : {}) });
   }
 
-  return pushLineMessages(chatId, messages, opts);
+  return deliverLinePushBatches({
+    messages,
+    textLimit: resolveLineTextLimit(opts),
+    preparationError,
+    push: (batch) => pushMessagesLine(chatId, batch, pushOptions),
+  });
 }
 
 export async function replyMessageLine(
@@ -338,58 +354,10 @@ export async function replyMessageLine(
     "reply",
     token,
     { replyToken, messages: normalizedMessages },
-    undefined,
-    opts.authorize,
-    opts.assertDirectAdapterHandoff,
+    opts,
   );
   const { messageIds } = resolveLineProviderMessageIds(response, "reply");
   recordLineOutboundActivity(account.accountId, { messageIds });
-}
-
-export async function pushMessagesLine(
-  to: string,
-  messages: Message[],
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(to, messages, opts);
-}
-
-export async function pushLocationMessage(
-  to: string,
-  location: LineLocation,
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(to, [createLocationMessage(location)], opts);
-}
-
-export async function pushFlexMessage(
-  to: string,
-  altText: string,
-  contents: FlexContainer,
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(to, [createFlexMessage(altText, contents)], opts);
-}
-
-export async function pushTemplateMessage(
-  to: string,
-  template: TemplateMessage,
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(to, [template], opts);
-}
-
-export async function pushTextMessageWithQuickReplies(
-  to: string,
-  text: string,
-  quickReplyLabels: string[],
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(
-    to,
-    [{ type: "text", text, quickReply: createQuickReplyItems(quickReplyLabels) }],
-    opts,
-  );
 }
 
 export async function showLoadingAnimation(chatId: string, opts: LineClientOpts): Promise<void> {

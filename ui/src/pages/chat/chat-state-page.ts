@@ -17,6 +17,7 @@ import { currentDisplaySpeechConfig } from "../../lib/config/config-state-model.
 import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import { resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
 import { loadPageAssistantIdentity } from "./chat-assistant-identity.ts";
@@ -298,13 +299,17 @@ export function createPageState(
   attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
-    (message, runId) =>
-      requestChatSend(state, {
+    async (message, runId) => {
+      const { agentId } = scopedAgentParamsForSession(state, state.sessionKey);
+      const ack = await requestChatSend(state, {
         message,
         runId,
+        agentId,
         useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
-      }),
+      });
+      return { ...ack, agentId };
+    },
     async () => {
       let config = currentDisplaySpeechConfig(context.runtimeConfig.state);
       if (!config || !Object.hasOwn(config, "tts")) {

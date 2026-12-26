@@ -28,9 +28,19 @@ export function buildSummaryCheckpointPrompt(sections: {
   ].join("\n\n");
 }
 
-export function compactionSummaryMaxTokens(model: Model, reserveTokens: number): number {
+const LARGE_CONTEXT_WINDOW_TOKENS = 200_000;
+const REASONING_SUMMARY_MAX_TOKENS = 24_000;
+
+export function compactionSummaryMaxTokens(
+  model: Model,
+  reserveTokens: number,
+  contextWindow = 0,
+): number {
+  const reserved = Math.floor(0.8 * reserveTokens);
   return Math.min(
-    Math.floor(0.8 * reserveTokens),
+    model.reasoning && contextWindow >= LARGE_CONTEXT_WINDOW_TOKENS
+      ? Math.max(reserved, REASONING_SUMMARY_MAX_TOKENS)
+      : reserved,
     model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
   );
 }
