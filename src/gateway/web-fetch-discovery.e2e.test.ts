@@ -6,8 +6,13 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as pluginLoader from "../plugins/loader.js";
 import * as pluginGeneration from "../plugins/plugin-generation-artifact.js";
 import * as pluginPreparation from "../plugins/plugin-generation-worker.js";
 import * as pluginSourceReferences from "../plugins/plugin-source-references.js";
@@ -35,6 +40,61 @@ async function startLoopbackTokenGateway(token: string) {
     }),
   );
   return { port: claim.port, server };
+}
+
+async function runColdFetches(
+  invoke: (pathname: string) => Promise<void>,
+  pluginDir: string,
+  signal: AbortSignal,
+) {
+  const preparing = createDeferred();
+  const release = createDeferred();
+  const prepareArtifact = pluginPreparation.preparePluginGenerationArtifact;
+  const prepare = vi
+    .spyOn(pluginPreparation, "preparePluginGenerationArtifact")
+    .mockImplementation(async (params) => {
+      if (params.rootDir === pluginDir) {
+        preparing.resolve();
+        await release.promise;
+      }
+      return prepareArtifact(params);
+    });
+
+  // Distinct URLs bypass response sharing. Hold the first preparation until
+  // the second request enters the loader so a warm hit cannot pass as a join.
+  const first = invoke("cold-first");
+  const cold = [first];
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(preparing.promise, first, "first fetch skipped preparation"),
+      signal,
+    );
+    const joined = createDeferred();
+    const load = pluginLoader.loadOpenClawPluginsAsync;
+    vi.spyOn(pluginLoader, "loadOpenClawPluginsAsync").mockImplementation((...args) => {
+      const [options] = args;
+      const joining =
+        options?.activate === false &&
+        options.cache === true &&
+        options.config?.plugins?.load?.paths?.includes(pluginDir) &&
+        pluginLoader.isPluginRegistryLoadInFlight(options);
+      const pending = load(...args);
+      if (joining) {
+        joined.resolve();
+      }
+      return pending;
+    });
+    cold.push(invoke("cold-second"));
+    await withinTest(
+      awaitGateBeforeSettlement(joined.promise, Promise.race(cold), "cold fetch did not join"),
+      signal,
+    );
+  } finally {
+    release.resolve();
+    await Promise.allSettled(cold);
+  }
+  await Promise.all(cold);
+  return prepare;
 }
 
 describe("gateway web fetch discovery", () => {
@@ -150,7 +210,6 @@ describe("gateway web fetch discovery", () => {
         // Observe the real loader without replacing its discovery or registration.
         const syncCapture = vi.spyOn(pluginGeneration, "capturePluginGenerationArtifact");
         const sourceVisit = vi.spyOn(pluginSourceReferences, "visitPluginSourceReferences");
-        const prepare = vi.spyOn(pluginPreparation, "preparePluginGenerationArtifact");
         const invoke = async (pathname: string) => {
           const response = await fetch(`http://127.0.0.1:${started.port}/tools/invoke`, {
             method: "POST",
@@ -178,8 +237,7 @@ describe("gateway web fetch discovery", () => {
             },
           });
         };
-        // Distinct URLs avoid web_fetch's response-level in-flight/cache sharing.
-        await Promise.all([invoke("cold-first"), invoke("cold-second")]);
+        const prepare = await runColdFetches(invoke, pluginDir, signal);
         const registeredAfter = await fs.readFile(registeredPath, "utf8").catch(() => "");
         const sourceVisits = sourceVisit.mock.calls.map(([source]) => source);
         const observation = JSON.stringify({
