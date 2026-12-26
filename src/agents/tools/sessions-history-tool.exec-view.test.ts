@@ -549,7 +549,7 @@ it("uses the result row's Gateway receipt for stripped statuses, not completion 
     })),
   ]);
   const { tool } = historyFixture({ ...page });
-  const expectedStatuses = ["blocked", "approval-pending", undefined, undefined, "failed"];
+  const expectedStatuses = ["blocked", "approval-pending", "running", undefined, "failed"];
   expect((await readHistory(tool, { view: "exec" })).messages).toEqual(
     ids.map((id, index) => ({
       command: id,

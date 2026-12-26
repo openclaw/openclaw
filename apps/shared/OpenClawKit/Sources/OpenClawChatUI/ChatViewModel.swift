@@ -375,6 +375,7 @@ public final class OpenClawChatViewModel {
     /// True while the visible transcript came from the offline cache and no
     /// live history response has replaced it yet (possibly stale).
     public internal(set) var isShowingCachedTranscript = false
+    var showsLatestRowsOnly = false
     /// Guard the cache pre-paint: once a live response applied (even an empty
     /// one), a slow cache read must never paint stale rows over it.
     var hasAppliedLiveHistory = false
@@ -881,6 +882,7 @@ public final class OpenClawChatViewModel {
     }
 
     public func load() {
+        self.showsLatestRowsOnly = false
         startBootstrap()
     }
 
@@ -1222,7 +1224,14 @@ extension OpenClawChatViewModel {
             openingPage: openingPage)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
-            if let error = history.error { self.reportChatLoadFailure(error) }
+            guard let error = history.error else { return }
+            let connected = await self.transport.hasLiveConnection()
+            guard self.isCurrentBootstrap(context) else { return }
+            if connected == false {
+                self.errorText = "not connected"
+            } else if !history.cancelled {
+                self.reportChatLoadFailure(error)
+            }
             return
         }
         _ = await branchRefresh

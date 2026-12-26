@@ -701,6 +701,28 @@ export function* iterateBoundedVisibleMessageMetadata(
   }
 }
 
+export function readCachedVisibleTranscriptStats(
+  database: CurrentTranscriptProjection["database"],
+  sessionId: string,
+  version: CurrentTranscriptProjection["version"],
+): SessionTranscriptContextStats | undefined {
+  if (hasUncommittedSqliteWrites(database.db)) {
+    return undefined;
+  }
+  const cached = resetMessageWindowCache.get(`${database.path}\0${sessionId}\0context`);
+  const stats = cached && "window" in cached ? cached.stats : undefined;
+  if (
+    cached?.database === database.db &&
+    stats &&
+    stats.version.generation === version.generation &&
+    stats.version.rawSeq === version.rawSeq &&
+    stats.version.updatedAt === version.updatedAt
+  ) {
+    return stats.value;
+  }
+  return undefined;
+}
+
 export function readVisibleTranscriptStats(
   projection: CurrentTranscriptProjection,
 ): SessionTranscriptContextStats {
@@ -711,58 +733,110 @@ export function readVisibleTranscriptStats(
     const { eventCount, sizeBytes } = projection.contextMetadata;
     return { eventCount, sizeBytes, boundaryActivePosition: -1 };
   }
-  const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
-  const cacheable = !hasUncommittedSqliteWrites(projection.database.db);
-  const cached = cacheable ? resetMessageWindowCache.get(key) : undefined;
-  const stats = cached && "window" in cached ? cached.stats : undefined;
-  if (
-    cached?.database === projection.database.db &&
-    stats &&
-    stats.version.generation === projection.version.generation &&
-    stats.version.rawSeq === projection.version.rawSeq &&
-    stats.version.updatedAt === projection.version.updatedAt
-  ) {
-    return stats.value;
+  const cached = readCachedVisibleTranscriptStats(
+    projection.database,
+    projection.resolved.sessionId,
+    projection.version,
+  );
+  if (cached) {
+    return cached;
   }
   const window = findLatestResetMessageWindow(projection, "context");
-  const metadata = selectActiveTranscriptMetadataRows(projection.database)
-    .where("active.session_id", "=", projection.resolved.sessionId)
-    .where("active.context_eligible", "=", 1)
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom("transcript_events as event")
-            .select("event.seq")
-            .whereRef("event.session_id", "=", "active.session_id")
-            .whereRef("event.seq", "=", "active.event_seq")
-            .where(
-              transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
-              "=",
-              "custom",
+  const kysely = getActiveTranscriptKysely(projection.database);
+  const aggregateStats = (useIdentityIndex: boolean) =>
+    kysely
+      .selectFrom(
+        selectActiveTranscriptMetadataRows(projection.database)
+          .where("active.session_id", "=", projection.resolved.sessionId)
+          .where("active.context_eligible", "=", 1)
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                useIdentityIndex
+                  ? eb
+                      .selectFrom("transcript_event_identities as identity")
+                      .select("identity.seq")
+                      .whereRef("identity.session_id", "=", "active.session_id")
+                      .where("identity.event_type", "=", "custom")
+                      .whereRef("identity.seq", "=", "active.event_seq")
+                  : eb
+                      .selectFrom("transcript_events as event")
+                      .select("event.seq")
+                      .whereRef("event.session_id", "=", "active.session_id")
+                      .whereRef("event.seq", "=", "active.event_seq")
+                      .where(
+                        transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
+                        "=",
+                        "custom",
+                      ),
+              ),
             ),
-        ),
-      ),
-    )
-    .$if(window !== null, (query) =>
-      query.where("active.active_position", ">", window!.boundaryActivePosition),
-    );
-  const row = executeSqliteQueryTakeFirstSync(
-    projection.database.db,
-    getActiveTranscriptKysely(projection.database)
-      .selectFrom(metadata.as("metadata"))
+          )
+          .$if(window !== null, (query) =>
+            query.where("active.active_position", ">", window!.boundaryActivePosition),
+          )
+          .as("metadata"),
+      )
       .select((eb) => [
         eb.fn.countAll<number>().as("event_count"),
         /* kysely-allow-raw: exact serialized facts already include each JSONL separator. */
         sql<number>`CAST(COALESCE(SUM(metadata.serialized_bytes), 0) AS BIGINT)`.as("size_bytes"),
-      ]),
+        eb.fn.min<number | null>("metadata.event_seq").as("min_seq"),
+        eb.fn.max<number | null>("metadata.event_seq").as("max_seq"),
+      ]);
+  const indexed = executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    kysely.selectFrom(aggregateStats(true).as("stats")).select((eb) => {
+      const withinIdentitySpan = eb(
+        eb(eb("stats.max_seq", "-", eb.ref("stats.min_seq")), "+", 1),
+        "<=",
+        eb(eb.val(8), "*", eb.ref("stats.event_count")),
+      );
+      const identitiesInSpan = () =>
+        eb
+          .selectFrom("transcript_event_identities")
+          .where("session_id", "=", projection.resolved.sessionId)
+          .whereRef("seq", ">=", "stats.min_seq")
+          .whereRef("seq", "<=", "stats.max_seq");
+      return [
+        "stats.event_count",
+        "stats.size_bytes",
+        "stats.min_seq",
+        "stats.max_seq",
+        eb
+          .case()
+          .when(withinIdentitySpan)
+          .then(identitiesInSpan().select((ib) => ib.fn.countAll<number>().as("cnt")))
+          .else(-1)
+          .end()
+          .as("ident_count"),
+        eb
+          .case()
+          .when(withinIdentitySpan)
+          .then(eb.exists(identitiesInSpan().select("seq").where("event_type", "is", null)))
+          .else(eb.lit(true))
+          .end()
+          .as("has_null_type"),
+      ];
+    }),
   );
+  const identitiesComplete =
+    indexed != null &&
+    (indexed.event_count === 0 ||
+      (indexed.min_seq != null &&
+        indexed.max_seq != null &&
+        (indexed.ident_count ?? 0) === indexed.max_seq - indexed.min_seq + 1 &&
+        !indexed.has_null_type));
+  const row = identitiesComplete
+    ? indexed
+    : executeSqliteQueryTakeFirstSync(projection.database.db, aggregateStats(false));
   const result = Object.freeze({
     eventCount: (row?.event_count ?? 0) + (window?.contextPrefixEventCount ?? 0),
     sizeBytes: (row?.size_bytes ?? 0) + (window?.contextPrefixSizeBytes ?? 0),
     boundaryActivePosition: window?.boundaryActivePosition ?? -1,
   });
-  if (cacheable) {
+  if (!hasUncommittedSqliteWrites(projection.database.db)) {
+    const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
     cacheResetMessageWindow(key, {
       database: projection.database.db,
       generation: projection.generation,

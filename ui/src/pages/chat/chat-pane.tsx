@@ -32,6 +32,7 @@ export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
     | "transcriptLoading"
     | "transcriptReady"
     | "historyRecovering"
+    | "conversationHidden"
     | "conversationPresented"
     | "hasQueuedMessageEdit"
     | "runActivity"
@@ -86,6 +87,7 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       "transcriptLoading",
       "transcriptReady",
       "historyRecovering",
+      "conversationHidden",
       "conversationPresented",
       "hasQueuedMessageEdit",
       "runActivity",
