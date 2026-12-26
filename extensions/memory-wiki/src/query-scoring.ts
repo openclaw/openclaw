@@ -224,7 +224,7 @@ function buildSearchableBody(raw: string): string {
   return raw
     .replace(RELATED_BLOCK_PATTERN, "")
     .replace(MARKDOWN_FRONTMATTER_PATTERN, "")
-    .split(/\r?\n/)
+    .split(/\r\n?|\n/)
     .filter((line) => !STRUCTURAL_MARKER_LINE_PATTERN.test(line))
     .join("\n");
 }
