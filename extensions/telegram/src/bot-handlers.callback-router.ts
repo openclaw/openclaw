@@ -97,6 +97,7 @@ import {
   hasTelegramQuestionCallbackPrefix,
   parseTelegramQuestionCallbackData,
 } from "./question-callback-data.js";
+import { resolveTelegramTableMode } from "./rich-messages-config.js";
 import { buildInlineKeyboard } from "./send.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
@@ -452,6 +453,11 @@ export function createTelegramCallbackRouter({
           actions,
           messageRuntime,
           authorizeCallback,
+          tableMode: resolveTelegramTableMode({
+            cfg: runtimeCfg,
+            accountId,
+            htmlTextMode: true,
+          }),
         }))
       ) {
         return;
