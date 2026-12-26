@@ -9,6 +9,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import {
   type ReplyMessageInjectionTarget,
   type SessionControllerInput,
+  type SessionControllerMailbox,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
@@ -374,6 +375,14 @@ export function markSessionControllerInputRetiring(input: SessionControllerInput
   }
 }
 
+export function wakeSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
+  if (mailbox.stalled) {
+    mailbox.stalled = false;
+    mailbox.dispatchEnabled = true;
+  }
+  mailbox.wake();
+}
+
 export function retireSessionControllerInput(input: SessionControllerInput): void {
   if (input.phase === "consumed") {
     return;
@@ -444,7 +453,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     } else {
       input.settlement.resolve();
     }
-    input.mailbox.wake();
+    wakeSessionControllerMailbox(input.mailbox);
   };
   void input.settlement.promise.catch(() => {});
   try {

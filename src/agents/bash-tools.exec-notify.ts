@@ -368,23 +368,9 @@ export async function captureOwedRequesterTarget(
     source,
     assertCurrent,
   });
-  let assertAuthorized = () => {};
-  let target: SessionEventTarget;
-  try {
-    target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
-      operatorAuthority: admitted.authority,
-      assertCurrent: () => {
-        assertCurrent();
-        assertAuthorized();
-      },
-    });
-  } catch (error) {
-    admitted.release();
-    throw error;
-  }
   const authorized = await prepareSessionPrincipalRunAuthority({
     ...to,
-    sessionId: target.sessionId,
+    retainForRun: true,
     profileId: admitted.authority.profileId,
     preserveRecordedSource: true,
     participationCeiling: admitted.authority.participationCeiling,
@@ -392,9 +378,17 @@ export async function captureOwedRequesterTarget(
     context,
     assertCurrent,
   });
-  assertAuthorized = authorized.assertCurrent;
-  bindGatewayContextResolver(target, context.resolveGatewayContext);
-  return { target, release: authorized.release };
+  try {
+    const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+      operatorAuthority: authorized.authority,
+      assertCurrent: authorized.assertCurrent,
+    });
+    bindGatewayContextResolver(target, context.resolveGatewayContext);
+    return { target, release: authorized.release };
+  } catch (error) {
+    authorized.release();
+    throw error;
+  }
 }
 
 // Saved results whose wake queue is full, oldest first. Each queue has one capacity wait.
