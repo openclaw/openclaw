@@ -252,6 +252,16 @@ describe("Gateway computer service", () => {
     f.calls({ leases: 1, start: 1, act: 0 });
   });
 
+  it("keeps a saved Gateway choice configured under a managed override without a provider", async () => {
+    f.registry.nodeHostCommands.length = 0;
+    expect(await f.declared()).toEqual({ configured: false, available: false });
+    f.config.desktop!.computer = logicalId;
+    const unavailable = { configured: true, available: false };
+    expect(await f.declared()).toEqual(unavailable);
+    expect(await f.service.status()).toEqual(unavailable);
+    f.calls({ leases: 0, start: 0 });
+  });
+
   it("does not acquire a managed lease on startup with explicit Off", async () => {
     f.config.desktop!.computer = "off";
     const off = { configured: true, available: false, error: expect.stringContaining("off") };

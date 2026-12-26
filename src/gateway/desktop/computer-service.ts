@@ -415,7 +415,7 @@ export function createGatewayComputerService(options: {
         };
       }
       result.configured =
-        provider !== undefined || configuredDesktopTarget().startsWith("interactive:");
+        provider !== undefined || options.getConfig().desktop?.computer !== undefined;
       try {
         if (provider) {
           const config = options.getConfig();
