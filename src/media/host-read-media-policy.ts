@@ -12,6 +12,7 @@ const HOST_READ_TEXT_PLAIN_ALIASES = new Set([
   "text/csv",
   "text/markdown",
   "text/plain",
+  "text/x-diff",
   "application/json",
   "application/yaml",
 ]);

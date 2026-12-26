@@ -537,6 +537,69 @@ describe("WebChat message tool internal source reply", () => {
     });
   });
 
+  it("delivers workspace diffs and patches and keeps other limits", async () => {
+    await withOpenClawTestState({ layout: "state-only", prefix: "diff-send-" }, async (state) => {
+      const { stateDir, workspaceDir } = state;
+      const sessionKey = "agent:main:webchat:dm:diff-proof";
+      const sessionId = "diff-proof-session";
+      const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
+      const scope = { agentId: "main", sessionKey, sessionId, storePath };
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      const diff = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+      const files = {
+        "fix.diff": diff,
+        "0001-fix.patch": `From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fix\n\n---\n${diff}`,
+        "debug.log": "plain text\n",
+      };
+      await fs.mkdir(workspaceDir, { recursive: true });
+      for (const [name, body] of Object.entries(files)) {
+        await fs.writeFile(path.join(workspaceDir, name), body);
+      }
+      const outside = path.join(stateDir, "private", "outside.diff");
+      await fs.mkdir(path.dirname(outside), { recursive: true });
+      await fs.writeFile(outside, diff);
+      const send = (media: string, workspaceOnly?: boolean) =>
+        createCurrentSourceMessageTool({
+          config: {
+            agents: { entries: { main: {} } },
+            ...(workspaceOnly ? { tools: { fs: { workspaceOnly } } } : {}),
+          },
+          workspaceDir,
+          agentSessionKey: sessionKey,
+          currentChannelId: sessionKey,
+          sessionId,
+        }).execute(path.basename(media), { action: "send", media, target: sessionKey });
+
+      await send(path.join(workspaceDir, "fix.diff"));
+      await send(path.join(workspaceDir, "0001-fix.patch"));
+      await expect(send(path.join(workspaceDir, "debug.log"))).rejects.toThrow(
+        "Current-source media could not be staged.\n⚠️ debug.log: Rejected by the local attachment allowlist.",
+      );
+      await expect(send(outside, true)).rejects.toThrow(
+        "Current-source media could not be staged.",
+      );
+
+      const attachments = (await loadTranscriptEvents(scope))
+        .map(readTranscriptEventMessage)
+        .flatMap(readAssistantDisplayContent)
+        .filter((block) => block.type === "attachment")
+        .map((block) => asOptionalRecord(block.attachment));
+      expect(attachments.map((a) => [a?.label, a?.mimeType])).toEqual([
+        ["fix.diff", "text/x-diff"],
+        ["0001-fix.patch", "text/x-diff"],
+      ]);
+      for (const attachment of attachments) {
+        await expect(
+          resolveManagedOutgoingMediaArtifactDownload({
+            ...scope,
+            artifactId: String(attachment?.artifactId),
+            stateDir,
+          }),
+        ).resolves.toMatchObject({ type: "file", title: attachment?.label });
+      }
+    });
+  });
+
   it("publishes the final workspace HTML as a durable attachment without granting automatic publication", async () => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "message-tool-source-html-" },
