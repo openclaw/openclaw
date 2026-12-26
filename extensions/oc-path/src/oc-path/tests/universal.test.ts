@@ -302,6 +302,34 @@ describe("setOcPath", () => {
     );
   });
 
+  it.each([
+    [
+      "first",
+      "items/+0",
+      ["{", '  "items": ['],
+      ["    /* disabled by default */ // waiting for SSO"],
+    ],
+    [
+      "middle",
+      "items/+1",
+      ["{", '  "items": [', '    { "id": "z" }, /* old */ // keep with z'],
+      ["    /* disabled by default */ // waiting for SSO"],
+    ],
+  ] as const)(
+    "keeps a %s line of several comments above the entry it describes",
+    (_position, path, head, comments) => {
+      const tail = [...comments, '    { "id": "a" }', "  ]", "}", ""];
+      const result = edit(
+        parseJsonc([...head, ...tail].join("\n")),
+        `oc://c.jsonc/${path}`,
+        '{"id":"new"}',
+      );
+      expect(result.raw).toBe(
+        [...head, "    {", '      "id": "new"', "    },", ...tail].join("\n"),
+      );
+    },
+  );
+
   it("appends a JSONC array item after a CRLF trailing comment", () => {
     const raw = '{\r\n  "items": [\r\n    1 // one\r\n  ]\r\n}\r\n';
     expect(edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2").raw).toBe(

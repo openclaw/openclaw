@@ -114,15 +114,17 @@ function leadingCommentStart(raw: string, from: number, lineStart: number): numb
     { allowTrailingComma: true },
   );
   let insertAt = lineStart;
+  let cursor = lineStart;
   for (const [start, end] of comments.toReversed()) {
-    const commentLine = raw.lastIndexOf("\n", start - 1) + 1;
-    if (
-      !/^[ \t]*\r?\n$/.test(raw.slice(end, insertAt)) ||
-      !/^[ \t]*$/.test(raw.slice(commentLine, start))
-    ) {
+    const gap = cursor === insertAt ? /^[ \t]*\r?\n$/ : /^[ \t]*$/;
+    if (!gap.test(raw.slice(end, cursor))) {
       break;
     }
-    insertAt = commentLine;
+    const commentLine = raw.lastIndexOf("\n", start - 1) + 1;
+    cursor = /^[ \t]*$/.test(raw.slice(commentLine, start)) ? commentLine : start;
+    if (cursor === commentLine) {
+      insertAt = commentLine;
+    }
   }
   return insertAt;
 }
