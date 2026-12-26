@@ -171,6 +171,13 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     !desktop() || knownContent() || observers()?.hasContent() || sections() > 0;
   const observeDesktop = () =>
     desktop() && !props.deferDiscovery && isPresented() && (wantsPanel() || !knownContent());
+  const observeReceipts = () =>
+    desktop() &&
+    !props.deferDiscovery &&
+    isPresented() &&
+    !props.contentPending &&
+    Boolean(props.chat?.pullRequestsGateway) &&
+    !props.chat?.detailsWorkspace?.git;
   const visible = createDocumentVisibility();
   const opened = () =>
     available() &&
@@ -660,13 +667,18 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     >
       {}
       <Show
-        when={visible() && observeDesktop() && !props.contentPending && !discoveryAdmitted()}
+        when={
+          visible() &&
+          (observeDesktop() || observeReceipts()) &&
+          !props.contentPending &&
+          !discoveryAdmitted()
+        }
         keyed
       >
         {(_admitted) => {
           onSettled(() => {
             const start = () => {
-              if (observeDesktop()) {
+              if (observeDesktop() || observeReceipts()) {
                 setDiscoveryAdmitted(true);
               }
             };
@@ -685,6 +697,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           <ChatDetailsObservers
             chat={props.chat}
             observing={observeDesktop()}
+            observingReceipts={observeDesktop() || observeReceipts()}
             visible={visible()}
             host={() => host}
             onReady={setObservers}

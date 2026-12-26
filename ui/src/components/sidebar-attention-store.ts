@@ -600,6 +600,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#cronRefresh.requested = true;
     }
     if (refreshCron) {
+      this.#cronInventoryRequested = true;
       this.#cronRetryAt = undefined;
       this.#cronRefreshNeeded = document.visibilityState === "hidden";
     }
@@ -616,7 +617,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               break;
             }
             refresh.requested = false;
-            this.#cronInventoryRequested = true;
             const inventory = await readCompactCronInventory(
               client,
               { agentId: agentScope.scopeId ?? undefined },

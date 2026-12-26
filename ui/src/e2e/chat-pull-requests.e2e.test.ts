@@ -280,6 +280,53 @@ suite.define(() => {
     await pollCount(pills).toBe(0);
   });
 
+  it("discovers a saved PR when People already makes closed Details available", async () => {
+    const context = await newBrowserContext();
+    const page = await context.newPage();
+    const parent = createControlUiSessionRow("agent:main:planning", "Release planning", 3, {
+      participants: [
+        { identity: { type: "profile", id: "alex" }, label: "Alex" },
+        { identity: { type: "profile", id: "sam" }, label: "Sam" },
+      ],
+      participantCount: 2,
+    });
+    const gateway = await installMockGateway(page, {
+      sessionKey: parent.key,
+      sessions: [parent, createControlUiSessionRow("agent:main:notes", "Notes", 1)],
+      workspaceGit: false,
+      featureMethods: subscriptionMethods,
+      methodResponses: subscriptionResponses,
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
+    const trigger = page.locator(".chat-details-toggle");
+    await trigger.waitFor({ state: "visible" });
+    expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+    await expect
+      .poll(async () =>
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (request) => request.params,
+        ),
+      )
+      .toEqual([{ sessionKeys: [], passiveSessionKeys: [parent.key] }]);
+    expect(await gateway.getRequests("cron.list")).toHaveLength(0);
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(0);
+    expect(await gateway.getRequests("tools.effective")).toHaveLength(0);
+    const pr = pullRequest(17, { title: "Fix release notes" });
+    await emitPullRequests(gateway, parent.key, {
+      branchRead: false,
+      pullRequests: [],
+      taskPullRequestCount: 1,
+      taskPullRequests: [{ ...pr, sourceSessionKey: parent.key, sourceAgentId: "main" }],
+      rateLimited: false,
+      status: "ready",
+    });
+    const row = page.locator(`.sidebar-recent-session[data-session-key="${parent.key}"]`);
+    await row.locator(".session-row-badge--pull-request").waitFor();
+    expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+    const group = await openDetailsPullRequests(page);
+    await group.locator(`a.chat-pr__link[href="${pr.url}"]`).waitFor();
+  });
+
   it.each(["categorized child", "selected session"] as const)(
     "reveals a saved PR from the %s without a checkout or sidebar focus",
     async (source) => {

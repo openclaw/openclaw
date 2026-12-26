@@ -79,10 +79,11 @@ function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
 }
 
 it.each([
-  [870, false, false],
-  [1190, false, true],
-  [870, true, true],
-] as const)("discovers PRs at %ipx (git=%s)", (width, git, expected) => {
+  [870, false, false, false],
+  [870, false, true, false],
+  [1190, false, false, true],
+  [870, true, false, true],
+] as const)("requests active PRs at %ipx (git=%s, people=%s)", (width, git, people, expected) => {
   const pane = document.body.appendChild(document.createElement("div"));
   const frame = pane.appendChild(document.createElement("div"));
   pane.style.width = String(width) + "px";
@@ -99,7 +100,18 @@ it.each([
         chat={{
           sessionKey: "agent:main:dock",
           currentAgentId: "main",
-          selectedSession: { key: "agent:main:dock", kind: "direct" },
+          selectedSession: {
+            key: "agent:main:dock",
+            kind: "direct",
+            ...(people
+              ? {
+                  participants: [
+                    { identity: { type: "profile", id: "alex" }, label: "Alex" },
+                    { identity: { type: "profile", id: "sam" }, label: "Sam" },
+                  ],
+                }
+              : {}),
+          },
           detailsWorkspace: { root: "/example", label: null, git },
           messages: [],
           displayPullRequests: receipts(),
@@ -124,7 +136,7 @@ it.each([
   setDeferred(false);
   flush();
   expect(demand).toHaveBeenLastCalledWith(expected);
-  expect(frame.querySelector(".chat-details-toggle")).toHaveProperty("hidden", true);
+  expect(frame.querySelector(".chat-details-toggle")).toHaveProperty("hidden", !people);
   setPresented(false);
   flush();
   expect(demand).toHaveBeenLastCalledWith(false);

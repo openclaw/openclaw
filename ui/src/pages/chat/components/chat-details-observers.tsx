@@ -38,6 +38,7 @@ export function ChatDetailsObservers(props: {
   chat?: ChatDetailsProps;
   host: () => HTMLElement;
   observing: boolean;
+  observingReceipts: boolean;
   visible: boolean;
   onReady: (observers: DesktopDetailsObservers) => void;
 }) {
@@ -88,7 +89,7 @@ export function ChatDetailsObservers(props: {
     () => {
       const source = props.chat?.pullRequestsGateway;
       const key = artifactKey();
-      return props.observing &&
+      return props.observingReceipts &&
         source &&
         key &&
         !props.chat?.detailsWorkspace?.git &&

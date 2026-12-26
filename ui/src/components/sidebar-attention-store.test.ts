@@ -494,6 +494,37 @@ describe("sidebar attention source publication", () => {
     expect(scopes).toEqual(["main", "writer"]);
   });
 
+  it.each(["same owner", "replaced owner"] as const)(
+    "retains queued Inbox automation demand for the %s",
+    async (owner) => {
+      const bootstrap = createConnectionBootstrapCoordinator();
+      pendingCleanup.push(() => bootstrap.reset());
+      const request = inventoryRequest(() => cronPage("incident"));
+      const client = mockClient(request);
+      const harness = createGatewayHarness(client);
+      harness.update({ selfUser: { id: "alice", name: "Alice" } });
+      bootstrap.setForegroundRoute("agent:main:current");
+      bootstrap.synchronize({ client, connected: true });
+      store = createStore(harness.gateway, bootstrap);
+      store.activate(SidebarAttentionStoreOwner, false);
+      const close = store.observeAutomations();
+      expectCalls(request, 0);
+      close?.();
+      if (owner === "replaced owner") {
+        harness.update({ selfUser: { id: "bob", name: "Bob" } });
+      }
+      bootstrap.setForegroundPane({}, { sessionKey: "agent:main:current", client, ready: true });
+      if (owner === "same owner") {
+        await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
+        expectCalls(request, 1);
+      } else {
+        await settleRefresh();
+        expectCalls(request, 0);
+        expect(store.hasFailedAutomation).toBe(false);
+      }
+    },
+  );
+
   it("retries a first automation read that fails after Inbox closes", async () => {
     vi.useFakeTimers();
     const first = pending(cronPage());
