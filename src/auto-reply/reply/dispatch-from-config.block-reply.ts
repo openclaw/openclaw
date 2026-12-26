@@ -1,6 +1,5 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
-import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
 import { appendTtsBlockSource } from "../../tts/directive-facts.js";
 import type { BlockReplyContext } from "../get-reply-options.types.js";
@@ -148,15 +147,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           terminal || payload.isReasoning === true || payload.isCommentary === true
             ? visiblePayload
             : await maybeApplyTtsWithFinalizationLease(visiblePayload, "block");
-        // No later final voices an independent update, so unvoiced speech is sent as text.
-        const deliverablePayload =
-          independentDurableBlock && !hasReplyPayloadContent(ttsPayload)
-            ? copyReplyPayloadMetadata(visiblePayload, {
-                ...ttsPayload,
-                text: getReplyPayloadMetadata(visiblePayload)?.tts?.text,
-              })
-            : ttsPayload;
-        const normalizedPayload = await normalizeReplyMediaPayload(deliverablePayload);
+        const normalizedPayload = await normalizeReplyMediaPayload(ttsPayload);
         let deliveryOperation: ReplyDispatchOperation = { kind: "raw", payload: normalizedPayload };
         if (operation.kind === "prepared") {
           const plan = createStructuredOutboundPayloadPlan([normalizedPayload])[0];
