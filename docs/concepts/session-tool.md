@@ -261,26 +261,23 @@ Who can use the `sessions` tool:
 Actions:
 
 - `patch`: change `label`, `icon`, `group`, pin or archive state, model, thinking level, or `snoozedUntil` of the current session or the one in `sessionKey`.
-- `reset`: reset a session. Resetting the current session waits until the chat is idle. Add `message` to hand work to the fresh session.
-- `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means that the stop is still in progress; check the status before you retry.
-- `delete`: archive and then delete another session. The transcript is kept as a deleted archive. With `deleteTranscript: false`, the transcript is left as it is.
+- `reset`: reset a session. The current session resets once the chat is idle, unless the run fails or stops. `message` starts the fresh session, like `/reset <message>`.
+- `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means it is still stopping; check before you retry.
+- `delete`: archive and then delete another session. The transcript is kept as a deleted archive, or left as is with `deleteTranscript: false`.
 - `owner_profiles`: list people who can own a session, at most 32 per page (`nextOffset`). `githubAccountIds` finds profiles by GitHub account.
 - `assign_owner`: make a person or agent responsible. Needs `ownerType` (`"human"` or `"agent"`) and `ownerId`. For a person, use the Gateway profile ID, never a Discord or Slack ID. Ownership does not grant access; see [assigning an owner](/concepts/multi-user#assigning-an-owner).
-- `group_list`, `group_set`, `group_rename`, `group_delete`: manage sidebar groups. `group_set` replaces the whole list in `names` and removes empty groups that you leave out. It refuses to drop a group that has sessions.
+- `group_list`, `group_set`, `group_rename`, `group_delete`: manage sidebar groups. `group_set` replaces the whole list in `names` and removes omitted empty groups. It refuses to drop one with sessions.
 
 Details for `patch`:
 
 - `icon` accepts one emoji, a name (`braces`, `book`, `monitor`, `bot`, `kanban`, `coins`), or SVG up to 16 KiB with `xmlns="http://www.w3.org/2000/svg"` and a `viewBox`, without scripts or external references. An empty string clears it.
-- `group` creates a new group when the name is new. `null` or an empty string clears it.
-- `snoozedUntil` is a future Unix time in milliseconds, or `null` to wake the session. A new user message also wakes it. Waking does not start a run.
+- `group` creates the group if needed. `null` or an empty string clears it.
+- `snoozedUntil` is a future Unix time in milliseconds, or `null` to wake it. A new user message also wakes it. Waking does not start a run.
 - Subagent runs and nested children cannot be pinned. Send `pinned` in its own patch.
-- To archive, restore, snooze, wake, or delete another session, pass its `sessionId` as `expectedSessionId`. With `targets`, every target needs it for these changes. Children that the caller spawned can be deleted by `sessionKey` alone.
+- To archive, restore, snooze, wake, or delete another session, pass its `sessionId` as `expectedSessionId`. With `targets`, every target needs it. The caller's own children can be deleted by `sessionKey` alone.
 - If a model chosen by an agent fails with an authentication, billing, or model-not-found error before its first successful run, OpenClaw reverts it and adds a note.
 
 An agent cannot delete or stop its own session this way.
-
-An agent can reset its own session, for example when you ask it to start fresh once it is
-done. The reply is delivered first, and messages you send before the reset are answered first too. With `message`, the fresh session starts on that text and replies in the same chat, like `/reset <message>`. A run that fails or is stopped does not reset. As with `/reset`, unfinished subagents are stopped.
 
 To patch several sessions, pass 1–100 `targets` instead of `sessionKey`:
 

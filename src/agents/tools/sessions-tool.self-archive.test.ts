@@ -10,13 +10,16 @@ import {
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import * as sessionLifecycle from "../../sessions/session-controller.lifecycle.js";
 import {
   beginSessionEffect,
+  captureSessionTarget,
   withSessionControllerOwner,
 } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -324,12 +327,11 @@ describe("sessions tool self-reset", () => {
     ["quiet", 1],
     ["repeated", 1],
     ["newer user input", 1],
-    ["already reset", 0],
     ["aborted", 0],
     ["failed", 0],
   ] as const)("resets once the turn settles: %s", async (scenario, resets) => {
     const session = await createArchiveSession("self-reset");
-    const { sessionKey, sessionId } = session;
+    const { sessionKey } = session;
     const requests: unknown[] = [];
     await scheduleReset(
       session,
@@ -343,8 +345,6 @@ describe("sessions tool self-reset", () => {
           await tool.execute("again", { action: "reset", sessionKey });
         } else if (scenario === "newer user input") {
           await sendUserInput(session);
-        } else if (scenario === "already reset") {
-          await session.update({ sessionId, lifecycleRevision: "newer", updatedAt: Date.now() });
         } else if (scenario === "aborted") {
           operation.abortByUser();
         } else if (scenario === "failed") {
@@ -355,7 +355,7 @@ describe("sessions tool self-reset", () => {
     expect(requests).toEqual(
       Array.from({ length: resets }, () => ({
         method: "sessions.reset",
-        params: { key: sessionKey, reason: "reset", expectedSessionId: sessionId },
+        params: { key: sessionKey, reason: "reset" },
       })),
     );
   });
@@ -441,13 +441,27 @@ describe("sessions tool self-reset", () => {
     expect(gateway).not.toHaveBeenCalledWith(expect.objectContaining({ method: "sessions.reset" }));
   });
 
-  it("waits for a competing turn", async () => {
+  it("waits for a competing turn after the requesting turn", async () => {
     const session = await createArchiveSession("reset-competing");
+    const { storePath, sessionKey } = session;
     const competing = await session.beginAdmission();
     const gateway = vi.fn(async () => ({}) as never);
+    const target = captureSessionTarget({ storeScope: storePath, sessionKey, agentId: "main" });
+    const waiting = createDeferredCore();
+    const capture = sessionLifecycle.captureSessionControllerSettlement;
+    using _ = vi
+      .spyOn(sessionLifecycle, "captureSessionControllerSettlement")
+      .mockImplementation((params) => {
+        const settlement = capture(params);
+        if (settlement) {
+          waiting.resolve();
+        }
+        return settlement;
+      });
     const settled = scheduleReset(session, gateway);
     try {
-      await nextTurn();
+      await waiting.promise;
+      expect(capture({ target })).toBeDefined();
       expect(gateway).not.toHaveBeenCalled();
     } finally {
       competing.release();
@@ -458,46 +472,37 @@ describe("sessions tool self-reset", () => {
 
   it.each([
     ["reset failed", ["sessions.reset"], "reset"],
-    ["reset committed before the acknowledgement was lost", ["sessions.reset", "agent"], null],
+    ["archived first", [], "reset-archived"],
     ["message failed", ["sessions.reset", "agent"], "reset-message"],
   ] as const)("reports what did not happen: %s", async (scenario, methods, reported) => {
     const session = await createArchiveSession("reset-outcome");
+    const { sessionId } = session;
     const called: string[] = [];
     await scheduleReset(
       session,
       async (request) => {
         called.push(request.method);
-        if (
-          scenario === "message failed" ? request.method !== "agent" : request.method === "agent"
-        ) {
+        if (scenario === "message failed" && request.method === "sessions.reset") {
           return {} as never;
-        }
-        if (scenario === "reset committed before the acknowledgement was lost") {
-          await session.update({
-            sessionId: session.sessionId,
-            lifecycleRevision: "after-reset",
-            updatedAt: Date.now(),
-          });
         }
         throw new Error("Transport failed: /private/session/path");
       },
-      undefined,
+      async () => {
+        if (scenario === "archived first") {
+          await session.update({ sessionId, archivedAt: Date.now(), updatedAt: Date.now() });
+        }
+      },
       "Continue",
     );
     expect(called).toEqual(methods);
     const recorded = await session.events();
-    const notices = recorded.filter((event) => asNullableRecord(event)?.type === "custom_message");
-    expect(notices).toEqual(
-      reported
-        ? [
-            expect.objectContaining({
-              customType: `session-${reported}-failed`,
-              display: true,
-              excludeFromContext: true,
-            }),
-          ]
-        : [],
-    );
+    expect(recorded.filter((event) => asNullableRecord(event)?.type === "custom_message")).toEqual([
+      expect.objectContaining({
+        customType: `session-${reported}-failed`,
+        display: true,
+        excludeFromContext: true,
+      }),
+    ]);
     expect(JSON.stringify(recorded)).not.toContain("/private/session/path");
   });
 

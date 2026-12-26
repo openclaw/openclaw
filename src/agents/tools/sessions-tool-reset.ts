@@ -69,11 +69,11 @@ export async function scheduleSelfReset(params: {
         }
         return {
           sessionId: read.value.sessionId,
-          lifecycleRevision: read.value.lifecycleRevision,
+          archived: read.value.archivedAt !== undefined,
         };
       },
     );
-  const { lifecycleRevision } = await readEntry();
+  await readEntry();
   const gateway = getInProcessGatewayToolContext();
   const caller = getGatewayToolCallerIdentity();
   const delivery = resolveExternalBestEffortDeliveryTarget({
@@ -114,6 +114,7 @@ export async function scheduleSelfReset(params: {
           : { deliver: false, channel: INTERNAL_MESSAGE_CHANNEL }),
         idempotencyKey: randomUUID(),
       },
+      timeoutMs: null,
     });
   };
   void runWithGatewayToolContinuationContext(
@@ -132,34 +133,27 @@ export async function scheduleSelfReset(params: {
         return;
       }
       const current = await readEntry();
-      if (current.lifecycleRevision !== lifecycleRevision) {
-        return;
-      }
-      const reportFailure = (operation: "reset" | "reset-message") =>
+      const reportFailure = (operation: "reset" | "reset-archived" | "reset-message") =>
         reportDeferredSessionVisibilityFailure({
           operation,
           target: { ...target, sessionId: current.sessionId },
           gateway,
           assertCurrent: () => {},
         });
+      if (current.archived) {
+        await reportFailure("reset-archived");
+        return;
+      }
       try {
         await params.callGateway({
           method: "sessions.reset",
-          params: {
-            key,
-            ...params.agentScope,
-            reason: "reset",
-            expectedSessionId: current.sessionId,
-          },
+          params: { key, ...params.agentScope, reason: "reset" },
+          timeoutMs: null,
         });
-      } catch {
-        if (getInProcessGatewayToolContext() !== gateway) {
-          return;
-        }
-        if ((await readEntry()).lifecycleRevision === lifecycleRevision) {
-          await reportFailure("reset");
-          return;
-        }
+      } catch (error) {
+        log.warn(`self-reset failed for ${key}: ${formatErrorMessage(error)}`);
+        await reportFailure("reset");
+        return;
       }
       if (message) {
         try {
