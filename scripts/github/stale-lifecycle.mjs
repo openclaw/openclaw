@@ -215,11 +215,11 @@ function issueOwner(labels) {
   };
 }
 
-function rewindRouting(pr, events) {
+function rewindRouting(pr, events, routing = ISSUE_ROUTING) {
   const labels = new Set(labelsOf(pr));
   for (const change of events.toReversed()) {
     const name = change.label?.name?.toLowerCase();
-    if (!ISSUE_ROUTING.has(name)) {
+    if (!routing.has(name)) {
       continue;
     }
     if (change.event === "labeled") {
@@ -258,6 +258,9 @@ function issueHandoff(snapshot) {
       labels.delete(name);
     }
     const next = issueOwner(labels);
+    if (next.task && next.since <= released) {
+      continue;
+    }
     if ((owner.task || owner.protection) && !next.task && !next.protection) {
       released = at;
     }
@@ -325,6 +328,38 @@ function labelHandoff(snapshot, witnesses) {
   };
 }
 
+function reminderStart(snapshot, ci, handoff) {
+  if (!ci.task) {
+    return handoff.since;
+  }
+  if (handoff.task) {
+    return Math.min(ci.since, handoff.since);
+  }
+  if (!handoff.released || handoff.released < ci.since) {
+    return ci.since;
+  }
+  const marker = reviewMarker(snapshot);
+  if (!marker || marker.head !== snapshot.pr.head.sha || marker.at > ci.since) {
+    return ci.since;
+  }
+  const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= ci.since);
+  const labels = rewindRouting(
+    snapshot.pr,
+    snapshot.timeline.filter((entry) => time(entry.created_at) > ci.since),
+    new Set([...PR_HANDOFFS, ...AUTHOR_STATUSES]),
+  );
+  const prior = labelHandoff(
+    {
+      ...snapshot,
+      timeline,
+      pr: { ...snapshot.pr, labels },
+      changeRequestedAt: snapshot.changeRequestedAt <= ci.since ? snapshot.changeRequestedAt : 0,
+    },
+    [],
+  );
+  return prior.task ? prior.since : ci.since;
+}
+
 function activityAt(snapshot, witnesses, released, ignoredComment) {
   let latest = Math.max(humanActivityAt(snapshot, ignoredComment), released);
   const earliest = witnesses[0];
@@ -365,7 +400,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   const handoff = labelHandoff(snapshot, witnesses);
   const pending = ci.task ? ci : handoff;
   if (pending.task) {
-    const since = Math.min(ci.since ?? pending.since, handoff.since ?? pending.since);
+    const since = reminderStart(snapshot, ci, handoff);
     return result("preserve", "maintainer-handoff", { task: pending.task, since });
   }
   if (ci.protection || handoff.protection) {

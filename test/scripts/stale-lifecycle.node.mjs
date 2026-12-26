@@ -709,24 +709,47 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(standalone, NOW).action, "warn");
   });
 
-  it("keeps the reporter handback time through later cleanup and closure audit", async () => {
-    const seed = handOff(issueSnapshot({ bug: true }), WAITING, "2026-07-20T00:00:00Z");
-    seed.pr.labels.push("clawsweeper:needs-info");
-    seed.timeline.push(statusEvent("clawsweeper:needs-info", WARNING));
-    const noticeAt = "2026-09-01T00:00:00Z";
-    assert.equal(evaluateItem(seed, Date.parse(noticeAt)).action, "warn");
-    seed.comments.push(comment(1, noticeBody(seed.pr), noticeAt));
-    seed.pr.labels = ["bug", "clawsweeper:needs-info"];
+  for (const clearReporter of [true, false]) {
+    it(`keeps the reporter handback time through cleanup and audit, clear reporter first=${clearReporter}`, async () => {
+      const seed = handOff(issueSnapshot({ bug: true }), WAITING, "2026-07-20T00:00:00Z");
+      seed.pr.labels.push("clawsweeper:needs-info");
+      seed.timeline.push(statusEvent("clawsweeper:needs-info", WARNING));
+      const noticeAt = "2026-09-01T00:00:00Z";
+      assert.equal(evaluateItem(seed, Date.parse(noticeAt)).action, "warn");
+      seed.comments.push(comment(1, noticeBody(seed.pr), noticeAt));
+      if (clearReporter) {
+        seed.pr.labels = seed.pr.labels.filter((label) => label !== "clawsweeper:needs-info");
+        seed.timeline.push(
+          statusEvent("clawsweeper:needs-info", "2026-09-04T00:00:00Z", "unlabeled"),
+        );
+        assert.equal(evaluateItem(seed, NOW).action, "close");
+      }
+      seed.pr.labels = clearReporter ? ["bug"] : ["bug", "clawsweeper:needs-info"];
+      seed.timeline.push(
+        statusEvent(WAITING, "2026-09-07T00:00:00Z", "unlabeled"),
+        statusEvent("clawsweeper:needs-product-decision", "2026-09-07T00:00:00Z", "unlabeled"),
+      );
+      const h = harness(seed);
+      assert.equal((await runStaleLifecycle({ ...h.options, dryRun: false })).closed, 1);
+      assert.equal(h.state.comments.at(-1).body, closeBody(seed.pr, 1, Date.parse(WARNING)));
+      h.state.timeline.push({ event: "closed", created_at: h.state.pr.closed_at, actor: bot });
+      h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
+      assert.deepEqual((await auditRecentBugClosures(h.options)).violations, []);
+    });
+  }
+
+  it("only a fresh complete routing transition renews a released issue handoff", () => {
+    const seed = handOff(issueSnapshot(), WAITING, OLD);
     seed.timeline.push(
-      statusEvent(WAITING, "2026-09-04T00:00:00Z", "unlabeled"),
-      statusEvent("clawsweeper:needs-product-decision", "2026-09-07T00:00:00Z", "unlabeled"),
+      statusEvent("clawsweeper:needs-live-repro", WARNING),
+      statusEvent("clawsweeper:needs-live-repro", "2026-09-04T00:00:00Z", "unlabeled"),
     );
-    const h = harness(seed);
-    assert.equal((await runStaleLifecycle({ ...h.options, dryRun: false })).closed, 1);
-    assert.equal(h.state.comments.at(-1).body, closeBody(seed.pr, 1, Date.parse(WARNING)));
-    h.state.timeline.push({ event: "closed", created_at: h.state.pr.closed_at, actor: bot });
-    h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
-    assert.deepEqual((await auditRecentBugClosures(h.options)).violations, []);
+    assert.equal(evaluateItem(seed, NOW).action, "warn");
+    seed.timeline.push(
+      statusEvent(WAITING, "2026-09-07T00:00:00Z", "unlabeled"),
+      statusEvent(WAITING, RECENT),
+    );
+    assert.equal(evaluateItem(seed, NOW).since, Date.parse(RECENT));
   });
 
   it("orders maintainer routing against reporter requests without guessing ties", () => {
@@ -873,6 +896,17 @@ describe("Barnacle maintainer handoffs", () => {
       since: start,
       priority: "remind",
     });
+    h.state.pr.labels = [];
+    const end = statusEvent(READY, RECENT, "unlabeled");
+    h.state.timeline.push(end);
+    assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, result.maintainerQueue);
+    const later = await runStaleLifecycle({ ...h.options, now: () => NOW + 4 * DAY });
+    assert.equal(later.maintainerQueue[0]?.priority, "escalate");
+    end.created_at = new Date(NOW - 2 * DAY).toISOString();
+    assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, []);
+    end.created_at = RECENT;
+    h.state.comments.pop();
+    assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, []);
   });
 
   it("finds the first executing attempt after approval and ignores later retries", async () => {

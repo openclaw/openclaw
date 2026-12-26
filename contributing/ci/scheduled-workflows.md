@@ -980,8 +980,9 @@ an earlier warning can still be visible while the item is protected.
   Neither advisory label alone is a hold. Until publication, maintainers can
   use `no-stale`. The newer of the complete handoff and a request for information
   or live reproduction determines who acts next. A reporter request without a
-  complete handoff does not restart inactivity. Later label cleanup does not
-  move the reporter's handback date. Ambiguous timing preserves the issue.
+  complete handoff does not restart inactivity. Clearing the reporter request
+  does not revive an older handoff. Only a new complete handoff can do that.
+  Ambiguous timing preserves the issue.
 - **PRs:** Barnacle checks the current status against ClawSweeper's authenticated
   review for that PR and head. `status: 👀 ready for maintainer look` goes to
   review; `status: ⏳ waiting on maintainer` requires a blocked review;
@@ -1009,10 +1010,11 @@ an earlier warning can still be visible while the item is protected.
   longer.
 
 The summary shows the items inspected in **this scan**, oldest first, with one
-row per item. When waits overlap, the oldest active wait sets the age and CI
-approval takes priority as the next action. After seven days a reminder is due;
-after fourteen days the row
-escalates. The due date advances weekly, not on each scan. Review the linked
+row per item. When waits overlap, the continuous wait sets the age and CI
+approval takes priority. Clearing a verified review wait while approval is
+still pending does not reset the reminder. After seven days a reminder is due;
+after fourteen days the row escalates. The due date advances weekly, not on
+each scan. Review the linked
 item and resolve the decision or request the missing work. Barnacle doesn't ping
 contributors, post reminders, or manage `no-stale`. Free text, reviewer requests
 and maintainer assignment do not create a handoff.
