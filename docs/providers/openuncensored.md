@@ -90,15 +90,21 @@ OpenAI-compatible API. It has no plugin: configure it as a
    settings, restart the Gateway.
 
    ```bash
-   printf '%s\n' "$OPENUNCENSORED_API_KEY" | openclaw models auth paste-api-key --provider openuncensored --agent main
+   printf '%s\n' "$OPENUNCENSORED_API_KEY" | openclaw models auth paste-api-key --provider openuncensored
    ```
+
+   With more than one agent, add `--agent <id>`. `openclaw agents list` shows the
+   ids.
 
 4. Select and test the model:
 
    ```bash
    openclaw models set openuncensored/deepseek-v4.1-flash-1214-uncensored
-   openclaw agent exec --cwd . --model openuncensored/deepseek-v4.1-flash-1214-uncensored "Reply with the word ready"
+   openclaw agent exec --json --cwd . --model openuncensored/deepseek-v4.1-flash-1214-uncensored "Reply with the word ready"
    ```
+
+   In the result, check that `provider` is `openuncensored` and `model` is the id
+   you set. Other values mean that a configured fallback answered.
 
 ## Models
 
@@ -109,11 +115,11 @@ include `image`. OpenClaw uses the context window to decide when to compact.
 
 The example omits `cost`, so OpenClaw records these turns at zero cost. Rates are
 on the [models page](https://openuncensored.com/models). To check the credit left
-on a key:
+on a key without putting the key in curl's arguments:
 
 ```bash
-curl https://api.openuncensored.com/v1/credits \
-  -H "Authorization: Bearer $OPENUNCENSORED_API_KEY"
+printf 'Authorization: Bearer %s\n' "$OPENUNCENSORED_API_KEY" |
+  curl --header @- https://api.openuncensored.com/v1/credits
 ```
 
 ## Thinking and usage
