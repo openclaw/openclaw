@@ -255,7 +255,7 @@ export function handleToolExecutionStart(
     });
     return summary;
   };
-  if (ctx.state.unsubscribed) {
+  if (ctx.state.presentationClosed) {
     recordStart();
     return;
   }
@@ -294,6 +294,9 @@ export function handleToolExecutionStart(
     flush: () => void | Promise<void>,
     next: () => void | Promise<void>,
   ): void | Promise<void> => {
+    if (ctx.state.presentationClosed) {
+      return continueToolExecutionStart();
+    }
     let result: void | Promise<void>;
     try {
       result = flush();
@@ -311,7 +314,7 @@ export function handleToolExecutionStart(
   };
 
   const continueToolExecutionStart = (): void | Promise<void> => {
-    if (ctx.state.unsubscribed) {
+    if (ctx.state.presentationClosed) {
       cancelQuestionPromptReservation();
       recordStart();
       return;

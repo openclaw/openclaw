@@ -499,7 +499,7 @@ export async function prepareToolExecutionEnd(
   return Object.assign(terminal, { isError: observerIsError, publishPresentation });
 
   async function publish(): Promise<void> {
-    if (ctx.state.unsubscribed) {
+    if (ctx.state.presentationClosed) {
       return;
     }
     if (planUpdate) {
@@ -654,7 +654,7 @@ export async function prepareToolExecutionEnd(
         return;
       }
     }
-    if (ctx.state.unsubscribed) {
+    if (ctx.state.presentationClosed) {
       return;
     }
     await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {

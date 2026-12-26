@@ -392,11 +392,9 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
 
   const interruptApprovalDelivery = (reason?: "abort") => {
     const pending = state.interruptApprovalDelivery(reason);
-    if (state.unsubscribed || state.approvalDeliveryClosed === "abort") {
+    if (state.presentationClosed) {
       clearAssistantStream();
-      if (state.unconfirmedApproval || state.approvalLifecycleWarningPending) {
-        clearDeferredBlockReplies({ restoreToolMedia: true });
-      }
+      clearDeferredBlockReplies({ restoreToolMedia: true });
     }
     return pending;
   };

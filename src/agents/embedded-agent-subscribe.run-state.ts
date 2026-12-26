@@ -237,6 +237,10 @@ export class EmbeddedAgentSubscribeState {
   deterministicApprovalPromptSent = false;
   declare lastAssistant?: AssistantHistoryMessage;
 
+  get presentationClosed() {
+    return this.unsubscribed || this.approvalDeliveryClosed === "abort";
+  }
+
   interruptApprovalDelivery(scope: "delivery" | "attempt" | "abort" = "attempt") {
     const delivery = this.approvalDelivery;
     this.pendingApprovalAtCutoff ||=

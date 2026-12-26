@@ -398,9 +398,7 @@ it.each(approvalCases)(
       } else {
         expect(onBlockReply).not.toHaveBeenCalled();
       }
-      expect(onToolStreamBoundary).toHaveBeenCalledTimes(
-        mode === "abort before end" || grace ? 1 : 0,
-      );
+      expect(onToolStreamBoundary).toHaveBeenCalledTimes(grace ? 1 : 0);
       if (mode === "deadline") {
         expect(atStreamSettlement).toHaveBeenCalledExactlyOnceWith("approval_delivery_unconfirmed");
       }

@@ -38,7 +38,13 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         ctx.state.unsubscribed &&
         evt.type !== "tool_execution_end" &&
         evt.type !== "tool_execution_start" &&
-        !(evt.type === "message_end" && evt.message.role === "user")
+        evt.type !== "message_end"
+      ) {
+        return undefined;
+      }
+      if (
+        ctx.state.presentationClosed &&
+        (evt.type === "message_update" || evt.type === "tool_execution_update")
       ) {
         return undefined;
       }
@@ -46,7 +52,7 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         return ctx.state.approvalDelivery.settled.promise.then(run);
       }
       try {
-        if (!ctx.state.unsubscribed && evt.type !== "message_update") {
+        if (!ctx.state.presentationClosed && evt.type !== "message_update") {
           ctx.flushAssistantStream();
         }
         return handler();
@@ -126,9 +132,6 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       }
       case "message_update":
         void scheduleEvent(evt, () => {
-          if (ctx.state.approvalDeliveryClosed === "abort") {
-            return undefined;
-          }
           emitWidgetInputPreview(ctx, widgetPreview);
           return handleMessageUpdate(ctx, evt);
         });

@@ -79,7 +79,7 @@ export function handleMessageStart(
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
   ctx.state.assistantReplyToId = sourceMessageId;
-  if (ctx.state.approvalDeliveryClosed !== "abort") {
+  if (!ctx.state.presentationClosed) {
     emitAssistantMessageStart(ctx);
   }
 }
@@ -117,6 +117,11 @@ export function handleMessageEnd(
     return;
   }
 
+  if (ctx.state.unsubscribed) {
+    ctx.noteLastAssistant(msg);
+    ctx.state.keptAnswer = undefined;
+    return;
+  }
   ctx.state.commentaryTextProjection = undefined;
   ctx.state.commentaryDelta = undefined;
   ctx.state.commentaryStreams = undefined;

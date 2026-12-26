@@ -266,6 +266,80 @@ it.each(["release", "abort", "unsubscribe", "abort after deadline", "abort after
   },
 );
 
+it("restores ordinary deferred media when unsubscribe interrupts the terminal decision", async () => {
+  const decision = createEnteredGate();
+  const h = setup({ internalEvents, onBeforeTerminalDelivery: decision.hold });
+  const reply = answer("Your track.");
+  h.message(reply, false);
+  const drain = h.finish([reply]);
+  try {
+    await decision.waitForEntry(drain, "Missing decision");
+    expectMediaState(h, null, 0);
+    h.subscription.unsubscribe();
+  } finally {
+    decision.release();
+    await drain;
+  }
+  expectNoReplies(h);
+  expectMediaState(h, generatedMedia, 0);
+});
+
+it("keeps a queued completed answer before persisted input at unsubscribe", async () => {
+  const notice = createEnteredGate();
+  const h = setup({ deferred: true, onToolResult: notice.hold });
+  h.message(assistantMessage([readCall()], "toolUse"), false);
+  h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+  await notice.entered;
+  const completed = answer("First input complete.");
+  h.message(completed, false);
+  h.rawMessage(user("Next question"));
+  h.end();
+  h.subscription.unsubscribe();
+  notice.release();
+  await h.drain();
+  const replies = buildEmbeddedRunPayloads({
+    sessionKey: "steered-answers",
+    assistantTexts: h.subscription.assistantTexts,
+    answerSegments: h.subscription.answerSegments,
+    lastAssistant: undefined,
+    lastToolError: h.subscription.getLastToolError(),
+  });
+  expect(replies.map((reply) => reply.text)).toEqual([
+    "First input complete.",
+    "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
+  ]);
+  expect(replies.every((reply) => getReplyPayloadMetadata(reply)?.precedingInputAnswer)).toBe(true);
+  expectNoReplies(h);
+  expect(h.lifecycleEnded()).toBe(false);
+});
+
+it.each(["abort", "cutoff"] as const)(
+  "settles queued tool output without starting delivery on abort (%s)",
+  async (reason) => {
+    const notice = createEnteredGate();
+    const output = vi.fn().mockImplementationOnce(notice.hold);
+    const boundary = vi.fn();
+    const flush = vi.fn();
+    const h = setup({
+      onToolResult: output,
+      onToolStreamBoundary: boundary,
+      onBlockReplyFlush: flush,
+      shouldEmitToolResult: () => false,
+      shouldEmitToolOutput: () => true,
+    });
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    h.tool("lookup", { content: [{ type: "text", text: "Completed lookup." }] });
+    void h.subscription.interruptApprovalDelivery?.(reason === "abort" ? "abort" : undefined);
+    notice.release();
+    await h.drain();
+    expect(h.subscription.toolMetas.map(({ toolName }) => toolName)).toEqual(["exec", "lookup"]);
+    expect.soft(output).toHaveBeenCalledTimes(reason === "abort" ? 1 : 2);
+    expect.soft(boundary).toHaveBeenCalledTimes(reason === "abort" ? 0 : 1);
+    expect(flush).toHaveBeenCalledTimes(reason === "abort" ? 1 : 2);
+  },
+);
+
 it("settles persisted user input behind an approval without presenting after unsubscribe", async () => {
   const notice = createEnteredGate();
   const h = setup({ deferred: true, onToolResult: notice.hold });
