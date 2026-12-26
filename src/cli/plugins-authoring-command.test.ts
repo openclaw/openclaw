@@ -566,6 +566,7 @@ describe("plugin authoring commands", () => {
       const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(rootDir);
       try {
         await expect(runPluginsBuildCommand({ [flag]: "" })).rejects.toThrow(expected);
+        await expect(runPluginsValidateCommand({ [flag]: "" })).rejects.toThrow(expected);
       } finally {
         cwdSpy.mockRestore();
       }
