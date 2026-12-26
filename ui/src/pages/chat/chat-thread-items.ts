@@ -294,6 +294,7 @@ export function resolveToolBlockId(
 
 export function readPendingSendStatus(message: unknown): {
   awaitingInjection?: true;
+  reconciling?: true;
   error?: string;
   id: string;
   state:
@@ -325,6 +326,7 @@ export function readPendingSendStatus(message: unknown): {
     id,
     state,
     ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
+    ...(metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -370,6 +372,9 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
       id: item.id,
       state: item.sendState,
       error: item.sendError,
+      reconciling:
+        (item.sendAttempts ?? 0) > 0 &&
+        (item.sendState === "waiting-reconnect" || item.sendState === "submitting"),
     },
   });
 }

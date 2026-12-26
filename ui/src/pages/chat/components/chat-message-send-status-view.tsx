@@ -74,15 +74,19 @@ export function ChatSendStatus(props: {
   );
   const needsReview = () => props.status?.state === "failed" || props.status?.state === "held";
   const reconnecting = () => isChatSendReconnecting(props.status?.state, props.actions.connected);
+  const restoring = () => props.actions.connected === true && props.status?.reconciling;
   const retry = () =>
     needsReview() ? (action()?.onAction ?? props.actions.onRetryQueuedMessage) : undefined;
   const discard = () =>
-    needsReview() || reconnecting() || props.status?.state === "submitting"
+    !restoring() && (needsReview() || reconnecting() || props.status?.state === "submitting")
       ? action()
         ? action()?.onDiscard
         : props.actions.onDiscardQueuedMessage
       : undefined;
   const label = (state: NonNullable<SendStatus>["state"]) => {
+    if (restoring()) {
+      return t("connection.restoring");
+    }
     switch (state) {
       case "failed":
         return t("chat.queue.notSent");
