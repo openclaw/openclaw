@@ -19,6 +19,7 @@ export class SessionWatchdogError extends Error {
       awaiting?: readonly DiagnosticToolAwaiting[];
     }[],
     assessment?: ReplyBackendTurnAssessment & { durationMs: number },
+    readonly stalled = false,
   ) {
     super(message);
     if (assessment) {
@@ -48,6 +49,7 @@ export function describeWatchdogStop(
     rateLimitMessage === undefined ? "no_activity" : "rate_limited",
     pendingTools,
     assessment,
+    rateLimitMessage === undefined && assessment?.state !== "closed" && !executionDeadline,
   );
 }
 
@@ -57,9 +59,7 @@ export const STALLED_TURN_SUMMARY = "This turn was interrupted because it stoppe
 export const STALLED_TURN_NOTICE_TEXT = `⚠️ ${STALLED_TURN_SUMMARY} Please try again.`;
 
 export const readSessionStallFields = (reason: unknown) =>
-  reason instanceof SessionWatchdogError &&
-  reason.staleReason === "no_activity" &&
-  reason.assessment?.state !== "closed"
+  reason instanceof SessionWatchdogError && reason.stalled
     ? { error: SESSION_STALL_ERROR, errorNotice: STALLED_TURN_NOTICE_TEXT }
     : {};
 

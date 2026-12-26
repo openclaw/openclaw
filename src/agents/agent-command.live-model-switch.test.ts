@@ -20,7 +20,7 @@ import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-hel
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { defaultRuntime } from "../runtime.js";
 import { startSessionControllerInterruption } from "../sessions/session-controller.lifecycle.js";
-import { SessionWatchdogError } from "../sessions/session-controller.watchdog-error.js";
+import { describeWatchdogStop } from "../sessions/session-controller.watchdog-error.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createSqliteTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -1860,9 +1860,17 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
   it.each([
     {
       name: "watchdog stall",
-      reason: () => new SessionWatchdogError("Reply operation stalled", "no_activity", []),
+      reason: () => describeWatchdogStop([], undefined, undefined, false),
       errorNotice:
         "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
+    },
+    {
+      name: "execution deadline",
+      reason: () => describeWatchdogStop([], undefined, undefined, true),
+    },
+    {
+      name: "provider rate limit",
+      reason: () => describeWatchdogStop([], undefined, "Wait", false),
     },
     { name: "user Stop", reason: () => createAgentRunDirectAbortError("user-stop") },
     { name: "Gateway restart", reason: () => createAgentRunRestartAbortError() },

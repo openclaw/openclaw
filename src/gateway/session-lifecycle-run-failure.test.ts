@@ -61,8 +61,8 @@ import {
   drainAgentRunTerminalWrites,
 } from "../infra/agent-run-terminal-writes.js";
 import {
+  describeWatchdogStop,
   readSessionStallFields,
-  SessionWatchdogError,
 } from "../sessions/session-controller.watchdog-error.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -885,7 +885,7 @@ describe("durable pre-reply run failure", () => {
         setRuntimeConfigSnapshot({});
         await seed();
         const { h, deliver, persisted } = terminalHarness(runId);
-        const stall = new SessionWatchdogError("Reply operation stalled", "no_activity", []);
+        const stall = describeWatchdogStop([], undefined, undefined, false);
         const notice =
           "⚠️ This turn was interrupted because it stopped making progress. Please try again.";
         deliver({
