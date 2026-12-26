@@ -218,6 +218,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
                   params.scheduledRuntimeAuthority,
                   await readCurrentCodexScheduledAppPolicy({
                     request,
+                    scheduledRuntimeAuthority: params.scheduledRuntimeAuthority,
                     configCwd: params.configCwd,
                     threadId: buildOptions?.threadId,
                     appInventory: (appCache ?? defaultCodexAppInventoryCache).read({

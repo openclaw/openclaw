@@ -19,7 +19,11 @@ import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import type { CodexPluginDestructiveApprovalMode } from "./config.js";
 import { buildCodexAppApprovalOverrides } from "./plugin-app-approval-overrides.js";
 import { buildCodexAppReadOnlyTools } from "./plugin-app-read-only.js";
-import { toCodexPluginOwnedAccountApp } from "./plugin-inventory.js";
+import {
+  createCodexAppInventoryRequest,
+  toCodexPluginOwnedAccountApp,
+  type CodexPluginRuntimeRequest,
+} from "./plugin-inventory.js";
 import {
   buildCodexPluginAppsConfigPatchFromPolicyContext,
   buildPluginAppPolicyContext,
@@ -253,23 +257,42 @@ function parseScheduledCodexAppAuthority(
   };
 }
 
-type CodexScheduledAppPolicyRequest = (
-  method: string,
-  params: Record<string, unknown>,
-) => Promise<unknown>;
+async function readSelectedAppSummaries(
+  params: { request: CodexPluginRuntimeRequest; threadId?: string },
+  ids: string[],
+): Promise<CodexAppInventorySnapshot["apps"]> {
+  const request = createCodexAppInventoryRequest(params);
+  const inventory: CodexAppInventorySnapshot["apps"] = [];
+  for (let start = 0; start < ids.length; start += 100) {
+    const { apps } = await request("app/read", {
+      appIds: ids.slice(start, start + 100),
+      includeTools: true,
+    });
+    inventory.push(...apps);
+  }
+  return inventory;
+}
 
 export async function readCurrentCodexScheduledAppPolicy(params: {
-  request: CodexScheduledAppPolicyRequest;
+  request: CodexPluginRuntimeRequest;
+  scheduledRuntimeAuthority?: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"];
   configCwd?: string;
   threadId?: string;
   appInventory?: CodexAppInventorySnapshot["apps"];
 }): Promise<CurrentCodexScheduledAppPolicy> {
-  const [configResponse, toolsByApp] = await Promise.all([
+  const scheduled = parseScheduledCodexAppAuthority(params.scheduledRuntimeAuthority);
+  const [configResponse, toolsByApp, appInventory] = await Promise.all([
     params.request("config/read", {
       includeLayers: false,
       ...(params.configCwd ? { cwd: params.configCwd } : {}),
     }),
     readCodexAppRuntimeTools(params),
+    scheduled?.version === 2
+      ? readSelectedAppSummaries(
+          params,
+          scheduled.apps.map(({ id }) => id),
+        )
+      : params.appInventory,
   ]);
   if (!isJsonObject(configResponse)) {
     throw new Error("Codex config/read returned an invalid scheduled app policy response");
@@ -277,7 +300,7 @@ export async function readCurrentCodexScheduledAppPolicy(params: {
   return {
     config: isJsonObject(configResponse.config) ? configResponse.config : {},
     toolsByApp,
-    appInventory: params.appInventory,
+    appInventory,
   };
 }
 
@@ -428,24 +451,17 @@ export async function captureScheduledCodexAppAuthority(params: {
   let auth: ScheduledCodexAppAuthorityAuth;
   const creatorAuth = params.auth;
   const capturePolicy = async () => {
+    const request: CodexPluginRuntimeRequest = (method, requestParams) =>
+      boundedClient.request(method as never, requestParams as never);
+    const scope = { request, threadId: params.threadId };
     const policy = await readCurrentCodexScheduledAppPolicy({
-      request: (method, requestParams) =>
-        boundedClient.request(method as never, requestParams as never),
-      threadId: params.threadId,
+      ...scope,
       configCwd: params.configCwd,
     });
     const selection = selectScheduledAppReads(params.requestedTools, params.policyContext, policy);
     if (selection) {
       const ids = [...selection.byApp.keys()];
-      policy.appInventory = [];
-      for (let start = 0; start < ids.length; start += 100) {
-        const { apps } = await boundedClient.request("app/read", {
-          threadId: params.threadId,
-          appIds: ids.slice(start, start + 100),
-          includeTools: true,
-        });
-        policy.appInventory.push(...apps);
-      }
+      policy.appInventory = await readSelectedAppSummaries(scope, ids);
       const reads = new Map(
         ids.map((id) => [id, scheduledReadOnlyTools(policy, id, params.policyContext.apps[id]!)]),
       );
@@ -530,10 +546,7 @@ export async function captureScheduledCodexAppAuthority(params: {
         approvalMode !== ceiling ||
         Object.hasOwn(Object.prototype, toolName)
       ) {
-        tools.push([
-          toolName,
-          selected ? intersectToolApprovalMode(approvalMode, "auto") : approvalMode,
-        ]);
+        tools.push([toolName, selected ? exactReadApprovalMode(approvalMode) : approvalMode]);
       }
     }
     apps.push({
@@ -580,6 +593,10 @@ function stricterApprovalMode(
   right: CodexPluginDestructiveApprovalMode,
 ): CodexPluginDestructiveApprovalMode {
   return APPROVAL_RANK[left] <= APPROVAL_RANK[right] ? left : right;
+}
+
+function exactReadApprovalMode(mode: CodexAppToolApprovalMode): "prompt" | "auto" {
+  return mode === "prompt" ? "prompt" : "auto";
 }
 
 function appApprovalCeiling(mode: CodexPluginDestructiveApprovalMode): CodexAppToolApprovalMode {
@@ -726,10 +743,15 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
                       allowDestructiveActions: true,
                     })
                   : appToolHintsAllowed(tools.get(toolName), currentApp)),
-              approval_mode: intersectToolApprovalMode(
-                intersectToolApprovalMode(capturedMode, storedAppCeiling),
-                intersectToolApprovalMode(currentToolPolicy.approvalMode, currentAppCeiling),
-              ),
+              approval_mode: selected?.get(appId)?.has(toolName)
+                ? intersectToolApprovalMode(
+                    exactReadApprovalMode(capturedMode),
+                    exactReadApprovalMode(currentToolPolicy.approvalMode),
+                  )
+                : intersectToolApprovalMode(
+                    intersectToolApprovalMode(capturedMode, storedAppCeiling),
+                    intersectToolApprovalMode(currentToolPolicy.approvalMode, currentAppCeiling),
+                  ),
             },
           ];
         }),

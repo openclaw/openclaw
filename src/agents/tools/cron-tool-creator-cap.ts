@@ -236,8 +236,14 @@ function classifyExplicitToolsAllow(
     : "finite";
 }
 
-export function requestedCronTools(value: unknown): string[] | undefined {
+export function requestedCronTools(
+  value: unknown,
+  currentJob?: Record<string, unknown>,
+): string[] | undefined {
   const payload = isRecord(value) && isRecord(value.payload) ? value.payload : undefined;
+  if ((readCronPayloadKind(payload) ?? readCronPayloadKind(currentJob?.payload)) !== "agentTurn") {
+    return undefined;
+  }
   const names = payload?.toolsAllow;
   return classifyExplicitToolsAllow(payload) === "finite" &&
     Array.isArray(names) &&
@@ -364,8 +370,12 @@ function capCronJobToolsAllow(params: {
         (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
       );
       if (tools.length === 0) {
+        const remedy =
+          params.payload.kind === "script"
+            ? "Use a tool available to scripts, or use an agent turn for native app reads."
+            : "Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.";
         throw new Error(
-          `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
+          `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. ${remedy}`,
         );
       }
       return tools;
@@ -480,9 +490,15 @@ export function planCronJobUpdatePatch(params: {
       !Array.isArray(existingPayloadRecord?.toolsAllow) ||
       (existingPayloadRecord.toolsAllow.includes("*") &&
         (payloadKind === "script" || startsToolTrigger)));
+  const inheritsScriptTools =
+    startsToolPayload &&
+    payloadKind === "script" &&
+    explicitToolsAllow === "absent" &&
+    explicitFiniteToolsNeedResolution(existingPayloadRecord, params.creatorToolAllowlist);
   const needsResolvedAuthority =
     explicitToolsAllow === "resolved" ||
     reusesDefaultAuthority ||
+    inheritsScriptTools ||
     explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist);
   if (needsResolvedAuthority && params.creatorAuthorityComplete === false) {
     return { kind: "needs-creator-authority" };

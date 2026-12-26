@@ -139,13 +139,16 @@ Create the job in an authenticated Codex owner turn. The Automations page
 alone doesn't grant app access. Both saved and current limits apply.
 Unattended actions that need approval are declined.
 
-- **Exact native reads:** use the creator's exact `mcp__codex_apps__…` names in
-  `toolsAllow`. Ambiguous, unavailable, destructive or open-world tools block
+- **Exact native reads:** use a Codex agent turn, not a script. Set
+  `toolsAllow` to the creator's exact `mcp__codex_apps__…` names and any
+  local tools. Ambiguous, unavailable, destructive or open-world tools block
   saving. Choose a read tied to a fixed connection, not one that takes an
   account argument. Check the connection and retry without broadening the list.
   For example, selecting `mcp__codex_apps__calendar_list` and `read` saves
   that Calendar read alongside the local tool. Other Calendar reads stay
-  unavailable, even if the app adds them later.
+  unavailable, even if the app adds them later. Each run checks the selected
+  apps' current read summaries, even when reusing a thread. A verified read
+  can run under `writes`, but `prompt` at save time or run time still blocks it.
 - **Changes:** if the account, runtime, tool mapping or access changes, app
   actions can stop. The original owner can replace `toolsAllow` in a fresh
   authenticated turn on the same session and account. Manager edits to

@@ -594,10 +594,16 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 managementAuthority &&
                 opts?.resolveCreatorToolAuthority &&
                 isRecord(patch.payload) &&
-                Object.hasOwn(patch.payload, "toolsAllow")
+                (Object.hasOwn(patch.payload, "toolsAllow") || patch.payload.kind === "script")
               ) {
                 const current = await callGateway<CronJob>("cron.get", gatewayOpts, { id });
+                const inheritsAgentTools =
+                  patch.payload.kind === "script" &&
+                  current.payload.kind === "agentTurn" &&
+                  Array.isArray(current.payload.toolsAllow) &&
+                  !current.payload.toolsAllowIsDefault;
                 if (
+                  (Object.hasOwn(patch.payload, "toolsAllow") || inheritsAgentTools) &&
                   current.owner?.sessionKey === callerIdentity?.sessionKey &&
                   normalizeAccountId(current.owner?.accountId) ===
                     normalizeAccountId(opts?.agentAccountId)

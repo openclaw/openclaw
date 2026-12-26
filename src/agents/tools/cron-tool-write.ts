@@ -386,7 +386,7 @@ async function prepareCronJobUpdateForGateway(
     }
     resolvedAuthority = await params.resolveCreatorToolAuthority({
       signal: params.operationSignal,
-      requestedTools: requestedCronTools(params.patch),
+      requestedTools: requestedCronTools(params.patch, existingRecord),
     });
     params.operationSignal?.throwIfAborted();
     finalPlan = planCronJobUpdatePatch({
@@ -496,6 +496,7 @@ export async function updateCronJobFromAgentTool(params: {
         params.expectedConfigRevision === undefined &&
         isCronJobConfigRevisionConflict(error)
       ) {
+        creatorAuthorityPromise = undefined;
         continue;
       }
       throw error;

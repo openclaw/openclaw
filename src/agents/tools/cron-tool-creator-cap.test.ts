@@ -123,6 +123,21 @@ describe("cron tool creator cap", () => {
     expect(plainJob.payload).toEqual(wakePayload);
   });
 
+  it("rechecks an inherited exact list when an agent turn becomes a script", () => {
+    const patch = { payload: { kind: "script", script: "return {}" } };
+    const plan = (name: string, creatorAuthorityComplete: boolean) =>
+      planCronJobUpdatePatch({
+        patch,
+        currentJob: { payload: { ...agentPayload, toolsAllow: [name] } },
+        creatorToolAllowlist: ["read"],
+        creatorAuthorityComplete,
+      });
+    const native = "mcp__codex_apps__calendar_list";
+    expect(plan(native, false).kind).toBe("needs-creator-authority");
+    expect(() => plan(native, true)).toThrow(/script.*agent turn/i);
+    expect(plan("read", false)).toEqual({ kind: "ready", patch });
+  });
+
   it("captures the creator's tools when a wildcard agent turn becomes a script", () => {
     const patch = readyPatch({
       patch: { payload: { kind: "script", script: "return MCP.notes.read({})" } },

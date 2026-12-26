@@ -148,6 +148,74 @@ it.each(["add", "update"] as const)(
   },
 );
 
+it.each(["add", "update", "conversion"] as const)(
+  "refuses native app selections before a script %s",
+  async (scenario) => {
+    const action = scenario === "add" ? "add" : "update";
+    setRuntimeConfigSnapshot({});
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const runId = "script-native-selection";
+    const { scope, caller, run } = admittedFixture(runId, "local");
+    const native = "mcp__codex_apps__gmail_get_profile";
+    const job = {
+      enabled: false,
+      name: "Script read",
+      sessionTarget: "isolated",
+      schedule: { kind: "every", everyMs: 60_000 },
+      payload:
+        scenario === "conversion"
+          ? { kind: "agentTurn", message: "Read profile", toolsAllow: [native] }
+          : { kind: "script", script: "return {};", toolsAllow: ["read"] },
+    };
+    await run(async () => {
+      const gateway = vi
+        .spyOn(gatewayModule, "callGatewayTool")
+        .mockImplementation(async (method) =>
+          method === "cron.get"
+            ? {
+                ...job,
+                id: "script",
+                owner: { sessionKey: caller.sessionKey },
+                configRevision: "sha256:test",
+              }
+            : { ok: true },
+        );
+      onTestFinished(() => gateway.mockRestore());
+      const resolveCreatorToolAuthority = runWithCronCreatorAuthorityCapabilityResolver({
+        capability: scope,
+        runId,
+        resolve: async (options) => ({
+          tools: options?.requestedTools?.includes(native) ? ["read", native] : ["read"],
+          provenance: { version: 1, source: "final-executable-surface" },
+        }),
+        run: () => bindActiveCronCreatorAuthorityResolver(runId),
+      });
+      const tool = createCronTool({
+        runId,
+        agentSessionKey: caller.sessionKey,
+        creatorToolAllowlist: ["read"],
+        resolveCreatorToolAuthority,
+      });
+      const toolsAllow = [native];
+      const input =
+        scenario === "add"
+          ? { job: { ...job, payload: { ...job.payload, toolsAllow } } }
+          : {
+              job: {
+                payload:
+                  scenario === "conversion"
+                    ? { kind: "script", script: "return {};" }
+                    : { toolsAllow },
+              },
+            };
+      await expect(
+        tool.execute("script", { action, id: "script", toolsAllowMode: "exact", ...input }),
+      ).rejects.toThrow(/script.*agent turn/i);
+      expect(gateway.mock.calls.map(([method]) => method)).not.toContain(`cron.${action}`);
+    });
+  },
+);
+
 it("retains management construction before late admission without granting another caller or settled turn", async () => {
   const runId = "late-cli-owner";
   const caller = admittedCaller(runId);

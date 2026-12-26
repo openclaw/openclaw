@@ -335,6 +335,64 @@ describe("scheduled Codex app authority", () => {
     );
   });
 
+  it.each([
+    ["writes", "auto", "auto", "auto"],
+    ["auto", "writes", "auto", "auto"],
+    ["prompt", "writes", "prompt", "prompt"],
+    ["writes", "prompt", "auto", "prompt"],
+  ])("preserves the exact read approval from %s to %s", async (before, after, stored, active) => {
+    const inventory = [withReads("calendar", "list")];
+    const client = (approval_mode: string) =>
+      policyClient({
+        inventory,
+        tools: { "calendar-list": read },
+        config: { apps: { calendar: { tools: { "calendar-list": { approval_mode } } } } },
+      });
+    const captured = await capture(client(before), { requestedTools });
+    expect(captured?.payload).toMatchObject({
+      apps: [{ tools: { "calendar-list": stored } }],
+    });
+    const current = await readCurrentCodexScheduledAppPolicy({
+      request: client(after),
+      appInventory: inventory,
+    });
+    const replay = intersectCodexPluginThreadConfigWithScheduledAuthority(
+      threadConfig(true),
+      captured,
+      current,
+      requestedTools,
+    );
+    expectCalendarTools(replay, { "calendar-list": { enabled: true, approval_mode: active } });
+  });
+
+  it("checks the selected summary again on a retained scheduled thread", async () => {
+    const tools = { "calendar-list": read };
+    const current = policyClient({ inventory: [withReads("calendar", "list")], tools });
+    const removed = policyClient({ inventory: [appMetadata("calendar")], tools });
+    const captured = await capture(current, { requestedTools });
+    let request = current;
+    const provider = preparePluginThreadConfigForTest(
+      codexPluginConfig({ allow_all_plugins: true }),
+      "scheduled-retained",
+      captured,
+    )({
+      requestTimeoutMs: 5_000,
+      signal: new AbortController().signal,
+      client: { request: (...args: Parameters<typeof current>) => request(...args) } as never,
+      scheduledRuntimeAuthority: captured,
+      requestedTools,
+    });
+    const thread = { threadId: "retained" };
+    expectCalendarTools(await provider.build(thread), { "calendar-list": { enabled: true } });
+    request = removed;
+    await expect(provider.build(thread)).rejects.toThrow(/no longer available/);
+    expect(removed).toHaveBeenCalledWith(
+      "app/read",
+      { threadId: "retained", appIds: ["calendar"], includeTools: true },
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
+  });
+
   it("uses the displayed connector namespace and strips a raw connector ID prefix", async () => {
     const calendar = { ...read, _meta: { ...read._meta, connector_name: "Work Calendar" } };
     const request = policyClient({
