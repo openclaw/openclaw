@@ -4,9 +4,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
@@ -218,6 +220,20 @@ async function stagePreparedCandidate(
     return resolvedModel;
   }
   const ref = parseInferenceRef(resolvedModel);
+  const accountOnly = ctx.params.kind === "api-key" && ctx.params.selectModel === false;
+  if (accountOnly) {
+    const existing = resolveMergedModelProviderConfig(ctx.cfg, ref.provider)?.baseUrl;
+    const proposed = resolveMergedModelProviderConfig(params.config, ref.provider)?.baseUrl;
+    if (
+      existing &&
+      proposed &&
+      normalizeCatalogRouteBaseUrl(existing) !== normalizeCatalogRouteBaseUrl(proposed)
+    ) {
+      return {
+        error: `This sign-in uses a different endpoint for ${ref.provider}. Choose a sign-in for the configured endpoint, or change the provider endpoint explicitly before adding this account.`,
+      };
+    }
+  }
   const normalizedModel = params.provider
     ?.normalizeModelId?.({ provider: ref.provider, modelId: ref.model })
     ?.trim();
@@ -294,6 +310,7 @@ async function stagePreparedCandidate(
   const config = projectSetupInferenceConfig({
     base: ctx.cfg,
     prepared: preparedConfig,
+    accountOnly,
     modelRef,
     sourceModelRef: resolvedModel,
     agentId: ctx.routeAgentId,

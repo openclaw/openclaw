@@ -62,6 +62,40 @@ async function startAndCancelSignIn(
 
 describe("ModelSetupPage first-run activation ownership", () => {
   useFirstRunFixtures("test-device-key");
+  it.each([true, false])("sends manual key selection intent (first run: %s)", async (firstRun) => {
+    const { context, client, request } = createFirstRunContext();
+    request.mockResolvedValue(activated("provider/verified"));
+    const { page } = await mountDetection(
+      context,
+      client,
+      { manualProviders: [{ id: "provider", label: "Provider" }] },
+      firstRun,
+    );
+    page.discoveryOpen = true;
+    await page.updateComplete;
+    await enterManualKey(page, "provider", "test-only-key");
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith(
+        "openclaw.setup.activate.start",
+        {
+          sessionId: expect.any(String),
+          agentId: "main",
+          kind: "api-key",
+          authChoice: "provider",
+          apiKey: "test-only-key",
+          ...(firstRun ? {} : { selectModel: false }),
+        },
+        { timeoutMs: null },
+      ),
+    );
+    if (firstRun) {
+      await waitForOnboarding(context);
+    } else {
+      await waitForText(page, "Account added");
+      expect(page.textContent).not.toContain("Active model");
+    }
+  });
+
   it("keeps first-run activation owned through an equivalent route-data refresh", async () => {
     const { context, client, request } = createFirstRunContext();
     const response = createDeferred<unknown>();

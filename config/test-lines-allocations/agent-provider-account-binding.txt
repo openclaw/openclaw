@@ -1,0 +1,3 @@
+118
+# Covers account-only activation, endpoint conflicts, credential scope and the
+# existing-agent versus first-run setup controls.

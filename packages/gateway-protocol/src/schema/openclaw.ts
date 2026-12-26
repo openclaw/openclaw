@@ -345,6 +345,7 @@ export const SystemAgentSetupVerifyResultSchema = Type.Union([
 ]);
 
 export const SystemAgentSetupActivateParamsSchema = closedObject({
+  selectModel: Type.Optional(Type.Literal(false)),
   modelTarget: Type.Optional(Type.Literal("utility")),
   agentId: Type.Optional(NonEmptyString),
   kind: Type.Union([...SetupInferenceKind.anyOf, Type.Literal("api-key")]),
