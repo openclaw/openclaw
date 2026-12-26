@@ -207,6 +207,7 @@ export function resolveCronFallbackPolicy(
   if (!job || !resolveCronSubscriptionPin(job, undefined)) {
     return undefined;
   }
+  const initialProfileId = current.authProfileId;
   let substitute: string | undefined;
   return {
     stopAfterAttempt(attempt, error, pin) {
@@ -221,13 +222,15 @@ export function resolveCronFallbackPolicy(
       return attempt.reason === "auth" || attempt.reason === "auth_permanent";
     },
     resolveCandidatePin(candidate, auth) {
+      const saved = resolveCronSubscriptionPin(job, candidate.provider);
+      const restoreSubscription =
+        candidate.routeOrigin === "configured-fallback" && saved === initialProfileId;
       const pin = resolveCronFallbackAuth(
         job,
         current,
         candidate.provider,
-        candidate.configuredFallbackProfileId,
+        candidate.configuredFallbackProfileId ?? (restoreSubscription ? saved : undefined),
       )?.authProfileId;
-      const saved = resolveCronSubscriptionPin(job, candidate.provider);
       const selected =
         pin ?? (candidate.provider === current.provider ? current.authProfileId : undefined);
       const credential = selected ? auth?.store.profiles[selected] : undefined;
