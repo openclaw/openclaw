@@ -138,8 +138,6 @@ export function historyReplacement(
     : "incomplete";
 }
 
-const heldHistoryGapResponses = new WeakSet<object>();
-
 export function prepareHeldHistory(
   state: ChatHistoryHost,
   res: ChatHistoryResult,
@@ -151,6 +149,7 @@ export function prepareHeldHistory(
     previousMessages: unknown[];
     visibleMessages: unknown[];
     nextPagination: ChatHistoryPagination;
+    refilled?: boolean;
   },
 ) {
   const {
@@ -161,6 +160,7 @@ export function prepareHeldHistory(
     previousMessages,
     visibleMessages,
     nextPagination,
+    refilled,
   } = options;
   const previousSessionId = state.currentSessionId ?? null;
   const retainsTranscriptIdentity =
@@ -170,7 +170,7 @@ export function prepareHeldHistory(
   const tail =
     retainsTranscriptIdentity && heldSession
       ? reconcileHistoryTail({
-          ...(heldHistoryGapResponses.has(res) ? { refilled: true as const } : { refilled: false }),
+          refilled: refilled === true,
           sameLeaf:
             state.chatDisplayedLeafEntryId === undefined ||
             state.chatDisplayedLeafEntryId === nextDisplayedLeafEntryId,
@@ -548,12 +548,9 @@ function reconcileHistoryTail(options: {
     const identity = nativeHistoryMessageIdentity(message);
     return identity != null && !previousIdentities.has(identity);
   });
-  const useRefillContinuation =
-    options.refilled &&
-    ((prefix.length === 0 && refillExtended) ||
-      (prefix.length > 0 && !options.previousPagination.hasMore && options.nextPagination.hasMore));
+  const useRefillContinuation = options.refilled && (prefix.length > 0 || refillExtended);
   return {
-    retainedBoundary: true,
+    ...(useRefillContinuation ? {} : { retainedBoundary: true as const }),
     messages: [...prefix, ...messages],
     pagination: useRefillContinuation
       ? {
@@ -600,7 +597,10 @@ function heldHistoryGap(options: {
     ) {
       return null;
     }
-    const limit = pageStart - Math.max(0, previous.totalMessages - HELD_HISTORY_OVERLAP);
+    const overlapBase = previous.hasMore
+      ? Math.max(0, previous.totalMessages - HELD_HISTORY_OVERLAP)
+      : 0;
+    const limit = pageStart - overlapBase;
     return limit <= CHAT_HISTORY_OLDER_PAGE_LIMIT ? { cursor: next.olderCursor, limit } : null;
   }
   const edge = oldestPositionedHistoryMessage(options.result.messages ?? []);
@@ -664,15 +664,13 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   if (!older || older.windowReset || historySessionId(older) !== historySessionId(tail)) {
     return tail;
   }
-  const filled = {
+  return {
     ...tail,
     messages: prependUniqueNativeMessages(older.messages ?? [], tail.messages ?? []),
     hasMore: older.hasMore,
     olderCursor: older.olderCursor,
     nextOffset: older.nextOffset,
   };
-  heldHistoryGapResponses.add(filled);
-  return filled;
 }
 
 function resetHistoryVisibility(

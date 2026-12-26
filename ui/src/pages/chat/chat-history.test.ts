@@ -962,7 +962,7 @@ it.each([
     total: 2090,
     older: 1935,
     limit: 76,
-    olderCursor: "older:held",
+    olderCursor: "older:gap",
   },
   {
     name: "exactly where they end",
@@ -971,7 +971,7 @@ it.each([
     total: 2030,
     older: 1935,
     limit: 16,
-    olderCursor: "older:held",
+    olderCursor: "older:gap",
   },
   {
     name: "with fewer than 16",
@@ -1034,7 +1034,7 @@ it.each([
   expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor });
 });
 
-it("keeps backscroll available when a complete cached prefix joins a cursorless refill", async () => {
+it("refreshes the whole cached range and keeps a late import in order", async () => {
   const row = (seq: number) =>
     message("assistant", `row ${seq}`, {
       id: `row-${seq}`,
@@ -1043,42 +1043,56 @@ it("keeps backscroll available when a complete cached prefix joins a cursorless 
     });
   const rows = (first: number, last: number) =>
     Array.from({ length: last - first + 1 }, (_, index) => row(first + index));
+  const late = message("assistant", "late import", {
+    id: "late-import",
+    seq: 1000,
+    importedFrom: "claude-cli",
+    cliSessionId: "cli-session",
+    externalId: "late-import",
+  });
+  const completeRange = [...rows(1, 4), late, ...rows(5, 139)];
   const state = createState({ messages: [] });
   state.currentSessionId = "session";
   state.chatDisplayedLeafEntryId = "leaf-old";
   state.chatMessages = rows(1, 24);
   state.chatHistoryPagination = { hasMore: false, totalMessages: 24 };
   const sessionInfo = { ...historySession, activeLeafEntryId: "leaf-new" };
-  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) =>
-    (params as { cursor?: string }).cursor === "older:tail"
-      ? {
-          messages: rows(9, 59),
-          hasMore: true,
-          olderCursor: "older:gap",
-          nextOffset: 131,
-          totalMessages: 139,
-          sessionInfo,
-        }
-      : {
-          messages: rows(60, 139),
-          hasMore: true,
-          olderCursor: "older:tail",
-          nextOffset: 80,
-          totalMessages: 139,
-          sessionInfo,
-        },
-  );
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
+    const cursor = (params as { cursor?: string; limit?: number }).cursor;
+    if (cursor !== "older:tail") {
+      return {
+        messages: rows(60, 139),
+        hasMore: true,
+        olderCursor: "older:tail",
+        nextOffset: 80,
+        totalMessages: 140,
+        sessionInfo,
+      };
+    }
+    const limit = (params as { limit?: number }).limit ?? 51;
+    const startSeq = 61 - limit;
+    const page = [
+      ...(startSeq <= 4 ? rows(1, 4) : []),
+      ...(startSeq <= 4 ? [late] : []),
+      ...rows(Math.max(5, startSeq), 59),
+    ];
+    return {
+      messages: page,
+      hasMore: startSeq > 1,
+      ...(startSeq > 1 ? { olderCursor: "older:before-start" } : {}),
+      nextOffset: limit + 80,
+      totalMessages: 140,
+      sessionInfo,
+    };
+  });
   await loadChatHistory(state);
   expect(request).toHaveBeenCalledWith(
     "chat.history",
-    expect.objectContaining({ cursor: "older:tail" }),
+    expect.objectContaining({ cursor: "older:tail", limit: 60 }),
     expect.anything(),
   );
-  expect(state.chatMessages).toEqual(rows(1, 139));
-  expect(state.chatHistoryPagination).toMatchObject({
-    hasMore: true,
-    olderCursor: "older:gap",
-  });
+  expect(state.chatMessages).toEqual(completeRange);
+  expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 140 });
 });
 
 it("clears live projection ownership after history access is denied", async () => {

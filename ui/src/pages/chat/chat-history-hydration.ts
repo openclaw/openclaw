@@ -366,6 +366,7 @@ export async function hydrateChatHistory(
   let beforeReset = recovered?.beforeReset;
   let resetRunId = turn?.runId;
   let beforeCursorRead = recovered?.beforeCursorRead;
+  let heldGapRefilled = false;
   const rememberRead = (failure?: ResetRead["failure"]) => {
     const owner = resetOwner ?? failure;
     if (owner) {
@@ -634,6 +635,7 @@ export async function hydrateChatHistory(
       heldSession &&
       fillHeldHistoryGap
     ) {
+      const beforeHeldGapFill = response;
       response = await fillHeldHistoryGap(
         state,
         client,
@@ -644,6 +646,7 @@ export async function hydrateChatHistory(
         read.signal,
         Boolean(beforeReset),
       );
+      heldGapRefilled = response !== beforeHeldGapFill;
       if (!isCurrent()) {
         return undefined;
       }
@@ -866,6 +869,7 @@ export async function hydrateChatHistory(
       previousMessages: previousTerminalMessages,
       visibleMessages,
       nextPagination,
+      refilled: heldGapRefilled,
     });
     const reconciledHistory = held?.tail;
     const authoritativeMessages = reconciledHistory?.messages ?? visibleMessages;
