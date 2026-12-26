@@ -46,7 +46,9 @@ describe("memory maintenance reindex backoff", () => {
     const fields = manager as unknown as {
       syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
       awaitManagerIdle(): Promise<void>;
+      processSessionUpdateBatch(): Promise<void>;
     };
+    const passes = vi.spyOn(fields, "processSessionUpdateBatch");
     memoryIndexFixtureWriter(manager).exec(oldChunking);
     await reviseMemory("first");
     const time = clock();
@@ -56,9 +58,6 @@ describe("memory maintenance reindex backoff", () => {
     const searchPublished = async (attempts?: number) => {
       const results = await manager.search("zebra", { minScore: 0 });
       expect(results.some((entry) => entry.path === "memory/2026-01-12.md")).toBe(true);
-      await new Promise((resolve) => {
-        setTimeout(resolve, 25);
-      });
       await fields.awaitManagerIdle();
       if (attempts !== undefined) {
         expect(embedding).toHaveBeenCalledTimes(attempts);
@@ -70,7 +69,13 @@ describe("memory maintenance reindex backoff", () => {
       await searchPublished(attempts);
       expect(manager.status().lastSyncError).toContain("full rebuild failed");
       time.now += delay - 1;
-      await searchPublished(attempts);
+      const before = passes.mock.calls.length;
+      await searchPublished();
+      await vi.waitFor(() => expect(passes.mock.calls.length).toBeGreaterThan(before), {
+        timeout: 10_000,
+      });
+      await fields.awaitManagerIdle();
+      expect(embedding).toHaveBeenCalledTimes(attempts);
       time.now += 1;
       await manager.search("zebra", { minScore: 0 });
       await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(attempts + 1), {
