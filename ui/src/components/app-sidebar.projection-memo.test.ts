@@ -951,6 +951,48 @@ describe("sidebar projection memo", () => {
     expect(localStorage.getItem(storageKey)).toBe(saved);
   });
 
+  it("keeps a saved group collapsed when an older sidebar snapshot is restored", async () => {
+    const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
+    const saved = JSON.stringify(["category:Alpha"]);
+    localStorage.setItem(storageKey, saved);
+    const { sidebar, sessions } = await mount([session("alpha", { category: "Alpha" })]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const expanded = () =>
+      sidebar
+        .querySelector('[data-session-section="category:Alpha"] .sidebar-session-group-toggle')
+        ?.getAttribute("aria-expanded");
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "category",
+      sections: [
+        {
+          id: "category:Alpha",
+          category: "Alpha",
+          rows: [],
+          totalRowCount: 1,
+          visibleRowCount: 1,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 1,
+          renderHeader: true,
+        },
+      ],
+    });
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(expanded()).toBe("false");
+
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).toBeNull();
+    expect(expanded()).toBe("false");
+    expect(localStorage.getItem(storageKey)).toBe(saved);
+  });
+
   it("reuses a held roster without enumerating it for each navigation read", async () => {
     const first = session("first");
     const { sidebar } = await mount([first]);
