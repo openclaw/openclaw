@@ -552,6 +552,38 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     },
   );
 
+  it.each([
+    { root: "read-only", options: "{}", volatile: "true", unsynced: true },
+    { root: "writable", options: "{}", volatile: "true", unsynced: false },
+    {
+      root: "read-only",
+      options: '{"overlay.mountopt":"nodev"}',
+      volatile: "true",
+      unsynced: false,
+    },
+    { root: "read-only", options: "{}", volatile: "false", unsynced: false },
+  ])(
+    "starts and restarts a sandbox without a disk flush only when that is safe: %j",
+    async ({ root, options, volatile, unsynced }) => {
+      cfg.backend = "podman";
+      cfg.docker.readOnlyRoot = root === "read-only";
+      spawnState.readOnlyRoot = cfg.docker.readOnlyRoot;
+      spawnState.podmanInfo = `true\tfalse\t\t5.7.0\t${options}\t${volatile}\n`;
+      prepareCreation(true);
+      await ensure(podmanParams());
+      registryMocks.readRegistryEntry.mockResolvedValue(
+        registryMocks.updateRegistry.mock.calls.at(-1)?.[0],
+      );
+      spawnState.inspectRunning = false;
+      await ensure(podmanParams());
+      const flagged = spawnState.calls.filter((call) =>
+        call.globalArgs.includes("overlay.mountopt=volatile"),
+      );
+      expect(calls("start")).toHaveLength(2);
+      expect(flagged).toEqual(unsynced ? calls("start") : []);
+    },
+  );
+
   it("rejects a preselected Podman target that changed before allocation", async () => {
     await expect(
       ensure({

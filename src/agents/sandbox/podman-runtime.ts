@@ -24,6 +24,8 @@ export type PodmanSandboxRuntimeInfo = {
   rootless: boolean;
   target: SandboxContainerEngineTarget;
   version: string;
+  /** Global arguments that start a container without a flush of the whole host disk when it stops. */
+  unsyncedRootArgs?: string[];
 };
 
 function hashPodmanTarget(kind: "machine" | "socket", ...parts: string[]): string {
@@ -254,21 +256,35 @@ async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo
   const result = await probePodman([
     "info",
     "--format",
-    "{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}",
+    '{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}\t{{json .Store.GraphOptions}}\t{{index .Store.GraphStatus "Supports volatile"}}',
   ]);
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
     throw new Error(`Failed to inspect Podman user namespace mode: ${detail}`);
   }
-  const [rootless = "", serviceIsRemote = "", remoteSocketPath = "", version = ""] = result.stdout
-    .trim()
-    .split("\t", 4);
+  const [
+    rootless = "",
+    serviceIsRemote = "",
+    remoteSocketPath = "",
+    version = "",
+    storageOptions = "",
+    supportsVolatile = "",
+  ] = result.stdout.trim().split("\t", 6);
   let machine = false;
   let target: SandboxContainerEngineTarget = { key: "local", globalArgs: [] };
   if (serviceIsRemote === "true") {
     ({ machine, target } = await assertSupportedPodmanConnection(remoteSocketPath));
   }
-  return { machine, rootless: rootless === "true", target, version };
+  // `--storage-opt` replaces every configured storage option, and a remote client has no such flag.
+  const canSkipSync =
+    serviceIsRemote !== "true" && storageOptions === "{}" && supportsVolatile === "true";
+  return {
+    machine,
+    rootless: rootless === "true",
+    target,
+    version,
+    ...(canSkipSync ? { unsyncedRootArgs: ["--storage-opt", "overlay.mountopt=volatile"] } : {}),
+  };
 }
 
 export async function validateSandboxContainerEngineTarget(

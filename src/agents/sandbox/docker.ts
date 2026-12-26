@@ -254,6 +254,17 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
+  const start = (rootIsReadOnly: boolean) =>
+    execContainer(
+      rootIsReadOnly && podmanRuntimeInfo?.unsyncedRootArgs
+        ? {
+            ...engine,
+            globalArgs: [...(engine.globalArgs ?? []), ...podmanRuntimeInfo.unsyncedRootArgs],
+          }
+        : engine,
+      ["start", containerId],
+      { assertCurrent: params.assertCurrent },
+    );
   const now = Date.now();
   const needsSetupReservation =
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
@@ -407,7 +418,7 @@ async function ensureSandboxContainerLifecycle<T>(
       }
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(params.cfg.docker.readOnlyRoot);
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
         params.assertCurrent?.();
@@ -468,7 +479,7 @@ async function ensureSandboxContainerLifecycle<T>(
         allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
       });
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(readOnlyRoot);
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_publish");

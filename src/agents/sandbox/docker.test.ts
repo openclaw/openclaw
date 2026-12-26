@@ -196,7 +196,7 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
 
   it("allows rootful Podman Machine connections", async () => {
     const uri = "ssh://root@127.0.0.1:60000/run/podman/podman.sock";
-    spawnState.podmanInfo = "false\ttrue\t\t5.0.0\n";
+    spawnState.podmanInfo = "false\ttrue\t\t5.0.0\t{}\ttrue\n";
     selectConnection("podman-machine-default-root", uri, "/tmp/podman-machine-default");
     spawnState.podmanMachines = JSON.stringify([machineInfo()]);
     await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).resolves.toEqual({
