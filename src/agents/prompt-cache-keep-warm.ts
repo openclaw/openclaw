@@ -18,6 +18,7 @@ import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { isSessionTranscriptReplayMetadataType } from "../config/sessions/session-transcript-replay.types.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
@@ -972,7 +973,9 @@ async function summarizeIdleSession(params: {
       : pathEntries
           .slice(cut)
           .find(
-            (entry) => entry.type !== "custom" || entry.customType !== "openclaw.system-prompt",
+            (entry) =>
+              entry.type !== "custom" ||
+              !isSessionTranscriptReplayMetadataType(entry.type, entry.customType),
           );
   return {
     ok: true,
@@ -980,7 +983,7 @@ async function summarizeIdleSession(params: {
     ...(result
       ? {
           summary: {
-            // Ordinary history reads omit saved prompts, so a summary must not start at one.
+            // Ordinary history reads omit custom metadata, so a summary must not start there.
             result: firstKept ? { ...result, firstKeptEntryId: firstKept.id } : result,
             endedAt,
             expiresAt,
@@ -1419,6 +1422,10 @@ async function recordCacheTouch(
   );
 }
 
+/** A reset chat keeps its session key and gets a new lifecycle revision. */
+const earlyPauseKey = (session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>) =>
+  `${session.key}\0${session.entry.lifecycleRevision ?? ""}`;
+
 async function writeEarlySummary(
   cfg: OpenClawConfig,
   candidate: Candidate,
@@ -1452,7 +1459,7 @@ async function writeEarlySummary(
     const own =
       held.route.provider === series.route.provider && held.route.model === series.route.model;
     if (own && observed.heldCurrent && held.result.tokensBefore >= trigger - 2 * lead) {
-      return true;
+      return held.notesDue === true;
     }
   }
   using preparation = state.held.prepare(key, target, source.storePath);
@@ -1488,7 +1495,7 @@ async function writeEarlySummary(
     return false;
   }
   if (!outcome.summary) {
-    state.earlyPausedUntil.set(key, Date.now() + PROVIDER_BACKOFF_MS);
+    state.earlyPausedUntil.set(earlyPauseKey(session), Date.now() + PROVIDER_BACKOFF_MS);
     return false;
   }
   const current = await readCandidateSession(candidate, signal);
@@ -1551,6 +1558,11 @@ export async function startEarlySummary(
   if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
     return undefined;
   }
+  for (const [paused, until] of state.earlyPausedUntil) {
+    if (until <= Date.now()) {
+      state.earlyPausedUntil.delete(paused);
+    }
+  }
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   const promptTokens = resolveFreshSessionTotalTokens(session?.entry);
   const contextWindow = session?.entry.contextTokens;
@@ -1581,11 +1593,10 @@ export async function startEarlySummary(
   if (
     state.early.has(key) ||
     state.early.size >= MAX_EARLY_SUMMARIES ||
-    (state.earlyPausedUntil.get(key) ?? 0) > Date.now()
+    state.earlyPausedUntil.has(earlyPauseKey(session))
   ) {
     return undefined;
   }
-  state.earlyPausedUntil.delete(key);
   const cancelled = new AbortController();
   const work = AbortSignal.any([signal, cancelled.signal]);
   const done = runWithGatewayIndependentRootWorkAdmission(

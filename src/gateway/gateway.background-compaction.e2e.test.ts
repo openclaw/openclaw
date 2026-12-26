@@ -371,6 +371,20 @@ it("does not ask again after each reply when the summary was unusable", async ()
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("summarizes a chat that was reset after an unusable summary", async () => {
+  await start();
+  const key = "agent:main:reset-after-unusable";
+  summaries = "unusable";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1));
+  await settled();
+  await waitForSessionMaintenance(key);
+  await chat.client.request("sessions.reset", { key });
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+}, 180_000);
+
 it("applies a summary that was ready before a restart", async () => {
   await start();
   const key = "agent:main:restarted";
