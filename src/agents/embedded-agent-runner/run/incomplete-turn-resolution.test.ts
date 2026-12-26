@@ -1,7 +1,7 @@
 import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
-import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,

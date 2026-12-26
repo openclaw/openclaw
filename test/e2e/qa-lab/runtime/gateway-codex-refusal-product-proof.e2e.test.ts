@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, onTestFailed } from "vitest";
-import { PROVIDER_REFUSAL_NOTICE } from "../../../../src/shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../../src/shared/provider-refusal-notice.test-support.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../../src/state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../../../../src/test-utils/bundled-plugin-public-surface.js";

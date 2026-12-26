@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
-import { PROVIDER_REFUSAL_NOTICE } from "../shared/assistant-error-format.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../shared/provider-refusal-notice.test-support.js";
 import type {
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,

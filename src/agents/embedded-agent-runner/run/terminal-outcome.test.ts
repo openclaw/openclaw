@@ -1,6 +1,6 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
-import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import {
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,

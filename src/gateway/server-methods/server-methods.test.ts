@@ -28,8 +28,8 @@ import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support
 import { readExecApprovalsSnapshot } from "../../infra/exec-approvals.js";
 import { buildSystemRunApprovalBinding } from "../../infra/system-run-approval-binding.js";
 import { resetLogger, setLoggerOverride } from "../../logging.js";
-import { PROVIDER_REFUSAL_NOTICE } from "../../shared/assistant-error-format.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields as expectRecordFields } from "../../test-utils/mock-call-assertions.js";
 import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { setGatewayDedupeEntry, waitForAgentJob } from "../agent-turn/agent-job.js";

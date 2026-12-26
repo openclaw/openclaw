@@ -5,8 +5,8 @@ import {
   isProviderRefusalNoticeText,
   POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
   PROVIDER_CYBER_POLICY_NOTICE,
-  PROVIDER_REFUSAL_NOTICE,
 } from "../../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import { readAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import { createSettledProviderFailureAttempt } from "./settled-turn-finalization.test-support.js";
 import { prepareAttempt } from "./terminal-preparation.test-support.js";

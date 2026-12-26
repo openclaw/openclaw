@@ -9,7 +9,7 @@ import {
   createSessionProviderReview,
   issueProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
-import { PROVIDER_REFUSAL_NOTICE } from "../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { hasRecordedModelFallbackStop } from "../failover-error.js";

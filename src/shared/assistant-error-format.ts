@@ -71,7 +71,7 @@ const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
 export const PROVIDER_CYBER_POLICY_NOTICE =
   "The provider stopped this reply under its cybersecurity policy. Check any tool results first.";
-export const PROVIDER_REFUSAL_NOTICE =
+const PROVIDER_REFUSAL_NOTICE =
   "The AI model declined to answer. This can happen with ordinary requests, so please try again.";
 
 export function withToolSideEffectsNotice(text: string): string {
