@@ -1,10 +1,10 @@
 import Foundation
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct AgentAvatarPresentationTests {
     @Test @MainActor
@@ -36,6 +36,38 @@ struct AgentAvatarPresentationTests {
         #expect(model.agentAvatarImage(for: "main") == nil)
         #expect(model.chatPresentation.presentationAgentAvatar == nil)
         #expect(model.chatPresentation.presentationAgentBadge == "🦞")
+    }
+
+    @Test @MainActor
+    func `a chat holding an unsaved attachment still follows its agent's portrait`() async throws {
+        let model = NodeAppModel()
+        model.enterScreenshotFixtureMode()
+        defer { model.disconnectGateway() }
+        func portrait(_ color: UIColor) -> String {
+            let png = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).pngData { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+            }
+            return "data:image/png;base64," + png.base64EncodedString()
+        }
+        model.gatewayAgents = [Self.agent(avatar: portrait(.magenta))]
+        await model.refreshAgentAvatars(model.agentAvatarRequest)
+        let first = try #require(model.chatPresentation.presentationAgentAvatar)
+
+        let chat = try #require(model.chatPresentation.viewModel)
+        chat.beginAttachmentStaging()
+        #expect(chat.isAttachmentOwnerPinned)
+        model.gatewayAgents = [Self.agent(avatar: portrait(.green))]
+        await model.refreshAgentAvatars(model.agentAvatarRequest)
+        let second = try #require(model.agentAvatarImage(for: "main"))
+        #expect(second !== first)
+        #expect(model.chatPresentation.presentationAgentAvatar === second)
+
+        model.gatewayAgents = [Self.agent(id: "main", name: "Portrait", identity: ["emoji": AnyCodable("🦞")])]
+        await model.refreshAgentAvatars(model.agentAvatarRequest)
+        #expect(model.chatPresentation.presentationAgentAvatar == nil)
+        #expect(model.chatPresentation.presentationAgentBadge == "🦞")
+        chat.endAttachmentStaging()
     }
 
     @Test func `agent portraits use the configured Gateway image instead of treating an image path as badge text`() {

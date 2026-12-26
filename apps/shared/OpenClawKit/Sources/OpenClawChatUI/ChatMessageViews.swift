@@ -392,8 +392,35 @@ struct ChatAgentAvatar: View {
     let name: String?
     let tint: Color?
     var size: CGFloat = 30
+    var image: OpenClawPlatformImage?
 
     var body: some View {
+        self.artwork
+            .overlay(
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+            .shadow(color: (self.tint ?? OpenClawChatTheme.accent).opacity(0.18), radius: 8, y: 4)
+            .accessibilityLabel(self.name.map {
+                String(
+                    format: String(localized: "%@ avatar"),
+                    $0)
+            } ?? String(localized: "Agent avatar"))
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
+        if let image {
+            OpenClawPlatformImageFactory.image(image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: self.size, height: self.size)
+                .clipShape(Circle())
+        } else {
+            self.badge
+        }
+    }
+
+    private var badge: some View {
         Text(self.displayText)
             .font(OpenClawChatTypography.avatar(size: self.fontSize))
             .foregroundStyle(.white)
@@ -410,15 +437,6 @@ struct ChatAgentAvatar: View {
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing)))
-            .overlay(
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
-            .shadow(color: (self.tint ?? OpenClawChatTheme.accent).opacity(0.18), radius: 8, y: 4)
-            .accessibilityLabel(self.name.map {
-                String(
-                    format: String(localized: "%@ avatar"),
-                    $0)
-            } ?? String(localized: "Agent avatar"))
     }
 
     private var displayText: String {
@@ -451,7 +469,8 @@ struct ChatAssistantAvatar: View {
             text: self.identity.avatarText,
             name: self.identity.name,
             tint: self.identity.avatarTint,
-            size: self.size)
+            size: self.size,
+            image: self.identity.avatarImage)
     }
 }
 
@@ -462,6 +481,7 @@ struct ChatAssistantIdentity: Equatable {
     var recoveryName: String?
     var avatarText: String?
     var avatarTint: Color?
+    var avatarImage: OpenClawPlatformImage?
 }
 
 extension EnvironmentValues {
