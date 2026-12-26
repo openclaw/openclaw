@@ -314,14 +314,7 @@ export type CliCompactionMeasurement = {
 
 export type CliBackendParsedJsonlLifecycleEvent =
   | { kind: "compaction"; phase: "start" }
-  | ({ kind: "compaction"; phase: "end"; completed: boolean } & CliCompactionMeasurement)
-  | {
-      kind: "retry";
-      attempt: number;
-      maxRetries: number;
-      delayMs: number;
-      reason: "rate_limit" | "overloaded" | "server_error" | "timeout";
-    };
+  | ({ kind: "compaction"; phase: "end"; completed: boolean } & CliCompactionMeasurement);
 
 export type CliBackendParseJsonlLifecycleEvent = (
   line: string,
@@ -331,6 +324,18 @@ export type CliBackendParseJsonlLifecycleEvent = (
   | readonly CliBackendParsedJsonlLifecycleEvent[]
   | null
   | undefined;
+
+export type CliBackendParsedJsonlRetryEvent = {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  reason: "rate_limit" | "overloaded" | "server_error" | "timeout";
+};
+
+export type CliBackendParseJsonlRetryEvent = (
+  line: string,
+  ctx: CliBackendParseJsonlEventContext,
+) => CliBackendParsedJsonlRetryEvent | null | undefined;
 
 export type CliBackendAuthEpochMode = "combined" | "profile-only";
 
@@ -444,6 +449,7 @@ type CliBackendPluginBase = {
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   classifyErrorCode?: (message: string) => string | undefined;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  parseJsonlRetryEvent?: CliBackendParseJsonlRetryEvent;
   nativeToolMode?: CliBackendNativeToolMode;
   hostOwnedTools?: readonly string[];
   sideQuestionToolMode?: CliBackendSideQuestionToolMode;

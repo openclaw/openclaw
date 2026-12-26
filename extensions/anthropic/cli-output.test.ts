@@ -75,7 +75,7 @@ const retryRecord = {
   error: "server_error",
 };
 const parseRetry = (fields: Record<string, unknown>) =>
-  backend.parseJsonlLifecycleEvent?.(JSON.stringify({ ...retryRecord, ...fields }), context);
+  backend.parseJsonlRetryEvent?.(JSON.stringify({ ...retryRecord, ...fields }), context);
 
 it.each([
   [500, "server_error", "server_error"],
@@ -86,7 +86,6 @@ it.each([
   [null, "unknown", "timeout"],
 ])("reports a Claude retry after status %s (%s) as %s", (error_status, error, reason) => {
   expect(parseRetry({ error_status, error })).toEqual({
-    kind: "retry",
     attempt: 3,
     maxRetries: 10,
     delayMs: 2_326,

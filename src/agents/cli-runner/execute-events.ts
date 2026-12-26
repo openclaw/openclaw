@@ -11,6 +11,7 @@ import {
 } from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { markToolExecutionLivenessDiagnosticEvent } from "../../infra/diagnostic-tool-execution-liveness.js";
+import type { CliBackendParsedJsonlRetryEvent } from "../../plugins/cli-backend.types.js";
 import { projectProgressCardChannelUpdate } from "../../session-cards/progress-card-channel-summary.js";
 import { isAgentPlanProgressToolName } from "../../session-cards/progress-card-input.js";
 import { projectAgentActivityItem } from "../agent-activity-presentation.js";
@@ -24,7 +25,6 @@ import { peekAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.j
 import type {
   CliCompactionDelta,
   CliOutput,
-  CliRetryEvent,
   CliStreamingDelta,
   CliThinkingDelta,
   CliThinkingProgress,
@@ -518,7 +518,12 @@ export function createCliEventHandlers(params: {
     }
     emitLiveEvent("compaction", () => ({ ...event, backend: context.backendResolved.id }));
   };
-  const emitCliRetry = ({ attempt, maxRetries, delayMs, reason }: CliRetryEvent) => {
+  const emitCliRetry = ({
+    attempt,
+    maxRetries,
+    delayMs,
+    reason,
+  }: CliBackendParsedJsonlRetryEvent) => {
     emitLiveEvent("run_status", () => ({
       phase: "retrying",
       message: `${reason === "rate_limit" ? "Waiting for rate limit" : "Provider temporarily unavailable"}. Retrying in ${Math.ceil(delayMs / 1_000)}s (${attempt}/${maxRetries}).`,

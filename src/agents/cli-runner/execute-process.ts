@@ -266,6 +266,7 @@ export async function executeCliProcess(params: {
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
         onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
+        parseJsonlRetryEvent: context.backendResolved.parseJsonlRetryEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
         onThinkingDelta: params.events.emitCliThinkingDelta,

@@ -244,6 +244,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       backendId: providerId,
       backend,
       parse: params.parseJsonlLifecycleEvent,
+      parseRetry: params.parseJsonlRetryEvent,
       observe: params.onJsonlLine,
     });
     let events: readonly CliBackendParsedJsonlEvent[];
@@ -276,11 +277,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         observeSessionId(parsed);
       }
       for (const event of lifecycle.events) {
-        if (event.kind === "retry") {
-          params.onRetry?.(event);
-        } else {
-          params.onCompaction?.(cliOutputLifecycle.projectCliBackendCompactionEvent(event));
-        }
+        params.onCompaction?.(cliOutputLifecycle.projectCliBackendLifecycleEvent(event));
+      }
+      if (lifecycle.retry) {
+        params.onRetry?.(lifecycle.retry);
       }
     }
     for (const event of events) {

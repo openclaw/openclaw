@@ -31,8 +31,7 @@ it("shows a chat countdown while Claude waits to retry an unavailable provider",
     backend: { command: process.execPath, sessionMode: "none" },
   });
   context.backendResolved.bundleMcp = false;
-  context.backendResolved.parseJsonlLifecycleEvent =
-    buildAnthropicCliBackend().parseJsonlLifecycleEvent;
+  context.backendResolved.parseJsonlRetryEvent = buildAnthropicCliBackend().parseJsonlRetryEvent;
   const retry = { type: "system", subtype: "api_retry", session_id: "session" };
   context.executionTarget = {
     kind: "plugin",

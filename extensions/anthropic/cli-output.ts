@@ -1,7 +1,8 @@
 import type {
   CliBackendParseJsonlEvent,
   CliBackendParseJsonlLifecycleEvent,
-  CliBackendParsedJsonlLifecycleEvent,
+  CliBackendParseJsonlRetryEvent,
+  CliBackendParsedJsonlRetryEvent,
 } from "openclaw/plugin-sdk/cli-backend";
 import {
   asFiniteNumberInRange,
@@ -231,12 +232,10 @@ function readClaudeTokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-type CliRetryEvent = Extract<CliBackendParsedJsonlLifecycleEvent, { kind: "retry" }>;
-
 function readClaudeRetryReason(
   status: unknown,
   error: unknown,
-): CliRetryEvent["reason"] | undefined {
+): CliBackendParsedJsonlRetryEvent["reason"] | undefined {
   if (status === 529 || error === "overloaded") {
     return "overloaded";
   }
@@ -249,24 +248,28 @@ function readClaudeRetryReason(
   return status === 408 || (status === null && error === "unknown") ? "timeout" : undefined;
 }
 
-function parseClaudeRetryRecord(record: Record<string, unknown>): CliRetryEvent | null {
+export const parseClaudeCliJsonlRetryEvent: CliBackendParseJsonlRetryEvent = (line) => {
+  if (!line.includes("api_retry")) {
+    return null;
+  }
+  const record = parseClaudeJsonlRecord(line);
+  if (record?.type !== "system" || record.subtype !== "api_retry") {
+    return null;
+  }
   const attempt = asPositiveSafeInteger(record.attempt);
   const maxRetries = asPositiveSafeInteger(record.max_retries);
   const delayMs = asFiniteNumberInRange(record.retry_delay_ms, { min: 0 });
   const reason = readClaudeRetryReason(record.error_status, record.error);
   return attempt && maxRetries && delayMs !== undefined && reason
-    ? { kind: "retry", attempt, maxRetries, delayMs, reason }
+    ? { attempt, maxRetries, delayMs, reason }
     : null;
-}
+};
 
 export const parseClaudeCliJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
-  if (!/compacting|compact_result|compact_boundary|api_retry/u.test(line)) {
+  if (!/compacting|compact_result|compact_boundary/u.test(line)) {
     return null;
   }
   const parsed = parseClaudeJsonlRecord(line);
-  if (parsed?.type === "system" && parsed.subtype === "api_retry") {
-    return parseClaudeRetryRecord(parsed);
-  }
   if (parsed?.compact_result === "failed") {
     return { kind: "compaction", phase: "end", completed: false };
   }
