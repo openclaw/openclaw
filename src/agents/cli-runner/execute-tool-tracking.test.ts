@@ -7,6 +7,8 @@ import {
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import type { CliNativeReply } from "../cli-output-contracts.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
@@ -394,6 +396,29 @@ describe("CLI message send evidence", () => {
     expect(output.pendingUserReply).toBe(true);
   });
 
+  it("keeps only the WebChat mirror for a matching task close without an interim answer", () => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(createSteerRecorder());
+    send("Done.", true);
+    const output = tracking.withExecutionEvidence({
+      text: "Done.",
+      taskNotificationClose: true,
+      resumeCheckpointId: "echo",
+    });
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    expect(result.payloads?.map((p) => p.text)).toEqual(["Done."]);
+    expect(preparedReply.sourceReplyMirror.delivered).toBe(true);
+  });
+
   it.each(["NO_REPLY", "Steered answer"])(
     "keeps completed answers when the closing result is %s",
     (closing) => {
@@ -701,6 +726,9 @@ describe("CLI message send evidence", () => {
   );
 
   it.each([
+    { name: "cleaned close", task: false, to: "123", expected: ["Details.", "Closing."] },
+    { name: "interim task", task: false, to: "123", expected: ["Closing."] },
+    { name: "interim task elsewhere", task: false, to: "456", expected: ["Done.", "Closing."] },
     { name: "standalone close", task: false, to: "123", expected: ["Done."] },
     { name: "ordinary close", task: false, to: "123", expected: ["Details.", "Done."] },
     { name: "task echo", task: true, to: "123", expected: ["Details."] },
@@ -716,16 +744,37 @@ describe("CLI message send evidence", () => {
       ],
       messagingToolSentTexts: ["Done."],
     };
+    const interimTask = name.startsWith("interim task");
+    const parser = createClaudeParser();
+    const frame = (result: string, notification: boolean) => ({
+      type: "result",
+      session_id: "native",
+      subtype: "success",
+      result,
+      ...(notification
+        ? { origin: { kind: "task-notification" }, openclaw_current_input_task: true }
+        : {}),
+    });
+    const close =
+      name === "cleaned close" ? "NO_REPLY\nClosing." : interimTask ? "Closing." : "Done.";
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        ...(name === "standalone close"
+          ? []
+          : [
+              {
+                ...frame(interimTask ? "Done." : "Details.", interimTask),
+                openclaw_interim_result: true,
+              },
+            ]),
+        frame(close, task),
+        "",
+      ),
+    );
+    parser.finish();
     const output = {
-      ...(name === "standalone close"
-        ? { text: "Done." }
-        : {
-            text: "Details.\nDone.",
-            textParts: ["Details.", "Done."],
-            rawFinalText: "Done.",
-            answerNativeIds: { 0: [] },
-          }),
-      ...(task ? { taskNotificationClose: true as const } : {}),
+      ...parser.getOutput()!,
       pendingUserReply: true as const,
       didSendViaMessagingTool: true,
       didDeliverSourceReplyViaMessageTool: true,
@@ -755,6 +804,58 @@ describe("CLI message send evidence", () => {
     expect(await dispatch([{ text: "Done." }])).toEqual(to === "123" ? [] : ["Done."]);
     expect(await dispatch(result.payloads ?? [])).toEqual(expected);
   });
+
+  it.each(["hook", "mixed"])(
+    "keeps uncovered paragraphs around native fragments for %s",
+    (mode) => {
+      const records: CliNativeReply[] = [];
+      const parser = createClaudeParser({ onNativeReply: (r) => records.push(r) });
+      const row = (uuid: string, text: string) => ({
+        type: "assistant",
+        session_id: "native",
+        uuid,
+        message: {
+          role: "assistant",
+          id: "response",
+          content: [
+            ...(mode === "mixed" && uuid === "prefix"
+              ? [{ type: "thinking", thinking: "private" }]
+              : []),
+            { type: "text", text },
+          ],
+        },
+      });
+      const answer = "Intro.\n\n**Status:** Ready.\n\nRestart at 5.";
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "native" },
+          row("prefix", "Status:"),
+          row("answer", "Ready."),
+          { type: "result", subtype: "success", result: answer, openclaw_interim_result: true },
+          row("closing", "NO_REPLY"),
+          { type: "result", subtype: "success", result: "NO_REPLY" },
+          "",
+        ),
+      );
+      parser.finish();
+      const rows = resolveCliAssistantRows({
+        output: parser.getOutput()!,
+        nativeReplies: records,
+        cliSessionId: "native",
+        sourceReplyWasDelivered: false,
+        preserveNativeWrites: mode === "hook",
+        nativeFallbackParts: [answer, ""],
+      });
+      expect(rows.nativeReplies.map((r) => r.text)).toEqual([
+        "Intro.",
+        "Status:",
+        "Ready.",
+        "Restart at 5.",
+        "NO_REPLY",
+      ]);
+      expect(rows.nativeReplies.filter((r) => "externalId" in r)).toEqual(records);
+    },
+  );
 
   it("keeps each native record for transcript hooks and falls back for a result-only answer", () => {
     const native = (text: string, externalId: string) => ({

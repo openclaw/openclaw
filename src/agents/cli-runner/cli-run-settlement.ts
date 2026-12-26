@@ -571,6 +571,7 @@ export function buildCliRunResult(params: {
                       { text: partText },
                       {
                         ...(independentInputAnswer &&
+                        !output.taskNotificationParts?.includes(assistantMessageIndex) &&
                         (output.answerNativeIds?.[assistantMessageIndex] !== undefined ||
                           (!output.taskNotificationClose &&
                             assistantMessageIndex === textParts.length - 1))

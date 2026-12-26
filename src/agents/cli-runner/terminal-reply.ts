@@ -102,6 +102,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   if (
     output.pendingUserReply &&
     sourceReplyMirror.delivered &&
+    (!echoesMirror || earlierText) &&
     explicitFinalSource !== false &&
     context.params.sourceReplyDeliveryMode !== "message_tool_only" &&
     terminalReply.disposition === "visible"
@@ -136,20 +137,26 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
             prepared.text,
             context.backendResolved.textTransforms?.output,
           );
-  const text =
-    prepared.terminalReply.disposition === "visible" &&
-    output.rawFinalText !== undefined &&
-    prepared.text === rawText
+  const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
+  const recoveredParts = finalMessageText && earlierParts.some(Boolean) ? earlierParts : undefined;
+  const cleanedParts =
+    recoveredParts && prepared.text !== rawText
+      ? recoveredParts.with(recoveredParts.length - 1, finalText)
+      : undefined;
+  const text = cleanedParts
+    ? cleanedParts.filter(Boolean).join("\n")
+    : prepared.terminalReply.disposition === "visible" &&
+        output.rawFinalText !== undefined &&
+        prepared.text === rawText
       ? output.text
       : finalText;
-  const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
   return {
     sourceReplyMirror,
     completedFinalSource,
     text,
-    textParts: text === output.text ? output.textParts : undefined,
+    textParts: cleanedParts ?? (text === output.text ? output.textParts : undefined),
     finalMessageText,
-    nativeFallbackParts: finalMessageText && earlierParts.some(Boolean) ? earlierParts : undefined,
+    nativeFallbackParts: recoveredParts,
     nativeFinalText:
       finalMessageText ??
       (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined

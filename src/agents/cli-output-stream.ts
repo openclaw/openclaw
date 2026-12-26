@@ -525,11 +525,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : undefined;
       const completedInterim = interim && completedText;
       const diagnosticUsage = usageObserver.diagnosticUsage();
+      const taskNotification =
+        isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
       const settled: CliOutput = {
         ...result,
-        ...(!interim && isRecord(parsed.origin) && parsed.origin.kind === "task-notification"
-          ? { taskNotificationClose: true as const }
-          : {}),
+        ...(output?.taskNotificationParts && {
+          taskNotificationParts: output.taskNotificationParts,
+        }),
+        ...(!interim && taskNotification ? { taskNotificationClose: true as const } : {}),
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
@@ -551,6 +554,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               .disposition === "visible"
           ) {
             settled.answerNativeIds = { ...answers, [partIndex]: [...resultNativeIds] };
+            if (taskNotification) {
+              settled.taskNotificationParts = [...(output?.taskNotificationParts ?? []), partIndex];
+            }
           } else if (answers) {
             settled.answerNativeIds = answers;
           }

@@ -115,14 +115,39 @@ function mergeInterimAnswers(
             (start > 0 && !text.endsWith("\n\n", start)) ||
             (end < text.length && !text.startsWith("\n\n", end)),
         ));
+    const separate =
+      preserveNativeWrites || matches.some(({ reply }) => reply.requiresSeparateWrite);
+    const rendered =
+      keepWhole && separate ? markdownToIR(text, { tableMode: "block" }).text : undefined;
+    let visibleOffset = 0;
+    const addUncovered = (end: number, fragment?: string) => {
+      const rawGap = text.slice(offset, end);
+      if (rendered === undefined || visibleOffset < 0) {
+        addGap(rawGap);
+        return;
+      }
+      const start = fragment ? rendered.indexOf(fragment, visibleOffset) : rendered.length;
+      if (start < 0) {
+        visibleOffset = -1;
+        addGap(rawGap);
+        return;
+      }
+      const visibleGap = rendered.slice(visibleOffset, start);
+      visibleOffset = start + (fragment?.length ?? 0);
+      if (visibleGap.trim()) {
+        addGap(
+          markdownToIR(rawGap.trim(), { tableMode: "block" }).text.trim() === visibleGap.trim()
+            ? rawGap
+            : visibleGap,
+        );
+      }
+    };
     offset = 0;
     for (const match of matches) {
       rows.push(...replies.slice(next, match.position));
       next = match.position + 1;
-      if (keepWhole) {
-        if (preserveNativeWrites) {
-          rows.push(match.reply);
-        } else if (match === last) {
+      if (keepWhole && !separate) {
+        if (match === last) {
           rows.push({
             ...match.reply,
             text,
@@ -134,11 +159,11 @@ function mergeInterimAnswers(
         offset = text.length;
         continue;
       }
-      addGap(text.slice(offset, match.start));
+      addUncovered(match.start, match.reply.text.trim());
       rows.push(match.reply);
       offset = match.end;
     }
-    addGap(text.slice(offset));
+    addUncovered(text.length);
   }
   return { rows, remaining: replies.slice(next) };
 }

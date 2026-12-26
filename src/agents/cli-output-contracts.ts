@@ -31,6 +31,7 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
+  requiresSeparateWrite?: true;
   coveredNativeIds?: string[];
   phase?: "commentary";
   line?: number;
@@ -58,6 +59,7 @@ export type CliOutput = {
   textParts?: string[];
   streamedTextParts?: string[];
   taskNotificationClose?: true;
+  taskNotificationParts?: number[];
   answerNativeIds?: Partial<Record<number, string[]>>;
   pendingNativeText?: string;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
