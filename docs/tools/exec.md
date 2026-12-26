@@ -184,7 +184,7 @@ These checks run before approval in every mode, including `full`.
 
 ### Long-running work and output
 
-- Start long-running work once. A background command’s exit wakes the agent with the exit code, duration, last 2,000 output characters and `Full output: <path>` for longer output. Busy Claude CLI sessions can delay this turn up to 10 minutes.
+- Start long-running work once. A background command’s exit code, duration, last 2,000 output characters and `Full output: <path>` if longer reach its still-running turn if the built-in runtime confirms delivery (never for `replyOnExit` after a private handoff), or wake the agent. Busy Claude CLI sessions can add up to 10 minutes.
 - Gateway temporary output files (64 MiB maximum) expire with the conversation or after [30 inactive days](/tools#large-tool-results). Running commands keep their files. Sandboxes and nodes have none.
 - Set `tools.exec.notifyOnExit=false` to collect results with `process poll` instead. Set `tools.exec.notifyOnExitEmptySuccess=false` to skip only empty successes.
 - Hidden sub-agents and isolated cron runs wait with `sessions_yield`. Cron delivery `none` keeps completions private.
@@ -203,7 +203,7 @@ These checks run before approval in every mode, including `full`.
 | `tools.exec.reviewer.fastMode`        | boolean                                            | provider default         | Request Fast (priority) processing on supported OpenAI Responses and ChatGPT/OAuth routes. May cost more.                    |
 | `tools.exec.node`                     | string                                             | unset                    | Device for `host=node`, by name or ID. Use the full ID for an SSH machine. Needed when several devices qualify.              |
 | `tools.exec.allowMachines`            | string[]                                           | unset (none)             | [SSH machines](#saved-ssh-machines) agents can use.                                                                          |
-| `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Give the agent a new turn when a background command ends.                                                                    |
+| `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Report background results.                                                                                                   |
 | `tools.exec.notifyOnExitEmptySuccess` | boolean                                            | `true`                   | Do this also for successful commands without output.                                                                         |
 | `tools.exec.approvalRunningNoticeMs`  | number                                             | `10000`                  | Emit one "running" notice when an approval-gated exec runs longer than this. `0` disables it.                                |
 | `tools.exec.strictInlineEval`         | boolean                                            | `false`                  | See [Inline eval](#inline-eval-strictinlineeval).                                                                            |

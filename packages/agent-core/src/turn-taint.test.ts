@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { captureAgent, makeAssistantMessage, makeCall, user } from "./agent-loop.test-support.js";
+import { buildExecResultUpdate } from "./operator-messages.js";
 import { isActiveTurnTainted, withToolResultContentSource } from "./turn-taint.js";
 import type { AgentMessage, AgentToolCall } from "./types.js";
 
@@ -49,6 +50,17 @@ it("recovers ambiguous saved results while keeping observed clean results clean"
 it("treats a turn started by an MCP job's result as outside content", () => {
   const job = { ...user(), provenance: { kind: "internal_system", mcpTask: true } };
   expect([[user()], [job]].map(isActiveTurnTainted)).toEqual([false, true]);
+});
+
+it("keeps a turn marked as outside content when a background result joins it", () => {
+  const page = withToolResultContentSource(readResult, "network");
+  const result = buildExecResultUpdate("exec:job", "Exec completed");
+  expect(
+    [
+      [user(), page, result],
+      [user(), result],
+    ].map(isActiveTurnTainted),
+  ).toEqual([true, false]);
 });
 
 const recall = { ...readResult, toolName: "memory_get" };

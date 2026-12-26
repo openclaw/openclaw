@@ -1,4 +1,5 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
+import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
 import {
@@ -249,6 +250,14 @@ async function runLoop(
         }
       }
 
+      pendingMessages = config.backgroundResults?.take(config.model) ?? [];
+      if (pendingMessages.length > 0) {
+        await commitPendingMessages();
+        if (await stopIfAborted()) {
+          return newMessages;
+        }
+      }
+
       if (!injectedMessage) {
         const steering = getSteeringAtCheckpoint(config);
         pendingMessages = Array.isArray(steering) ? steering : await steering;
@@ -348,6 +357,9 @@ async function runLoop(
       turnOpen = false;
       if (executedToolBatch?.fatal) {
         throw executedToolBatch.fatal.error;
+      }
+      if (acceptedTurn(message, executedToolBatch, signal)) {
+        await config.backgroundResults?.onTurnAccepted();
       }
       if (message.stopReason === "aborted" && (!executedToolBatch?.repeatStop || signal?.aborted)) {
         if (signal?.aborted && runtime?.isLocalError?.(signal.reason)) {
@@ -453,6 +465,24 @@ async function runLoop(
 
   await emit({ type: "agent_end", messages: newMessages });
   return newMessages;
+}
+
+function acceptedTurn(
+  message: AssistantMessage,
+  batch: ExecutedToolCallBatch | undefined,
+  signal: AbortSignal | undefined,
+): boolean {
+  if (
+    (signal?.aborted && !isTurnHandoffAbort(signal)) ||
+    (message.stopReason !== "stop" && message.stopReason !== "toolUse") ||
+    isProviderRefusalAssistantError(message)
+  ) {
+    return false;
+  }
+  return batch
+    ? !batch.repeatStop
+    : message.stopReason === "stop" &&
+        message.content.some((block) => block.type === "text" && block.text.trim() !== "");
 }
 
 async function executeToolCalls(

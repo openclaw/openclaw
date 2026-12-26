@@ -353,6 +353,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
   degradeCooldownMs?: number;
   onActiveResponse?: StreamOptions["onActiveResponse"];
   steeringInput?: (messages: readonly UserMessage[]) => ResponseInput | Promise<ResponseInput>;
+  onDispatch?: (frame: string) => void;
 }): OpenAIResponsesWebSocketStream {
   const connection = prepareWebSocketConnection(params.client, params.headers);
   const sessionId = params.providerState?.sessionId;
@@ -470,6 +471,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
     const json = JSON.stringify({ ...prepared.request, type: "response.create" });
     requestServiceTier = readOpenAIRequestServiceTier(json);
     lease.socket.sendRaw(json);
+    params.onDispatch?.(json);
   };
   const steering =
     lease.entry && params.onActiveResponse && params.steeringInput

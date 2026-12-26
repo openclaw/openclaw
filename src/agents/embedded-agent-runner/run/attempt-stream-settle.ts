@@ -7,6 +7,7 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
+import { setInternalBackgroundResults } from "../../../../packages/agent-core/src/internal-hooks.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
@@ -23,12 +24,16 @@ import {
   readToolGrant,
   createExactToolMatcher,
 } from "../../../shared/tool-grant.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  readRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
+} from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import { projectAudioUploads, transcribeAudioUploads } from "../../audio-upload-fallback.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
+import { createAttemptResults } from "../../exec-result-offers.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
@@ -681,11 +686,19 @@ export async function prepareEmbeddedAttemptTransport(input: {
   let forkSearchAdmitted = false;
   const settledRequest =
     attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
+  const readBranch = () => session.sessionManager[sessionManagerReadTranscriptBranch]();
+  const backgroundResults = createAttemptResults(
+    readRunOperatorAuthority(attempt)?.participationCeiling ? undefined : attempt.replyOperation,
+    attempt.runId,
+    readBranch,
+  );
+  setInternalBackgroundResults(session.agent, backgroundResults);
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
     persistent: attempt.thinkLevel === "persistent",
-    readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
+    readBranch,
+    backgroundResults,
     transformPayload: createAttemptModelRequestTransformer(
       attempt,
       input.sessionAgentId,

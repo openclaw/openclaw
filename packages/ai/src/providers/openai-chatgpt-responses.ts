@@ -14,6 +14,7 @@ import {
 } from "../host.js";
 import { providerRequestObservation, providerSnapshotText } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
+import { reportModelInput } from "../transports/model-request-body.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import {
@@ -444,6 +445,7 @@ export const streamOpenAICodexResponses: StreamFunction<
             activeSignal?.throwIfAborted();
             lifecycle.assertCurrent();
           }
+          reportModelInput(options, "input", bodyJson);
           attemptResponse = await requestFetch(resolveCodexUrl(model.baseUrl), {
             method: "POST",
             headers: sseHeaders,
@@ -1111,6 +1113,7 @@ async function processWebSocketStream(
     const bodyJson = JSON.stringify({ type: "response.create", ...requestBody });
     const requestServiceTier = readOpenAIRequestServiceTier(bodyJson);
     socket.send(bodyJson);
+    reportModelInput(options, "input", bodyJson);
     onRequestSent?.(requestBody);
     const terminal = await processStream(
       acceptedEvents(),

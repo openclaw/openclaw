@@ -1028,7 +1028,7 @@ function owesExitNotice(session: ProcessSession): boolean {
     !session.independentService &&
     !session.cancellationRequested &&
     !session.requestCancelled &&
-    !session.terminalPollObserved &&
+    !hasDeliveredExit(session) &&
     !session.cleanupUncertain &&
     !session.finalizationFailed &&
     (session.exited

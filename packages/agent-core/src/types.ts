@@ -13,6 +13,7 @@ import type {
   ToolResultMessage,
 } from "@openclaw/llm-core";
 import type { Static, TSchema } from "typebox";
+import type { InternalBackgroundResults } from "./internal-hooks.js";
 import type { ToolInterruptions } from "./tool-interruption.js";
 import type { ToolRepeatState, ToolRepeatVerdict } from "./tool-repeat-guard.js";
 
@@ -122,6 +123,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
     terminalToolCallIds: ReadonlySet<string>;
     inputScope: object;
   }) => boolean;
+
+  /** @internal */
+  backgroundResults?: InternalBackgroundResults;
 
   toolRepeatGuard?: boolean;
 

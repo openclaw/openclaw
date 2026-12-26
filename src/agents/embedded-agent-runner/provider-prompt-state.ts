@@ -31,6 +31,7 @@ import type {
 import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import type { AttemptResults } from "../exec-result-offers.js";
 import type { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
@@ -478,6 +479,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
+  backgroundResults?: Pick<AttemptResults, "startCall" | "noteSent">;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = checkpointSummaryRequest.getStore();
@@ -490,6 +492,8 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
       thinking.retry = undefined;
       thinking.current = undefined;
     }
+    const backgroundResults = summary ? undefined : params.backgroundResults;
+    backgroundResults?.startCall();
     state.lastAttempt = undefined;
     preparedRequests.delete(state);
     let preparedRequest: PreparedProviderRequest | undefined;
@@ -584,6 +588,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     );
     const bodyState = modelRequestBodyState(observedOptions);
     bodyState.hasFinalPolicy = Boolean(params.transformPayload);
+    bodyState.onDispatch = (readUserTexts) => backgroundResults?.noteSent(readUserTexts);
     bodyState.onReplayOverride = (fields) => {
       if (preparedRequest && preparedRequests.get(state) === preparedRequest) {
         preparedRequest = { ...preparedRequest, body: { ...preparedRequest.body, ...fields } };

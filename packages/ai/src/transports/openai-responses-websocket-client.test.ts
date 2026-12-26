@@ -832,8 +832,14 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     const secondUser = user("second question", 2);
     const context = history(firstUser, first, secondUser);
     const observations: ResponsesPromptObservation[] = [];
-    const second = await run(context, { ...options, observations });
+    const sent: Record<PropertyKey, unknown> = {};
+    const onDispatch = vi.fn();
+    modelRequestBodyState(sent).onDispatch = onDispatch;
+    const second = await run(context, { ...options, ...sent, observations });
     expect(second.stopReason).toBe("stop");
+    const reported = onDispatch.mock.calls.map(([read]) => read());
+    expect(reported).toHaveLength(2);
+    expect(reported[1]).toEqual(["first question", "second question"]);
     expect(transport.sdkRequests).toHaveLength(1);
     if (reasoning) {
       const rejectedInput = JSON.stringify(transport.wsRequests[0]?.input);
@@ -880,6 +886,29 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       },
       ...(reasoning ? [{ egress: "responses-websocket", payloadVariant: "initial" }] : []),
     ]);
+  });
+
+  it("serializes an ordinary request once and reads it back only on demand", async () => {
+    const stringify = vi.spyOn(JSON, "stringify");
+    const parse = vi.spyOn(JSON, "parse");
+    const wholeInput = (value: unknown) =>
+      typeof value === "string" && value.includes("first part") && value.includes("last part");
+    try {
+      const options: Record<PropertyKey, unknown> = {};
+      const onDispatch = vi.fn();
+      modelRequestBodyState(options).onDispatch = onDispatch;
+      transport.responseBatches.push(reply("resp_once"));
+      await run(history(user("first part", 1), user("last part", 2)), options);
+      expect(onDispatch).toHaveBeenCalledOnce();
+      expect(stringify.mock.results.filter(({ value }) => wholeInput(value))).toHaveLength(1);
+      const reads = () => parse.mock.calls.filter(([json]) => wholeInput(json)).length;
+      const before = reads();
+      expect(onDispatch.mock.calls[0]?.[0]()).toEqual(["first part", "last part"]);
+      expect(reads()).toBe(before + 1);
+    } finally {
+      stringify.mockRestore();
+      parse.mockRestore();
+    }
   });
 
   it("preserves the wrapped server error details and original SDK cause", async () => {
