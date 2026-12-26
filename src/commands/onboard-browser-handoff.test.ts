@@ -204,11 +204,39 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
   sharedMocks.openUrlPrivately.mockRejectedValue(new Error("browser command failed"));
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
   vi.stubEnv("SSH_CONNECTION", "192.0.2.1 12345 192.0.2.2 22");
-  expect(await runHandoff({}, 300_000)).toBe(false);
+  expect(await runHandoff({ announceTerminalFallback: true }, 300_000)).toBe(false);
   expect(Date.now()).toBe(300_000);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl);
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
   expect(displayedNotes()).toContain("#bootstrapToken=one-time-bootstrap");
+  expect(prompter.note).toHaveBeenLastCalledWith(
+    "The dashboard didn't connect, so setup continues here in the terminal. Open it later with `openclaw dashboard`.",
+    "Continue in your browser",
+  );
+});
+
+it("names the selected profile in the terminal fallback message", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+  expect(await runHandoff({ announceTerminalFallback: true }, 300_000)).toBe(false);
+  expect(displayedNotes()).toContain("Open it later with `openclaw --profile work dashboard`.");
+});
+
+it("leaves the timeout message to callers that do not switch to the terminal UI", async () => {
+  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+  expect(await runHandoff({}, 300_000)).toBe(false);
+  expect(displayedNotes()).toContain("Waiting for the dashboard to connect");
+  expect(displayedNotes()).not.toContain("setup continues here in the terminal");
+});
+
+it("keeps SSH tunnel advice when only the Windows opener was available and it failed", async () => {
+  sharedMocks.detectBrowserOpenSupport.mockImplementation(async (options) => ({
+    ok: options?.localFile === true,
+  }));
+  sharedMocks.openUrlPrivately.mockResolvedValue(false);
+  await runHandoff({});
+  expect(sharedMocks.openUrlPrivately).toHaveBeenCalledOnce();
+  expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
 });
 
 it.each([false, true])("uses secure headless custom-bind links (TLS=%s)", async (tls) => {

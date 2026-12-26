@@ -5,6 +5,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { callGateway } from "../gateway/call.js";
 import { buildControlUiSessionEntryUrl } from "../gateway/control-ui-session-entry-path.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
@@ -126,12 +127,14 @@ export async function runBrowserHatchHandoff(params: {
   suppressTokenOutput?: boolean;
   agentId?: string;
   sessionKey?: string;
+  // Set by callers that switch to the terminal UI when the dashboard does not connect.
+  announceTerminalFallback?: boolean;
 }): Promise<boolean> {
   const env = process.env;
   if (params.suppressTokenOutput === true || params.config.gateway?.controlUi?.enabled === false) {
     return false;
   }
-  const browserSupport = await detectBrowserOpenSupport();
+  const browserSupport = await detectBrowserOpenSupport({ localFile: true });
   const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
   const canOpenBrowser = browserSupport.ok && browser.canOpen;
   let target: BrowserHatchTarget;
@@ -244,8 +247,10 @@ export async function runBrowserHatchHandoff(params: {
       env.CODESPACES,
     );
     const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
+    // A Windows opener that did not deliver from WSL keeps the no-opener recovery.
+    const noOpener = !canOpenBrowser || !(await detectBrowserOpenSupport()).ok;
     const tunnelHint =
-      !directRemoteDisplay && (!canOpenBrowser || remoteSession)
+      !directRemoteDisplay && (noOpener || remoteSession)
         ? (target.sshHint ??
           (remoteBind
             ? formatControlUiSshHint({
@@ -283,24 +288,36 @@ export async function runBrowserHatchHandoff(params: {
 
   const baselineClientKeys = new Set(baseline);
   const deadline = monotonicNow() + (opened ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
+  // Say why the terminal takes over instead of leaving the waiting note on screen.
+  const stopWaiting = async () => {
+    if (params.announceTerminalFallback === true) {
+      await params.prompter.note(
+        t("wizard.guided.browserHandoffTimedOut", {
+          dashboardCommand: await formatUserCliCommand("dashboard"),
+        }),
+        t("wizard.guided.browserHandoffTitle"),
+      );
+    }
+    return false;
+  };
   while (true) {
     const beforeProbeMs = deadline - monotonicNow();
     if (beforeProbeMs <= 0) {
-      return false;
+      return await stopWaiting();
     }
     const result = await probeDashboardPresence(
       target,
       Math.min(HANDOFF_PROBE_TIMEOUT_MS, beforeProbeMs),
     );
     if (!result) {
-      return false;
+      return await stopWaiting();
     }
     if (result.some((key) => !baselineClientKeys.has(key))) {
       break;
     }
     const remainingMs = deadline - monotonicNow();
     if (remainingMs <= 0) {
-      return false;
+      return await stopWaiting();
     }
     await sleep(Math.min(HANDOFF_POLL_INTERVAL_MS, remainingMs));
   }

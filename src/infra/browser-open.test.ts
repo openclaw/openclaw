@@ -23,8 +23,13 @@ const { detect, execFile, readRelease, launch, launchDetached, success } = vi.ho
   };
 });
 
+const container = vi.hoisted(() => vi.fn(() => false));
+
 // mock-isolation: Model platform opener availability independently of installed host binaries.
 vi.mock("./detect-binary.js", () => ({ detectBinary: detect }));
+
+// mock-isolation: Keep WSL expectations independent of a containerized test runner.
+vi.mock("./container-environment.js", () => ({ isContainerEnvironment: container }));
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -75,6 +80,8 @@ beforeEach(async () => {
     "SSH_CLIENT",
     "SSH_CONNECTION",
     "SSH_TTY",
+    "REMOTE_CONTAINERS",
+    "CODESPACES",
   ]) {
     vi.stubEnv(key, "");
   }
@@ -83,6 +90,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  container.mockReset().mockReturnValue(false);
   detect.mockReset().mockResolvedValue(false);
   execFile.mockReset().mockReturnValue("");
   readRelease.mockReset().mockResolvedValue("6.8.0-generic");
@@ -165,7 +173,7 @@ describe("browser support and launch", () => {
     await expect(detectSupport()).resolves.toEqual({ ok: false });
   });
 
-  it("reports display-less WSL support only when wslview is installed", async () => {
+  it("prefers wslview on WSL and reports no support without an opener", async () => {
     detect.mockImplementation(async (binary) => binary === "wslview");
     mockProcessPlatform("linux");
     vi.stubEnv("WSL_DISTRO_NAME", "Ubuntu");
@@ -176,7 +184,93 @@ describe("browser support and launch", () => {
     openedWith("wslview", url);
 
     detect.mockResolvedValue(false);
-    await expect(detectSupport()).resolves.toEqual({ ok: false });
+    await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
+  });
+
+  describe("WSL without wslview", () => {
+    const rundll32 = "/mnt/c/Windows/System32/rundll32.exe";
+    const handoffFile = "/tmp/openclaw-browser-handoff-X/handoff.html";
+    const sharedHandoffUrl =
+      "file://wsl.localhost/Ubuntu/tmp/openclaw-browser-handoff-X/handoff.html";
+
+    beforeEach(() => {
+      mockProcessPlatform("linux");
+      vi.stubEnv("WSL_DISTRO_NAME", "Ubuntu");
+      // WSLg sets a display on stock Windows 11 distros, which ship without wslview and xdg-open.
+      vi.stubEnv("DISPLAY", ":0");
+      detect.mockImplementation(async (binary) => binary === rundll32);
+      execFile.mockImplementation((file: string, args: readonly string[]) => {
+        if (file !== "/bin/wslpath") {
+          return "";
+        }
+        if (args[0] === "-u" && args[1] === "C:\\Windows\\System32\\rundll32.exe") {
+          return `${rundll32}\n`;
+        }
+        if (args[0] === "-w" && args[1] === handoffFile) {
+          return "\\\\wsl.localhost\\Ubuntu\\tmp\\openclaw-browser-handoff-X\\handoff.html\n";
+        }
+        throw new Error("wslpath: unexpected path");
+      });
+    });
+
+    it.each(["SSH_CONNECTION", "REMOTE_CONTAINERS", "CODESPACES"])(
+      "does not open a browser on the Windows host from a remote WSL session (%s)",
+      async (key) => {
+        vi.stubEnv(key, "1");
+        vi.stubEnv("DISPLAY", "localhost:10.0");
+
+        await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
+        await expect(openLocalFile(handoffFile)).resolves.toBe(false);
+        expect(launch).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not open a browser on the Windows host from a container on WSL", async () => {
+      container.mockReturnValue(true);
+
+      await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
+      await expect(openLocalFile(handoffFile)).resolves.toBe(false);
+      expect(launch).not.toHaveBeenCalled();
+    });
+
+    it("keeps the Windows opener out of the generic URL path", async () => {
+      await expect(detectSupport()).resolves.toEqual({ ok: false });
+      await expect(openUrl(url)).resolves.toBe(false);
+      expect(launch).not.toHaveBeenCalled();
+    });
+
+    it("hands the Windows browser the private handoff file through the distro share", async () => {
+      await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: true });
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+
+      openedWith(rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl);
+      // A rundll32.exe found on PATH could be planted; only the System32 copy is used.
+      expect(detect).not.toHaveBeenCalledWith("rundll32.exe");
+    });
+
+    it("keeps an installed Linux opener ahead of WSL interop", async () => {
+      detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      openedWith("xdg-open", `file://${handoffFile}`);
+      expect(detect).not.toHaveBeenCalledWith(rundll32);
+    });
+
+    it("uses WSL interop when xdg-open has no display", async () => {
+      vi.stubEnv("DISPLAY", "");
+      detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      openedWith(rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl);
+    });
+
+    it("does not launch when wslpath cannot map the handoff file", async () => {
+      await expect(openLocalFile("/tmp/other/handoff.html")).resolves.toBe(false);
+      expect(launch).not.toHaveBeenCalled();
+    });
+
+    it("reports no support when Windows System32 is not mounted", async () => {
+      detect.mockResolvedValue(false);
+      await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
+    });
   });
 
   it("prefers the registry-backed Windows system root over process env", async () => {

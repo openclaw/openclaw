@@ -360,7 +360,7 @@ export async function dashboardCommand(
   let opened = false;
   let hint: string | undefined;
   if (!options.noOpen) {
-    const browserSupport = await detectBrowserOpenSupport();
+    const browserSupport = await detectBrowserOpenSupport({ localFile: true });
     const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
     if (browser.notice) {
       runtime.log(browser.notice);
@@ -370,7 +370,9 @@ export async function dashboardCommand(
         ? await openUrlPrivately(browserUrl, browser.openOptions)
         : await openUrlPrivately(browserUrl);
     }
-    if (!browserSupport.ok || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
+    // A Windows opener that did not deliver from WSL keeps the no-opener recovery.
+    const noOpener = !opened && !(await detectBrowserOpenSupport()).ok;
+    if (noOpener || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
       hint = formatControlUiSshHint({
         port,
         basePath,

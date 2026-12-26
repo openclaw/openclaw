@@ -213,6 +213,18 @@ it.each([false, true])(
   },
 );
 
+it("keeps SSH tunnel advice when only the Windows opener was available and it failed", async () => {
+  detectBrowserOpenSupport.mockImplementation(async (options) => ({
+    ok: options?.localFile === true,
+  }));
+  openUrlPrivately.mockResolvedValue(false);
+
+  await dashboardCommand(runtime);
+
+  expect(openUrlPrivately).toHaveBeenCalledOnce();
+  expect(formatControlUiSshHint).toHaveBeenCalledOnce();
+});
+
 it("reports opener failure without claiming the host has no GUI", async () => {
   mockSnapshot("shhhh");
   openUrlPrivately.mockResolvedValue(false);
