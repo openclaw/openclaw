@@ -6,6 +6,8 @@ import { normalizeAnyChannelId } from "../../../channels/registry.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../../config/bundled-channel-config-metadata.generated.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { getDoctorChannelCapabilities } from "../channel-capabilities.js";
+import { iterateDoctorChannelAccounts } from "./allowlist.js";
+import { hasRestrictedOpenDm } from "./open-policy-allowfrom.js";
 
 const PSEUDO_CHANNEL_KEYS = new Set(["defaults", "modelByChannel", "tools"]);
 const ACCOUNT_SCHEMA_WILDCARD = "*";
@@ -145,10 +147,12 @@ export function maybeRepairGroupAllowFromFallback(cfg: OpenClawConfig): {
     }
 
     const hadGroupAllowFrom = Array.isArray(channelConfig.groupAllowFrom);
-    const canWriteChannelGroupAllowFrom = generatedSchemaAllowsGroupAllowFrom(
-      channelName,
-      CHANNEL_GROUP_ALLOW_FROM_PATH,
+    const inheritors = [...iterateDoctorChannelAccounts(channelConfig, channelName, true)].filter(
+      ({ account }) => !Array.isArray(account.groupAllowFrom),
     );
+    const canWriteChannelGroupAllowFrom =
+      !inheritors.some((entry) => hasRestrictedOpenDm(channelName, entry)) &&
+      generatedSchemaAllowsGroupAllowFrom(channelName, CHANNEL_GROUP_ALLOW_FROM_PATH);
     migrateRecord({
       account: channelConfig,
       defaultGroupPolicy: nextChannels.defaults?.groupPolicy,
@@ -174,7 +178,9 @@ export function maybeRepairGroupAllowFromFallback(cfg: OpenClawConfig): {
       migrateRecord({
         account,
         defaultGroupPolicy: nextChannels.defaults?.groupPolicy,
-        canWriteGroupAllowFrom: canWriteAccountGroupAllowFrom,
+        canWriteGroupAllowFrom:
+          canWriteAccountGroupAllowFrom &&
+          !hasRestrictedOpenDm(channelName, { account, parent: channelConfig }),
         channelName,
         changes,
         parent: channelConfig,

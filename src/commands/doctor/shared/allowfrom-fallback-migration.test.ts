@@ -92,6 +92,20 @@ it.each([
   expectUnchanged(channels),
 );
 
+it("skips only the account that limits open DMs with a list and its parent", () => {
+  const work = { dmPolicy: "open" as const, allowFrom: accountDm };
+  const root = { dmPolicy: "allowlist" as const, allowFrom: channelDm };
+  expectUnchanged({ telegram: { ...root, accounts: { work } } });
+
+  const { config } = migrate({
+    telegram: { ...root, accounts: { work, personal: { allowFrom: ["personal-dm"] } } },
+  });
+  expect(config.channels?.telegram).toEqual({
+    ...root,
+    accounts: { work, personal: { allowFrom: ["personal-dm"], groupAllowFrom: ["personal-dm"] } },
+  });
+});
+
 it.each(["account", "channel", "defaults"] as const)("preserves disabled %s policy", (scope) => {
   expectUnchanged({
     ...(scope === "defaults" ? { defaults: { groupPolicy: "disabled" } } : {}),

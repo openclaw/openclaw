@@ -152,7 +152,7 @@ The bundled `skill-workshop` plugin is on by default. Until Doctor runs, old Wor
 
 ### Group allowlist fallback
 
-For channels where group access used to follow the DM list, Doctor copies `allowFrom` into an absent `groupAllowFrom`. Explicit lists, including `[]`, are kept. Nothing is copied when `groupPolicy` disables groups.
+For channels where group access used to follow the DM list, Doctor copies `allowFrom` into an absent `groupAllowFrom`. Explicit lists, including `[]`, are kept. Nothing is copied when `groupPolicy` disables groups, or for an account that uses `dmPolicy: "open"` with an `allowFrom` list that has no `"*"`. Doctor only warns about that list.
 
 ### Copied model allowlists
 

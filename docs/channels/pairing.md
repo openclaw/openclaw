@@ -27,12 +27,12 @@ ID format and exceptions. Group access is separate; see [Groups](/channels/group
 Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
 `channels.<channel>.allowFrom` is the DM allowlist.
 
-| `dmPolicy`          | Behavior                                                                                                         |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.                 |
-| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.                    |
-| `open`              | Anyone can DM. The effective `allowFrom` must include `"*"`. Concrete entries without `"*"` still narrow access. |
-| `disabled`          | Inbound DMs are ignored.                                                                                         |
+| `dmPolicy`          | Behavior                                                                                         |
+| ------------------- | ------------------------------------------------------------------------------------------------ |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code. |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.    |
+| `open`              | Anyone can DM if the effective `allowFrom` includes `"*"`. Otherwise only listed senders can.    |
+| `disabled`          | Inbound DMs are ignored.                                                                         |
 
 Shared rules:
 

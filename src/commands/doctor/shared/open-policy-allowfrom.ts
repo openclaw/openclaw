@@ -1,5 +1,9 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
-import { ensureOpenDmPolicyAllowFromWildcard } from "../../../channels/plugins/dm-access.js";
+import {
+  ensureOpenDmPolicyAllowFromWildcard,
+  resolveChannelDmAccess,
+} from "../../../channels/plugins/dm-access.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { getDoctorChannelCapabilities } from "../channel-capabilities.js";
 import { iterateDoctorChannelAccounts } from "./allowlist.js";
@@ -17,17 +21,28 @@ export function collectOpenPolicyAllowFromWarnings(params: {
   ];
 }
 
+type AccountEntry = { account: Record<string, unknown>; parent?: Record<string, unknown> };
+export function hasRestrictedOpenDm(channelName: string, entry: AccountEntry): boolean {
+  const doctor = getDoctorChannelCapabilities(channelName);
+  const access = resolveChannelDmAccess({ ...entry, mode: doctor.dmAllowFromMode });
+  const list = access.allowFrom ?? [];
+  const limited = list.length > 0 && !list.some((value) => String(value).trim() === "*");
+  return limited && access.dmPolicy === "open" && doctor.openDmRequiresAllowFromWildcard !== false;
+}
+
 export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];
+  warnings: string[];
 } {
   const channels = cfg.channels;
   if (!channels || typeof channels !== "object") {
-    return { config: cfg, changes: [] };
+    return { config: cfg, changes: [], warnings: [] };
   }
 
   const next = structuredClone(cfg);
   const changes: string[] = [];
+  const warnings: string[] = [];
 
   const nextChannels = next.channels as Record<string, Record<string, unknown>>;
   for (const [channelName, channelConfig] of Object.entries(nextChannels)) {
@@ -39,10 +54,18 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
     if (capabilities.openDmRequiresAllowFromWildcard === false || capabilities.dmAllowFromKey) {
       continue;
     }
-    for (const { account, prefix } of iterateDoctorChannelAccounts(
+    for (const { account, parent, prefix } of iterateDoctorChannelAccounts(
       channelConfig,
       `channels.${channelName}`,
     )) {
+      if (hasRestrictedOpenDm(channelName, { account, parent })) {
+        const policyKey = capabilities.dmAllowFromMode === "nestedOnly" ? "dm.policy" : "dmPolicy";
+        const text = `- ${prefix}.${policyKey} is "open", but its allowFrom list has no "*", so only matching senders can DM. Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access. To admit only the listed senders, set ${prefix}.${policyKey} to "allowlist".`;
+        const dm = { ...asNullableRecord(parent?.dm), ...asNullableRecord(account.dm) };
+        const disabled = [channelConfig, account, dm].some((scope) => scope.enabled === false);
+        warnings.push(...(disabled ? [] : [sanitizeForLog(text)]));
+        continue;
+      }
       ensureOpenDmPolicyAllowFromWildcard({
         entry: account,
         mode: capabilities.dmAllowFromMode,
@@ -52,5 +75,5 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
     }
   }
 
-  return { config: changes.length > 0 ? next : cfg, changes };
+  return { config: changes.length > 0 ? next : cfg, changes, warnings };
 }
