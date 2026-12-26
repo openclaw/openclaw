@@ -269,15 +269,20 @@ export function createYieldFollower(params: {
       if (resumes) {
         void (async () => {
           let run = probe;
+          let resumedOnce = false;
           while (run && !outcome) {
             const runId = String(run.runId);
             if (run.status === "timeout" && run.endedAt === undefined) {
               run = await readResumed(RESUME_WAIT_SLICE_MS);
             } else if (run.status === "ok" && run.yielded === true && !asked.has(runId)) {
               resumeRunId = runId;
+              resumedOnce = true;
               run = await readResumed(RESUME_WAIT_SLICE_MS);
             } else if (run.status === "error" && run.stopReason === "rpc") {
               done.resolve({ kind: "stopped" });
+              return;
+            } else if (asked.has(runId) && !resumedOnce) {
+              resolve({ kind: "reply" });
               return;
             } else {
               if (!resolveFailure(run)) {
@@ -381,6 +386,9 @@ export function createYieldFollower(params: {
         if (!json) {
           const text = settledRunId ? chatFinals.get(settledRunId) : undefined;
           if (!text) {
+            if (awaitingResume && !outcome?.payloads) {
+              runtime.error?.(`The agent's reply could not be read. It is in ${where}.`);
+            }
             return outcome?.payloads;
           }
           runtime.log(text);

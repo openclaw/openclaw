@@ -278,6 +278,21 @@ it.each([
   expect(process.exitCode).toBe(0);
 });
 
+it("says where the reply is when the command ends without the Gateway naming a resumed run", async () => {
+  mockCommandYield([
+    { runId: "turn-1", status: "timeout" },
+    { runId: "turn-1", status: "ok", yielded: true },
+  ]);
+
+  await runTo();
+
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."]]);
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "The agent's reply could not be read. It is in session agent:main:main.",
+  );
+  expect(process.exitCode).toBe(0);
+});
+
 it("says the resumed reply still reaches the session when the connection drops", async () => {
   const connection = new AbortController();
   const request = mockCommandYield([{ runId: "turn-1", status: "timeout" }], connection);
