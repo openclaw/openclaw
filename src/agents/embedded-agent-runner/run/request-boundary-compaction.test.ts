@@ -1473,11 +1473,12 @@ describe("warm text compaction at the request boundary", () => {
   });
 
   it.each([
-    { need: "optional", contextWindow: 32_000 },
-    { need: "required", contextWindow: 8_000 },
+    { need: "optional", contextWindow: 32_000, guard: false },
+    { need: "required", contextWindow: 8_000, guard: false },
+    { need: "history-guarded", contextWindow: 32_000, guard: true },
   ])(
     "asks no model again for a $need summary once the fallbacks failed, and reports their failure once",
-    async ({ need, contextWindow }) => {
+    async ({ need, contextWindow, guard }) => {
       const failed = new FailoverError("Insufficient Balance", { reason: "billing" });
       const onFallbackRequested = vi.fn();
       const f = await oversizedHistory({
@@ -1485,15 +1486,23 @@ describe("warm text compaction at the request boundary", () => {
         onFallbackRequested,
         summaryHandOff: { failed },
       });
+      if (guard) {
+        vi.spyOn(f.sessionManager, "getHistoryGuardPressure").mockReturnValueOnce({
+          shouldCompact: true,
+          historyDropped: false,
+        });
+      }
 
       const result = f.prepareRequest();
 
       if (need === "optional") {
         await expect(result).resolves.toBeUndefined();
         await expect(f.prepareRequest()).resolves.toBeUndefined();
-      } else {
+      } else if (need === "required") {
         await expect(result).rejects.toBe(failed);
         await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+      } else {
+        await expect(result).rejects.toBe(failed);
       }
       expect(requests).toEqual([]);
       expect(onFallbackRequested).not.toHaveBeenCalled();

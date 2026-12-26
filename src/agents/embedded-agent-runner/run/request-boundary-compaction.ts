@@ -546,8 +546,11 @@ export function createRequestBoundaryCompaction(params: {
     const boundarySafe = params.isToolBoundarySafe?.() === true;
     const priorFailure = handedOffFailure;
     handedOffFailure = undefined;
-    if (failed && !(historyGuard.shouldCompact && boundarySafe)) {
+    if (priorFailure) {
       return continueWithoutCompaction(priorFailure);
+    }
+    if (failed && !(historyGuard.shouldCompact && boundarySafe)) {
+      return continueWithoutCompaction();
     }
     if (!overWindow && !boundarySafe) {
       return undefined;
