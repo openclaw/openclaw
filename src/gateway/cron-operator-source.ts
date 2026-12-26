@@ -12,6 +12,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { parseSessionDeliveryRoute } from "../sessions/session-key-utils.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
   operatorScopeSatisfied,
@@ -183,8 +184,13 @@ export function isChannelOwnerCapRecovery(params: {
   }
   const provenance = scope.toolsAllowProvenance;
   const requester = provenance?.channelRequester;
+  const route = parseSessionDeliveryRoute(job.owner?.sessionKey);
   if (
     !sender ||
+    !route ||
+    (route.peerKind !== "direct" && route.peerKind !== "dm") ||
+    route.channel !== sender.channelId ||
+    (route.accountId !== undefined && route.accountId !== sender.accountId) ||
     !authority.grant.owner ||
     authority.participationCeiling ||
     !requester ||

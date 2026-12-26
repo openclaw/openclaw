@@ -1817,10 +1817,14 @@ it("stops a Shared enqueue on request cancellation or a changed stored owner", a
   }, 2);
 });
 
-it("reauthorizes only the unchanged cap from the original channel owner", async () => {
+it.each([
+  ["agent:main:main", false],
+  ["agent:main:discord:direct:123", false],
+  ["agent:main:telegram:other:direct:123", false],
+  ["agent:main:telegram:direct:123:thread:123:4", true],
+] as const)("checks the original channel for cap recovery in %s", async (sessionKey, allowed) => {
   await withSharedOwner(async ({ cron, stateDir, context, invoke, readJobs }) => {
     const profileId = "gateway-owner";
-    const sessionKey = "agent:main:telegram:direct:123:thread:123:4";
     const accountId = "work";
     const sender = { channelId: "telegram", accountId, senderId: "123" };
     const config = { ...managed, commands: { ownerAllowFrom: ["telegram:123"] } };
@@ -1913,6 +1917,11 @@ it("reauthorizes only the unchanged cap from the original channel owner", async 
       }
     };
     const refusal = "original authenticated authority could not be retained";
+    if (!allowed) {
+      expectDenied(await update(["read"]), refusal);
+      expect(await readJobs()).toEqual(before);
+      return;
+    }
     expectDenied(await update(["read", "write"]), refusal);
     expectDenied(await update(["read"], sender.senderId, "Changed"), refusal);
     expectDenied(await update(["read"], "999"), refusal);
