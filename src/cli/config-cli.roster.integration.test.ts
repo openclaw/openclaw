@@ -181,6 +181,30 @@ describe("config cli roster integration", () => {
   const changedList = Object.entries(changedEntries).map(([id, entry]) =>
     Object.assign({ id }, entry),
   );
+  it("reads legacy agents.list paths from the keyed roster", async () => {
+    const get = async (...args: string[]) => {
+      logs.length = 0;
+      await invoke(["config", "get", ...args]);
+      return logs.join("\n");
+    };
+    const raw = JSON.stringify({ agents: { ownership: "explicit", entries: originalEntries } });
+    await withConfig(raw, async () => {
+      expect(await get("agents.list[1].name")).toBe("original-worker\n");
+      expect(JSON.parse(await get("agents.list", "--json"))).toEqual([
+        { id: "main", name: "original-main" },
+        { id: "worker", name: "original-worker" },
+      ]);
+      expect(JSON.parse(await get("agents", "--json"))).not.toHaveProperty("list");
+      await reject(get("agents.list[2]"));
+      expect(errors.at(-1)).toContain(
+        "Index 2 is out of range for config array agents.list. Use an index from 0 to 1.",
+      );
+      await set("agents.list[1].name", '"renamed-worker"', "--strict-json");
+      expect(await get("agents.list[1].name")).toBe("renamed-worker\n");
+      expect(await get("agents.entries.worker.name")).toBe("renamed-worker\n");
+    });
+  });
+
   it("requires Doctor before editing a persisted legacy roster", async () => {
     const raw = JSON.stringify({
       agents: {
