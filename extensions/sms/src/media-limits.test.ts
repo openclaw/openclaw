@@ -16,6 +16,10 @@ const MB = 1024 * 1024;
 const ACCOUNT_SID = `AC${"a".repeat(32)}`;
 const MESSAGE_SID = `MM${"b".repeat(32)}`;
 const PDF = Buffer.from("%PDF-1.4\nmedia-limit-proof\n%%EOF");
+const WAV = Buffer.from(
+  "524946462800000057415645666d74201000000001000100c05d000080bb0000020010006461746104000000ff7f0080",
+  "hex",
+);
 const capped = { mediaMaxMb: 1 / MB };
 const baseAccount = {
   accountSid: ACCOUNT_SID,
@@ -71,20 +75,32 @@ describe("SMS configured media limits", () => {
     },
   );
 
-  it("serves exact below-cap bytes through the hosted media handler", async () => {
-    const account = accountFor({ mediaMaxMb: PDF.length / MB }, 1 / MB);
-    const attempt = await prepare(account);
+  it.each([
+    { file: "attachment.pdf", bytes: PDF, type: "application/pdf" },
+    { file: "voice.wav", bytes: WAV, type: "audio/vnd.wave" },
+  ])("serves $file at the configured byte limit", async ({ file, bytes, type }) => {
+    const account = accountFor({ mediaMaxMb: bytes.length / MB }, 1 / MB);
+    const attempt = await prepare(account, bytes, file);
     const hosted = new URL(attempt.hostedMediaUrl);
-    const request = Object.assign(createSmsTestRequest({ body: "", signature: "" }), {
-      method: "GET",
-      url: `${hosted.pathname}${hosted.search}`,
-    });
-    const response = createSmsTestResponse();
-    await tryHandleHostedSmsMediaRequest(request, response, account.accountId);
-    expect(response.statusCode).toBe(200);
-    expect(response.setHeaderMock).toHaveBeenCalledWith("Content-Type", "application/pdf");
-    expect(response.endMock).toHaveBeenCalledWith(PDF);
-    await attempt.cleanupHostedMedia();
+    try {
+      for (const method of ["HEAD", "GET"]) {
+        const request = Object.assign(createSmsTestRequest({ body: "", signature: "" }), {
+          method,
+          url: `${hosted.pathname}${hosted.search}`,
+        });
+        const response = createSmsTestResponse();
+        await tryHandleHostedSmsMediaRequest(request, response, account.accountId);
+        expect(response.statusCode).toBe(200);
+        expect(response.setHeaderMock).toHaveBeenCalledWith("Content-Type", type);
+        expect(response.setHeaderMock).toHaveBeenCalledWith(
+          "Content-Disposition",
+          expect.stringContaining(`${path.extname(file)}"`),
+        );
+        expect(response.endMock).toHaveBeenCalledWith(method === "GET" ? bytes : undefined);
+      }
+    } finally {
+      await attempt.cleanupHostedMedia();
+    }
   });
 
   it("retains Twilio's GIF ceiling when the configured cap is larger", async () => {
