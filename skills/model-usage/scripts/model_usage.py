@@ -12,7 +12,6 @@ import json
 import math
 import subprocess
 import sys
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -75,12 +74,6 @@ def load_payload(
         raise RuntimeError(f"Provider '{provider}' not found in codexbar payload.")
 
     raise RuntimeError("Unsupported JSON input format.")
-
-
-@dataclass
-class ModelCost:
-    model: str
-    cost: float
 
 
 def parse_daily_entries(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -167,19 +160,10 @@ def pick_current_model(entries: List[Dict[str, Any]]) -> Tuple[Optional[str], Op
         key=lambda entry: entry.get("date") or "",
     )
     for entry in reversed(sorted_entries):
-        breakdowns = entry.get("modelBreakdowns")
-        if isinstance(breakdowns, list) and breakdowns:
-            scored: List[ModelCost] = []
-            for item in breakdowns:
-                if not isinstance(item, dict):
-                    continue
-                model = item.get("modelName")
-                cost = coerce_finite_cost(item.get("cost"))
-                if isinstance(model, str) and cost is not None:
-                    scored.append(ModelCost(model=model, cost=cost))
-            if scored:
-                scored.sort(key=lambda item: item.cost, reverse=True)
-                return scored[0].model, entry.get("date") if isinstance(entry.get("date"), str) else None
+        totals = aggregate_costs([entry])
+        if totals:
+            model = max(totals, key=totals.__getitem__)
+            return model, entry.get("date") if isinstance(entry.get("date"), str) else None
         models_used = entry.get("modelsUsed")
         if isinstance(models_used, list) and models_used:
             last = models_used[-1]
@@ -209,9 +193,8 @@ def latest_day_cost(entries: List[Dict[str, Any]], model: str) -> Tuple[Optional
             if not isinstance(item, dict):
                 continue
             if item.get("modelName") == model:
-                cost = coerce_finite_cost(item.get("cost"))
                 day = entry.get("date") if isinstance(entry.get("date"), str) else None
-                return day, cost
+                return day, aggregate_costs([entry]).get(model)
     return None, None
 
 

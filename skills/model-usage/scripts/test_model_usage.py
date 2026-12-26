@@ -82,6 +82,21 @@ class TestModelUsage(TestCase):
 
         self.assertEqual(totals, {"claude-sonnet-4-6": 3.25})
 
+    def test_current_model_and_latest_cost_use_the_per_model_daily_total(self):
+        entries = [
+            {
+                "date": "2026-05-25",
+                "modelBreakdowns": [
+                    {"modelName": "model-a", "cost": 1.50},
+                    {"modelName": "model-b", "cost": 2.50},
+                    {"modelName": "model-a", "cost": "1.75"},
+                ],
+            }
+        ]
+
+        self.assertEqual(pick_current_model(entries), ("model-a", "2026-05-25"))
+        self.assertEqual(latest_day_cost(entries, "model-a"), ("2026-05-25", 3.25))
+
     def test_pick_current_model_scores_numeric_string_costs(self):
 
         entries = [
