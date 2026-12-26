@@ -690,6 +690,7 @@ describe("Claude native stdio boundary", () => {
         .flatMap((value) => value.split(","));
     };
     expect(args).not.toContain("bypassPermissions");
+    expect(flag("--thinking-display")).toEqual(["summarized"]);
     expect([flag("--permission-mode"), flag("--tools"), flag("--allowedTools")]).toEqual([
       ["default"],
       ["Read", "ToolSearch"],
