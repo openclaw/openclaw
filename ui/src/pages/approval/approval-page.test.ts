@@ -357,6 +357,24 @@ it("renders complete plugin evidence from the same canonical request and retains
   await waitForSolid(() => expect(page.querySelector("[data-plugin-review-evidence]")).toBeNull());
 });
 
+it("replaces the summary with the complete request without delaying denial", async () => {
+  const held = Promise.withResolvers<unknown>();
+  const request = vi.fn<GatewayRequestHandler>(async (method) =>
+    method === "openclaw.approval.list" ? held.promise : get(systemPending()),
+  );
+  const { page } = await createPage(request, operator(), systemId);
+  await waitForSolid(() => expect(page.textContent).toContain("Bounded summary"));
+  expect(decision(page, "deny").disabled).toBe(false);
+  expect(decision(page).disabled).toBe(true);
+
+  held.resolve([fullSystemRecord("Bounded summary")]);
+  await waitForSolid(() =>
+    expect(text(page, "[data-system-agent-evidence]")).toBe("Bounded summary"),
+  );
+  expect(page.textContent?.match(/Bounded summary/g)).toHaveLength(1);
+  expect(decision(page).disabled).toBe(false);
+});
+
 it("renders the exact complete pending system-agent evidence before canonical approval", async () => {
   const full = "  " + "x".repeat(700) + "\\u{202E}\u202E\r\nEND  ";
   const request = vi.fn<GatewayRequestHandler>(async (method) => {
@@ -383,6 +401,7 @@ it("renders the exact complete pending system-agent evidence before canonical ap
       "  " + "x".repeat(700) + "\\u{202E}\\u202e\\u000d\nEND  ",
     ),
   );
+  expect(page.textContent).not.toContain("Bounded summary");
   expect(decision(page).disabled).toBe(false);
   decision(page).click();
   await waitForSolid(() =>
