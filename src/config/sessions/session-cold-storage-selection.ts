@@ -34,8 +34,8 @@ import {
   SESSION_DETACH_BATCH_SIZE,
   type SessionColdBatchOptions,
 } from "./session-cold-storage.types.js";
-import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
+import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { lacksSessionTranscriptText } from "./session-transcript-fts.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";

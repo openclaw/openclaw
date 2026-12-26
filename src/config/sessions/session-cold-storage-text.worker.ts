@@ -100,7 +100,7 @@ export function insertOlderSessionTranscriptTextInTransaction(
               kysely
                 .selectFrom("session_transcript_fts_rows")
                 .select("id")
-                .where("id", ">", last)
+                .where("id", ">", Number(last))
                 .where("session_id", "!=", sessionId)
                 .orderBy("id")
                 .limit(1),
