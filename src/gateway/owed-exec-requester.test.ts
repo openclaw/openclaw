@@ -367,7 +367,7 @@ describe("restored process exit after a restart", () => {
         execNotify.captureOwedRequesterTarget(chatRef(unrelated), source, exec.context, () => {}),
       ).rejects.toThrow();
       await setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
-      for (const [destination, requester] of [
+      for (const [destination, permission] of [
         [exec.target, undefined],
         [exec.target, held],
         [child, undefined],
@@ -378,7 +378,7 @@ describe("restored process exit after a restart", () => {
             source,
             exec.context,
             () => {},
-            requester,
+            permission,
           ),
         ).rejects.toThrow();
       }
@@ -1058,7 +1058,7 @@ describe("a running command's result", () => {
     expect(captureQueuedOperatorRecoverySource(admitted.authority)).toMatchObject(
       source === "saved" ? { kind: "gateway" } : { kind: "unavailable", reason: source },
     );
-    return admitted.authority;
+    return admitted;
   }
 
   /** Runs with one access policy plugin that decides who gets in. */
@@ -1093,6 +1093,7 @@ describe("a running command's result", () => {
       linked?: string[];
       reset?: false;
       role?: Partial<Role>;
+      sandbox?: boolean;
       /** The command finishes outside a Gateway request, like a background MCP job. */
       detached?: true;
       /** A scheduled run started the command, in its own chat or in the main chat. */
@@ -1119,6 +1120,7 @@ describe("a running command's result", () => {
       config,
       device: pairedOperator(),
       scopes: allowed,
+      ...(options.sandbox ? { sandbox: "required" as const } : {}),
       ...(options.job === "own chat"
         ? { sessionKey: "agent:main:cron:nightly:run:nightly-run" }
         : {}),
@@ -1173,11 +1175,11 @@ describe("a running command's result", () => {
         endSignIn = sent.release;
       }
     }
+    let endTurn = () => {};
     if (options.held) {
-      authorities.set(
-        undefined,
-        await signedInAuthority(exec, options.held.source, options.held.signal),
-      );
+      const admitted = await signedInAuthority(exec, options.held.source, options.held.signal);
+      authorities.set(undefined, admitted.authority);
+      endTurn = admitted.release;
     }
     for (const [index, senderId] of [...new Set(options.linked)].entries()) {
       const sender = { channelId: "discord", accountId: "default", senderId };
@@ -1274,7 +1276,13 @@ describe("a running command's result", () => {
         authorities.set(undefined, authority);
         processes.push(await start());
       },
-      finish: (duringTurn?: Parameters<typeof wakesDuring>[1]) => wakesDuring(notify, duringTurn),
+      finish: async (duringTurn?: Parameters<typeof wakesDuring>[1]) => {
+        try {
+          return await wakesDuring(notify, duringTurn);
+        } finally {
+          endTurn();
+        }
+      },
     };
   }
 
@@ -1718,41 +1726,40 @@ describe("a running command's result", () => {
     it("does not add checks or open admissions with every command started from its turn", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const permission = new AbortController();
+        let open = 0;
+        const prepareIdentity = userProfiles.prepareUserProfileIdentity;
+        using spies = new DisposableStack();
+        const identities = spies.use(vi.spyOn(userProfiles, "prepareUserProfileIdentity"));
+        identities.mockImplementation(async (...args) => {
+          const identity = await prepareIdentity(...args);
+          open += 1;
+          const release = vi.fn(() => {
+            if (release.mock.calls.length === 1) {
+              open -= 1;
+            }
+            identity.release();
+          });
+          return { ...identity, release };
+        });
         const exec = await runningExec(stateDir, {
           requester: true,
           reset: false,
           held: { source: "saved", signal: permission.signal },
         });
-        let open = 0;
-        const prepareIdentity = userProfiles.prepareUserProfileIdentity;
-        using _identities = vi
-          .spyOn(userProfiles, "prepareUserProfileIdentity")
-          .mockImplementation(async (...args) => {
-            const identity = await prepareIdentity(...args);
-            open += 1;
-            const release = vi.fn(() => {
-              if (release.mock.calls.length === 1) {
-                open -= 1;
-              }
-              identity.release();
-            });
-            return { ...identity, release };
-          });
         let checks = 0;
         const compose = sessionSources.composeSessionSourceAssertion;
-        using _checks = vi
-          .spyOn(sessionSources, "composeSessionSourceAssertion")
-          .mockImplementation((sources, assertAll, options) =>
-            compose(
-              sources,
-              (assertSources) => {
-                checks += 1;
-                (assertAll ?? ((run) => run()))(assertSources);
-              },
-              options,
-            ),
-          );
-        const measured: { commands: number; checks: number; open: number }[] = [];
+        const assertions = spies.use(vi.spyOn(sessionSources, "composeSessionSourceAssertion"));
+        assertions.mockImplementation((sources, assertAll, options) =>
+          compose(
+            sources,
+            (assertSources) => {
+              checks += 1;
+              (assertAll ?? ((run) => run()))(assertSources);
+            },
+            options,
+          ),
+        );
+        const measured = new Map<number, { checks: number; open: number }>();
         let commandEnded: (() => void) | undefined;
         for (let commands = 1; commands <= 5; commands += 1) {
           const previousEnded = commandEnded;
@@ -1764,12 +1771,12 @@ describe("a running command's result", () => {
           if ([1, 2, 5].includes(commands)) {
             checks = 0;
             authority.retain?.()();
-            measured.push({ commands, checks, open });
+            measured.set(commands, { checks, open });
           }
           await exec.startFrom(authority);
         }
-        const [first] = measured;
-        expect(measured).toEqual([1, 2, 5].map((commands) => ({ ...first, commands })));
+        const first = measured.get(1);
+        expect(measured).toEqual(new Map([1, 2, 5].map((commands) => [commands, first])));
         const last = authorityOf((await exec.finish())[0]);
         permission.abort(new Error("Permission ended"));
         expect(last.signal?.aborted).toBe(true);
@@ -1831,10 +1838,8 @@ describe("a running command's result", () => {
           reset: false,
           held: { source: "saved" },
           role: from,
+          sandbox: to.sandbox === "required",
         });
-        if (to.sandbox === "required") {
-          await patchSessionEntryCore(exec.target, () => ({ sandbox: "required" }));
-        }
         await exec.setRole(["operator.write"], to);
         const [wake] = await exec.finish();
         const authority = authorityOf(wake);
