@@ -207,11 +207,192 @@ describe("web session", () => {
     expect(passed.connectTimeoutMs).toBe(DEFAULT_WHATSAPP_SOCKET_TIMING.connectTimeoutMs);
     expect(passed.defaultQueryTimeoutMs).toBe(DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
     const passedLogger = (passed as { logger?: { level?: string; trace?: unknown } }).logger;
-    expect(passedLogger?.level).toBe("silent");
+    expect(passedLogger?.level).toBe("warn");
     if (typeof passedLogger?.trace !== "function") {
       throw new Error("expected WhatsApp socket logger trace no-op");
     }
     passedLogger.trace("ignored");
+  });
+
+  it("sets Baileys logger level to info when verbose is enabled", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-verbose-log-file"), "session.log");
+    setLoggerOverride({ level: "debug", file: logPath });
+    await createWaSocket(false, true, { authDir: createTempAuthDir("openclaw-wa-verbose-log") });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as { logger?: { level?: string; info?: (...args: unknown[]) => void } }
+    ).logger;
+    expect(passedLogger?.level).toBe("info");
+    passedLogger?.info?.("verbose-info-visible");
+    await vi.waitFor(() =>
+      expect(fsSync.readFileSync(logPath, "utf8")).toContain("verbose-info-visible"),
+    );
+  });
+
+  it("strips protocol and message payload fields from non-verbose Baileys warn/error logs while suppressing info/debug", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-sanitized-log"), "session.log");
+    setLoggerOverride({ level: "debug", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-sanitized-auth"),
+    });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as {
+        logger?: {
+          level?: string;
+          debug?: (...args: unknown[]) => void;
+          info?: (...args: unknown[]) => void;
+          warn?: (...args: unknown[]) => void;
+          error?: (...args: unknown[]) => void;
+          child?: (bindings?: Record<string, unknown>) => {
+            warn?: (...args: unknown[]) => void;
+            error?: (...args: unknown[]) => void;
+            info?: (...args: unknown[]) => void;
+          };
+        };
+      }
+    ).logger;
+    expect(passedLogger?.level).toBe("warn");
+
+    passedLogger?.debug?.({ detail: "suppressed-debug-data" }, "suppressed-debug-msg");
+    passedLogger?.info?.({ detail: "suppressed-info-data" }, "suppressed-info-msg");
+
+    const decryptErr = Object.assign(new Error("decrypt failed"), {
+      code: "ERR_DECRYPT",
+      output: { statusCode: 422 },
+      data: { tag: "message", content: "secret-boom-data" },
+    });
+    passedLogger?.warn?.(
+      {
+        node: { tag: "message", content: "secret" },
+        child: { tag: "plaintext" },
+        stanza: "<message>secret-stanza</message>",
+        attrs: { from: "secret-sender" },
+        content: "secret-content",
+        data: "secret-data",
+        message: { conversation: "secret-message" },
+        messages: [{ body: "secret-messages" }],
+        payload: "secret-payload",
+        raw: "secret-raw",
+        body: "secret-body",
+        text: "secret-text",
+        binary: new Uint8Array([1, 2, 3]),
+        err: decryptErr,
+        tag: "message",
+      },
+      "baileys warning summary",
+    );
+
+    const childLogger = passedLogger?.child?.({
+      class: "baileys",
+      node: { content: "secret-binding" },
+    });
+    childLogger?.info?.("suppressed-child-info");
+    let mexParseError: unknown;
+    try {
+      JSON.parse("secret-note");
+    } catch (err) {
+      mexParseError = err;
+    }
+    childLogger?.error?.(
+      {
+        payloadNode: { tag: "plaintext", content: "secret-child-node" },
+        err: mexParseError,
+        opName: "NotificationUserReachoutTimelockUpdate",
+        isSessionRecordError: true,
+      },
+      "baileys child error summary",
+    );
+
+    const uploadResult = { message: "secret-note", detail: "secret-upload-detail" };
+    const uploadFailure = new Error(`upload failed, reason: ${JSON.stringify(uploadResult)}`);
+    childLogger?.warn?.(
+      {
+        trace: uploadFailure.stack ?? uploadFailure.message,
+        uploadResult,
+        response: { body: "secret-response" },
+        errors: [{ message: "secret-gql", reason: "secret-gql-reason" }],
+        error: `Error: secret-sync-stack\n    at sync`,
+        err: "secret-tctoken-message",
+        uploadError: "Error: secret-prekey-upload",
+        errorType: "Error",
+        count: 3,
+      },
+      "Error in uploading to media.example , retrying...",
+    );
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("baileys warning summary");
+      expect(content).toContain("baileys child error summary");
+      expect(content).toContain("Error in uploading to media.example , retrying...");
+    });
+
+    const logContent = fsSync.readFileSync(logPath, "utf8");
+    expect(logContent).toContain("ERR_DECRYPT");
+    expect(logContent).toContain("422");
+    expect(logContent).toContain("SyntaxError");
+    expect(logContent).toContain("NotificationUserReachoutTimelockUpdate");
+    expect(logContent).toContain("isSessionRecordError");
+    expect(logContent).not.toContain("decrypt failed");
+    expect(logContent).not.toContain("suppressed-debug");
+    expect(logContent).not.toContain("suppressed-info");
+    expect(logContent).not.toContain("suppressed-child-info");
+    expect(logContent).not.toContain("secret");
+    expect(logContent).not.toContain("plaintext");
+    expect(logContent).not.toContain("upload failed, reason");
+  });
+
+  it("inherits restrictive logging.level thresholds (error/fatal) and config reloads on non-verbose Baileys sockets", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-threshold-log"), "session.log");
+    setLoggerOverride({ level: "error", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-threshold-auth"),
+    });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as {
+        logger?: {
+          warn?: (...args: unknown[]) => void;
+          error?: (...args: unknown[]) => void;
+          fatal?: (...args: unknown[]) => void;
+          child?: (bindings?: Record<string, unknown>) => {
+            warn?: (...args: unknown[]) => void;
+            error?: (...args: unknown[]) => void;
+            fatal?: (...args: unknown[]) => void;
+          };
+        };
+      }
+    ).logger;
+
+    const childLogger = passedLogger?.child?.({ class: "baileys" });
+    passedLogger?.warn?.({ opName: "GqlWarn" }, "suppressed-at-error-level-root-warn");
+    childLogger?.warn?.({ opName: "GqlWarn" }, "suppressed-at-error-level-child-warn");
+    childLogger?.error?.({ opName: "MexErr" }, "allowed-at-error-level-child-error");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("allowed-at-error-level-child-error");
+    });
+
+    const atErrorLevel = fsSync.readFileSync(logPath, "utf8");
+    expect(atErrorLevel).not.toContain("suppressed-at-error-level-root-warn");
+    expect(atErrorLevel).not.toContain("suppressed-at-error-level-child-warn");
+
+    // Simulate config reload tightening logging.level to fatal on the existing socket logger
+    setLoggerOverride({ level: "fatal", file: logPath });
+    passedLogger?.warn?.("suppressed-after-reload-fatal-warn");
+    childLogger?.error?.("suppressed-after-reload-fatal-error");
+    childLogger?.fatal?.("allowed-after-reload-fatal");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("allowed-after-reload-fatal");
+    });
+
+    const atFatalLevel = fsSync.readFileSync(logPath, "utf8");
+    expect(atFatalLevel).not.toContain("suppressed-after-reload-fatal-warn");
+    expect(atFatalLevel).not.toContain("suppressed-after-reload-fatal-error");
   });
 
   it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {
