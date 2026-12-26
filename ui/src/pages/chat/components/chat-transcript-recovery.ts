@@ -1,8 +1,12 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { CHAT_MESSAGE_MAX_CHARS } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import {
+  CHAT_MESSAGE_MAX_CHARS,
+  CHAT_PENDING_INPUT_MESSAGE_PREFIX,
+} from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { removePrivateChatDisplay } from "../../../lib/chat/private-command-display.ts";
 import {
+  isTruncatedChatMessage,
   messageRecoveryKey,
   resolveCappedMessageId,
   resolveSourceMessageId,
@@ -57,6 +61,13 @@ export function projectTranscriptRecovery(
     if (!loader || current?.status === "loading") {
       return;
     }
+    const historyRow = asNullableRecord(
+      props.messages.find((entry) => resolveSourceMessageId(entry) === messageId),
+    );
+    const savedUser =
+      historyRow?.role === "user" &&
+      !messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) &&
+      isTruncatedChatMessage(historyRow);
     const revision = (current?.revision ?? 0) + 1;
     const pending = { status: "loading", revision } as const;
     setExpansionState(expandedAssistantMessages, key, pending);
@@ -65,6 +76,16 @@ export function projectTranscriptRecovery(
         return;
       }
       const message = result?.ok ? asNullableRecord(result.message) : null;
+      if (
+        savedUser &&
+        (isTruncatedChatMessage(message) || result?.unavailableReason === "oversized")
+      ) {
+        setExpansionState(expandedAssistantMessages, key, {
+          status: "incomplete",
+          revision: revision + 1,
+        });
+        return;
+      }
       const markdown = message ? (extractTextCached(message) ?? "") : null;
       setExpansionState(
         expandedAssistantMessages,
@@ -94,11 +115,7 @@ export function projectTranscriptRecovery(
       sessionKey: props.sessionKey,
       ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
       messageId,
-      ...(props.messages.some(
-        (message) =>
-          resolveSourceMessageId(message) === messageId &&
-          asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.reason === "oversized",
-      )
+      ...(savedUser || asNullableRecord(historyRow?.["__openclaw"])?.reason === "oversized"
         ? { maxChars: CHAT_MESSAGE_MAX_CHARS }
         : {}),
     }).then(completeLoad, () => completeLoad(null));

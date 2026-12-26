@@ -1,9 +1,14 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { isSameOriginMediaRoute, labelForMediaPath } from "../../../lib/media-file-extension.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
-import { buildMessageItems, rawMessageTimestamp } from "../chat-thread-items.ts";
+import {
+  buildMessageItems,
+  persistedMessageEntryId,
+  rawMessageTimestamp,
+} from "../chat-thread-items.ts";
 import { imageTitle } from "./chat-image-presentation.ts";
 import {
   createMessageMediaOptions,
@@ -58,6 +63,17 @@ export function representedArtifactIds(
   return ids;
 }
 
+function cappedRowMayOmitMedia(message: unknown, role: string): boolean {
+  if (!resolveCappedMessageId(message, role)) {
+    return false;
+  }
+  if (role.toLowerCase() !== "user" || !persistedMessageEntryId(message)) {
+    return true;
+  }
+  const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
+  return metadata?.reason !== "display-cap" || metadata.truncatedField !== undefined;
+}
+
 export function projectTranscriptAttachments(
   source: ReturnType<typeof readChatTranscriptAttachmentSource>,
   options: MessageMediaOptions & { showMessage?: (id: string) => void },
@@ -70,7 +86,7 @@ export function projectTranscriptAttachments(
     const normalized = normalizeMessage(row.message);
     omittedMedia ||=
       normalized.content.some((item) => item.type === "omitted_media") ||
-      Boolean(resolveCappedMessageId(row.message, normalized.role));
+      cappedRowMayOmitMedia(row.message, normalized.role);
     const media = projectMessageMedia(row.message, normalized.content);
     const timestamp = rawMessageTimestamp(row.message) ?? undefined;
     if (media.nextPairingQrExpiresAt !== undefined) {

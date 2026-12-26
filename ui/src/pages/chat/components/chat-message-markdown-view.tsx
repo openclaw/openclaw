@@ -16,6 +16,7 @@ import { stripThinkingTags } from "../../../lib/strip-thinking-tags.ts";
 import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import {
   type AssistantMessageExpansionState,
+  isTruncatedChatMessage,
   resolveFullMessageRecovery,
   resolveSourceMessageId,
 } from "../chat-message-recovery.ts";
@@ -101,8 +102,13 @@ export function resolveMessageActionDetails(
       : expandedMarkdown;
   const isConversationMessage = role === "assistant" || role === "user";
   const markdown = isConversationMessage || pendingInput ? visibleMarkdown : undefined;
-  const copyMarkdown = resolveMessageReplyText(message, normalizedMessage, visibleMarkdown);
-  const replyText = onReply && !pendingInput ? truncateUtf16Safe(copyMarkdown, 500) : "";
+  const text = resolveMessageReplyText(message, normalizedMessage, visibleMarkdown);
+  const partialUserMessage =
+    role === "user" &&
+    isTruncatedChatMessage(message) &&
+    (expansion?.status !== "loaded" || isTruncatedChatMessage(expansion.message));
+  const copyMarkdown = partialUserMessage ? undefined : text;
+  const replyText = onReply && !pendingInput ? truncateUtf16Safe(text, 500) : "";
   const sourceMessageId = persistedMessageEntryId(message);
   const reactionMessageId = isConversationMessage && !pendingInput ? sourceMessageId : null;
   if (!copyMarkdown && !markdown && !replyText && !fullMessage && !reactionMessageId) {
@@ -163,7 +169,7 @@ export function MessageActions(props: {
       <Show when={props.details?.replyTarget && props.options.onReply}>
         <ReplyButton target={props.details!.replyTarget!} onReply={props.options.onReply!} />
       </Show>
-      <Show when={props.details?.markdown}>
+      <Show when={props.details?.markdown && props.details.copyMarkdown}>
         <CopyButton
           text={props.details!.markdown!}
           class={MESSAGE_ACTION_BUTTON_CLASS}

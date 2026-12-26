@@ -66,6 +66,43 @@ it("lists older attachments once from the existing Files request, without loadin
   ).toHaveLength(1);
 });
 
+it("keeps complete Files coverage for clipped text, but not omitted media", async () => {
+  const { state, read, labels } = await openFiles({
+    artifacts: [],
+    attachments: {
+      sessionId: "attachment-session",
+      messages: [upload(40, "report.pdf"), upload(41, "latest.pdf")],
+    },
+  });
+  const clipped = (seq: number) =>
+    untimedMessage("user", "Short preview", {
+      id: `message-${seq}`,
+      seq,
+      truncated: true,
+      reason: "display-cap",
+    });
+  state.chatMessages = [clipped(40), ...state.chatMessages.slice(1), clipped(42)];
+  expect(labels()).toEqual(["report.pdf", "latest.pdf"]);
+  expect(read()).toMatchObject({ coverage: "complete", omittedMedia: false });
+  const completeRows = state.chatMessages;
+  for (const unavailable of [
+    untimedMessage("user", [{ type: "image", omitted: true, bytes: 128 }], { id: "message-43" }),
+    untimedMessage("user", "Message omitted", {
+      id: "message-44",
+      truncated: true,
+      reason: "oversized",
+    }),
+    untimedMessage("user", "Pending preview", {
+      id: "pending:45",
+      truncated: true,
+      reason: "display-cap",
+    }),
+  ]) {
+    state.chatMessages = [...completeRows, unavailable];
+    expect(read()).toMatchObject({ coverage: "partial", omittedMedia: true });
+  }
+});
+
 it("retains the loaded tail and reports partial coverage when catalog metadata is capped", async () => {
   const { read, labels } = await openFiles({
     artifacts: [],
