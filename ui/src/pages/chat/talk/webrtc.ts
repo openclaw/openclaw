@@ -449,6 +449,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (!voiceSessionId) {
       return;
     }
+    let updateNotified = false;
     this.unsubscribeCaptions = subscribeTalkGatewayEvent(client, "talk.event", (payload) => {
       const call = asOptionalRecord(payload);
       const frame = asOptionalRecord(call?.talkEvent);
@@ -471,7 +472,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       // Earlier Gateways save the speech but cannot identify its live row.
       if (typeof transcriptId !== "string" || !transcriptId) {
-        if (final) {
+        if (!updateNotified) {
+          updateNotified = true;
           callbacks.onInputNotice?.(t("chat.composer.realtimeTalkUpdateForCaptions"));
         }
         return;
