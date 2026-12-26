@@ -89,10 +89,14 @@ Automatic resets that keep prior context do not clear the card.
 
 ## Where the card appears
 
-- **Control UI chat and Details:** open **Details** from the desktop header, or tap the conversation title on mobile. If a run ends with unfinished steps, they show as paused.
+- **Control UI chat and Details:** open **Details** from the desktop header, or tap the conversation title on mobile.
 - **Android chat:** if the chat is idle and no helper is active, an in-progress step shows a paused marker. Pending steps keep their dots. The saved checklist stays unchanged.
 - **Dashboard widget and session hovercard:** read-only. Hover a session row or link to see the current step and the note.
 - **Channels:** live previews show the plan or note, subject to preview settings. Telegram uses native checkboxes with `channels.telegram.richMessages: true`. See [Streaming and chunking](/concepts/streaming#progress-draft-rendering).
+
+In the Control UI, an `in_progress` step stays active while the conversation's agent or a helper is working. A queued conversation without helper activity shows **Queued** without spinning until its run starts. When no work remains, it appears paused without changing its saved status. Later work in the same conversation can make it active again. Pending steps stay pending.
+
+Helper activity includes queued helpers, so a conversation waiting only on a queued helper may still show an active step.
 
 Each browser stores its own display preferences:
 

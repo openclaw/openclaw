@@ -457,7 +457,7 @@ not work for [Swarm collectors](/tools/swarm); use `agents_wait` or `agents.run(
 | `sandbox: "require"` | Require a sandbox for the child.                                                                                                                                                   |
 | `worktree: true`     | Give the child its own [managed checkout](/concepts/managed-worktrees), with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Not for ACP.                             |
 | `cleanup`            | `"delete"` snapshots and removes the checkout when the session is deleted. `"keep"` keeps it.                                                                                      |
-| `context`            | `"isolated"` starts clean. `"fork"` copies the current transcript; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
+| `context`            | `"isolated"` starts clean. `"fork"` continues the current context; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
 | `visible: true`      | Create a visible child that you can open and steer. `group`, `projectGitUrl`, and cloud placement profiles need this.                                                              |
 
 A visible spawn returns a `sessionUrl` and an `owner`. When the agent announces it in a

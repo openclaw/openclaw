@@ -48,6 +48,7 @@ type ForkSessionEntryFromParentParams = Omit<ForkSessionFromParentParams, "paren
     };
     parentStoreKeys?: readonly string[];
     sessionStoreKeys?: readonly string[];
+    signal?: AbortSignal;
   };
 
 function resolveParentForkStorePath(
@@ -98,7 +99,7 @@ export type SessionForkAdmission =
   | { enforceTokenLimit: true; maxTokens?: number };
 
 export async function prepareSessionForkFromParent(
-  params: ForkSessionFromParentParams & SessionForkAdmission,
+  params: ForkSessionFromParentParams & SessionForkAdmission & { contextOnly?: boolean },
 ) {
   const { commitGuard, ...source } = resolveParentForkParams(params);
   const decision = params.enforceTokenLimit
@@ -111,6 +112,7 @@ export async function prepareSessionForkFromParent(
   return await prepareSessionForkTranscript({
     ...source,
     commitGuard,
+    contextOnly: params.contextOnly,
     enforceTokenLimit: params.enforceTokenLimit,
     ...(params.enforceTokenLimit ? { maxTokens: params.maxTokens } : {}),
   });
@@ -139,9 +141,11 @@ export async function forkSessionEntryFromParent(
     {
       agentId: params.agentId,
       commitGuard: params.commitGuard,
+      contextOnly: (params.config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy",
       fallbackEntry: params.fallbackEntry,
       parentTarget: normalizeForkTarget(params.parentSessionKey, params.parentStoreKeys),
       sessionTarget: normalizeForkTarget(params.sessionKey, params.sessionStoreKeys),
+      signal: params.signal,
       storePath,
     },
     params.entryPatch,

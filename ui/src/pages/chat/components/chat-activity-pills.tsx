@@ -18,8 +18,8 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
+import { formatGoalRunStateLabel } from "../../../lib/session-goal.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
-import { formatGoalRunStateLabel } from "../chat-goals.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import { subagentCountLabel } from "../chat-subagent-wait.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -111,13 +111,15 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
     return { label: t("chat.goals.resuming"), icon: "spinner" };
   }
   switch (goal.status) {
-    case "active":
+    case "active": {
+      const label = formatGoalRunStateLabel(input.goalRunState, input.goalContext);
       return {
-        label: formatGoalRunStateLabel(input.goalRunState),
+        label,
         icon: "goal",
         tone: "ok",
-        shine: input.goalRunState === "continuing",
+        shine: label === t("chat.goals.continuing"),
       };
+    }
     case "paused":
       return { label: t("chat.activityPills.goal.paused"), icon: "pause", tone: "muted" };
     case "complete":
@@ -178,8 +180,6 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
     };
   } else if (!view.counts) {
     return { label: t("sessionProgressCard.composerTitle"), icon: "listChecks" };
-  } else if (view.hasCurrentRunActivity) {
-    status = { icon: "running", tone: "normal", label: t("common.running") };
   } else if (view.complete) {
     status = { icon: "check", tone: "ok", label: t("common.completed") };
   } else if (view.effectiveSessionStatus === "timeout") {
@@ -196,8 +196,13 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
       tone: "danger",
       label: t("chat.activityPills.progress.stopped"),
     };
+  } else if (view.presentedCurrentStatus === "in_progress") {
+    status = { icon: "running", tone: "normal", label: t("common.running") };
   } else if (view.presentedCurrentStatus === "paused") {
-    status = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
+    status =
+      session?.status === "queued"
+        ? { icon: "clock", tone: "normal", label: t("sessionProgressCard.runtime.queuedSelf") }
+        : { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
   } else {
     status = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
   }

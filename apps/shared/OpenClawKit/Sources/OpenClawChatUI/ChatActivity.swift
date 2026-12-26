@@ -272,6 +272,7 @@ struct ChatActivityPlan {
     let steps: [ProgressCardStep]
     let note: String?
     let runActive: Bool
+    var helperActive = false
     let sessionStatus: String?
     let refreshPending: Bool
 
@@ -298,6 +299,7 @@ struct ChatActivityPlan {
         case timedOut
         case failed
         case stopped
+        case paused
         case waiting
     }
 
@@ -309,7 +311,9 @@ struct ChatActivityPlan {
         case "timeout", "timed_out": return .timedOut
         case "failed", "error": return .failed
         case "killed", "aborted", "stopped", "cancelled": return .stopped
-        default: return .waiting
+        default:
+            guard self.steps.contains(where: { $0.status == .inProgress }) else { return .waiting }
+            return self.helperActive ? .running : .paused
         }
     }
 }
@@ -516,6 +520,8 @@ enum ChatActivityRules {
         case .stopped:
             // Stopping is the person's choice, not a failure; it keeps the quiet ink.
             .init(mark: .symbol("stop.fill"), tone: .muted, label: String(localized: "Reply stopped; plan saved"))
+        case .paused:
+            .init(mark: .symbol("pause"), tone: .muted, label: String(localized: "Paused"))
         case .waiting:
             .init(mark: .symbol("clock"), tone: .muted, label: String(localized: "Pending"))
         }
