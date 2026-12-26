@@ -202,7 +202,7 @@ suite.define(() => {
         expect(await gateway.getRequests("status", statusParams)).toHaveLength(
           blockedRequests.length,
         );
-        await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+        await page.clock.fastForward(45_001);
         await expect.poll(() => section.count()).toBe(0);
         const timeline = page.locator(".updates-timeline");
         await timeline.getByText("Up to date", { exact: true }).waitFor();
@@ -214,7 +214,7 @@ suite.define(() => {
         );
         await saveFrame("completed-with-recovery", page, recoveryFrame);
         const completedRequests = await gateway.getRequests("status", statusParams);
-        await page.clock.fastForward(15_001);
+        await page.clock.fastForward(65_001);
         expect(await gateway.getRequests("status", statusParams)).toHaveLength(
           completedRequests.length,
         );

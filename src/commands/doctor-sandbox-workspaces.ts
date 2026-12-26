@@ -72,7 +72,9 @@ export async function maybeRepairSharedSandboxWorkspaces(
           message:
             reason === "existing"
               ? `The proposed shared workspace ${workspaceDir} already contains files. How should OpenClaw proceed?`
-              : `OpenClaw cannot verify directory access for ${rootDir}. How should it prepare this shared workspace?`,
+              : reason === "inventory"
+                ? `OpenClaw cannot list the existing workspace files at ${rootDir}. How should it prepare this shared workspace?`
+                : `OpenClaw cannot verify directory access for ${rootDir}. How should it prepare this shared workspace?`,
           options: [
             { value: "pending", label: "Keep preparation pending" },
             {

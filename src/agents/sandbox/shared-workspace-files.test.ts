@@ -135,6 +135,99 @@ it.each([false, true])(
   },
 );
 
+it.skipIf(process.platform !== "linux")(
+  "offers a separate workspace when the managed root contains an undecodable filename",
+  async () => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(rootDir);
+    const original = Buffer.concat([
+      Buffer.from(path.join(rootDir, "report-")),
+      Buffer.from([255]),
+    ]);
+    await fs.writeFile(original, "original");
+    await fs.writeFile(path.join(rootDir, "notes.txt"), "shared");
+    const { dev, ino } = await fs.stat(original);
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    await expect(migrateSharedWorkspaceFiles(params)).rejects.toThrow(
+      /could not list the existing workspace files.*openclaw doctor --fix/u,
+    );
+    expect(await sharedWorkspaceFilesReady(params)).toBe(false);
+    const chooseSeparateWorkspace = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue("fresh");
+    await expect(
+      migrateSharedWorkspaceFiles({ ...params, chooseSeparateWorkspace }),
+    ).rejects.toThrow("could not list the existing workspace files");
+    await expect(
+      migrateSharedWorkspaceFiles({ ...params, chooseSeparateWorkspace }),
+    ).resolves.toEqual({
+      recovery: expect.stringContaining("existing workspace files remain"),
+    });
+    expect(chooseSeparateWorkspace).toHaveBeenCalledWith({
+      rootDir: await receiptPath(rootDir),
+      workspaceDir: await receiptPath(workspaceDir),
+      reason: "inventory",
+    });
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect(await fs.readdir(workspaceDir)).toEqual([]);
+    expect(await fs.stat(original)).toMatchObject({ dev, ino });
+    expect(await fs.readFile(original, "utf8")).toBe("original");
+    expect(await fs.readFile(path.join(rootDir, "notes.txt"), "utf8")).toBe("shared");
+    await expect(migrateSharedWorkspaceFiles(params)).resolves.toBeUndefined();
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "retains a nested directory with an undecodable filename and prepares its siblings",
+  async () => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    const nested = path.join(rootDir, "nested");
+    await fs.mkdir(nested, { recursive: true });
+    const original = Buffer.concat([Buffer.from(path.join(nested, "report-")), Buffer.from([255])]);
+    await fs.writeFile(original, "original");
+    await fs.writeFile(path.join(nested, "other.txt"), "retained");
+    await fs.writeFile(path.join(rootDir, "notes.txt"), "shared");
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    const chooseSeparateWorkspace = vi.fn();
+    await expect(
+      migrateSharedWorkspaceFiles({ ...params, chooseSeparateWorkspace }),
+    ).resolves.toEqual({
+      recovery: expect.stringContaining("Retained items: nested"),
+    });
+    expect(chooseSeparateWorkspace).not.toHaveBeenCalled();
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect(await fs.readFile(original, "utf8")).toBe("original");
+    expect(await fs.readFile(path.join(nested, "other.txt"), "utf8")).toBe("retained");
+    expect(await fs.readFile(path.join(workspaceDir, "notes.txt"), "utf8")).toBe("shared");
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "treats an unlistable destination as populated during preparation",
+  async () => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    const original = Buffer.concat([
+      Buffer.from(path.join(workspaceDir, "report-")),
+      Buffer.from([255]),
+    ]);
+    await fs.writeFile(original, "original");
+    await fs.writeFile(path.join(rootDir, "notes.txt"), "shared");
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    await migrateSharedWorkspaceFiles(params);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect(await fs.readFile(original, "utf8")).toBe("original");
+    expect(await fs.readFile(path.join(workspaceDir, "notes.txt"), "utf8")).toBe("shared");
+  },
+);
+
 it.each(["fresh", "completed"] as const)(
   "rejects a shared workspace alias during %s admission",
   async (phase) => {

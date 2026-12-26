@@ -81,7 +81,7 @@ it.each([false, true])(
   },
 );
 
-it.each(["access", "existing"] as const)(
+it.each(["access", "existing", "inventory"] as const)(
   "requires an explicit choice to use the separate workspace for %s",
   async (reason) => {
     mocks.ownsMaintenance = true;
@@ -96,7 +96,9 @@ it.each(["access", "existing"] as const)(
     expect(selectRuntimeRepair).toHaveBeenCalledWith(
       expect.objectContaining({
         message: expect.stringContaining(
-          reason === "access" ? "cannot verify" : "already contains",
+          { access: "cannot verify", existing: "already contains", inventory: "cannot list" }[
+            reason
+          ],
         ),
         initialValue: "pending",
         options: [

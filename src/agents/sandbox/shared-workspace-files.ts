@@ -137,6 +137,13 @@ function isDirectoryAccessError(error: unknown): boolean {
   );
 }
 
+function isDirectoryListingError(error: unknown): boolean {
+  return (
+    isDirectoryAccessError(error) ||
+    ["invalid-path", "EACCES", "EPERM"].some((code) => hasErrnoCode(error, code))
+  );
+}
+
 function migrationTarget(rootDir: string, workspaceDir: string) {
   const key =
     "sandbox-shared-files-v1:" +
@@ -547,7 +554,7 @@ export async function migrateSharedWorkspaceFiles(params: {
   chooseSeparateWorkspace?: (params: {
     rootDir: string;
     workspaceDir: string;
-    reason: "access" | "existing";
+    reason: "access" | "existing" | "inventory";
   }) => Promise<"fresh" | undefined>;
 }): Promise<{ recovery?: string } | undefined> {
   const context = captureOpenClawStateWorkerContext();
@@ -701,12 +708,19 @@ export async function migrateSharedWorkspaceFiles(params: {
       let destinationWasEmpty = prior?.destinationWasEmpty;
       let plannedLinks = prior?.plannedLinks ? new Map(prior.plannedLinks) : undefined;
       const directoryEmpty = async (relative: string, except?: string) => {
-        for await (const entry of source.entries(relative, { signal: params.signal })) {
-          if (entry.name !== except) {
+        try {
+          for await (const entry of source.entries(relative, { signal: params.signal })) {
+            if (entry.name !== except) {
+              return false;
+            }
+          }
+          return true;
+        } catch (error) {
+          if (isDirectoryListingError(error)) {
             return false;
           }
+          throw error;
         }
-        return true;
       };
       const recordPending = () =>
         writeSharedWorkspaceFilesMigration(
@@ -734,6 +748,43 @@ export async function migrateSharedWorkspaceFiles(params: {
         );
         assertCurrent();
       };
+      const confirmSeparateWorkspace = async (
+        reason: "access" | "existing" | "inventory",
+        message: string,
+        cause?: unknown,
+      ) => {
+        const decision = await params.chooseSeparateWorkspace?.({
+          rootDir: source.rootReal,
+          workspaceDir,
+          reason,
+        });
+        assertCurrent();
+        if (decision !== "fresh") {
+          throw new Error(message, { cause });
+        }
+      };
+      const completeRetainedRoot = async (unlisted = false) => {
+        const retained =
+          unlisted ||
+          (rootExisted && !(await directoryEmpty(".", destinationRelative).catch(() => false)));
+        assertCurrent();
+        await writeSharedWorkspaceFilesMigration(
+          {
+            key,
+            phase: "completed",
+            rootDir: source.rootReal,
+            workspaceDir,
+            protectedPaths: [sourceRoot],
+            skipped: retained ? ["."] : [],
+          },
+          params.guard,
+        );
+        const recovery = retained ? retainedRootWarning(source.rootReal, workspaceDir) : undefined;
+        if (recovery) {
+          log.warn(recovery);
+        }
+        return { recovery };
+      };
       try {
         let confirmed = false;
         if (rootExisted) {
@@ -746,18 +797,11 @@ export async function migrateSharedWorkspaceFiles(params: {
             if (!isDirectoryAccessError(cause)) {
               throw cause;
             }
-            const decision = await params.chooseSeparateWorkspace?.({
-              rootDir: source.rootReal,
-              workspaceDir,
-              reason: "access",
-            });
-            assertCurrent();
-            if (decision !== "fresh") {
-              throw new Error(
-                `OpenClaw could not verify directory access. Run openclaw doctor --fix to retry or use a separate workspace. Your existing files remain at ${source.rootReal}.`,
-                { cause },
-              );
-            }
+            await confirmSeparateWorkspace(
+              "access",
+              `OpenClaw could not verify directory access. Run openclaw doctor --fix to retry or use a separate workspace. Your existing files remain at ${source.rootReal}.`,
+              cause,
+            );
             await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
             retainRoot = true;
             confirmed = true;
@@ -767,39 +811,12 @@ export async function migrateSharedWorkspaceFiles(params: {
         }
         if (retainRoot) {
           if (!confirmed && !(await directoryEmpty(destinationRelative))) {
-            const decision = await params.chooseSeparateWorkspace?.({
-              rootDir: source.rootReal,
-              workspaceDir,
-              reason: "existing",
-            });
-            assertCurrent();
-            if (decision !== "fresh") {
-              throw new Error(
-                `Shared workspace ${workspaceDir} already contains files. Run openclaw doctor --fix to confirm they can be shared, or choose a different sandbox workspaceRoot.`,
-              );
-            }
+            await confirmSeparateWorkspace(
+              "existing",
+              `Shared workspace ${workspaceDir} already contains files. Run openclaw doctor --fix to confirm they can be shared, or choose a different sandbox workspaceRoot.`,
+            );
           }
-          const retained =
-            rootExisted && !(await directoryEmpty(".", destinationRelative).catch(() => false));
-          assertCurrent();
-          await writeSharedWorkspaceFilesMigration(
-            {
-              key,
-              phase: "completed",
-              rootDir: source.rootReal,
-              workspaceDir,
-              protectedPaths: [sourceRoot],
-              skipped: retained ? ["."] : [],
-            },
-            params.guard,
-          );
-          const recovery = retained
-            ? retainedRootWarning(source.rootReal, workspaceDir)
-            : undefined;
-          if (recovery) {
-            log.warn(recovery);
-          }
-          return { recovery };
+          return await completeRetainedRoot();
         }
         if (destinationWasEmpty === undefined) {
           destinationWasEmpty = await directoryEmpty(destinationRelative);
@@ -830,7 +847,7 @@ export async function migrateSharedWorkspaceFiles(params: {
         for await (const entry of source.walk(".", {
           symlinkPolicy: "include",
           signal: params.signal,
-          onDirectoryError: "throw",
+          onDirectoryError: "skip-and-report",
           limitBehavior: "throw",
           entryFilter: async (candidate) => {
             const relative = candidate.relativePath;
@@ -885,7 +902,23 @@ export async function migrateSharedWorkspaceFiles(params: {
           assertCurrent();
           const relative = entry.relativePath;
           if (entry.kind === "directory-error") {
-            throw entry.error;
+            if (!isDirectoryListingError(entry.error)) {
+              throw entry.error;
+            }
+            if (relative !== ".") {
+              if (!skipped.includes(relative)) {
+                skipped.push(relative);
+              }
+              continue;
+            }
+            await start();
+            await confirmSeparateWorkspace(
+              "inventory",
+              `OpenClaw could not list the existing workspace files. Run openclaw doctor --fix to retry or use a separate workspace. Any remaining files stay at ${source.rootReal}.`,
+              entry.error,
+            );
+            retainRoot = true;
+            break;
           }
           if (entry.kind === "truncated") {
             throw new Error("Shared workspace migration inventory was truncated");
@@ -949,6 +982,9 @@ export async function migrateSharedWorkspaceFiles(params: {
             }
             throw error;
           }
+        }
+        if (retainRoot) {
+          return await completeRetainedRoot(true);
         }
         if (pendingFiles) {
           plannedLinks = new Map();
