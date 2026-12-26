@@ -418,12 +418,12 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
-  const denyList = { tools: { deny: ["exec", "read", "write"] } };
+  const denyList = () => ({ tools: { deny: ["exec", "read", "write"] } });
   const allowAll = { tools: { allow: ["*"] } };
   it.each<[string, Record<string, unknown>, Record<string, unknown>, RegExp | undefined]>([
     [
       "a deny list",
-      { "*": denyList, G1: allowAll, G2: denyList },
+      { "*": denyList(), G1: allowAll, G2: denyList() },
       {
         "*": { toolPolicy: "none" },
         G1: { toolPolicy: "full" },
@@ -441,7 +441,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ],
     [
       "a deny list beside an existing lowercase entry",
-      { G1: allowAll, g1: { name: "Room" }, "*": denyList },
+      { G1: allowAll, g1: { name: "Room" }, "*": denyList() },
       { G1: { toolPolicy: "full" }, g1: { name: "Room" }, "*": { toolPolicy: "none" } },
       /groups\.g1 already exists and decides which tools channels\.qqbot\.groups\.G1 can use/,
     ],
@@ -453,7 +453,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ],
     [
       "a deny list over a default that was already off",
-      { "*": { toolPolicy: "none", ...denyList }, G1: allowAll },
+      { "*": { toolPolicy: "none", ...denyList() }, G1: allowAll },
       { "*": { toolPolicy: "none" }, G1: { toolPolicy: "full" } },
       undefined,
     ],
@@ -471,7 +471,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
   it("doesn't combine a group with another account's default", () => {
     const { qqbot } = migrateChannel({
       groups: { G1: allowAll },
-      accounts: { ops: { groups: { "*": denyList } } },
+      accounts: { ops: { groups: { "*": denyList() } } },
     });
     expect(qqbot?.groups).toEqual({ G1: { toolPolicy: "full" } });
     expect(qqbot).toHaveProperty("accounts.ops.groups", { "*": { toolPolicy: "none" } });
