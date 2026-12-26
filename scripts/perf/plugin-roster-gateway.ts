@@ -59,8 +59,10 @@ async function setup(cwd: string) {
   const entries = Object.fromEntries(
     Array.from({ length: size }, (_, i) => {
       const workspace = path.join(root, "work-" + i);
+      const id = i === 0 ? "main" : "worker-" + i;
       mkdirSync(workspace);
-      return [i === 0 ? "main" : "worker-" + i, { workspace }];
+      mkdirSync(path.join(home, "state", "agents", id, "agent"), { recursive: true });
+      return [id, { workspace }];
     }),
   );
   writeFileSync(
