@@ -90,4 +90,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     SIDECAR_CONTROL_PLANE_WRITE,
   ],
   ["health.ping", "health-ping", "operator.read", "2026.12"],
+  ["sessions.forceKill", "sessions-force-kill", "operator.admin", "2026.12", { startup: true }],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

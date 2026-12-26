@@ -54,7 +54,9 @@ beforeEach(() => {
   resolvedAuth = { mode: "token", token: TEST_GATEWAY_TOKEN, allowTailscale: false };
   authMock.mockReset().mockResolvedValue({ ok: true, method: "token" });
   forceKillMock.mockReset().mockReturnValue({
-    subagents: 0,
+    found: true,
+    sessionKey: "agent:main:stuck",
+    subagentsStopped: 0,
     turnsAborted: 1,
     queuedCancelled: 0,
     resultsHeld: 0,
@@ -94,4 +96,12 @@ it.each([
 
   expect(response.status).toBe(403);
   expect(forceKillMock).not.toHaveBeenCalled();
+});
+
+it("reports a session that is not running", async () => {
+  forceKillMock.mockReturnValueOnce({ found: false, sessionKey: "agent:main:stuck" });
+
+  const response = await post({ Authorization: `Bearer ${TEST_GATEWAY_TOKEN}` });
+
+  expect(response.status).toBe(404);
 });

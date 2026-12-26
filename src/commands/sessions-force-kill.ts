@@ -1,32 +1,19 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
-import { readGatewayDispatchConfigWithShellEnvFallback } from "../config/gateway-dispatch-config.js";
-import { buildGatewayConnectionDetails } from "../gateway/call.js";
-import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
+import { formatCliJsonFailure, rethrowExpectedCliError } from "../cli/failure-output.js";
+import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import type { SessionForceKillResult } from "../gateway/session-force-kill.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
-type ForceKillResponse = Partial<SessionForceKillResult> & {
-  ok?: boolean;
-  sessionKey?: string;
-  error?: { message?: string };
-};
-
-export function resolveForceKillUrl(gatewayUrl: string, key: string, agentId?: string): URL {
-  const url = new URL(`/sessions/${encodeURIComponent(key)}/force-kill`, gatewayUrl);
-  url.protocol =
-    url.protocol === "wss:" ? "https:" : url.protocol === "ws:" ? "http:" : url.protocol;
-  if (agentId) {
-    url.searchParams.set("agentId", agentId);
-  }
-  return url;
-}
+type ForceKillResponse = Extract<SessionForceKillResult, { found: true }> & { ok: true };
 
 export async function sessionsForceKillCommand(
   opts: {
     key: string;
     agent?: string;
+    timeout?: string;
     url?: string;
     token?: string;
     password?: string;
@@ -38,56 +25,46 @@ export async function sessionsForceKillCommand(
   if (opts.agent !== undefined && !agent) {
     throwExpectedCliError("--agent must not be blank");
   }
-  const config = await readGatewayDispatchConfigWithShellEnvFallback();
-  const connection = buildGatewayConnectionDetails({ config, url: opts.url });
-  const credentials = await resolveGatewayCredentialsWithSecretInputs({
-    config,
-    explicitAuth: { token: opts.token, password: opts.password },
-    urlOverride: opts.url,
-    urlOverrideSource: opts.url ? "cli" : undefined,
-  });
-  const secret = credentials.token ?? credentials.password;
-  if (!secret) {
-    throwExpectedCliError(
-      "Force-kill needs the Gateway token or password. Pass --token or --password, or run it where the Gateway config has them.",
-    );
-  }
-  let response: Response;
+  const signal = getAsyncWorkSignal();
+  let result: ForceKillResponse;
   try {
-    response = await fetch(resolveForceKillUrl(connection.url, opts.key, agent), {
-      method: "POST",
-      headers: { authorization: `Bearer ${secret}` },
-    });
-  } catch (error) {
-    throwExpectedCliError(
-      `Could not reach the Gateway at ${sanitizeTerminalText(connection.url)}: ${formatErrorMessage(error)}`,
+    result = await callGatewayFromCliWithTransport<ForceKillResponse>(
+      "sessions.forceKill",
+      {
+        url: opts.url,
+        token: opts.token,
+        password: opts.password,
+        timeout: opts.timeout ?? null,
+        json: opts.json,
+      },
+      { key: opts.key, ...(agent ? { agentId: agent } : {}) },
+      { defaultTimeoutMs: 10_000, signal },
     );
-  }
-  const body = (await response.json().catch(() => ({}))) as ForceKillResponse;
-  if (opts.json) {
-    writeRuntimeJson(runtime, body);
-  }
-  if (!response.ok || body.ok !== true) {
-    if (!opts.json) {
-      runtime.error(
-        `Force-kill failed (${response.status}): ${sanitizeTerminalText(body.error?.message ?? response.statusText)}`,
-      );
+  } catch (err) {
+    signal?.throwIfAborted();
+    rethrowExpectedCliError(err);
+    const message = formatErrorMessage(err);
+    if (opts.json) {
+      writeRuntimeJson(runtime, { ...formatCliJsonFailure(message), key: opts.key });
+    } else {
+      runtime.error(`Force-kill failed: ${sanitizeTerminalText(message)}`);
     }
     runtime.exit(1);
     return;
   }
-  if (!opts.json) {
-    runtime.log(
-      [
-        `Force-killed session ${sanitizeTerminalText(body.sessionKey ?? opts.key)}.`,
-        `Turns ended: ${body.turnsAborted ?? 0}. Queued messages dropped: ${body.queuedCancelled ?? 0}.`,
-        `Subagents stopped: ${body.subagents ?? 0}.`,
-        `Subagent results not added to the chat: ${body.resultsHeld ?? 0}.`,
-        ...(body.failures?.length
-          ? [`Some parts could not be stopped: ${sanitizeTerminalText(body.failures.join("; "))}`]
-          : []),
-        "Cleanup continues in the background; saved history stays readable.",
-      ].join("\n"),
-    );
+  if (opts.json) {
+    writeRuntimeJson(runtime, result);
+    return;
   }
+  runtime.log(
+    [
+      `Force-killed session ${sanitizeTerminalText(result.sessionKey)}.`,
+      `Turns ended: ${result.turnsAborted}. Queued messages dropped: ${result.queuedCancelled}. Subagents stopped: ${result.subagentsStopped}.`,
+      `Subagent results kept out of the chat: ${result.resultsHeld}.`,
+      ...(result.failures.length
+        ? [`Some work could not be stopped: ${sanitizeTerminalText(result.failures.join("; "))}`]
+        : []),
+      "Cleanup continues in the background. Saved history stays readable.",
+    ].join("\n"),
+  );
 }

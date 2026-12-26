@@ -77,8 +77,8 @@ If a stopped turn does not finish cleanup, the session reports that it is blocke
 accepts no new turn. Continue in a separate session, or ask the operator to restart
 the Gateway.
 
-If Stop takes too long or the session keeps running anyway, an operator with the Gateway
-token can end it at once with
+If Stop takes too long or the session keeps running anyway, an operator with admin
+access can end it at once with
 [`openclaw sessions force-kill`](/cli/sessions#force-kill).
 
 After a restart, the Gateway resumes interrupted turns and then runs saved messages

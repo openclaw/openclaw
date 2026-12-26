@@ -486,21 +486,15 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       },
     );
 
-  sessionsCmd
-    .command("force-kill <key>")
+  addSessionsGatewayOptions(sessionsCmd.command("force-kill <key>"))
     .description("Emergency: end a stuck session, its subagents and queued work at once")
-    .option("--agent <id>", "Agent id that owns the session (required for global keys)")
-    .option("--url <url>", "Gateway URL (defaults to gateway.remote.url when configured)")
-    .option("--token <token>", "Gateway token")
-    .option("--password <password>", "Gateway password (password auth)")
-    .option("--json", "Output JSON", false)
     .addHelpText(
       "after",
       () =>
         `\n${theme.heading("Examples:")}\n${formatHelpExamples([
           ['openclaw sessions force-kill "agent:main:main"', "End a session that Stop cannot end."],
         ])}\n\n${theme.muted(
-          "For emergencies only. Use Stop first. Needs the Gateway token or password. Already saved history stays readable.",
+          "For emergencies only; use Stop first. Requires operator.admin. Saved history stays readable.",
         )}`,
     )
     .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))
@@ -518,6 +512,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
           {
             key,
             agent: (opts.agent as string | undefined) ?? parentOpts?.agent,
+            timeout: opts.timeout as string | undefined,
             url: opts.url as string | undefined,
             token: opts.token as string | undefined,
             password: opts.password as string | undefined,

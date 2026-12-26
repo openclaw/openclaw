@@ -46,6 +46,12 @@ it("ends a turn that never settles and its queued work without waiting", async (
 
   expect(operation.abortSignal.aborted).toBe(true);
   expect(queued.abortSignal.aborted).toBe(true);
-  expect(result).toMatchObject({ turnsAborted: 1, queuedCancelled: 1, failures: [] });
+  expect(result).toMatchObject({
+    found: true,
+    sessionKey,
+    turnsAborted: 1,
+    queuedCancelled: 1,
+    failures: [],
+  });
   await vi.waitFor(() => expect(reaped.calls).toEqual([sessionKey]));
 });

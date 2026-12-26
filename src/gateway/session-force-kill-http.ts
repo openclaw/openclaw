@@ -65,18 +65,23 @@ export async function handleSessionForceKillHttpRequest(
     cfg,
     sessionKey,
     url.searchParams.get("agentId") ?? undefined,
+    "read",
   );
   if (!requestedAgent.ok) {
     sendInvalidRequest(res, requestedAgent.error.message);
     return true;
   }
-  const startedAt = performance.now();
   const result = forceKillSession({ cfg, sessionKey, agentId: requestedAgent.agentId });
-  sendJson(res, 200, {
-    ok: true,
-    sessionKey,
-    ...result,
-    tookMs: Math.round((performance.now() - startedAt) * 10) / 10,
-  });
+  if (!result.found) {
+    sendJson(res, 404, {
+      ok: false,
+      error: {
+        type: "not_found",
+        message: `No session ${result.sessionKey} is running on this Gateway.`,
+      },
+    });
+    return true;
+  }
+  sendJson(res, 200, { ok: true, ...result });
   return true;
 }

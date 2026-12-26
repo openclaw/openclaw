@@ -11,41 +11,52 @@ import { markSubagentsStopping } from "../agents/subagents/registry/subagent-sto
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import {
   captureSessionControllerStopCandidates,
   stopSession,
 } from "../sessions/session-controller.stop.js";
 import { isDashboardSessionKey } from "../sessions/session-key-utils.js";
+import { resolveSessionStoreKey } from "./session-store-key.js";
 
 const log = createSubsystemLogger("gateway/force-kill");
 
-export type SessionForceKillResult = {
-  subagents: number;
-  turnsAborted: number;
-  queuedCancelled: number;
-  resultsHeld: number;
-  failures: string[];
-};
+export type SessionForceKillResult =
+  | { found: false; sessionKey: string }
+  | {
+      found: true;
+      sessionKey: string;
+      subagentsStopped: number;
+      turnsAborted: number;
+      queuedCancelled: number;
+      resultsHeld: number;
+      failures: string[];
+    };
 
-function collectHelperTree(sessionKey: string) {
+function collectSubagentTree(sessionKey: string) {
   const keys = new Set([sessionKey]);
-  const helpers = new Set<SubagentRunRecord>();
-  for (let grew = true; grew;) {
+  const runs = new Set<SubagentRunRecord>();
+  for (let grew = true; grew; ) {
     grew = false;
     for (const entry of subagentRuns.values()) {
       if (
-        !helpers.has(entry) &&
+        !runs.has(entry) &&
         keys.has(resolveControllerSessionKey(entry)) &&
         !isDashboardSessionKey(entry.childSessionKey)
       ) {
-        helpers.add(entry);
-        grew = !keys.has(entry.childSessionKey) || grew;
+        runs.add(entry);
         keys.add(entry.childSessionKey);
+        grew = true;
       }
     }
   }
-  const roots = [...helpers].filter((entry) => resolveControllerSessionKey(entry) === sessionKey);
-  return { keys, helpers, roots };
+  const live = [...runs].filter((entry) => entry.execution.status !== "terminal");
+  return {
+    runs,
+    live,
+    liveKeys: new Set([sessionKey, ...live.map((entry) => entry.childSessionKey)]),
+    roots: [...runs].filter((entry) => resolveControllerSessionKey(entry) === sessionKey),
+  };
 }
 
 export function forceKillSession(params: {
@@ -53,10 +64,29 @@ export function forceKillSession(params: {
   sessionKey: string;
   agentId?: string;
 }): SessionForceKillResult {
-  const { sessionKey } = params;
-  const failures: string[] = [];
-  const tree = collectHelperTree(sessionKey);
+  const agentId = params.agentId ? normalizeAgentId(params.agentId) : undefined;
+  const sessionKey = resolveSessionStoreKey({
+    cfg: params.cfg,
+    sessionKey: params.sessionKey,
+    storeAgentId: agentId,
+  });
+  const tree = collectSubagentTree(sessionKey);
+  const candidates = captureSessionControllerStopCandidates().filter(
+    (candidate) =>
+      [...tree.liveKeys].some((key) => candidate.aliases.has(key)) &&
+      !(
+        candidate.aliases.has(sessionKey) &&
+        agentId &&
+        candidate.agentId &&
+        normalizeAgentId(candidate.agentId) !== agentId
+      ),
+  );
+  if (tree.runs.size === 0 && candidates.length === 0) {
+    return { found: false, sessionKey };
+  }
 
+  log.warn(`force-kill: ending session ${sessionKey} without waiting for it`);
+  const failures: string[] = [];
   const mark = markSubagentsStopping(tree.roots, {
     includeInteractive: "root",
     rootSessionKey: sessionKey,
@@ -69,13 +99,12 @@ export function forceKillSession(params: {
   });
   const resultsHeld = listUndeliveredSubagentResults(mark).length;
 
-  for (const key of tree.keys) {
+  for (const key of tree.liveKeys) {
     try {
-      const commands = captureExecRequestCancellation({
+      captureExecRequestCancellation({
         sessionKey: key,
-        ...(key === sessionKey && params.agentId ? { agentId: params.agentId } : {}),
-      });
-      commands.cancel();
+        ...(key === sessionKey && agentId ? { agentId } : {}),
+      }).cancel();
     } catch (error) {
       failures.push(formatErrorMessage(error));
     }
@@ -83,18 +112,7 @@ export function forceKillSession(params: {
 
   let turnsAborted = 0;
   let queuedCancelled = 0;
-  for (const candidate of captureSessionControllerStopCandidates()) {
-    if (![...tree.keys].some((key) => candidate.aliases.has(key))) {
-      continue;
-    }
-    if (
-      candidate.aliases.has(sessionKey) &&
-      params.agentId &&
-      candidate.agentId &&
-      candidate.agentId !== params.agentId
-    ) {
-      continue;
-    }
+  for (const candidate of candidates) {
     try {
       const stopped = stopSession({
         source: "force-kill",
@@ -114,10 +132,12 @@ export function forceKillSession(params: {
     }
   }
 
-  void reap({ ...params, mark, held }).catch(() => {});
+  void reap({ cfg: params.cfg, sessionKey, agentId, mark, held });
 
   return {
-    subagents: tree.helpers.size,
+    found: true,
+    sessionKey,
+    subagentsStopped: tree.live.length,
     turnsAborted,
     queuedCancelled,
     resultsHeld,
@@ -135,18 +155,25 @@ async function reap(params: {
   const startedAt = Date.now();
   try {
     await params.held.drop();
+    params.held.release();
+  } catch (error) {
+    log.warn(
+      `force-kill could not drop held subagent results for ${params.sessionKey}; they stay held until restart: ${formatErrorMessage(error)}`,
+    );
+  } finally {
+    params.mark.lift();
+  }
+  try {
     await abortControlledSubagents({
       cfg: params.cfg,
       sessionKey: params.sessionKey,
       agentId: params.agentId,
+      stopSource: "client-session",
     });
-    params.held.release();
-    params.mark.lift();
     log.info(`force-kill cleanup for ${params.sessionKey} finished in ${Date.now() - startedAt}ms`);
   } catch (error) {
     log.warn(
-      `force-kill cleanup for ${params.sessionKey} is incomplete; helpers stay blocked until restart: ${formatErrorMessage(error)}`,
+      `force-kill cleanup for ${params.sessionKey} is incomplete: ${formatErrorMessage(error)}`,
     );
-    throw error;
   }
 }

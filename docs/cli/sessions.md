@@ -443,45 +443,47 @@ openclaw sessions force-kill "agent:main:main"
 openclaw sessions force-kill "agent:work:main" --agent work --json
 ```
 
-It ends the session's turn, its queued messages, every subagent it started with their
-own subagents and commands, and stops finished subagent results from being added to
-the chat. It answers without waiting for any of them. Cleanup then continues in the
-background. History that was already saved stays readable. The session takes new
-messages again once any save that was already being written has finished.
+It ends the session's turn, its queued messages, the subagents it started with their
+own subagents and commands, and keeps finished subagent results out of the chat. It
+answers without waiting for any of them, and cleanup continues in the background.
+History that was already saved stays readable.
 
 Unlike Stop, force-kill doesn't wait for saves that are still being written. They
-finish on their own. Subagents that you opened as their own chat keep running.
+finish on their own. Until they have, the session can't start new subagents.
+Subagents that you opened as their own chat keep running.
 
 | Flag                             | Description                                              |
 | -------------------------------- | -------------------------------------------------------- |
 | `--agent <id>`                   | Agent that owns the session. Required for `global` keys. |
 | `--url`, `--token`, `--password` | Gateway connection overrides.                            |
-| `--json`                         | Print the raw response.                                  |
+| `--timeout <ms>`                 | Client timeout.                                          |
+| `--json`                         | Print the raw RPC payload.                               |
 
-Force-kill needs the Gateway token or password, from `--token`, `--password` or the
-Gateway config. A paired device without them can't use it.
+Force-kill requires `operator.admin`. The command exits non-zero when the session isn't
+running on that Gateway.
 
-### Force-kill HTTP route
+### Force-kill without the CLI
 
-The CLI calls `POST /sessions/<key>/force-kill` on the Gateway, with an optional
-`agentId` query parameter. It requires `operator.admin`. The Gateway token or password
-(`Authorization: Bearer ...`) counts as admin here, so anyone who has it can force-kill
+The CLI uses the `sessions.forceKill` RPC with `key` and optional `agentId`. Scripts
+can also call `POST /sessions/<key>/force-kill` on the Gateway, with an optional
+`agentId` query parameter. On this route the Gateway token or password
+(`Authorization: Bearer ...`) counts as admin, so anyone who has it can force-kill
 any session on that Gateway. A [trusted proxy](/gateway/trusted-proxy-auth) caller is
 admin unless it narrows `x-openclaw-scopes` to leave out `operator.admin`. Device
-tokens are refused.
+tokens are refused on this route; use the CLI or RPC with a paired admin device instead.
 
-It returns:
+Both return:
 
 ```json
 {
   "ok": true,
+  "found": true,
   "sessionKey": "agent:main:main",
-  "subagents": 400,
+  "subagentsStopped": 300,
   "turnsAborted": 210,
   "queuedCancelled": 0,
   "resultsHeld": 181,
-  "failures": [],
-  "tookMs": 221.9
+  "failures": []
 }
 ```
 

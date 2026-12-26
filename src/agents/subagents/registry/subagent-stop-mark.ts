@@ -108,7 +108,8 @@ export function markSubagentsStopping(
         if (
           isRoot(current) ||
           (options.rootSessionKey !== undefined &&
-            resolveControllerSessionKey(current) === options.rootSessionKey)
+            resolveControllerSessionKey(current) === options.rootSessionKey &&
+            !keepsRunning(current))
         ) {
           return true;
         }
