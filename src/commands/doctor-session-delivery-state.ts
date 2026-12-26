@@ -366,6 +366,9 @@ export async function repairLegacySessionEntryStates(params: {
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");
+      for (const warning of backup.warnings) {
+        note(warning, "Doctor warning");
+      }
       report.repaired = await plan.apply(assertTargetCurrent);
       if (repairedIsoEndedAt > 0) {
         note(
