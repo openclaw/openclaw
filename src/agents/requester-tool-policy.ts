@@ -517,10 +517,18 @@ export function resolveRequesterToolPolicies(
   if (delegatedPolicy.delegated) {
     const senderRestricted =
       toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy);
+    const completionRoomPolicy =
+      delegatedPolicy.source === "completion-handoff"
+        ? resolveRequesterConversationToolPolicy({
+            ...params,
+            conversationScope:
+              params.conversationScope ?? readScheduledOwnerConversationScope(params),
+          })
+        : undefined;
     return {
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,
-      groupPolicy,
+      groupPolicy: groupPolicy ?? completionRoomPolicy,
       senderPolicy,
       subagentPolicy,
       inheritedToolPolicy: delegatedPolicy.policy,
@@ -535,13 +543,7 @@ export function resolveRequesterToolPolicies(
         : delegatedPolicy.inheritedToolPolicySource,
       ...(!senderRestricted &&
       delegatedPolicy.inheritedToolPolicyScope &&
-      !toolPolicyRestrictsTools(
-        resolveRequesterConversationToolPolicy({
-          ...params,
-          conversationScope:
-            params.conversationScope ?? readScheduledOwnerConversationScope(params),
-        }),
-      )
+      !toolPolicyRestrictsTools(completionRoomPolicy)
         ? { inheritedToolPolicyScope: delegatedPolicy.inheritedToolPolicyScope }
         : {}),
     };

@@ -15,6 +15,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecTarget } from "../../infra/exec-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
+} from "../../security/dangerous-tools.js";
+import {
   type ToolGrant,
   isExactToolGrant,
   readToolGrant,
@@ -748,12 +752,20 @@ export function resolvePluginHarnessToolPolicies(
     currentPolicies.some((explicitPolicy) =>
       toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
     );
+  const senderRoleDenies = new Set([
+    ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
+    ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
+  ]);
   const helperLimitsFollowConversation =
+    safeDenyToolNameSet !== undefined &&
     policy.requesterPolicySource === "completion-handoff" &&
     (policy.inheritedToolPolicyScope === "conversation" ||
       (policy.inheritedToolPolicyScope === "restricted-conversation" && currentRestricted)) &&
-    (isToolAllowedByPolicies("web_search", [{ deny: policy.inheritedToolPolicy?.deny }]) ||
-      !isToolAllowedByPolicies("web_search", [...profilePolicies, ...currentPolicies]));
+    collectHarnessSafeDeniedToolNames([policy.inheritedToolPolicy], safeDenyToolNameSet).every(
+      (name) =>
+        senderRoleDenies.has(name) ||
+        !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]),
+    );
   const nativeSurfacePolicy = helperLimitsFollowConversation
     ? {
         ...policy,

@@ -283,6 +283,23 @@ describe("resolveRequesterToolPolicies", () => {
       restricted: false,
     },
     {
+      name: "an ask_user deny the chat has since lifted",
+      owner: true,
+      marker: "conversation" as const,
+      deny: ["ask_user"],
+      scope: "turn",
+      restricted: false,
+    },
+    {
+      name: "role limits to a runtime without exact deny support",
+      owner: false,
+      marker: "conversation" as const,
+      deny: ROLE_DENIES,
+      safeDenies: undefined,
+      scope: "turn",
+      restricted: true,
+    },
+    {
       name: "a chat-turn helper after the room added an exec deny",
       owner: false,
       marker: "conversation" as const,
@@ -290,6 +307,7 @@ describe("resolveRequesterToolPolicies", () => {
       tools: { profile: "coding" as const },
       channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
       allow: [...CODEX_NATIVE, "sessions_spawn"],
+      roomDeny: "exec",
       scope: "turn",
       restricted: true,
     },
@@ -326,7 +344,7 @@ describe("resolveRequesterToolPolicies", () => {
     const completion = await withPreparedSessionCapabilityRead(() =>
       resolvePluginHarnessToolPolicies(
         params,
-        codex.CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
+        "safeDenies" in test ? test.safeDenies : codex.CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
         CODEX_NATIVE,
       ),
     );
@@ -334,6 +352,10 @@ describe("resolveRequesterToolPolicies", () => {
     expect(completion.toolPolicyRestricted).toBe(restricted);
     for (const name of deny) {
       expect(isToolAllowedByPolicies(name, completion.runtimePolicies), name).toBe(false);
+    }
+    if ("roomDeny" in test && test.roomDeny) {
+      const applied = [completion.groupPolicy, ...completion.runtimePolicies];
+      expect(isToolAllowedByPolicies(test.roomDeny, applied)).toBe(false);
     }
     if (allow) {
       expect(isToolAllowedByPolicies("sessions_create", completion.runtimePolicies)).toBe(false);
