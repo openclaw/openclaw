@@ -492,31 +492,34 @@ describe("shared model saturation guards", () => {
       "managed-org-limit",
       "429 Too many requests in organization org-example on tokens per minute",
     ],
-  ])("keeps the full hold for %s 429 from a provider that manages its own availability", async (_kind, id, errorMessage) => {
-    const model = { id, provider, baseUrl };
-    await asManagedProvider(async () => {
-      createProviderRateLimitRequest(model, { apiKey }).observe?.(
-        buildEmbeddedRunnerAssistant({
-          stopReason: "error",
-          errorMessage,
-          errorBody: JSON.stringify({ headers: { "retry-after": "120" } }),
-        }),
-      );
-    });
-    await vi.advanceTimersByTimeAsync(65_000);
-    const resetAt = Date.now() + 55_000;
-    const outcome = createProviderRateLimitRequest(model, { apiKey, maxRetryDelayMs: 100 })
-      .wait()
-      .then(
-        () => "admitted",
-        (error: unknown) => error,
-      );
-    await vi.advanceTimersByTimeAsync(250);
-    await expect(outcome).resolves.toMatchObject({
-      reason: "rate_limit",
-      rateLimitResetAt: resetAt,
-    });
-  });
+  ])(
+    "keeps the full hold for %s 429 from a provider that manages its own availability",
+    async (_kind, id, errorMessage) => {
+      const model = { id, provider, baseUrl };
+      await asManagedProvider(async () => {
+        createProviderRateLimitRequest(model, { apiKey }).observe?.(
+          buildEmbeddedRunnerAssistant({
+            stopReason: "error",
+            errorMessage,
+            errorBody: JSON.stringify({ headers: { "retry-after": "120" } }),
+          }),
+        );
+      });
+      await vi.advanceTimersByTimeAsync(65_000);
+      const resetAt = Date.now() + 55_000;
+      const outcome = createProviderRateLimitRequest(model, { apiKey, maxRetryDelayMs: 100 })
+        .wait()
+        .then(
+          () => "admitted",
+          (error: unknown) => error,
+        );
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(outcome).resolves.toMatchObject({
+        reason: "rate_limit",
+        rateLimitResetAt: resetAt,
+      });
+    },
+  );
   it.each([false, true])(
     "keeps a short organization TPM hold when managesOwnAvailability is %s",
     async (declared) => {
