@@ -965,7 +965,8 @@ it("keeps a learned skill on and locked in a chat that saved it as off", async (
   expect(view.getAllByText("Saved as off")).toHaveLength(1);
 });
 
-it("does not offer a skill turned off in config as switchable for one chat", async () => {
+it("does not offer a skill turned off in config as switchable until the Gateway turns it on", async () => {
+  let diffsDisabled = true;
   const skill = (name: string, disabled: boolean) => ({
     name,
     skillKey: name,
@@ -976,7 +977,7 @@ it("does not offer a skill turned off in config as switchable for one chat", asy
     missing: { anyBins: [], bins: disabled ? ["diff"] : [], env: [], config: [], os: [] },
   });
   const client = {
-    request: async () => ({ skills: [skill("diffs", true), skill("team-notes", false)] }),
+    request: async () => ({ skills: [skill("diffs", diffsDisabled), skill("team-notes", false)] }),
   } as unknown as GatewayBrowserClient;
   const catalog = new ComposerSkillCatalog(() => {});
   catalog.load(client, 1, "main", () => true);
@@ -984,6 +985,7 @@ it("does not offer a skill turned off in config as switchable for one chat", asy
   const toolOverrides = { skills: { diffs: true } };
   const patch = vi.fn();
   const [selected, setSelected] = createSignal<Menu["view"]>("skills");
+  const [skills, setSkills] = createSignal(catalog.rows("main", toolOverrides));
   const view = mountSolid(() => (
     <ChatComposerPlusMenu
       menu={makeMenu({
@@ -991,7 +993,8 @@ it("does not offer a skill turned off in config as switchable for one chat", asy
         view: selected(),
         toolOverrides,
         capabilityMenu: makeCapabilities({
-          skills: catalog.rows("main", toolOverrides),
+          skills: skills(),
+          skillsRead: catalog.read("main"),
           onPatchToolOverrides: patch,
         }),
       })}
@@ -1008,6 +1011,18 @@ it("does not offer a skill turned off in config as switchable for one chat", asy
   await waitForSolid(() =>
     expect(view.getByText("Saved as on, currently unavailable")).not.toBeNull(),
   );
+
+  diffsDisabled = false;
+  catalog.load(client, 1, "main", () => true);
+  await waitForSolid(() => expect(catalog.rows("main", toolOverrides)?.[0]?.enabled).toBe(true));
+  setSkills(catalog.rows("main", toolOverrides));
+  setSelected("skills");
+  await waitForMenuControl(view, "menuitemcheckbox", "diffs");
+  expect(
+    view
+      .getByRole("menuitemcheckbox", { name: "diffs", hidden: true })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
 });
 
 it("does not call a saved skill off while skill status is loading or failed", async () => {

@@ -76,14 +76,10 @@ export class ComposerSkillCatalog {
     isCurrentConnection: () => boolean,
   ): void {
     this.synchronize(client, connectionEpoch);
-    if (
-      !client ||
-      !isCurrentConnection() ||
-      this.skills.has(agentId) ||
-      this.loading.has(agentId)
-    ) {
+    if (!client || !isCurrentConnection() || this.loading.has(agentId)) {
       return;
     }
+    const refreshing = this.skills.has(agentId);
     const isCurrent = () =>
       this.client === client && this.connectionEpoch === connectionEpoch && isCurrentConnection();
     this.loading.add(agentId);
@@ -116,7 +112,7 @@ export class ComposerSkillCatalog {
         return skills;
       })
       .catch((error: unknown) => {
-        if (isCurrent()) {
+        if (isCurrent() && !refreshing) {
           throw error;
         }
         return null;
@@ -127,6 +123,9 @@ export class ComposerSkillCatalog {
           this.notify();
         }
       });
+    if (refreshing) {
+      return;
+    }
     this.reads.set(agentId, read);
     void read.catch(() => undefined);
     this.notify();

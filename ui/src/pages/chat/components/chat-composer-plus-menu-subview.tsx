@@ -549,9 +549,10 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
                         >
                           {renderItems(() =>
                             skillRows(
-                              inputs().menu.skillsRead
-                                ? resolveComposerSkills(skills(), inputs().menu.toolOverrides)
-                                : inputs().menu.skills,
+                              inputs().menu.skills ??
+                                (inputs().menu.skillsRead
+                                  ? resolveComposerSkills(skills(), inputs().menu.toolOverrides)
+                                  : null),
                               inputs().menu,
                               skillsQuery(),
                               libraryItems().length > 0,
