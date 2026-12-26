@@ -6,6 +6,7 @@ import {
 import {
   ErrorCodes,
   errorShape,
+  TALK_SESSION_CONTEXT_MAX_UTF8_BYTES,
   validateTalkDictationRecoveryParams,
   validateTalkSessionAcknowledgeMarkParams,
   validateTalkSessionAppendAudioParams,
@@ -169,6 +170,22 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
       if (params.voiceChangeId && (mode !== "realtime" || transport !== "gateway-relay")) {
         respondInvalidRequest(respond, "A voice replacement requires a realtime relay session");
         return;
+      }
+      if (params.sessionContext !== undefined) {
+        if (mode !== "realtime" || transport !== "gateway-relay") {
+          respondInvalidRequest(respond, "Session context requires a realtime relay session");
+          return;
+        }
+        if (
+          Buffer.byteLength(params.sessionContext, "utf8") > TALK_SESSION_CONTEXT_MAX_UTF8_BYTES ||
+          /(?![\t\n\r])\p{Cc}/u.test(params.sessionContext)
+        ) {
+          respondInvalidRequest(
+            respond,
+            `sessionContext must contain 1–${TALK_SESSION_CONTEXT_MAX_UTF8_BYTES} UTF-8 bytes of text without control characters`,
+          );
+          return;
+        }
       }
       if (transport === "managed-room") {
         if (brain === "direct-tools" && !hasGatewayAdminScope(client)) {
@@ -340,10 +357,17 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             "This realtime provider does not support forced agent consult routing",
           );
         }
+        if (params.sessionContext !== undefined && capabilities?.supportsAgentConsult === false) {
+          return respondInvalidRequest(
+            respond,
+            "This realtime model does not accept session context; omit sessionContext and retry to use this model",
+          );
+        }
         const providerInstructions = await resolveTalkRealtimeProviderInstructions({
           config: runtimeConfig,
           agentId,
           configuredInstructions: realtimeConfig.instructions,
+          sessionContext: params.sessionContext,
           sessionKey: target.canonicalKey,
           warn: (message) => context.logGateway.warn(`talk realtime context: ${message}`),
         });

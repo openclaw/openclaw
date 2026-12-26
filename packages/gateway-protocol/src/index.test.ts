@@ -181,6 +181,7 @@ describe("formatValidationErrors", () => {
 describe("Talk request policy", () => {
   it.each([
     ["client", p.validateTalkClientCreateParams, "instructions"],
+    ["session", p.validateTalkSessionCreateParams, "instructions"],
     ["session", p.validateTalkSessionCreateParams, "instructionsOverride"],
   ] as const)(
     "rejects request-time instruction overrides for Talk %s creation",
@@ -191,6 +192,29 @@ describe("Talk request policy", () => {
       expect(formatErrors(validate.errors)).toContain(`unexpected property '${field}'`);
     },
   );
+
+  it("bounds session context and accepts it only for Talk session creation", () => {
+    const request = { sessionKey: "agent:main:main" };
+    const validate = p.validateTalkSessionCreateParams;
+    expect(validate({ ...request, sessionContext: "Outbound call to a dental practice." })).toBe(
+      true,
+    );
+    expect(
+      validate({ ...request, sessionContext: "x".repeat(p.TALK_SESSION_CONTEXT_MAX_UTF8_BYTES) }),
+    ).toBe(true);
+    for (const sessionContext of [
+      "",
+      " \n\t",
+      "x".repeat(p.TALK_SESSION_CONTEXT_MAX_UTF8_BYTES + 1),
+      42,
+      null,
+    ]) {
+      expect(validate({ ...request, sessionContext })).toBe(false);
+    }
+    expect(p.validateTalkClientCreateParams({ ...request, sessionContext: "Outbound call." })).toBe(
+      false,
+    );
+  });
 
   it("accepts only the Gateway-owned control descriptor", () => {
     const result = {

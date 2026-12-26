@@ -3,6 +3,7 @@ summary: "Voice selection from chat, realtime delegation, steering, transcripts,
 read_when:
   - Wiring a realtime Talk client or a Gateway-controlled call
   - Changing voice selection, steering, or transcript handling
+  - Giving one relay call its own background text
   - Debugging browser Talk microphone or transcription errors
 title: "Talk realtime sessions and delegation"
 sidebarTitle: "Realtime sessions"
@@ -95,6 +96,49 @@ Chat shows the spoken answer once. In native provider-owned calls, assistant spe
 appears in an expandable **Voice transcript** next to the agent's answer. Internal
 consult prompts are hidden from chat but included in
 [session exports](/tools/slash-commands).
+
+## Session context
+
+A client that starts a Gateway-relay call can pass `sessionContext` to
+`talk.session.create`: background for the realtime model in that one call, such as
+who a phone bridge is calling and why. It takes up to 4,000 UTF-8 bytes of plain text;
+control characters other than tabs and line breaks are rejected.
+
+- The Gateway adds the text after `talk.realtime.instructions` and the profile context.
+  Those instructions, the call's tools, and consult routing stay in force.
+- The text is not saved to config or passed to the agent in consult runs. Send it again
+  for each new session, including one that replaces this call for a voice change.
+- Realtime models that take no instructions, such as live translation, reject it.
+
+<Warning>
+The realtime model reads this text alongside your configured instructions. Do not pass
+through text you have not vetted, such as a caller-supplied name. It can change how the
+model speaks and when it consults the agent, but not tool access or approvals.
+</Warning>
+
+### Session context grant
+
+Sending `sessionContext` requires `operator.talk.context` in addition to
+`operator.talk`. `operator.write`, CLI defaults, setup codes, and mobile handoffs do not
+include it; `operator.admin` does. Without the grant, the Gateway refuses the request
+with `missing scope: operator.talk.context` before it contacts the provider. Calls
+without `sessionContext` are not affected.
+
+Give the scope only to the integration that needs it:
+
+- **Paired device (recommended for a bridge):** pair the integration as its own device
+  and connect with `scopes: ["operator.talk", "operator.talk.context"]`. If the request
+  is pending, [approve it](/cli/devices) with `operator.talk.context` or
+  `operator.admin`. A device already paired with only `operator.talk` cannot add the
+  scope with its device token; it must request the upgrade with a Gateway credential.
+  To take the grant away, remove the device and pair it again without the scope.
+- **Verified identity:** add both scopes to that identity in
+  [`gateway.auth.identityScopes`](/gateway/operator-scopes#identity-scope-grants).
+- **Named role:** a role limits its members to its scopes. Add `operator.talk.context`
+  to the role, or enable **Talk call context** in **Settings → Team → Roles**.
+
+Let a bridge use its own device token. The Gateway's shared token or password is full
+operator access and can approve its own pairing.
 
 ## Permissions during a call
 
