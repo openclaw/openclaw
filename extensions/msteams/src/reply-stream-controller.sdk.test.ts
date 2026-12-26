@@ -13,6 +13,7 @@ type TeamsLoopbackRequest = {
   text: string;
   status: number;
   entities?: unknown[];
+  channelData?: { feedbackLoop?: { type: string } };
 };
 
 const acknowledgedPrefix = "a".repeat(4_000);
@@ -29,7 +30,9 @@ async function readJson<T>(message: IncomingMessage): Promise<T> {
 }
 
 const provider = createServer((request, response) => {
-  void readJson<Partial<Pick<TeamsLoopbackRequest, "type" | "text" | "entities">>>(request)
+  void readJson<Partial<Pick<TeamsLoopbackRequest, "type" | "text" | "entities" | "channelData">>>(
+    request,
+  )
     .then((activity) => {
       const scenario = request.url?.slice(1) ?? "";
       const priorScenarioRequests = requests.filter((entry) => entry.scenario === scenario).length;
@@ -50,6 +53,9 @@ const provider = createServer((request, response) => {
         text: activity.text ?? "",
         status,
         ...(scenario.startsWith("presentation-") ? { entities: activity.entities } : {}),
+        ...(scenario === "silent-completion"
+          ? { entities: activity.entities, channelData: activity.channelData }
+          : {}),
       });
       response.writeHead(status, { "content-type": "application/json" });
       const message =
@@ -157,7 +163,7 @@ function createLoopbackController(
     allowProviderPreview: true,
     conversationType: "personal",
     context: { activity: { type: "message" }, stream } as never,
-    feedbackLoopEnabled: false,
+    feedbackLoopEnabled: scenario === "silent-completion",
     msteamsConfig,
   });
   return {
@@ -241,6 +247,39 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
       ]);
     },
   );
+
+  it("closes the accepted preview after ingress returned without a final payload", async () => {
+    const scenario = "silent-completion";
+    const { controller, stream, firstAcknowledgement } = createLoopbackController(scenario);
+    await stream.close();
+    expect(scenarioRequests(scenario)).toEqual([]);
+    controller.onPartialReply({ text: "Done **pending" });
+    await firstAcknowledgement;
+    await expect(controller.finalize()).resolves.toEqual(receipt(scenario, "Done"));
+    const sent = scenarioRequests(scenario);
+    expect(sent[0]).toMatchObject({ type: "typing", text: "Done", status: 201 });
+    expect(sent.every(({ text, status }) => text === "Done" && status === 201)).toBe(true);
+    expect(sent.filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({
+        entities: expect.arrayContaining([
+          expect.objectContaining({ additionalType: ["AIGeneratedContent"] }),
+        ]),
+        channelData: expect.objectContaining({ feedbackLoop: { type: "default" } }),
+      }),
+    ]);
+  });
+
+  it("keeps an SDK-closed preview closed when the turn finishes silently", async () => {
+    const scenario = "already-closed";
+    const { controller, stream, firstAcknowledgement } = createLoopbackController(scenario);
+    controller.onPartialReply({ text: "Done" });
+    await firstAcknowledgement;
+    await stream.close();
+    const sent = scenarioRequests(scenario);
+    expect(sent.map(({ type }) => type)).toEqual(["typing", "message"]);
+    await expect(controller.finalize()).resolves.toEqual(receipt(scenario, "Done"));
+    expect(scenarioRequests(scenario)).toEqual(sent);
+  });
 
   it("keeps a prefix that Teams accepts while a longer final is closing", async () => {
     const scenario = "late-size-limit";

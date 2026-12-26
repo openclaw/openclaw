@@ -414,19 +414,19 @@ export function createTeamsReplyStreamController(params: {
 
     takeSettledPreview(payload: ReplyPayload, assistantMessageIndex?: number) {
       if (!settledPreview || !payload.text || wasCanceled()) {
-        return;
+        return undefined;
       }
       const sameSegment =
         previewMessageIndex !== undefined && assistantMessageIndex !== undefined
           ? assistantMessageIndex === previewMessageIndex
           : !streamSkipped;
       if (!sameSegment) {
-        return;
+        return undefined;
       }
       const { text, messageId } = settledPreview;
       settledPreview = undefined;
       if (!retainedPrefix(payload.text, text)) {
-        return;
+        return undefined;
       }
       return {
         remaining: fallbackPayloadAfterAcknowledgedText(payload, text),
@@ -502,8 +502,25 @@ export function createTeamsReplyStreamController(params: {
       let logicalContent: string | undefined;
       let toolPreview: string | undefined;
       try {
-        if (wasCanceled() || !streamFinalizationPending) {
+        if (wasCanceled() || (!streamFinalizationPending && !tokensEmitted)) {
           return acknowledgedNativeDelivery();
+        }
+        if (!streamFinalizationPending) {
+          // With no final payload, close only what the SDK already holds. Replaying
+          // lastPartialText here would expose withheld markdown or a silent suffix.
+          // HttpStream takes entities and feedback from the last input. Emitting
+          // after an SDK close would open a second message.
+          if (!("closed" in stream && stream.closed)) {
+            stream.emit({ ...finalStreamActivity(emittedRawText), text: undefined });
+          }
+          const closed = await stream.close();
+          return closed
+            ? {
+                visibleReplySent: true,
+                messageId: extractMessageId(closed) ?? acknowledgedStreamId,
+                content: emittedText,
+              }
+            : acknowledgedNativeDelivery();
         }
         if (replacementSettlementPending && replacementFinalPending && pendingFinalPayload?.text) {
           replacementFinalPending = false;

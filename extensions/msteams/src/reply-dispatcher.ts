@@ -158,6 +158,29 @@ export function createMSTeamsReplyDispatcher(params: {
     errors: unknown[];
   };
 
+  const recordSentIds = (ids: string[]) => {
+    if (ids.length === 0) {
+      return;
+    }
+    try {
+      params.onSentMessageIds?.(ids);
+    } catch (error) {
+      params.log.warn?.("failed to record sent Teams message ids", {
+        error: formatUnknownError(error),
+      });
+    }
+  };
+
+  // Stop can leave a real preview receipt even though the stream is no longer
+  // active. The native delivery and the terminal hook share that one receipt.
+  let streamIdRecorded = false;
+  const recordStreamId = (id: string | undefined) => {
+    if (id && !streamIdRecorded) {
+      streamIdRecorded = true;
+      recordSentIds([id]);
+    }
+  };
+
   const pendingDeliveries: PendingDelivery[] = [];
   let pendingSettlement: Promise<void> | undefined;
   const findPendingNativeDelivery = () =>
@@ -314,15 +337,7 @@ export function createMSTeamsReplyDispatcher(params: {
       }
       delivery.blockSettled = true;
       settlePendingDelivery(delivery);
-      if (sentIds.length > 0) {
-        try {
-          params.onSentMessageIds?.(sentIds);
-        } catch (error) {
-          params.log.warn?.("failed to record sent Teams message ids", {
-            error: formatUnknownError(error),
-          });
-        }
-      }
+      recordSentIds(sentIds);
     }
   };
 
@@ -451,7 +466,8 @@ export function createMSTeamsReplyDispatcher(params: {
           findPendingNativeDelivery() ??
           (waitingTool && streamController.claimNativeDelivery() ? waitingTool : undefined);
         if (!nativeDelivery) {
-          await streamController.finalize();
+          // Idle can mean an earlier batch drained while a tool is still running.
+          // Keep the preview and its acknowledgement listener for the eventual answer.
           return;
         }
         nativeDelivery.nativeSettled = false;
@@ -495,16 +511,7 @@ export function createMSTeamsReplyDispatcher(params: {
         nativeDelivery.nativeSettled = true;
         await flushPendingMessages(true);
         settlePendingDelivery(nativeDelivery);
-        const sentId = nativeResult.messageId ?? nativeResult.previewMessageId;
-        if (sentId) {
-          try {
-            params.onSentMessageIds?.([sentId]);
-          } catch (error) {
-            params.log.warn?.("failed to record sent Teams message id", {
-              error: formatUnknownError(error),
-            });
-          }
-        }
+        recordStreamId(nativeResult.messageId ?? nativeResult.previewMessageId);
       })
       .finally(() => {
         pendingSettlement = undefined;
@@ -550,6 +557,11 @@ export function createMSTeamsReplyDispatcher(params: {
     : {};
 
   return {
+    finishStream: async () => {
+      await pendingSettlement;
+      const result = await streamController.finalize();
+      recordStreamId(result.messageId ?? result.previewMessageId);
+    },
     dispatcherOptions: {
       ...dispatcherOptions,
       onSettled: settleDelivery,

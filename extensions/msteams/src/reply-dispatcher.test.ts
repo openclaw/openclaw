@@ -421,8 +421,40 @@ describe("createMSTeamsReplyDispatcher", () => {
     return { teams, stream, image, producer, deliveries, record };
   }
 
+  it("closes an ordinary preview only at turn completion when a tool is last", async () => {
+    const { teams, stream, image, producer, deliveries, record } = makeImageQueue();
+    teams.replyOptions.onPartialReply?.({ text: "Done **pending" });
+    stream.acknowledge("Done");
+    expect(producer.sendToolResult(image)).toBe(true);
+    await producer.waitForIdle();
+    await teams.dispatcherOptions.onSettled?.();
+    expect(stream.close).not.toHaveBeenCalled();
+    producer.markComplete();
+    await producer.waitForIdle();
+    await teams.finishStream();
+    expect(deliveries).toEqual([{ visibleReplySent: true, messageIds: ["image-id"] }]);
+    expect(stream.emit.mock.calls).toEqual([
+      ["Done"],
+      [expect.objectContaining({ type: "message", text: undefined })],
+    ]);
+    expect(stream.close).toHaveBeenCalledTimes(1);
+    expect(record.mock.calls).toEqual([[["image-id"]], [["stream-final"]]]);
+  });
+
+  it("records an acknowledged preview once when Stop ends the turn without a final", async () => {
+    const { teams, stream, record } = makeImageQueue();
+    teams.replyOptions.onPartialReply?.({ text: "Done" });
+    stream.acknowledge("Done");
+    stream.canceled = true;
+    await teams.dispatcherOptions.onSettled?.();
+    await teams.finishStream();
+    expect(record.mock.calls).toEqual([[["stream-acknowledged"]]]);
+    expect(stream.close).not.toHaveBeenCalled();
+    expect(sendMessagesMock).not.toHaveBeenCalled();
+  });
+
   it("settles a tool image before the delayed final without closing its preview", async () => {
-    const { teams, stream, image, producer, deliveries } = makeImageQueue();
+    const { teams, stream, image, producer, deliveries, record } = makeImageQueue();
     const text = "Done";
     teams.replyOptions.onPartialReply?.({ text });
     stream.acknowledge(text);
@@ -434,6 +466,8 @@ describe("createMSTeamsReplyDispatcher", () => {
     producer.markComplete();
     await producer.waitForIdle();
     await expectFinalization(deliveries[1], text, ["stream-final"]);
+    await teams.finishStream();
+    expect(record.mock.calls).toEqual([[["image-id"]], [["stream-final"]]]);
     expect(stream.close).toHaveBeenCalledTimes(1);
     expect(sendMessagesMock).toHaveBeenCalledTimes(1);
     expect(sendMessagesMock.mock.calls[0]?.[0].messages).toEqual([image]);
