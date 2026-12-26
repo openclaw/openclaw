@@ -167,12 +167,12 @@ expanded.
 `set` writes one target and leaves the rest of the file unchanged, including comments and line endings.
 A rejected write changes nothing. Use `--dry-run` first when the result matters.
 
-| Kind       | Changing a value                                                                                                          | Inserting                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Markdown   | Always writes a string. Works for frontmatter values and `- key: value` items, not whole sections. Items cannot be blank. | Sections, items, and frontmatter keys. Keys use ASCII letters, digits, `_`, and `-`, and start with a letter or `_`. |
-| JSON/JSONC | Keeps the existing type (string, number, boolean, or null). Use `--value-json` to change the type.                        | `<value>` must be JSON.                                                                                              |
-| JSONL      | As JSON. Replacing a whole line needs JSON.                                                                               | Appends `<value>` as a JSON record.                                                                                  |
-| YAML       | Keeps the existing type. A file with syntax errors is refused with `parse-error`.                                         | Map and sequence entries.                                                                                            |
+| Kind       | Changing a value                                                                                                                                                       | Inserting                                                                                                            |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Markdown   | Always writes a string. Works for frontmatter values and `- key: value` items, not whole sections. Items cannot be blank.                                              | Sections, items, and frontmatter keys. Keys use ASCII letters, digits, `_`, and `-`, and start with a letter or `_`. |
+| JSON/JSONC | Keeps the existing type (string, number, boolean, or null). Use `--value-json` to change the type.                                                                     | `<value>` must be JSON.                                                                                              |
+| JSONL      | As JSON. Replacing a whole line needs JSON.                                                                                                                            | Appends `<value>` as a JSON record.                                                                                  |
+| YAML       | Keeps the existing type. If the new value cannot replace the old one in place, the whole file is re-rendered. A file with syntax errors is refused with `parse-error`. | Map and sequence entries.                                                                                            |
 
 `set` refuses any value that contains `__OPENCLAW_REDACTED__`, so masked output cannot overwrite a real
 secret.

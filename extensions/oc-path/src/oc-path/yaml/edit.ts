@@ -17,6 +17,7 @@ import { formatOcPath } from "../oc-path.js";
 import { guardSentinel } from "../sentinel.js";
 import { sourceLineEnding } from "../source.js";
 import type { YamlAst } from "./ast.js";
+import { parseYaml } from "./parse.js";
 import { resolveYamlOcPath } from "./resolve.js";
 
 export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): YamlAst {
@@ -53,7 +54,54 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
     }
   }
   cloned.setIn(segments, newValue);
-  return { kind: "yaml", raw: stringifyDoc(cloned, ast.raw), doc: cloned, lineCounter };
+  const rendered = stringifyDoc(cloned, ast.raw);
+  return (
+    spliceEditedScalar(ast, segments, rendered) ?? {
+      kind: "yaml",
+      raw: rendered,
+      doc: cloned,
+      lineCounter,
+    }
+  );
+}
+
+function spliceEditedScalar(
+  ast: YamlAst,
+  segments: readonly unknown[],
+  rendered: string,
+): YamlAst | undefined {
+  const before = ast.doc.getIn(segments, true);
+  const after = parseYaml(rendered);
+  const edited = after.doc.getIn(segments, true);
+  if (!isSingleLineScalar(before, ast.raw) || !isSingleLineScalar(edited, rendered)) {
+    return undefined;
+  }
+  const spliced =
+    ast.raw.slice(0, before.range[0]) +
+    rendered.slice(edited.range[0], edited.range[1]) +
+    ast.raw.slice(before.range[1]);
+  if (!hasSameDocumentValue(spliced, rendered)) {
+    return undefined;
+  }
+  const result = parseYaml(spliced);
+  const written = result.doc.getIn(segments, true);
+  return isScalar(written) && isDeepStrictEqual(written.toJSON(), edited.toJSON())
+    ? result
+    : undefined;
+}
+
+function isSingleLineScalar(
+  node: unknown,
+  source: string,
+): node is Scalar & { range: [number, number, number] } {
+  return (
+    isScalar(node) &&
+    node.range !== undefined &&
+    node.range !== null &&
+    node.type !== Scalar.BLOCK_LITERAL &&
+    node.type !== Scalar.BLOCK_FOLDED &&
+    !/[\r\n]/.test(source.slice(node.range[0], node.range[1]))
+  );
 }
 
 export function insertYamlOcPath(
@@ -121,7 +169,7 @@ function hasSameDocumentValue(a: string, b: string): boolean {
     if (left.errors.length > 0 || right.errors.length > 0) {
       return false;
     }
-    return isDeepStrictEqual(left.toJS(), right.toJS());
+    return isDeepStrictEqual(left.toJS({ mapAsMap: true }), right.toJS({ mapAsMap: true }));
   } catch {
     return false;
   }
