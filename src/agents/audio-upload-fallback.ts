@@ -39,7 +39,9 @@ export async function transcribeAudioUploads(
   scope: UploadContext,
 ) {
   // Reply preparation already applied the transcription settings to converted and channel recordings.
-  const uploads = requested.filter((file) => !file.transcribed && !file.audioTurnOnly);
+  const uploads = requested.filter(
+    (file) => !file.transcribed && !file.audioTurnOnly && !file.audioSelectionComplete,
+  );
   if (uploads.length === 0) {
     return undefined;
   }

@@ -28,6 +28,8 @@ export type MediaFact = {
   nativeAudio?: true;
   audioUpload?: true;
   audioTurnOnly?: true;
+  /** Upload preflight selected the batch already, even if this file has no text. */
+  audioSelectionComplete?: true;
   audioCaption?: string;
   transcribed?: boolean;
   messageId?: string;
@@ -383,6 +385,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(height ? { height } : {}),
     ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
     ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
+    ...(input.audioSelectionComplete === true ? { audioSelectionComplete: true as const } : {}),
     ...(input.audioTurnOnly === true ? { audioTurnOnly: true as const } : {}),
     ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,

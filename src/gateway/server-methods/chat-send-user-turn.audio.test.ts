@@ -660,6 +660,40 @@ describe("prepareChatSendUserTurn audio", () => {
     expect(input?.media?.map((fact) => fact.transcribed === true)).toEqual([true, false]);
   });
 
+  it("keeps failed native upload selection for text fallback", async () => {
+    const refs = ["first.mp3", "second.mp3"].map((id, sourceIndex) =>
+      Object.assign(voiceRef(id), {
+        sourceIndex,
+        mimeType: "audio/mpeg",
+        nativeAudio: true as const,
+        audioUpload: true as const,
+      }),
+    );
+    transcribeAudioAttachments.mockImplementationOnce(async ({ ctx }) => {
+      ctx.MediaUnderstandingDecisions = [
+        { capability: "audio", outcome: "failed", attachments: [] },
+      ];
+      return undefined;
+    });
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+          nativeAudio: true as const,
+          audioUpload: true as const,
+        })),
+      },
+    });
+    const input = await prepared.readInput();
+    expect(input?.media?.map((fact) => fact.audioSelectionComplete)).toEqual([true, true]);
+    expect(input?.media?.some((fact) => fact.transcribed)).toBe(false);
+  });
+
   it("retains a failed upload selection without inventing a transcript", async () => {
     const refs = [Object.assign(voiceRef("first.ogg"), { sourceIndex: 0, mimeType: "audio/ogg" })];
     const decision = { capability: "audio", outcome: "failed", attachments: [] };

@@ -9,6 +9,23 @@ vi.mock("../auto-reply/reply/get-reply-preprocessing.js", async (importOriginal)
 }));
 
 describe("withAudioUploadPrompt", () => {
+  it("does not reselect a skipped or failed upload on text fallback", async () => {
+    const file: MediaFact = {
+      url: "media://inbound/second.mp3",
+      kind: "audio",
+      nativeAudio: true,
+      audioUpload: true,
+      audioSelectionComplete: true,
+    };
+    await withAudioUploadPrompt({ prompt: "typed", media: [file] }, [file], {
+      config: {},
+      provider: "anthropic",
+      modelId: "text-only",
+      assertCurrent: () => {},
+    });
+    expect(understand).not.toHaveBeenCalled();
+  });
+
   it("does not transcribe or describe a voice note whose transcript is already in the prompt", async () => {
     const voice: MediaFact = {
       path: "/state/media/inbound/voice.mp3",

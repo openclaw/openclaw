@@ -178,6 +178,15 @@ async function prepareChatUiAudio(params: {
   // Even an empty preflight can finish attachment selection. Do not retry it in the reply.
   if (keepUploadTranscript && echoOrdinary && transcriptCtx.MediaUnderstandingDecisions) {
     params.ctx.MediaUnderstandingDecisions = transcriptCtx.MediaUnderstandingDecisions;
+    if (
+      transcriptCtx.MediaUnderstandingDecisions.some((decision) => decision.capability === "audio")
+    ) {
+      for (const fact of [...params.media, ...sources]) {
+        if (fact.audioUpload && fact.nativeAudio) {
+          fact.audioSelectionComplete = true;
+        }
+      }
+    }
   }
   if (!echoOrdinary || !transcript) {
     return undefined;
