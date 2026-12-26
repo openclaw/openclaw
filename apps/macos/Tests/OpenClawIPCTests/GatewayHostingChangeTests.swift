@@ -367,7 +367,8 @@ struct GatewayHostingChangeTests {
         #expect(recovery(original, original) == .resumeService)
         #expect(recovery(original, original, wasRunning: false) == .leaveStopped)
         #expect(recovery(original, original, previous: .app) == .restore)
-        let removed = original.afterUninstall
+        let removed = Service(
+            definition: .init(plist: nil, environment: nil, wrapper: nil), runtimePin: nil)
         #expect(recovery(original, removed) == .restore)
         #expect(recovery(removed, removed) == .restore)
         let replacement = Service(
