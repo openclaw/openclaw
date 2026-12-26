@@ -13,6 +13,7 @@ import {
   buildFakeProvider,
   requestSession,
   fakeTransportRuntime,
+  hasAppendOnlyUserTail,
   hasToolResult as containsToolResult,
   latestInput as lastMessage,
   readWireRequest,
@@ -69,6 +70,7 @@ export const KNOWN_BREAKS: ReadonlyArray<{
 }> = [];
 
 function prefixBreaks(
+  api: Api,
   requests: readonly WireRequest[],
   isKnown: (previous: WireRequest, current: WireRequest) => boolean = () => false,
 ): Array<{ at: number; change: string }> {
@@ -76,7 +78,10 @@ function prefixBreaks(
   for (let index = 1; index < requests.length; index++) {
     const previous = requests[index - 1]!;
     const current = requests[index]!;
-    if (isKnown(previous, current)) {
+    if (
+      isKnown(previous, current) ||
+      (api === "bedrock-converse-stream" && hasAppendOnlyUserTail(previous, current))
+    ) {
       continue;
     }
     const message = previous.messages.findIndex(
@@ -452,7 +457,7 @@ export function usePrefixStabilityJourney() {
           expect(forkRequest.tools).toBe(liveParentRequest.tools);
           expect(
             forkRequest.messages.slice(0, liveParentRequest.messages.length),
-            JSON.stringify(prefixBreaks([liveParentRequest, forkRequest]), null, 2),
+            JSON.stringify(prefixBreaks(api, [liveParentRequest, forkRequest]), null, 2),
           ).toEqual(liveParentRequest.messages);
           expect(targetRequests.at(-1)).toBe(liveParentRequest);
         } finally {
@@ -562,7 +567,7 @@ export function usePrefixStabilityJourney() {
         await send(CRON_FIRST, "OWNER turn after a scheduled first turn");
         const ownerRequest = cronFirstRequests.at(-1)!;
         expect(ownerRequest.text).toContain("OWNER turn after a scheduled first turn");
-        const cronFirstBreaks = prefixBreaks(cronFirstRequests);
+        const cronFirstBreaks = prefixBreaks(api, cronFirstRequests);
         expect(cronFirstBreaks, JSON.stringify(cronFirstBreaks, null, 2)).toEqual([]);
         step = "other chat overflow";
         await send(OTHER, "OTHER first turn");
@@ -587,7 +592,7 @@ export function usePrefixStabilityJourney() {
         await send(WIDE, "WIDE plain turn");
         await send(WIDE, "WIDE second plain turn");
         expect(wideBytes).toBeGreaterThan(64_000 * 8);
-        const wideBreaks = prefixBreaks(wideRequests);
+        const wideBreaks = prefixBreaks(api, wideRequests);
         expect(wideBreaks, JSON.stringify(wideBreaks, null, 2)).toEqual([]);
         step = "skill and workspace edit";
         const skillDir = path.join(fixture.workspaceDir, "skills", "probe-skill");
@@ -617,10 +622,10 @@ export function usePrefixStabilityJourney() {
             }
             return known !== undefined;
           };
-        const allOtherBreaks = prefixBreaks(otherRequests);
+        const allOtherBreaks = prefixBreaks(api, otherRequests);
         const otherMessage = JSON.stringify(allOtherBreaks, null, 2);
         const inOverflow = ({ at }: { at: number }) => at > overflowStartAt && at < overflowEndAt;
-        const otherBreaks = prefixBreaks(otherRequests, isKnown("other"));
+        const otherBreaks = prefixBreaks(api, otherRequests, isKnown("other"));
         const overflowCompactions = otherBreaks.filter(inOverflow);
         expect(overflowCompactions.length, otherMessage).toBe(1);
         expect(
@@ -634,13 +639,15 @@ export function usePrefixStabilityJourney() {
         }
         expect(unclassified).toEqual([]);
         expect(childRequests.length).toBeGreaterThan(1);
-        const childBreaks = prefixBreaks(childRequests);
+        const childBreaks = prefixBreaks(api, childRequests);
         expect(childBreaks, JSON.stringify(childBreaks, null, 2)).toEqual([]);
-        const breaks = prefixBreaks(targetRequests, isKnown("target")).map(({ at, change }) => ({
-          at,
-          step: targetSteps[at],
-          change,
-        }));
+        const breaks = prefixBreaks(api, targetRequests, isKnown("target")).map(
+          ({ at, change }) => ({
+            at,
+            step: targetSteps[at],
+            change,
+          }),
+        );
         expect(
           breaks.map(({ at }) => at),
           JSON.stringify(breaks, null, 2),

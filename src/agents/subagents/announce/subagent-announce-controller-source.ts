@@ -26,6 +26,8 @@ export async function reserveSubagentControllerSource(
     replaceInactiveTarget?: boolean;
     requester?: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
     signal?: AbortSignal;
+    isOwed?: () => boolean;
+    pendingHolds?: () => Promise<void>[];
   } = {},
 ): Promise<SessionControllerInput | undefined> {
   const requester =
@@ -53,6 +55,13 @@ export async function reserveSubagentControllerSource(
     if (preparation) {
       await preparation;
       options.signal?.throwIfAborted();
+    }
+    for (let holds = options.pendingHolds?.(); holds?.length; holds = options.pendingHolds?.()) {
+      await Promise.all(holds);
+      options.signal?.throwIfAborted();
+    }
+    if (options.isOwed?.() === false) {
+      return undefined;
     }
     return reserveSessionControllerSource(canonicalKey, {
       reservationId,

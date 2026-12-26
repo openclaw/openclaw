@@ -161,6 +161,7 @@ it.each(["pagehide", "hidden"])(
         document.dispatchEvent(new Event("visibilitychange"));
       }
       expect(localStorage.getItem(key)).toBe(bytes);
+      expect(localStorage.getItem(`${key}#token`)).toBeNull();
 
       const loaded = runtime.context.gateway.loadSelfProfile();
       self.resolve({
@@ -178,7 +179,7 @@ it.each(["pagehide", "hidden"])(
       });
       await loaded;
       window.dispatchEvent(new Event("pagehide"));
-      expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      expect(JSON.parse(localStorage.getItem(`${key}#token`)!)).toMatchObject({
         recoveryScope: "main-device",
         profileId: "same-profile",
         groups: [],

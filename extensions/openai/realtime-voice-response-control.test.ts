@@ -238,7 +238,7 @@ describe("OpenAI realtime voice response control", () => {
     expectTurnDetection(socket);
   });
 
-  it("serializes standalone control speech while an agent tool call is pending", async () => {
+  it("serializes tool-free standalone speech while an agent tool call is pending", async () => {
     const { bridge, socket } = await ready({ onToolCall: vi.fn() });
     emitCompletedToolCalls(socket);
 
@@ -257,6 +257,9 @@ describe("OpenAI realtime voice response control", () => {
         response: { id: `resp_control_${index}`, status: "completed", output: [] },
       });
       expect(sentOfType(socket, "response.create")).toHaveLength(Math.min(index + 2, 3));
+    }
+    for (const event of sentOfType(socket, "response.create")) {
+      expect(event).toMatchObject({ response: { conversation: "none", tool_choice: "none" } });
     }
   });
 

@@ -288,6 +288,15 @@ it("delegates paste-api-key --profile-id to the live owner with profile-id capab
   expectNoLocalAdmission();
 });
 
+it.each([
+  ["writer", true],
+  ["main", false],
+])("asks the live owner to keep the shared key for --agent %s: %s", async (agent, required) => {
+  await runAuth(["--agent", agent, "auth", "paste-api-key", "--provider", "openai"]);
+  const { requiredCapabilities } = mocks.gateway.mock.calls[0]![0];
+  expect(requiredCapabilities?.includes("models-auth-set-api-key-agent-v1")).toBe(required);
+});
+
 it("delegates paste-api-key to the live owner without local credential admission", async () => {
   await runAuth("auth paste-api-key --provider openai");
   expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
