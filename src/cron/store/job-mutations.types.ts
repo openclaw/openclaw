@@ -34,6 +34,7 @@ type CronJobMutationOptions = Pick<
   reauthorizeOpenClawId?: true;
   operatorSourceCaptured?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
+  declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery">;
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };

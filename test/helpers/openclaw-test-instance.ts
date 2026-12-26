@@ -1019,6 +1019,7 @@ export async function createOpenClawTestInstance(
           const attemptStderr = createBoundedStringLog();
           await releasePort();
           signal?.throwIfAborted();
+          const spawnedAtMs = Date.now();
           let spawned: Awaited<ReturnType<typeof spawnGatewayProcess>>;
           try {
             spawned = await spawnGatewayProcess(gatewayArgs, attemptStderr, deadline);
@@ -1029,7 +1030,7 @@ export async function createOpenClawTestInstance(
             return;
           }
           const attempt = spawned.process;
-          const owner = { ...spawned, ready: false, spawnedAtMs: Date.now() };
+          const owner = { ...spawned, ready: false, spawnedAtMs };
           child = owner;
           constructionCleanup = undefined;
           try {

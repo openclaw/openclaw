@@ -3,6 +3,7 @@ import { resolveGatewayService } from "../../../daemon/service.js";
 import { isSystemdUserServiceAvailable } from "../../../daemon/systemd.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { RuntimeEnv } from "../../../runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { gatewayInstallErrorHint } from "../../daemon-install-helpers.js";
 import { resolveGatewayInstallToken } from "../../gateway-install-token.js";
 import { prepareGatewayServiceInstall } from "../../gateway-service-setup.js";
@@ -22,9 +23,12 @@ export async function installGatewayDaemonNonInteractive(params: {
   | {
       installed: false;
       skippedReason?: "systemd-user-unavailable";
+      message?: string;
+      hints?: string[];
     }
 > {
-  const { opts, runtime, port } = params;
+  const { opts, port } = params;
+  const runtime = opts.json ? { ...params.runtime, log: params.runtime.error } : params.runtime;
   const systemdAvailable =
     process.platform === "linux" ? await isSystemdUserServiceAvailable() : true;
   if (process.platform === "linux" && !systemdAvailable) {
@@ -43,13 +47,12 @@ export async function installGatewayDaemonNonInteractive(params: {
     runtime.log(warning);
   }
   if (tokenResolution.unavailableReason) {
-    runtime.error(
-      [
-        "Gateway install blocked:",
-        tokenResolution.unavailableReason,
-        "Fix gateway auth config/token input and rerun setup.",
-      ].join(" "),
-    );
+    const message = `Gateway install blocked: ${tokenResolution.unavailableReason}`;
+    const hint = "Fix gateway auth config/token input and rerun setup.";
+    if (opts.json) {
+      return { installed: false, message, hints: [hint] };
+    }
+    runtime.error(`${message} ${hint}`);
     runtime.exit(1);
     return { installed: false };
   }
@@ -64,10 +67,12 @@ export async function installGatewayDaemonNonInteractive(params: {
     selection,
     port,
     existingCommand,
+    stdout: opts.json ? process.stderr : process.stdout,
     warn: (message) => runtime.log(message),
     config: params.nextConfig,
   });
   try {
+    await closeOpenClawAgentDatabasesAsync();
     await installation.install();
   } catch (err) {
     runtime.error(`Gateway service install failed: ${formatErrorMessage(err)}`);

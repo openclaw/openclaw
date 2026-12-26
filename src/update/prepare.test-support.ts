@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { toolingMtsEntrypoints } from "../../test/scripts/tooling-mts-runtime.test-support.mts";
+import { resolveExecutablePath } from "../infra/executable-path.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import {
   resolveRuntimeWorkerUrl,
@@ -28,6 +29,34 @@ export async function executable(name: string, source: string, runtime = process
   const file = path.join(bin, name);
   await fs.writeFile(file, `#!${runtime}\n${source}\n`, { mode: 0o755 });
   return file;
+}
+
+export async function useIsolatedGitPath() {
+  const cwd = process.cwd();
+  const gitPath = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .map((entry) => (path.isAbsolute(entry) ? entry : `${cwd}${path.sep}${entry}`))
+    .filter((entry) => entry !== bin)
+    .join(path.delimiter);
+  const git = resolveExecutablePath("git", {
+    cwd,
+    env: { ...process.env, PATH: gitPath },
+    useCache: false,
+  });
+  expect(git).toBeDefined();
+  await executable(
+    "git",
+    `
+const { spawnSync } = require('node:child_process');
+const result = spawnSync(${JSON.stringify(git)}, process.argv.slice(2), {
+  env: { ...process.env, PATH: ${JSON.stringify(gitPath)} },
+  stdio: 'inherit',
+});
+if (result.error) throw result.error;
+process.exit(result.status ?? 1);
+`,
+  );
+  vi.stubEnv("PATH", bin);
 }
 
 beforeEach(async () => {

@@ -340,11 +340,15 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   if (outcome === "failure") {
     moreRead.reject(new Error("History unavailable"));
     await waitForSolid(() => {
-      expect(p.text('[role="alert"]')).toContain("History unavailable");
+      expect(p.text('.data-table-pagination [role="alert"]')).toContain("History unavailable");
       expectRow("false");
-      expect(more.disabled).toBe(false);
+      expectButton(more, false, "Retry");
     });
-    p.button('[role="alert"] button')!.click();
+    more.click();
+    expect(request).toHaveBeenLastCalledWith(
+      "approval.history",
+      expect.objectContaining({ cursor: "next" }),
+    );
   } else {
     p.resolveApproval("newest");
     expect(request).toHaveBeenCalledTimes(2);
@@ -353,10 +357,16 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   }
   flush();
   expect(p.query('[role="alert"]')).toBeNull();
-  retryRead.resolve({ items: [terminal("newest", 3_000), terminal("retained", 2_000)] });
-  await p.waitText(historyTable, "echo newest");
+  if (outcome === "failure") {
+    retryRead.resolve(historyReply("older", 1_000));
+    await p.waitText(historyTable, "echo older");
+    expect(table.querySelector("li")).toBe(row);
+  } else {
+    retryRead.resolve({ items: [terminal("newest", 3_000), terminal("retained", 2_000)] });
+    await p.waitText(historyTable, "echo newest");
+    expect(table.querySelector("li")?.textContent).toContain("echo newest");
+  }
   await waitForSolid(() => expectRow("false"));
-  expect(table.querySelector("li")?.textContent).toContain("echo newest");
   expect(p.query(historyTable)).toBe(table);
 });
 

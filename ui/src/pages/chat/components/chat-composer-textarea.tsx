@@ -71,6 +71,7 @@ export function renderComposerTextarea(
       </label>
       <textarea
         id={inputId}
+        name={composer.ownsRouteComposer?.() === false ? undefined : "openclaw-route-composer"}
         data-composer-mentions={JSON.stringify(composer.mentions)}
         ref={[textareaRef, editorRef]}
 
@@ -158,6 +159,7 @@ export function renderComposerTextarea(
         rows="1"
       />
       <ComposerPluginPromptSlot
+        input={() => element}
         text={context().visibleDraft}
         mentions={composer.mentions}
         disabled={Boolean(context().dictation?.active || context().predictionText)}

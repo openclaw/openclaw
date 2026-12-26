@@ -3,6 +3,11 @@ import { en } from "./en.ts";
 
 const enOpenClawId = {
   openclawId: {
+    remoteUpgrade: "Upgrade remote access",
+    remoteSetup: "Set up remote access",
+    remoteResume: "Finish remote access setup",
+    remotePeople: "Reconnect people",
+
     errorApprovalSignIn: "Sign in with OpenClaw ID to approve another browser.",
     errorApprovalBrowser:
       "This browser cannot approve another browser. Use a different approved owner browser or your recovery kit.",
@@ -129,6 +134,11 @@ const enOpenClawId = {
     makeReachableAdminOnly: "Only an admin can turn on remote access for this claw.",
     needsLoaderDomain:
       "Remote access is not set up for this claw. Ask the person who manages it to finish setup.",
+    needsSettings: "An admin needs to add these OpenClaw ID settings first: {settings}.",
+    settingIssuerUrl: "issuer URL",
+    settingDiscoveryUrl: "discovery URL",
+    settingLoaderDomain: "loader domain",
+    settingRelayUrl: "relay URL",
     makeReachable: "Turn on remote access",
     roleOperator: "Operator",
     roleViewer: "Viewer",

@@ -15,6 +15,9 @@ import {
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
+  matchesChatSendTarget,
+  pendingChatBranchChange,
+  resolveChatRefreshSendLeaf,
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -51,6 +54,23 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatMessageMetadataEnglish();
 
+export function chatSendDisplayTarget(
+  host: ChatHost,
+  runId: string | undefined,
+  canJoinRun: boolean,
+): Pick<ChatQueueItem, "displayTargetRunId" | "waitingForInjection"> {
+  const finishing =
+    host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
+  if (canJoinRun && !finishing && hasDirectSessionRun(host)) {
+    const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
+    const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
+    if (activeRunId !== runId && !(runId && ids?.includes(runId))) {
+      return { waitingForInjection: true, displayTargetRunId: activeRunId ?? null };
+    }
+  }
+  return { displayTargetRunId: null, waitingForInjection: undefined };
+}
+
 export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
   return Boolean(
     entry.sendRunId &&
@@ -70,6 +90,9 @@ export function resolveQueuedChatLeaf(
   item: ChatQueueItem,
   options?: QueuedChatSendOptions,
 ): string | null | undefined {
+  if (options?.refreshTarget) {
+    return resolveChatRefreshSendLeaf(host, options.refreshTarget);
+  }
   if (options?.expectedLeafEntryId !== undefined) {
     return options.expectedLeafEntryId;
   }
@@ -108,12 +131,14 @@ export function waitForQueuedChatHistory(
     return undefined;
   }
   const history = getChatHistoryLoadState(host);
+  const branchChange = options?.refreshTarget && pendingChatBranchChange(host);
   const retryRead =
     item.retryLifecycleRevision !== undefined &&
     item.sendAttempts &&
     history.phase === "failed" &&
     history.retryable;
   const historyReady =
+    !branchChange &&
     !retryRead &&
     !host.chatLoading &&
     !isInitialChatHistoryUnavailable(host) &&
@@ -123,21 +148,22 @@ export function waitForQueuedChatHistory(
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const sessions = host.sessions;
-  if (!historyReady && history.phase === "failed" && !retryRead) {
+  if (!branchChange && !historyReady && history.phase === "failed" && !retryRead) {
     return Promise.resolve(null);
   }
-  const loading = historyReady
-    ? Promise.resolve(true)
-    : history.phase === "in-flight"
-      ? history.promise
-      : loadChatHistory(host, {
-          startup: isInitialChatHistoryUnavailable(host),
-          deferBranches: true,
-        });
+  const loading =
+    branchChange ??
+    (historyReady || resolveChatRefreshSendLeaf(host, options?.refreshTarget) !== undefined
+      ? Promise.resolve(true)
+      : history.phase === "in-flight"
+        ? history.promise
+        : loadChatHistory(host, {
+            startup: isInitialChatHistoryUnavailable(host),
+            deferBranches: true,
+          }));
   return loading.then((loaded) => {
     const current = readQueuedMessageById(host, item.id);
     if (
-      !loaded ||
       !connectionIsCurrent() ||
       host.sessions !== sessions ||
       !ownsTarget() ||
@@ -145,6 +171,15 @@ export function waitForQueuedChatHistory(
       !sameQueuedDeliveryVersion(current, item) ||
       isQueuedMessageBeingEdited(host, item.id)
     ) {
+      return null;
+    }
+    if (!loaded) {
+      if (branchChange) {
+        const write = deliveryStateWriter(host, options?.storageMode ?? "durable", item.id);
+        if (!write("failed", t("chat.sendErrors.activeLeafChanged"))) {
+          return "storage-failed" as const;
+        }
+      }
       return null;
     }
     const settled = getChatHistoryLoadState(host);
@@ -222,6 +257,10 @@ export function finishChatDeliveryAdmission(
   options?: QueuedChatSendOptions,
 ): ChatQueueItem | QueuedChatSendResult {
   const offline = options?.offlineAdmission;
+  const refresh = options?.refreshTarget;
+  if (refresh && resolveChatRefreshSendLeaf(host, refresh) === undefined) {
+    return "pending";
+  }
   if (offline && !offline.isCurrent()) {
     return "pending";
   }
@@ -306,7 +345,9 @@ export function finishChatDeliveryAdmission(
     (!sendsDuringActiveRun &&
       (!current.sendAttempts || options?.retryAbortedAttempt) &&
       routeVisible(current.agentId) &&
-      (isChatBusy(host) || hasDirectSessionRun(host)))
+      (isChatBusy(host) ||
+        hasDirectSessionRun(host) ||
+        (refresh && getAcceptedChatHistorySession(host)?.hasActiveRun)))
   ) {
     if (
       options?.retryAbortedAttempt ||
@@ -334,6 +375,7 @@ export async function settleDeliverySettings(
     backgroundRetryLeaf?: string | null,
   ) => QueuedChatSendResult | Promise<QueuedChatSendResult>,
   checkRetry?: () => boolean,
+  repair?: Promise<boolean>,
 ): Promise<QueuedChatSendResult> {
   const routingSessionKey = item.routingSessionKey;
   const route = routingSessionKey ?? queueSessionKey;
@@ -359,7 +401,8 @@ export async function settleDeliverySettings(
   const consumed = new Set<Promise<boolean>>();
   const readPending =
     routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
-  let pendingSettings = options?.pendingSettings ?? readPending(host, route, item.agentId);
+  let pendingSettings =
+    repair ?? options?.pendingSettings ?? readPending(host, route, item.agentId);
   let current = pendingSettings ? readQueuedMessageById(host, item.id) : item;
   const unconfirmedRetry = item.retryLifecycleRevision !== undefined && Boolean(item.sendAttempts);
   let barrierWriteFailed = false;
@@ -376,7 +419,7 @@ export async function settleDeliverySettings(
     if (current?.sendState === "held") {
       return "pending";
     }
-    if (!unconfirmedRetry && current?.sendState !== "waiting-model") {
+    if (!repair && !unconfirmedRetry && current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
         // Keep the exact picker operation alive until its result can be reconciled.
@@ -388,6 +431,17 @@ export async function settleDeliverySettings(
     const ready = await pendingSettings;
     consumed.add(pendingSettings);
     current = readQueuedMessageById(host, item.id);
+    if (
+      repair &&
+      (!options?.refreshTarget ||
+        !host.connected ||
+        !matchesChatSendTarget(host, options.refreshTarget.history) ||
+        !current ||
+        !sameQueuedDeliveryVersion(current, item) ||
+        isQueuedMessageBeingEdited(host, item.id))
+    ) {
+      return "pending";
+    }
     if (!current) {
       return barrierWriteFailed ? "storage-failed" : "failed";
     }
@@ -406,6 +460,18 @@ export async function settleDeliverySettings(
       return barrierWriteFailed ? "storage-failed" : "failed";
     }
     if (!ready) {
+      if (pendingSettings === repair) {
+        const error = host.chatError ?? t("chat.modelControls.modelsUnavailable");
+        if (!setState("failed", error)) {
+          return reportStorageFailure();
+        }
+        surfaceChatDeliveryFailure(host, queueSessionKey, item.agentId, error, {
+          inline: storageMode === "durable",
+          routingSessionKey,
+          presentationSessionKey: options?.routingSessionKey,
+        });
+        return "failed";
+      }
       if (unconfirmedRetry) {
         return setState("held", INTERRUPTED_SETTINGS_WAIT_ERROR)
           ? "pending"
@@ -413,14 +479,18 @@ export async function settleDeliverySettings(
       }
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
-      if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
+      if (restored) {
+        if (!host.chatError) {
+          setChatError(host, INTERRUPTED_SETTINGS_WAIT_ERROR);
+        }
+      } else if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
         return reportStorageFailure();
       }
       return barrierWriteFailed ? "storage-failed" : "failed";
     }
     pendingSettings = readPending(host, route, current.agentId);
   }
-  if (consumed.size && !options?.retryAbortedAttempt && !unconfirmedRetry) {
+  if (consumed.size && !repair && !options?.retryAbortedAttempt && !unconfirmedRetry) {
     current =
       checkRetry && host.gatewayWorkPaused
         ? setState("failed", item.sendError)

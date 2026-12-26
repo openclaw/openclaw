@@ -185,7 +185,11 @@ export function resolveJobErrorBackoffUntilMs(
   job: CronJob,
   scheduleMs = DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
 ): number | undefined {
-  if (resolveJobLastRunStatus(job) !== "error") {
+  if (
+    resolveJobLastRunStatus(job) !== "error" ||
+    (isRecurringTimeSchedule(job.schedule) &&
+      (job.state.lastRunAtMs ?? 0) < (job.state.scheduleActivatedAtMs ?? 0))
+  ) {
     return undefined;
   }
   const lastEndedAtMs = resolveJobLastRunEndedAtMs(job);
@@ -644,25 +648,18 @@ function deferredUserWindowUpdate(
   now: number,
   options?: CronScheduleMaintenanceOptions,
 ) {
-  const deferred = job.state.admissionDeferred;
   if (
     options?.activeHoursUserTimezone === undefined ||
     job.schedule.kind !== "at" ||
     !job.activeHours ||
-    (job.activeHours.timezone ?? "user") !== "user" ||
-    !deferred
+    (job.activeHours.timezone ?? "user") !== "user"
   ) {
     return undefined;
   }
-  const activeHoursEligibleAtMs =
-    options.previousActiveHoursUserTimezone === undefined
-      ? deferred.activeHoursEligibleAtMs
-      : (firstCronActiveTimeInRange(
-          job.activeHours,
-          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
-          now,
-          options.previousActiveHoursUserTimezone ?? undefined,
-        ) ?? now);
+  const deferred = job.state.admissionDeferred;
+  if (!deferred) {
+    return undefined;
+  }
   const opening =
     deferred.reason === OUTSIDE_CRON_ACTIVE_HOURS && deferred.retryAtMs > now
       ? firstCronActiveTimeInRange(
@@ -676,10 +673,7 @@ function deferredUserWindowUpdate(
     opening !== undefined && cronTimerWakeAtMs(opening, now) < deferred.retryAtMs
       ? opening
       : deferred.retryAtMs;
-  return retryAtMs !== deferred.retryAtMs ||
-    activeHoursEligibleAtMs !== deferred.activeHoursEligibleAtMs
-    ? { retryAtMs, activeHoursEligibleAtMs }
-    : undefined;
+  return retryAtMs !== deferred.retryAtMs ? { ...deferred, retryAtMs } : undefined;
 }
 
 export function needsCronTimerMaintenance(
@@ -722,10 +716,10 @@ export function recomputeSingleJobForMaintenance(
       return false;
     }
     const deferred = deferredUserWindowUpdate(job, now, opts);
-    if (!deferred || !job.state.admissionDeferred) {
+    if (!deferred) {
       return false;
     }
-    Object.assign(job.state.admissionDeferred, deferred);
+    job.state.admissionDeferred = deferred;
     return true;
   }
   const tick = normalizeJobTickState({ state, job, ownership });

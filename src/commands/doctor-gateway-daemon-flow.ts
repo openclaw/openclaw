@@ -29,7 +29,11 @@ import { resolveGatewayBindHost, resolveGatewayRequiredListenHosts } from "../ga
 import { NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON } from "../infra/gateway-supervision.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
-import { formatPortDiagnostics, isExpectedGatewayListeners } from "../infra/ports-format.js";
+import {
+  formatPortCommandLine,
+  formatPortDiagnostics,
+  isExpectedGatewayListeners,
+} from "../infra/ports-format.js";
 import { inspectPortConnections, inspectPortUsage } from "../infra/ports-inspect.js";
 import type { PortConnection } from "../infra/ports-types.js";
 import {
@@ -172,7 +176,8 @@ function renderEstablishedGatewayConnections(connections: PortConnection[]): str
       const direction = connection.direction;
       const command = connection.command ? ` ${connection.command}` : "";
       const address = connection.address ? ` ${connection.address}` : "";
-      const commandLine = connection.commandLine ? ` cmd=${connection.commandLine}` : "";
+      const displayedCommandLine = connection.commandLine && formatPortCommandLine(connection);
+      const commandLine = displayedCommandLine ? ` cmd=${displayedCommandLine}` : "";
       return `- ${pid} ${direction}${command}${address}${commandLine}`;
     }),
     ...(connections.length > 8 ? [`- ... ${connections.length - 8} more connection(s)`] : []),

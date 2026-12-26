@@ -12,6 +12,7 @@ const { values } = parseArgs({
   options: {
     root: { type: "string" },
     baseline: { type: "string" },
+    "baseline-rows": { type: "string" },
     "baseline-sweep": { type: "string" },
     output: { type: "string" },
     control: { type: "boolean" },
@@ -19,7 +20,9 @@ const { values } = parseArgs({
     operations: { type: "string", default: "100" },
   },
 });
-assert(values.root && values.baseline && values.output && global.gc);
+const baselineRows = values["baseline-rows"];
+assert(values.root && (values.baseline || baselineRows) && values.output && global.gc);
+assert(!baselineRows || (!values.baseline && !values["baseline-sweep"]));
 assert(!existsSync(values.output), "Refusing to overwrite evidence");
 const root = path.resolve(values.root);
 const fixture = JSON.parse(readFileSync(path.join(root, "fixture.json"), "utf8"));
@@ -39,7 +42,10 @@ const cfg = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
 const { setRuntimeConfigSnapshot } = await import(sourceUrl("src/config/runtime-snapshot.ts"));
 setRuntimeConfigSnapshot(cfg);
 const canonical = sourceUrl("src/agents/tools/sessions-yield-tool.ts");
-const sources = [readFileSync(values.baseline, "utf8"), readFileSync(new URL(canonical), "utf8")];
+const sources = [
+  readFileSync(values.baseline ?? new URL(canonical), "utf8"),
+  readFileSync(new URL(canonical), "utf8"),
+];
 if (values.control) {
   sources[1] = sources[0];
 }
@@ -48,10 +54,34 @@ const baselineSweepUrl = `${sweepUrl}?yield-measure=baseline`;
 const baselineSweepSource =
   values["baseline-sweep"] && readFileSync(values["baseline-sweep"], "utf8");
 const urls = sources.map((_, arm) => `${canonical}?yield-measure=${arm}`);
+const rowScope = sourceUrl("src/gateway/session-row-scope.ts");
+const arms = [`${rowScope}?original`, `${rowScope}?candidate`];
+const rowSources = baselineRows && [
+  readFileSync(baselineRows, "utf8"),
+  readFileSync(new URL(rowScope), "utf8"),
+];
+if (rowSources && values.control) {
+  rowSources[1] = rowSources[0];
+}
 registerHooks({
   load(url, context, next) {
-    const arm = urls.indexOf(url);
-    const source = url === baselineSweepUrl ? baselineSweepSource : sources[arm];
+    if (rowSources && url === rowScope) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+          export * from "${arms[1]}";
+          import { selectMatchingSessionRows as before } from "${arms[0]}";
+          import { selectMatchingSessionRows as after } from "${arms[1]}";
+          export let selectMatchingSessionRows = before;
+          export function selectArm(arm) { selectMatchingSessionRows = arm ? after : before; }
+        `,
+      };
+    }
+    const source =
+      url === baselineSweepUrl
+        ? baselineSweepSource
+        : (rowSources?.[arms.indexOf(url)] ?? sources[urls.indexOf(url)]);
     return typeof source !== "string"
       ? next(url, context)
       : {
@@ -61,6 +91,8 @@ registerHooks({
         };
   },
 });
+const selectArm = rowSources && (await import(rowScope)).selectArm;
+assert(!rowSources || typeof selectArm === "function");
 const { createRequesterYieldCallback } = await import(
   sourceUrl("src/agents/openclaw-tools.requester-yield.ts")
 );
@@ -119,9 +151,12 @@ const sum = (node) => node.selfSize + node.children.reduce((n, child) => n + sum
 try {
   await projection.prepareSelection({ metadataOnly: true, includeCatalog: false });
   assert.equal(projection.selectEntries({ sortBy: null }, true).length, fixture.sessionCount);
-  for (const mode of ["admission", "idle-sweep"]) {
+  for (const mode of selectArm ? ["broad-selection"] : ["admission", "idle-sweep"]) {
     const run = async (arm) => {
-      if (mode === "admission") {
+      if (selectArm) {
+        selectArm(arm);
+        projection.selectEntries({ sortBy: null }, true);
+      } else if (mode === "admission") {
         const result = await tools[arm].execute("synthetic-yield", {});
         assert.equal(result.details.status, "nothing_pending");
       } else {
@@ -154,6 +189,9 @@ try {
         const sampledBytes = values.allocation
           ? sum((await inspector.post("HeapProfiler.stopSampling")).profile.head)
           : undefined;
+        if (selectArm) {
+          assert.equal(selectedRows, operations * fixture.sessionCount);
+        }
         results.push({
           mode,
           pair,
@@ -176,7 +214,9 @@ try {
         node: process.version,
         control: Boolean(values.control),
         allocation: Boolean(values.allocation),
-        sources: sources.map((source) => createHash("sha256").update(source).digest("hex")),
+        sources: (rowSources ?? sources).map((source) =>
+          createHash("sha256").update(source).digest("hex"),
+        ),
         results,
       },
       null,

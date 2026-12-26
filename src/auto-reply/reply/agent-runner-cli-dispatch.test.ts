@@ -1,10 +1,9 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { clearCliSessionInStore } from "../../agents/cli-session-store.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
@@ -13,6 +12,7 @@ import {
   onAgentEvent,
   resetAgentEventsForTest,
 } from "../../infra/agent-events.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
   createCliToolSummaryTracker,
   keepCliSessionBindingOnlyWhenReused,
@@ -56,7 +56,7 @@ type ReasoningProgressPayload = Parameters<
 const cliDispatchState = vi.hoisted(() => ({
   runCliAgentMock: vi.fn(),
 }));
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "cli-session-cleanup-");
 
 vi.mock("../../agents/cli-runner.js", () => ({
   runCliAgent: (...args: unknown[]) => cliDispatchState.runCliAgentMock(...args),
@@ -82,26 +82,22 @@ afterEach(() => {
 
 describe("runCliAgentWithLifecycle", () => {
   it("settles workspace attribution before launching a CLI backend", async () => {
-    const entered = createDeferred();
-    const baseline = createDeferred();
+    const enteredGate = createEnteredGate();
     cliDispatchState.runCliAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });
     const pending = runCliAgentWithLifecycle({
       runId: "cli-attribution",
       runParams: createRunParams("cli-attribution", {
-        awaitSessionDiffBaseline: async () => {
-          entered.resolve();
-          await baseline.promise;
-        },
+        awaitSessionDiffBaseline: enteredGate.wait,
       }),
     });
     try {
-      await awaitGateBeforeSettlement(entered.promise, pending, "CLI launched before attribution");
+      await enteredGate.waitForEntry(pending, "CLI launched before attribution");
       expect(cliDispatchState.runCliAgentMock).not.toHaveBeenCalled();
-      baseline.resolve();
+      enteredGate.release();
       await pending;
       expect(cliDispatchState.runCliAgentMock).toHaveBeenCalledOnce();
     } finally {
-      baseline.resolve();
+      enteredGate.release();
     }
   });
 
@@ -405,7 +401,7 @@ describe("clearCliSessionInStore", () => {
         claudeCliSessionId: "stale-session",
       };
       const storedEntry = structuredClone(activeEntry);
-      const storePath = path.join(tempDirs.make("cli-session-cleanup-"), "sessions.json");
+      const storePath = path.join(tempDirs.make(), "sessions.json");
       await replaceSessionEntry({ storePath, sessionKey: "main" }, structuredClone(activeEntry));
 
       let open = true;

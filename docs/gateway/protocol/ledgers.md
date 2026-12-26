@@ -7,142 +7,89 @@ sidebarTitle: "Ledger RPCs"
 doc-schema-version: 1
 ---
 
-The audit ledger is available through the Gateway protocol.
+Read the Gateway's audit history from a client. For what is recorded, privacy, retention,
+and proof limits, see [Audit history](/gateway/audit). For text queries and JSON exports,
+use [`openclaw audit`](/cli/audit).
 
 ## Audit ledger RPC
 
-`audit.activity.list` gives operator clients a stable newest-first view of agent
-run, tool action, inbound-message, and terminal outbound-message metadata. It requires
-`operator.read`. Queries exclude records older than 30 days, and the shared
-SQLite ledger is capped at 100,000 records. Expired rows are deleted during
-Gateway startup, hourly maintenance, and later writes. See
-[Audit history](/gateway/audit) for the data model and privacy semantics.
+| Method                | Scope           | Returns                                                                      |
+| --------------------- | --------------- | ---------------------------------------------------------------------------- |
+| `audit.activity.list` | `operator.read` | Run, tool, and message events, newest first.                                 |
+| `audit.run.inspect`   | `operator.read` | Identity and decisions for one execution.                                    |
+| `audit.list`          | `operator.read` | Run and tool events only, in the older `AuditEvent` shape for older clients. |
 
-- Params: optional exact `agentId`, `sessionKey`, or `runId`; optional `kind`
-  (`"agent_run"`, `"tool_action"`, or `"message"`); optional `status`
-  (`"started"`, `"succeeded"`, `"failed"`, `"cancelled"`, `"timed_out"`,
-  `"blocked"`, or `"unknown"`); optional message `direction` (`"inbound"` or
-  `"outbound"`) and exact `channel`; optional inclusive `after` / `before`
-  Unix-millisecond bounds; optional `limit` from `1` to `500`; and optional
-  string `cursor` from the preceding page.
-- Result: `{ "events": AuditActivityEventV1[], "nextCursor"?: string }`.
+### `audit.activity.list`
 
-The named V1 result union has separate agent-run, tool-action, inbound-message,
-and outbound-message schemas. The `eventType` discriminator is respectively
-`agent_run`, `tool_action`, `inbound_message`, or `outbound_message`; `kind` and
-message `direction` remain available for filtering and display. Every event has
-integer `schemaVersion: 1`. Message identity references use the exact
-`hmac-sha256:v1:<32 hex key id>:<64 hex digest>` format; a channel-sender actor
-id uses the same format.
+All parameters are optional:
 
-All variants require `eventType`, `schemaVersion`, `eventId`, `sequence`,
-`sourceSequence`, `occurredAt`, `kind`, `action`, `status`, `actor`, and
-`redaction`. Variant fields are:
+| Parameter                        | Values                                                                                  |
+| -------------------------------- | --------------------------------------------------------------------------------------- |
+| `agentId`, `sessionKey`, `runId` | Exact match. `sessionKey` matches run and tool rows only.                               |
+| `kind`                           | `agent_run`, `tool_action`, or `message`                                                |
+| `status`                         | `started`, `succeeded`, `failed`, `cancelled`, `timed_out`, `blocked`, or `unknown`     |
+| `direction`, `channel`           | Message rows only. `direction` is `inbound` or `outbound`; `channel` is an exact match. |
+| `after`, `before`                | Inclusive bounds in Unix milliseconds                                                   |
+| `limit`                          | `1` to `500`                                                                            |
+| `cursor`                         | `nextCursor` from the preceding page                                                    |
+
+The result is `{ "events": AuditActivityEventV1[], "nextCursor"?: string }`.
+
+Every event has `eventType`, `schemaVersion` (`1`), `eventId`, `sequence`,
+`sourceSequence`, `occurredAt`, `kind`, `action`, `status`, `actor`, and `redaction`
+(`"metadata_only"`). Other fields depend on `eventType`:
 
 | `eventType`        | Required fields                                                   | Optional fields                                                                                                                 |
 | ------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `agent_run`        | `agentId`, `runId`; `kind: "agent_run"`                           | `sessionKey`, `sessionId`, `errorCode`                                                                                          |
-| `tool_action`      | `agentId`, `runId`; `kind: "tool_action"`                         | `sessionKey`, `sessionId`, `toolCallId`, `toolName`, `errorCode`                                                                |
+| `agent_run`        | `agentId`, `runId`                                                | `sessionKey`, `sessionId`, `errorCode`                                                                                          |
+| `tool_action`      | `agentId`, `runId`                                                | `sessionKey`, `sessionId`, `toolCallId`, `toolName`, `errorCode`                                                                |
 | `inbound_message`  | `direction: "inbound"`, `channel`, `conversationKind`, `outcome`  | `agentId`, `runId`, `durationMs`, `resultCount`, identity references, `reasonCode`, `errorCode`                                 |
 | `outbound_message` | `direction: "outbound"`, `channel`, `conversationKind`, `outcome` | `agentId`, `runId`, `durationMs`, `resultCount`, identity references, `reasonCode`, `deliveryKind`, `failureStage`, `errorCode` |
 
-The closed message enums are:
+Message identity references are pseudonyms in the form
+`hmac-sha256:v1:<32 hex key id>:<64 hex digest>`. Message events never include
+`sessionKey` or `sessionId`. Run and tool `sessionKey` values are raw and can contain
+platform account or peer ids.
 
-- `conversationKind`: `direct`, `group`, `channel`, or `unknown`.
-- Inbound `outcome`: `completed`, `skipped`, or `failed`; optional
-  `reasonCode`: `duplicate`, `reply_operation_active`,
-  `reply_operation_aborted`, `fast_abort`, `plugin_bound_handled`,
-  `plugin_bound_unavailable`, `plugin_bound_declined`, `plugin_bound_error`,
-  `before_dispatch_handled`, `acp_dispatch_completed`, `acp_dispatch_failed`,
-  `acp_dispatch_empty`, or `acp_dispatch_aborted`.
-- Outbound `outcome`: `sent`, `suppressed`, `failed`, or `unknown`; optional
-  `reasonCode`: `cancelled_by_message_sending_hook`,
-  `cancelled_by_reply_payload_sending_hook`,
-  `empty_after_message_sending_hook`, `empty_after_reply_payload_sending_hook`,
-  or `no_visible_payload`. An adapter that returns no platform identity is
-  `unknown`, because the external side effect cannot be disproved.
-- `deliveryKind`: `text`, `media`, or `other`; `failureStage`:
-  `platform_send`, `queue`, or `unknown`.
+Message field values:
 
-Terminal fields are correlated, not independently optional:
+| Field                 | Values                                                                                                                                                                                                                                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conversationKind`    | `direct`, `group`, `channel`, or `unknown`                                                                                                                                                                                                                                                                     |
+| Inbound `outcome`     | `completed`, `skipped`, or `failed`                                                                                                                                                                                                                                                                            |
+| Inbound `reasonCode`  | `duplicate`, `reply_operation_active`, `reply_operation_aborted`, `fast_abort`, `plugin_bound_handled`, `plugin_bound_unavailable`, `plugin_bound_declined`, `plugin_bound_error`, `before_dispatch_handled`, `acp_dispatch_completed`, `acp_dispatch_failed`, `acp_dispatch_empty`, or `acp_dispatch_aborted` |
+| Outbound `outcome`    | `sent`, `suppressed`, `failed`, or `unknown` (the message may have been sent)                                                                                                                                                                                                                                  |
+| Outbound `reasonCode` | `cancelled_by_message_sending_hook`, `cancelled_by_reply_payload_sending_hook`, `empty_after_message_sending_hook`, `empty_after_reply_payload_sending_hook`, or `no_visible_payload`                                                                                                                          |
+| `deliveryKind`        | `text`, `media`, or `other`                                                                                                                                                                                                                                                                                    |
+| `failureStage`        | `platform_send`, `queue`, or `unknown`                                                                                                                                                                                                                                                                         |
+| `durationMs`          | Inbound: dispatch time. Outbound: time to the final result, including queued time.                                                                                                                                                                                                                             |
+| `resultCount`         | Inbound: queued reply payloads. Outbound: platform messages sent.                                                                                                                                                                                                                                              |
 
-| Variant          | Terminal mapping                                                                                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Agent run        | `started` has no `errorCode`; each non-success finished status requires its matching `run_*` code.                                                                 |
-| Tool action      | `started` and succeeded have no `errorCode`; each other finished status requires its matching `tool_*` code.                                                       |
-| Inbound message  | succeeded = `completed`; blocked = `skipped`; failed = `failed` plus `message_processing_failed`. `reasonCode`, when present, must belong to that terminal family. |
-| Outbound message | succeeded = `sent`; blocked = `suppressed` plus `reasonCode`; failed = `failed` plus `errorCode` and `failureStage`; unknown = `unknown` plus `failureStage`.      |
+How `status` maps to the other fields:
 
-Each activity event includes a stable event id, monotonic ledger sequence,
-source event sequence, timestamp, actor, action, status, integer
-`schemaVersion: 1`, and `redaction: "metadata_only"`. Run and tool records
-require agent and run provenance and may include session provenance. Message
-records may include agent and run ids, but intentionally never include
-`sessionKey` or `sessionId`; the `sessionKey` query filter therefore applies to
-run and tool rows only. Tool events may include tool call id and tool name.
+| Event            | Mapping                                                                                                                                                                       |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent run        | `started` and `succeeded` have no `errorCode`. Other statuses carry a matching `run_*` code.                                                                                  |
+| Tool action      | `started` and `succeeded` have no `errorCode`. Other statuses carry a matching `tool_*` code.                                                                                 |
+| Inbound message  | `succeeded` is `completed`, `blocked` is `skipped`, and `failed` is `failed` with `message_processing_failed`.                                                                |
+| Outbound message | `succeeded` is `sent`, `blocked` is `suppressed` with `reasonCode`, `failed` is `failed` with `errorCode` and `failureStage`, and `unknown` is `unknown` with `failureStage`. |
 
-The activity ledger returns `message.inbound.processed` and
-`message.outbound.finished` records and adds
-direction, channel, conversation kind,
-normalized outcome, and optional delivery kind, failure stage, duration,
-result count, reason code, and installation-local keyed
-account/conversation/message/target pseudonyms. These pseudonyms aid
-correlation but are not anonymization: the state database contains their key,
-while RPC and CLI exports do not. The ledger does not store prompts, message
-bodies, tool arguments, tool results, command output, or raw error text.
-Run/tool `sessionKey` values remain raw correlation metadata and can embed
-platform account or peer ids; message records omit session keys.
+When recording is disabled, the method still returns existing records until they expire.
+[`logging.audit`](/gateway/config-observability#audit) controls recording; message
+recording is `"off"` by default.
 
-For inbound rows, `durationMs` measures core dispatch through its terminal and
-`resultCount` counts finalized queued tool, block, and reply payloads. For
-outbound rows, `durationMs` spans delivery ownership through acknowledgement,
-dead letter, or reconciliation (including queued wait time), and `resultCount`
-counts identified physical platform sends. `deliveryKind`, when present,
-describes the effective payload after hooks and rendering; suppressed or
-crash-ambiguous rows omit it.
+### `audit.run.inspect`
 
-Current message coverage includes accepted inbound messages that reach core
-dispatch, including core duplicate/terminal outcomes. Outbound coverage writes
-replay-safe queue and platform-start records to a lazy owner-native companion
-and one terminal activity row per original logical reply payload that reaches
-shared durable delivery; run inspection merges those sources. Chunking and
-adapter fan-out are aggregated in terminal `resultCount`. Ambiguous sends reach
-a terminal only after acknowledgement, dead
-letter, or reconciliation. Plugin-local and direct-send paths that bypass those
-shared boundaries are not covered. The bounded process-owned async queue is
-best-effort and may drop records on saturation, terminal persistence failure,
-or shutdown timeout, so this surface is not a lossless compliance archive.
+Send exactly one of `executionId` or `runId`. A `runId` that matches several executions
+returns `ambiguous` with at most 50 candidates; ask again with one `executionId`. Decision
+pages hold at most 100 entries.
 
-Recording is on by default and controlled by
-[`logging.audit.enabled`](/gateway/config-observability#audit). Message
-recording is separately controlled by `logging.audit.messages` and defaults to
-`"off"`. When
-recording is disabled, `audit.activity.list` keeps serving records written
-earlier until they expire.
+Identity collection is off by default. Set `logging.audit.executionIdentity: true` and
+keep the audit ledger enabled. Missing evidence does not prove that a run did not happen.
 
-`audit.run.inspect` also requires `operator.read`. Its closed request selects
-exactly one `executionId` for exact inspection or one `runId` for bounded
-execution discovery. One run match resolves directly; multiple matches return
-an explicit `ambiguous` result with at most 50 candidates and require exact
-execution selection. Decision pages contain at most 100 receipts. Execution
-identity collection is separately off by default and requires
-`logging.audit.executionIdentity: true` plus an enabled audit ledger after
-Gateway restart. Missing best-effort evidence never proves that a run did not
-occur.
+### Fall back to `audit.list`
 
-For a selected run, decision receipts merge terminal outbound activity with
-owner-native `queued` and `platform_started` progress. Progress is
-attribution-only, lives in the lazy companion store, and is not part of the
-`audit.activity.list` result schema.
-
-The shipped `audit.list` request, result, and `AuditEvent` schemas remain
-unchanged and return only agent-run and tool-action records. New operator
-clients should call `audit.activity.list` when the Gateway advertises it. Older
-Gateways may report either `unknown method: audit.activity.list` or, because
-authorization preceded method lookup in shipped versions, `missing scope:
-operator.admin` to a read-scoped request. Treat the latter as method absence
-only when the method was not advertised. A client may then retry `audit.list`
-only when its filters do not require message kind, direction, or channel
-support.
-
-Use [`openclaw audit`](/cli/audit) for text queries and bounded JSON exports.
+Use `audit.activity.list` when the Gateway advertises it. When it is not advertised, an
+older Gateway answers with `unknown method: audit.activity.list` or
+`missing scope: operator.admin`. Retry with `audit.list` only if your filters do not use
+message kind, direction, or channel.

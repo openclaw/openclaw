@@ -196,6 +196,23 @@ it("runs the job now once and reports the Gateway's answer", async () => {
   expect(card.request.mock.calls.filter(([method]) => method === "cron.run")).toHaveLength(1);
 });
 
+it.each([true, false])(
+  "lets a write-scoped owner pause a command without running or enabling it (enabled=%s)",
+  async (enabled) => {
+    const job = createCronJob("notes", "Weekly notes", {
+      enabled,
+      ownerProfileId: "gateway-owner",
+      canManage: true,
+      payload: { kind: "command", argv: ["fixture"] },
+    });
+    const card = mountPlan([createdSlot(job.id)], async () => job, ["operator.write"]);
+    await waitForSolid(() => expect(triggers(card)).toHaveLength(1));
+    const toggle = await action(card, "toggle");
+    expect(toggle.hasAttribute("disabled")).toBe(!enabled);
+    expect(card.container.querySelector('[data-value="run"]')?.hasAttribute("disabled")).toBe(true);
+  },
+);
+
 it("does not offer Run now for a paused script copy", async () => {
   const job = createCronJob("copy", "Copied script", {
     enabled: false,

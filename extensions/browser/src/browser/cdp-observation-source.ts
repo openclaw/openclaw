@@ -5,6 +5,7 @@ import { MAX_NETWORK_REQUESTS, type BrowserObservationSource } from "./pw-sessio
 type ObservationKind = "console" | "error" | "dialog" | "request" | "response";
 type ObservationContext = {
   kind: ObservationKind;
+  targetId?: string;
   source?: BrowserObservationSource;
   responseSource?: BrowserObservationSource;
 };
@@ -15,6 +16,10 @@ export function runWithBrowserObservationSource<T>(
   run: () => T,
 ): T {
   return observationContext.run(context, run);
+}
+
+export function currentBrowserObservationTargetId() {
+  return observationContext.getStore()?.targetId;
 }
 
 export function currentBrowserObservationSource(kind: ObservationKind) {
@@ -263,6 +268,7 @@ export function createCdpObservationSources() {
       } else if (method === "Runtime.consoleAPICalled") {
         return {
           kind: "console",
+          targetId: page.targetId,
           source:
             typeof params.executionContextId === "number"
               ? session.contexts.get(params.executionContextId)
@@ -272,6 +278,7 @@ export function createCdpObservationSources() {
         const id = asOptionalRecord(params.exceptionDetails)?.executionContextId;
         return {
           kind: "error",
+          targetId: page.targetId,
           source: typeof id === "number" ? session.contexts.get(id) : undefined,
         };
       } else if (method === "Page.javascriptDialogOpening") {
@@ -279,6 +286,7 @@ export function createCdpObservationSources() {
         const source = frameId ? page.frames.get(frameId)?.source : undefined;
         return {
           kind: "dialog",
+          targetId: page.targetId,
           source: withOrigin(source, networkOrigin(readStringField(params, "url"))),
         };
       } else if (method === "Network.requestWillBeSent") {

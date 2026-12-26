@@ -5,11 +5,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { getLogger } from "../../logging/logger.js";
 import { peerKindMatches } from "../../routing/peer-kind-match.js";
 import { resolveAgentRoute } from "../../routing/resolve-route.js";
-import {
-  normalizeAccountId,
-  normalizeAgentId,
-  parseAgentSessionKey,
-} from "../../routing/session-key.js";
+import { normalizeAccountId, normalizeAgentId } from "../../routing/session-key.js";
 import type { createAgentDeletionDatabaseCleanup } from "../../state/agent-deletion-cleanup.js";
 import { listRouteBindings } from "../bindings.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -20,6 +16,7 @@ import {
   type SessionsCleanupFailure,
 } from "./cleanup-result.js";
 import { withSessionCleanupStore } from "./cleanup-service-read.js";
+import { parseCleanupDirectSessionKey } from "./cleanup-service-read.policy.js";
 import type { SessionCleanupReadResult } from "./cleanup-service-read.types.js";
 import {
   pruneUnreferencedSessionArtifacts,
@@ -92,25 +89,11 @@ function isMainScopeStaleDirectSessionKey(params: {
   if (params.activeKey && params.key === params.activeKey) {
     return false;
   }
-  const parsed = parseAgentSessionKey(params.key);
-  if (!parsed || normalizeAgentId(parsed.agentId) !== normalizeAgentId(params.targetAgentId)) {
+  const direct = parseCleanupDirectSessionKey(params.key, params.targetAgentId);
+  if (!direct) {
     return false;
   }
-  const parts = parsed.rest.split(":");
-  if (parts[0] === "agent") {
-    return false;
-  }
-  const dmScope =
-    parts.length === 2 && parts[0] === "direct" && parts[1]
-      ? "per-peer"
-      : parts.length === 3 && parts[0] && parts[1] === "direct" && parts[2]
-        ? "per-channel-peer"
-        : parts.length === 4 && parts[0] && parts[1] && parts[2] === "direct" && parts[3]
-          ? "per-account-channel-peer"
-          : undefined;
-  if (!dmScope) {
-    return false;
-  }
+  const { parts, dmScope } = direct;
 
   const bindings = listRouteBindings(params.cfg);
   const accountIds = new Set(
@@ -432,7 +415,9 @@ export async function runSessionsCleanup(params: {
             let missingRemovals: SessionEntryLifecycleRemoval[] = [];
             const dmScopeRetiredRemovals: SessionEntryLifecycleRemoval[] = [];
             if (opts.fixMissing || opts.fixDmScope) {
-              const snapshot = await owner.read(Boolean(opts.fixMissing), "removal");
+              const snapshot = await owner.read(Boolean(opts.fixMissing), {
+                fixDmScope: opts.fixDmScope === true && (cfg.session?.dmScope ?? "main") === "main",
+              });
               const applyStore = snapshot.store;
               if (opts.fixMissing) {
                 missingRemovals = snapshot.missing;

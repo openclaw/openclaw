@@ -71,9 +71,17 @@ function joinResponse(contentType: string, finalUrl?: string) {
   return release;
 }
 
+function failureOutput(): string {
+  return mocks.runtime.error.mock.calls.map((call) => String(call[0])).join("\n");
+}
+
 function expectFailure(message: unknown) {
   expect(mocks.runNodeJoin).not.toHaveBeenCalled();
-  expect(mocks.runtime.error).toHaveBeenCalledWith(message);
+  if (typeof message === "string") {
+    expect(failureOutput()).toContain(message);
+  } else {
+    expect(failureOutput()).toEqual(message);
+  }
   expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
   expect(mocks.runNodeHost).not.toHaveBeenCalled();
   expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
@@ -171,7 +179,7 @@ describe("connect cli", () => {
   it("reports node enrollment errors without falling back to bootstrap pairing", async () => {
     mocks.runNodeJoin.mockRejectedValueOnce(new Error("Node invitation expired."));
     await runConnect(["openclaw-node://join#synthetic-invitation"]);
-    expect(mocks.runtime.error).toHaveBeenCalledWith("Node invitation expired.");
+    expect(failureOutput()).toContain("Reason: Node invitation expired.");
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runNodeHost).not.toHaveBeenCalled();
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
@@ -200,6 +208,7 @@ describe("connect cli", () => {
 
     expect(mocks.runNodeHost).toHaveBeenCalledWith({
       gatewayHost: "192.168.1.20",
+      targetConsumed: true,
       gatewayPort: 8443,
       gatewayTls: true,
       gatewayTlsFingerprint: "ab".repeat(32),
@@ -348,7 +357,7 @@ describe("connect cli", () => {
       await runConnect(["--target-file", targetFile, "--ephemeral"]);
 
       expect(mocks.runNodeHost).toHaveBeenCalledWith(
-        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true }),
+        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true, targetConsumed: true }),
       );
       await expect(fs.stat(targetFile)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readFile(neighbor, "utf8")).resolves.toBe("unrelated target");
@@ -451,7 +460,26 @@ describe("connect cli", () => {
 
     expectBootstrap();
     expect(mocks.mutateConfigFileWithRetry).toHaveBeenCalledTimes(mutationCalls);
-    expect(mocks.runtime.error).toHaveBeenCalledWith(error);
+    expect(failureOutput()).toContain(error);
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { mode: "plain", args: [], env: undefined, debug: false },
+    { mode: "--debug", args: ["--debug"], env: undefined, debug: true },
+    { mode: "OPENCLAW_DEBUG", args: [], env: "1", debug: true },
+  ])("reports startup failures in $mode mode", async ({ args, env, debug }) => {
+    vi.stubEnv("OPENCLAW_DEBUG", env);
+    mocks.runNodeHost.mockRejectedValueOnce(
+      new Error("bootstrap failed", { cause: new Error("socket hang up") }),
+    );
+    await runConnect([setupCode(), "--service", "--session-host", ...args]);
+
+    const output = failureOutput();
+    expect(output).toContain("Reason: bootstrap failed");
+    expect(output.includes("socket hang up")).toBe(debug);
+    expect(output.includes("Stack:")).toBe(debug);
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
@@ -492,7 +520,7 @@ describe("connect cli", () => {
     await runConnect([`http://127.0.0.1/j/${"a".repeat(22)}`]);
 
     expectFailure("Cloudflare Access credentials require an HTTPS join URL.");
-    expect(String(mocks.runtime.error.mock.calls[0]?.[0])).not.toContain(clientSecret);
+    expect(failureOutput()).not.toContain(clientSecret);
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
   });
 });

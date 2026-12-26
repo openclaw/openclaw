@@ -129,7 +129,7 @@ describe("memory actor pending input custody", () => {
     );
     expect(retried.stagedInput).toEqual(first.stagedInput);
     expect(state.hot.pendingInputs).toHaveLength(1);
-    expect(state.hot.pendingInputs[0]).not.toHaveProperty("message_json");
+    expect(state.hot.pendingInputs?.[0]).not.toHaveProperty("message_json");
     assert(retried.stagedInput, "Expected staged input");
     retried.stagedInput.message_json = "caller mutation";
     expect(source()).toMatchObject({ pending: { message_json: JSON.stringify(message) } });

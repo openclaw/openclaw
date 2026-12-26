@@ -489,7 +489,6 @@ describe("Gateway pinned manual library read", () => {
                   }),
                 ).rejects.toThrow(/Path escapes sandbox root/i);
               } finally {
-                compactionCleanup?.restoreSkillEnvironment();
                 await compactionCleanup?.disposeToolRuntimes();
               }
               return;

@@ -140,7 +140,10 @@ it("keeps repeated uploads once through staging and replay", async () => {
                 typeof entry.content === "string"
                   ? entry.content
                   : entry.content.map((part) => {
-                      assert(part.type !== "video", "unexpected video in image-only fixture");
+                      assert(
+                        part.type === "image" || part.type === "text",
+                        `Unexpected ${part.type} in image-only fixture`,
+                      );
                       return part;
                     }),
             };

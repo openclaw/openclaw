@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   createQueueSettings,
   createQueueTestRun,
@@ -9,6 +10,7 @@ import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -40,8 +42,10 @@ import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatAdmission } from "./chat-send-admission.test-support.js";
 import {
   assertChatSendExclusiveAdmission,
+  assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
 } from "./chat-send-work-admission.js";
+import { registerRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 
 const failure = (message: string, fields: Record<string, unknown>) =>
   Object.assign(new Error(message), fields);
@@ -110,6 +114,26 @@ it("gives actionable terminal reconciliation guidance without exposing its cause
 
 describe("retained chat work admission", () => {
   afterEach(resetGatewayWorkAdmission);
+
+  it("preserves the reset cancellation when admission ends before dispatch", () => {
+    const { controller, entry } = registerRpcSourceForTest({
+      runId: "reset-before-dispatch",
+      sessionId: "reset-session",
+      sessionKey: "agent:main:reset-before-dispatch",
+    });
+    const reset = createAgentRunDirectAbortError("reset");
+    controller.abort(reset);
+    expect(() =>
+      assertChatSendWorkAdmissionCurrent({
+        retainedWork: { isActive: () => true },
+        admission: { isActive: () => false },
+        lifecycleGeneration: getAgentEventLifecycleGeneration(),
+        controller,
+        sourceRef: entry,
+      }),
+    ).toThrow(reset);
+  });
+
   it.each([
     { deferred: false, failCleanup: false },
     { deferred: false, failCleanup: true },

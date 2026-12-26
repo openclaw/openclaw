@@ -3,8 +3,10 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { SsrFBlockedError } from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
+import type { BrowserDownloadResult } from "./download-types.js";
 import { awaitStarted } from "./pw-tools-core.guard-test-support.js";
 import {
   getPwToolsCoreSessionMocks,
@@ -60,6 +62,22 @@ function downloadEvent(
   cancel = vi.fn(async () => {}),
 ) {
   return { url: () => url, suggestedFilename: () => filename, saveAs, cancel };
+}
+
+async function savedDownload(
+  download: ReturnType<typeof downloadEvent>,
+  contents = "saved download",
+) {
+  const savedPath = path.join(tempDirs.make("openclaw-recovered-download-"), "saved.bin");
+  await fs.writeFile(savedPath, contents);
+  return {
+    download,
+    saved: Promise.resolve({
+      url: download.url(),
+      suggestedFilename: download.suggestedFilename(),
+      path: savedPath,
+    }),
+  };
 }
 
 describe("pw-tools-core", () => {
@@ -167,6 +185,139 @@ describe("pw-tools-core", () => {
     expect(saveAs).toHaveBeenCalledOnce();
     expect(state.downloadWaiterDepth).toBe(0);
     expect(harness.activeHandlerCount()).toBe(0);
+  });
+
+  it("keeps a claimed saved file separate from a concurrent future-download waiter", async () => {
+    const harness = createDownloadEventHarness();
+    const saved = downloadEvent(writer("saved download"), "saved.pdf");
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [await savedDownload(saved)],
+    });
+    const recovered = waitForDownload();
+    const future = waitForDownload();
+    void future.catch(() => {});
+
+    await expect(recovered).resolves.toMatchObject({ suggestedFilename: "saved.pdf" });
+    await harness.deliver(downloadEvent(writer("next download"), "next.pdf"));
+    const next = await future;
+    expect(next.suggestedFilename).toBe("next.pdf");
+    await expect(fs.readFile(next.path, "utf8")).resolves.toBe("next download");
+  });
+
+  it("rejects a missing saved file without losing the next download", async () => {
+    createDownloadEventHarness();
+    const missing = await savedDownload(downloadEvent(writer("missing"), "missing.bin"));
+    const next = await savedDownload(downloadEvent(writer("next"), "next.bin"), "next");
+    await fs.rm((await missing.saved).path);
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [missing, next],
+    });
+
+    await expect(waitForDownload()).rejects.toThrow("Saved download is no longer available");
+    const recovered = await waitForDownload();
+    expect(recovered).toEqual(await next.saved);
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("next");
+  });
+
+  it.each([
+    "policy denial",
+    "temporary DNS failure",
+    "guard cleanup failure",
+    "guard cleanup cancellation",
+  ])("continues recovery after a %s", async (mode) => {
+    createDownloadEventHarness();
+    const first = downloadEvent(writer("first"), "first.bin");
+    const next = downloadEvent(writer("next"), "next.bin");
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [await savedDownload(first, "first"), await savedDownload(next, "next")],
+    });
+    const controller = new AbortController();
+    const failure =
+      mode === "policy denial"
+        ? new SsrFBlockedError("download URL blocked by policy")
+        : mode === "temporary DNS failure"
+          ? Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" })
+          : new Error("Browser navigation did not settle before authority cleanup");
+    if (mode === "guard cleanup failure" || mode === "guard cleanup cancellation") {
+      sessionMocks.withPageNavigationRequestGuard.mockImplementationOnce(async ({ action }) => {
+        const result = await action("https://example.test/");
+        if (mode === "guard cleanup cancellation") {
+          controller.abort(failure);
+          return result;
+        }
+        throw failure;
+      });
+    } else {
+      navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(failure);
+    }
+
+    await expect(
+      waitForDownload({ ssrfPolicy: strictPolicy, signal: controller.signal }),
+    ).rejects.toBe(failure);
+    const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
+    const expected = mode === "policy denial" ? "next" : "first";
+    expect(recovered.suggestedFilename).toBe(`${expected}.bin`);
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe(expected);
+    expect(first.saveAs).not.toHaveBeenCalled();
+    expect(next.saveAs).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original export recoverable after a validation timeout", async () => {
+    createDownloadEventHarness();
+    const saving = createDeferred<BrowserDownloadResult>();
+    void saving.promise.catch(() => {});
+    const validating = createDeferred<void>();
+    const releaseValidation = createDeferred<void>();
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementationOnce(async () => {
+      validating.resolve();
+      await releaseValidation.promise;
+    });
+    const download = downloadEvent(
+      writer("saved download"),
+      "export.pdf",
+      undefined,
+      vi.fn(async () => {
+        saving.reject(new Error("Original export was cancelled"));
+      }),
+    );
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [{ download, saved: saving.promise }],
+    });
+    const pending = waitForDownload({
+      ssrfPolicy: strictPolicy,
+      timeoutMs: 20,
+    });
+    const outcome = pending.catch((error: unknown) => error);
+    await validating.promise;
+    await expect(outcome).resolves.toMatchObject({
+      message: "Timeout waiting for download",
+    });
+    releaseValidation.resolve();
+    const original = await savedDownload(download);
+    saving.resolve(await original.saved);
+
+    const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
+    expect(recovered.suggestedFilename).toBe("export.pdf");
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("saved download");
+  });
+
+  it("retries a failed recovered-file write under the requested output root", async () => {
+    createDownloadEventHarness();
+    const saveAs = writer("saved download").mockRejectedValueOnce(
+      new Error("Destination write failed"),
+    );
+    const download = downloadEvent(saveAs, "export.pdf");
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [await savedDownload(download)],
+    });
+    const rootDir = tempDirs.make("openclaw-recovered-output-");
+    await expect(
+      waitForDownload({ path: path.join(rootDir, "copy.pdf"), rootDir }),
+    ).rejects.toThrow("Destination write failed");
+
+    const recovered = await waitForDownload({ rootDir });
+    expect(path.dirname(recovered.path)).toBe(await fs.realpath(rootDir));
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("saved download");
   });
 
   it(

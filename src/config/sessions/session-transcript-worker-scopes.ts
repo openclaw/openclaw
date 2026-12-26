@@ -1,5 +1,7 @@
 import { exchangeSqliteDatabaseAdmission } from "../../infra/sqlite-database-admission-context.js";
 import {
+  currentSqliteOperationTiming,
+  type PostgresOperationTrace,
   withSqliteReaderOwner,
   type SqliteOperationHoldContext,
 } from "../../infra/sqlite-reader-lifecycle.js";
@@ -46,6 +48,7 @@ export async function withHistoryDatabase<T>(
   holdContext?: SqliteOperationHoldContext,
   readCustody?: readonly SessionStoreReadCustody[],
   creation?: { witness: AgentCreationClaimWitness; assertCurrent: () => void },
+  postgres?: PostgresOperationTrace,
 ): Promise<SessionTranscriptWorkerSuccess<T>> {
   if (
     creation &&
@@ -75,6 +78,12 @@ export async function withHistoryDatabase<T>(
       value = await withSqliteReaderOwner(
         { operation: `sessions.${operationLabel}`, ownerKind: "worker" },
         () => {
+          if (postgres) {
+            const timing = currentSqliteOperationTiming();
+            if (timing) {
+              timing.transactions.postgres = postgres;
+            }
+          }
           const read = () =>
             scope.run(
               {

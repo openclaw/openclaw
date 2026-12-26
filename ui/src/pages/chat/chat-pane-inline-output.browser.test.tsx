@@ -436,11 +436,17 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   expect(historicalRow.textContent).toBe(historicalText);
   expect(thread.scrollTop).toBe(historicalTop);
   assertComposer();
+  const latest = expectDefined(
+    pane.querySelector<HTMLButtonElement>(".chat-scroll-to-bottom"),
+    "retained latest-content affordance",
+  );
+  await expect.poll(() => latest.dataset.visible).toBe("true");
   pane.transcript.scrollToEnd({ source: "manual", behavior: "auto" });
   await expect
     .poll(() => thread.scrollHeight - thread.clientHeight - thread.scrollTop)
     .toBeLessThanOrEqual(1);
   await expect.poll(previews).toEqual(["Reader first stdout.", "Reader second stdout."]);
+  await expect.poll(() => latest.dataset.visible).toBe("false");
   renders.mockClear();
   clearStaticWork();
   thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
@@ -450,10 +456,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   expect.soft(renders.mock.calls.length, "reader leave pane renders").toBe(0);
   assertNoStaticWork();
   expect(state.chatReadingHistory).toBe(true);
-  const latest = expectDefined(
-    pane.querySelector<HTMLButtonElement>(".chat-scroll-to-bottom"),
-    "retained latest-content affordance",
-  );
   await expect.poll(() => latest.dataset.visible).toBe("true");
   expect(latest.inert).toBe(false);
   expect(latest.getAttribute("aria-hidden")).toBe("false");

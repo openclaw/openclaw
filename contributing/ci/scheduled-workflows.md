@@ -258,41 +258,40 @@ release is needed to activate it.
 
 ## Nightly Full Release Validation
 
-`Full Release Validation Nightly` (`full-release-validation-nightly.yml`) runs
-every 3 hours at minute 7 UTC (`7 */3 * * *`) so release readiness stays current
-as commits land, with the `stable` profile, soak and blocking performance,
-`reuse_evidence=true`, `rerun_group=all`, and `main-qualification` purpose.
-It checks out the scheduler's exact main SHA and runs the SHA-pinned helper
-(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main`),
-explicitly retaining the scheduled, non-publishing main-qualification route. It
-uses that SHA as both Validation and Tooling SHA and dispatches from an immutable
-`release-ci/<sha12>-<id>` transport ref. A raw dispatch from `main` fails once
-`main` moves, because the parent refuses to dispatch children from a moved
-workflow ref. A still-active parent for the same SHA shares the SHA-specific
-Full Release Validation concurrency group and queues this dispatch; a completed
-one is validated again and adopts its own exact-target evidence through reuse.
-The parent automatically uses `OPENCLAW_RELEASE_RUNNER_GROUP` when configured.
-The scheduled job runs on the same runner selection and 720-minute budget as the
-parent's `release_decision` waiter, matching the helper's 720-minute watch.
+`Full Release Validation Nightly` (`full-release-validation-nightly.yml`) qualifies
+`main` at 06:07 and 18:07 UTC when `OPENCLAW_CI_RUNNER_BACKEND=boat`. The six
+other daily triggers skip provisioning and validation in a separate concurrency
+group so they cannot displace a pending run. Other backends still qualify
+`main` every three hours at minute 7 UTC. You can dispatch a full run or a
+runner canary manually at any time.
 
-The job watches the parent through its Release Decision and evidence
-verification, so its conclusion is the validation result. One concurrency group
-covers scheduled and manual runs without cancellation: while a job still watches
-its parent, the next trigger waits, and GitHub keeps only the newest pending run,
-so runs never overlap and the latest waiting trigger's SHA runs next.
-Child reuse is exact-target: when `main` has not moved since the previous run,
-`reuse_evidence=true` lets each child adopt that run's receipt instead of running
-again, while a new SHA dispatches fresh children. The job log prints the
-parent run URL; the uploaded `full-release-validation-nightly-request` artifact
-holds the helper's request record for
+Scheduled Boat runs send npm preflight to GitHub-hosted Ubuntu runners.
+Manual runs retain their usual npm preflight runners. Each validation uses the
+`stable` profile with soak and blocking performance, `reuse_evidence=true`,
+`rerun_group=all`, and `main-qualification` purpose. The workflow pins the
+same commit for validation and tooling. It runs the helper
+(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main`),
+to dispatch a non-publishing parent from an immutable `release-ci/<sha12>-<id>`
+ref so that new commits on `main` cannot change the child workflows. The
+parent queues behind an active validation with the same target and tooling
+SHAs, profile, rerun group and soak setting. Only eligible child receipts
+with a matching target and dispatch inputs can be reused.
+
+The nightly watcher has a 720-minute budget. It can exit successfully when
+the parent reports `blocked_diagnostics_running`. The remaining jobs still
+consume runner time. Follow the parent URL in the watcher log to check the
+final result. Use `pnpm frv status --run <parent-id>` to inspect blockers.
+While the watcher runs, GitHub keeps only the newest pending validation in the
+shared scheduled and manual group. The `full-release-validation-nightly-request`
+artifact holds the helper's request record for
 `node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>`.
 After a failure the helper keeps both transport refs for reruns and diagnosis.
-To list nightly parents, filter on the transport branch:
+Publication candidates also use `release-ci/*` refs. To find scheduled runs,
+start with the nightly workflow and follow its parent link.
 
 ```bash
-gh run list --workflow full-release-validation.yml --event workflow_dispatch \
-  --json databaseId,headBranch,headSha,status,conclusion \
-  --jq '.[] | select(.headBranch | startswith("release-ci/"))'
+gh run list --workflow full-release-validation-nightly.yml --event schedule \
+  --json databaseId,headSha,status,conclusion,url
 ```
 
 ## OpenClaw Performance
@@ -730,7 +729,7 @@ The pull request guard stays light: it starts for root or nested `.gitattributes
 
 ### Platform-specific security shards
 
-- `CodeQL Android Critical Security` — scheduled Android security shard. Builds the Android app manually for CodeQL on the smallest Blacksmith Linux runner accepted by workflow sanity. Uploads under `/codeql-critical-security/android`.
+- `CodeQL Android Critical Security` — builds the Android app for CodeQL on GitHub-hosted `ubuntu-24.04` for scheduled and manual runs. Uploads under `/codeql-critical-security/android`.
 - `CodeQL macOS Critical Security` — weekly/manual macOS security shard. Prepares the generated Mermaid resources on GitHub-hosted Linux, then builds the ARM64 macOS app manually for CodeQL on a GitHub-hosted Intel runner without unused index-store or debug-info artifacts; filters dependency build results out of uploaded SARIF while retaining first-party generated protocol models; and uploads under `/codeql-critical-security/macos`. Its macOS job has a 90-minute ceiling because the complete traced build and analysis exceed the previous 45-minute budget. Kept outside daily defaults because macOS build dominates runtime even when clean.
 
 ### Critical Quality categories
@@ -944,13 +943,17 @@ It replaces the old issue action, separate bug marker, inline backfill and globa
 | Contributor-assigned ordinary issue or PR | 14 days                     | 7 days            |
 | Bug issue, assigned or unassigned         | 30 days                     | 14 days to retest |
 
+For maintainer authors, maintainer assignees or items labeled `maintainer`,
+Barnacle warns after **30 days** of inactivity and waits **14 full days**
+after the warning before closing any issue, bug report or PR.
+
 Creation age does not override recent human activity. Human comments, reviews,
 content edits, assignment changes and PR head changes restart the clock. Bot
 comments, review ratings and automation-only edits do not. Unknown history,
 ownership or head timing preserves the item. PR exact-head executed CI protection
 remains: a successful named CI gate, or a product check with a successful aggregate.
 
-Security/P0/P1, current maintainer authors/assignees, `no-stale`, `bad-barnacle`,
+Security/P0/P1, `no-stale`, `bad-barnacle`,
 pinned/hold/in-progress labels and `clawsweeper:queueable-fix` are protected.
 On PRs, `merge-risk: 🚨 security-boundary` describes merge risk; by itself it does
 not block an inactivity warning or closure after the full notice grace. It still
