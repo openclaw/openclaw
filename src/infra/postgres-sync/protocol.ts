@@ -235,6 +235,7 @@ export function preparePostgresQuery(sql: string): {
         i++;
       }
       if (character === ";") {
+        compound ||= parenDepth > 0;
         if (!statementStart) {
           statement++;
         }

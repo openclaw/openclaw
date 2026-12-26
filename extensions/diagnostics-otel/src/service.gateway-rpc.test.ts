@@ -1046,15 +1046,13 @@ test.each([
         postgres: {
           traceparent: traceparent!,
           dropped: 0,
-          statements: [
-            {
-              operation: "UPDATE",
-              store,
-              startedAt: Date.now(),
-              durationMs: 0.2,
-              outcome: "ok",
-            },
-          ],
+          statements: ["UPDATE", "COMMIT"].map((operation) => ({
+            operation,
+            store,
+            startedAt: Date.now(),
+            durationMs: 0.2,
+            outcome: "ok" as const,
+          })),
         },
       },
     );
@@ -1067,10 +1065,19 @@ test.each([
     expect(database.parentSpanContext?.spanId).toBe(
       spanNamed(spans, "openclaw.harness.run")!.spanContext().spanId,
     );
-    const statement = spanNamed(spans, "UPDATE");
-    expect(statement?.attributes).not.toHaveProperty("db.namespace");
-    expect(statement?.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
-    expect(statement?.attributes["db.system.name"]).toBe("postgresql");
+    expect(database.attributes["openclaw.postgresql.store"]).toBe(
+      requestEngine === "postgres" ? store : undefined,
+    );
+    for (const operation of ["UPDATE", "COMMIT"]) {
+      const statement = spanNamed(spans, operation)!;
+      expect(statement.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
+      expect(statement.attributes).toEqual({
+        "db.system.name": "postgresql",
+        "db.operation.name": operation,
+        "db.query.summary": operation,
+        "openclaw.postgresql.store": store,
+      });
+    }
   },
 );
 
@@ -1207,6 +1214,7 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
       "db.system.name": "postgresql",
       "db.operation.name": operation,
       "db.namespace": "fixture_agent_0123456789abcdef",
+      "openclaw.postgresql.store": "agent",
       ...(collection ? { "db.collection.name": collection } : {}),
       "db.query.summary": summary,
     });

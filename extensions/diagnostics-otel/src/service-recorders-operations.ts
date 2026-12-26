@@ -103,6 +103,7 @@ export function recordDatabaseRequest(
         summary,
         {
           "db.system.name": "postgresql",
+          "openclaw.postgresql.store": statement.store,
           ...(statement.namespace ? { "db.namespace": statement.namespace } : {}),
           "db.operation.name": statement.operation,
           ...(statement.collection ? { "db.collection.name": statement.collection } : {}),

@@ -391,6 +391,36 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(JSON.stringify(batch)).not.toMatch(/private_123|session_inbox/);
   });
 
+  it("omits table labels for compound commands and rejected batches", () => {
+    const db = open(connection!, schema, { store: "agent" });
+    exec(
+      db,
+      "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE session_pending_inputs (id integer)",
+    );
+    const { batch } = traced(() => {
+      exec(
+        db,
+        `CREATE RULE probe_rule AS ON INSERT TO session_nodes DO ALSO (
+        INSERT INTO session_pending_inputs VALUES (1);
+        INSERT INTO session_pending_inputs VALUES (2)
+      ); SELECT * FROM session_nodes; SELECT * FROM session_pending_inputs`,
+      );
+      expect(() => exec(db, "SELECT * FROM session_nodes; SELECT * FROM")).toThrow(/syntax error/);
+    });
+    expect(
+      batch.statements.map(({ operation, outcome, collection }) => [
+        operation,
+        outcome,
+        collection,
+      ]),
+    ).toEqual([
+      ["CREATE", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "error", undefined],
+    ]);
+  });
+
   it("parses each parameterized SQL text once per connection and survives DDL elsewhere", async () => {
     const own = `${schema}_named`;
     const other = `${schema}_named_other`;
