@@ -123,7 +123,7 @@ export function cronFailureGuidance(
       : result.hadPotentialSideEffects
         ? "This run may have made changes, so it was not retried."
         : "If an automatic retry is pending, wait for it.";
-  return `${progress}${recovery} Check Automation history and what changed before using Run now. Running again can repeat work.`;
+  return `${progress}${recovery} Before using Run now, check Automation history and verify what changed. Running again can repeat work.`;
 }
 
 export function cronFailureDetailLines(

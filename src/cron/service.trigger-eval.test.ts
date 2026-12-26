@@ -1650,7 +1650,9 @@ describe("cron webhook optional output", () => {
       const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
         status: "delivered",
       }));
-      const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>();
+      const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+        async () => undefined,
+      );
       const h = await createHarness({
         evaluateCronTrigger: async () => evaluated(true),
         runIsolatedAgentJob: async () => ({
