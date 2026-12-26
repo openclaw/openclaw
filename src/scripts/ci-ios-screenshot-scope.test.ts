@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 const { detectChangedScope, shouldRunIosScreenshots } =
   await import("../../scripts/ci-changed-scope.mjs");
 
+function captureForEdits(...paths: string[]) {
+  return shouldRunIosScreenshots(paths, new Set(paths));
+}
+
 describe("shouldRunIosScreenshots", () => {
   it("conservatively routes screenshot-pipeline owners to release capture", () => {
     for (const changedPath of [
@@ -29,7 +33,7 @@ describe("shouldRunIosScreenshots", () => {
     ]) {
       expect(shouldRunIosScreenshots([changedPath]), changedPath).toBe(true);
       expect(
-        shouldRunIosScreenshots(["apps/ios/Tests/NodeAppModelInvokeTests.swift", changedPath]),
+        captureForEdits("apps/ios/Tests/NodeAppModelInvokeTests.swift", changedPath),
         changedPath,
       ).toBe(true);
     }
@@ -40,6 +44,10 @@ describe("shouldRunIosScreenshots", () => {
       "ui/src/pages/activity/activity-page.tsx",
     ]) {
       expect(shouldRunIosScreenshots([changedPath]), changedPath).toBe(false);
+      expect(
+        captureForEdits("apps/ios/Tests/NodeAppModelInvokeTests.swift", changedPath),
+        changedPath,
+      ).toBe(false);
     }
 
     expect(shouldRunIosScreenshots([])).toBe(false);
@@ -57,18 +65,15 @@ describe("shouldRunIosScreenshots", () => {
     "apps/swabble/Tests/swabbleTests/CLIProcessTests.swift",
   ])("keeps %s in native build scope without unrelated screenshot capture", (changedPath) => {
     expect(detectChangedScope([changedPath]).runIosBuild).toBe(true);
-    const edited = new Set([changedPath]);
-    expect(shouldRunIosScreenshots([changedPath], edited)).toBe(false);
+    expect(captureForEdits(changedPath)).toBe(false);
     expect(shouldRunIosScreenshots([changedPath])).toBe(true);
-    expect(
-      shouldRunIosScreenshots([changedPath, "apps/ios/UITests/SnapshotTests.swift"], edited),
-    ).toBe(true);
+    expect(captureForEdits(changedPath, "apps/ios/UITests/SnapshotTests.swift")).toBe(true);
   });
 
   it("keeps XcodeGen coverage for missing linked macOS helpers", () => {
     const helper = "apps/macos/Tests/OpenClawIPCTests/TestWait.swift";
     expect(shouldRunIosScreenshots([helper], new Set())).toBe(true);
-    expect(shouldRunIosScreenshots([helper], new Set([helper]))).toBe(false);
+    expect(captureForEdits(helper)).toBe(false);
     expect(
       shouldRunIosScreenshots(["apps/macos/Tests/OpenClawIPCTests/Other.swift"], new Set()),
     ).toBe(false);
