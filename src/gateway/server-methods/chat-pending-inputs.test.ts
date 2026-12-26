@@ -22,6 +22,7 @@ import {
   loadTranscriptEvents,
   type SessionPendingInputReceipt,
 } from "../../config/sessions/session-accessor.js";
+import * as pendingReceipts from "../../config/sessions/session-pending-input-receipts.js";
 import { runSessionStartupMigration } from "../../config/sessions/startup-migration-runtime.js";
 import { saveCronJobsStore } from "../../cron/store.js";
 import type { CronJob } from "../../cron/types.js";
@@ -147,6 +148,46 @@ describe("pending input read boundary", () => {
       );
       await expect(request).rejects.toBe(expired);
       expect(pending).not.toHaveBeenCalled();
+    }));
+
+  it("skips receipt queries when startup expires during the pending input read", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const scope = await createScope("expired-pending-inputs");
+      const context = await createHistoryReadContext();
+      await using inputs = pendingInputs(scope);
+      const receipt = await inputs.stage("queued");
+      await receipt.run(() => appendTranscriptMessage(scope, { message: receipt.message }));
+      const deadline = new AbortController();
+      const expired = new Error("startup expired");
+      const readPendingInputs = pendingHistory.readChatPendingInputs;
+      using pending = vi
+        .spyOn(pendingHistory, "readChatPendingInputs")
+        .mockImplementationOnce(async (...args) => {
+          const page = await readPendingInputs(...args);
+          deadline.abort(expired);
+          return page;
+        });
+      using receipts = vi.spyOn(pendingReceipts, "readSessionPendingInputReceiptsInWorker");
+      const params = { sessionKey: scope.sessionKey, inputRunIds: ["queued"] };
+      const request = requestHistory(
+        "chat.startup",
+        params,
+        context,
+        null,
+        undefined,
+        false,
+        deadline.signal,
+      );
+      const [result] = await Promise.allSettled([request]);
+      expect(pending).toHaveBeenCalledTimes(1);
+      expect(receipts).not.toHaveBeenCalled();
+      expect(result).toEqual({ status: "rejected", reason: expired });
+
+      const retry = await read(context, params);
+      expect(retry.inputReceipts).toEqual([
+        { runId: "queued", state: "consumed", consumedByEventId: receipt.inputId },
+      ]);
+      expect(receipts).toHaveBeenCalledTimes(1);
     }));
 
   it.each([false, true])("pairs terminal history and the queue with opt-in=%s", (optIn) =>

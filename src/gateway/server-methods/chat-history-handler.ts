@@ -279,6 +279,7 @@ export async function handleChatHistoryRequest({
           messageId,
           client,
           method,
+          signal,
         },
       );
     const { sessionModelCatalog, defaultModelCatalog } = startupProjection ?? {};

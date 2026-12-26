@@ -22,6 +22,7 @@ export async function readChatHistoryPendingInputs(
     messageId?: string;
     client: GatewayClient | null;
     method: ChatHistoryMethod;
+    signal?: AbortSignal;
   },
 ) {
   const { sessionId } = scope;
@@ -52,6 +53,7 @@ export async function readChatHistoryPendingInputs(
         }),
       )
     : { items: [], total: 0 };
+  options.signal?.throwIfAborted();
   const inputReceipts = options.inputRunIds
     ? !options.messageId && current
       ? (
