@@ -241,17 +241,31 @@ it.each(["/login cancel", "/reset", "/new continue"])(
   },
 );
 
-it("lets text /steer reach queue policy beside its active turn", async ({ signal }) => {
-  await withActive("text", false, async ({ key, operation, start }) => {
-    const reached = createDeferred<boolean>();
-    start("/steer use the corrected approach", async () => {
-      reached.resolve(operation.result === null);
-      return undefined;
+it.for(["text command", "Slack message"] as const)(
+  "lets /steer in a %s reach queue policy beside its active turn",
+  async (source, { signal }) => {
+    await withActive("text", false, async ({ key, operation, start }) => {
+      const reached = createDeferred<boolean>();
+      start(
+        "/steer use the corrected approach",
+        async () => {
+          reached.resolve(operation.result === null);
+          return undefined;
+        },
+        source === "Slack message"
+          ? {
+              Provider: "slack",
+              Surface: "slack",
+              CommandSource: undefined,
+              CommandTurn: undefined,
+            }
+          : {},
+      );
+      expect(await withinTest(reached.promise, signal)).toBe(true);
+      expect(getSessionControllerOperation(key)).toBe(operation);
     });
-    expect(await withinTest(reached.promise, signal)).toBe(true);
-    expect(getSessionControllerOperation(key)).toBe(operation);
-  });
-});
+  },
+);
 
 it("delivers directive output without claiming the active turn", async () => {
   await withActive("text", false, async ({ key, operation, start }) => {

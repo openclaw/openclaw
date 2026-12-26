@@ -298,7 +298,7 @@ export function createDispatchReplyOperationCoordinator(
             : undefined,
         );
     const explicitQueueCommandTurn =
-      isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
+      isExplicitSteerCommandTurn(commandTurn) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =
       (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
         isUnauthorizedTextSlashCommand(params.ctx)) &&
