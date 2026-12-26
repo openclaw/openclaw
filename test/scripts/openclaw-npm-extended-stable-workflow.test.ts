@@ -201,7 +201,10 @@ it("routes source history through the trusted ancestry owner", () => {
     "Frozen target predates",
     "pnpm plugins:boundary-report:ci",
   ]);
-  expectText(metadata, ["--unshallow origin", '"+refs/tags/v*:refs/tags/v*"']);
+  expectText(metadata, [
+    "--filter=tree:0 --unshallow origin",
+    '"$RELEASE_SHA" "+refs/tags/v*:refs/tags/v*"',
+  ]);
   const sourceSteps = preflight.jobs?.check_openclaw_npm_stage?.steps ?? [];
   expect(sourceSteps.indexOf(trustedCheckout)).toBeLessThan(sourceSteps.indexOf(sourceAncestry));
   const prefetch = sourceStep("Prefetch historical sources for extended-stable guards");
