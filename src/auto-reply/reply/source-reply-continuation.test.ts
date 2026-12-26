@@ -9,9 +9,19 @@ import {
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
+import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createMockFollowupRun } from "./test-helpers.js";
+
+// The record write is the one part that a test cannot fail from outside.
+vi.mock("./dispatch-from-config.pending-final.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./dispatch-from-config.pending-final.js")>();
+  return {
+    ...actual,
+    settleReplyPendingFinalDelivery: vi.fn(actual.settleReplyPendingFinalDelivery),
+  };
+});
 
 const sessionKey = "agent:main:a2a:default:direct:peer:ctx";
 const yielded = {
@@ -152,3 +162,33 @@ it.each(["stores", "rejects"] as const)(
     expect(onDelivered).toHaveBeenCalledTimes(store === "stores" ? 1 : 0);
   },
 );
+
+it("settles the wake when the delivery record cannot be written", async () => {
+  const onDelivered = vi.fn();
+  const sources = new Set([
+    { finals: [] as { text: string }[], deliver: vi.fn(), send: async () => true },
+  ]);
+  const delivery = createSessionEventReplyDelivery({
+    options: {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      readYieldedSourceReplies: () => sources,
+    },
+    agentId: "main",
+    sessionKey,
+    signal: new AbortController().signal,
+    target: () => undefined,
+    route: () => undefined,
+    prepareCurrent: async () => {},
+    assertCurrent: () => {},
+    assertEffectCurrent: () => {},
+    sourceReplyDelivered: () => false,
+    onDelivered,
+  });
+  await delivery.deliver({ text: "answer" }, "final");
+  vi.mocked(settleReplyPendingFinalDelivery).mockRejectedValueOnce(new Error("database is gone"));
+  await expect(delivery.confirmSources()).resolves.toBeUndefined();
+  expect(delivery.deliveryError).toBe("database is gone");
+  expect(onDelivered).toHaveBeenCalledOnce();
+});

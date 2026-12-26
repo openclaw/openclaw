@@ -123,6 +123,7 @@ function owed(
     request?: ExecRequestOwner;
     sourceRunId?: string;
     mcpTask?: true;
+    replies?: ReadonlySet<never>;
   } = {},
 ) {
   rows.set(id, id);
@@ -135,7 +136,10 @@ function owed(
       originFacts: { sourceRunId: options.sourceRunId, mcpTask: options.mcpTask },
     },
     requester: options.requester ?? "owner",
-    options: options.request && withExecRequestOwners({}, [options.request]),
+    options: {
+      ...(options.request && withExecRequestOwners({}, [options.request])),
+      ...(options.replies && { readYieldedSourceReplies: () => options.replies! }),
+    },
     admit: options.admit ?? (async () => ({ target })),
     sessionId: "long-task",
   });
@@ -156,6 +160,21 @@ test("results that finish close together share one turn", async () => {
   owed("d");
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc", "d"]);
+});
+
+test("results share a turn only when the same waiting requests await them", async () => {
+  const first = {} as never;
+  const second = {} as never;
+  owed("a", { replies: new Set([first]) });
+  owed("b", { replies: new Set([first]) });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a\nb"]);
+
+  owed("c", { replies: new Set([first]) });
+  owed("d", { replies: new Set([second]) });
+  owed("e");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(turns()).toEqual(["a\nb", "c", "d", "e"]);
 });
 
 test("a result stays owed through any number of failed wakes", async () => {

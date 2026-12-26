@@ -156,6 +156,25 @@ describe("A2A channel inbound dispatch", () => {
     },
   );
 
+  it("does not report delivery of an answer that the task store refused", async () => {
+    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
+    await fixture.run();
+    vi.spyOn(fixture.store, "complete").mockResolvedValue({
+      ...fixture.task,
+      status: { state: "TASK_STATE_FAILED", timestamp: fixture.task.status.timestamp },
+    });
+    const [turn] = fixture.dispatch.mock.calls[0]!;
+    await expect(
+      turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+        kind: "queued-followup",
+        runId: "successor",
+        originatingChannel: "a2a",
+        payloads: [{ text: "answer too large to store" }],
+        completion: { kind: "completed" },
+      }),
+    ).rejects.toThrow("did not store the answer");
+  });
+
   it("lets only the retained batch write the task after a direct dispatch failure", async () => {
     const fail = vi.spyOn(fixture.store, "fail");
     const complete = vi.spyOn(fixture.store, "complete");

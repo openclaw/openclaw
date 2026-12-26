@@ -118,7 +118,12 @@ export function createSessionEventReplyDelivery(params: {
         state.deliveryError = formatErrorMessage(failed.reason);
       } else if (state.delivered) {
         for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
-          await settleReplyPendingFinalDelivery(payload, "delivered", ["unknown"]);
+          try {
+            await settleReplyPendingFinalDelivery(payload, "delivered", ["unknown"]);
+          } catch (error) {
+            // The task holds the answer. The wake must still settle, or later results wait for it.
+            state.deliveryError = formatErrorMessage(error);
+          }
         }
         if (sourceAnswered) {
           params.onDelivered?.();

@@ -116,14 +116,19 @@ export async function dispatchA2aInbound(params: {
     if (completion.kind !== "completed") {
       const notice = completion.kind === "failed" ? completion.notice : undefined;
       await params.store.fail(params.taskId, notice ?? `Agent run ${completion.kind}`);
-      return;
+      return true;
     }
     const text = payloads
       .filter((payload) => filterA2aReplyPayload(payload) !== null)
       .map((payload) => payload.text)
       .filter(Boolean)
       .join("\n\n");
-    await params.store.complete(params.taskId, text);
+    // The store resolves a refused write as a failed task. A task that was already
+    // finished before this answer is not such a refusal.
+    const open =
+      params.store.get(params.taskId, params.peerName)?.status.state === "TASK_STATE_WORKING";
+    const task = await params.store.complete(params.taskId, text);
+    return !open || task?.status.state === "TASK_STATE_COMPLETED";
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
@@ -139,8 +144,11 @@ export async function dispatchA2aInbound(params: {
   ) => {
     if (batch.completion.kind !== "progress") {
       run.finals.push(...batch.payloads);
-      await settle(batch.payloads, batch.completion);
+      const stored = await settle(batch.payloads, batch.completion);
       await finishRun(batch.completion);
+      if (!stored) {
+        throw new Error("The A2A task did not store the answer.");
+      }
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
@@ -226,8 +234,9 @@ export async function dispatchA2aInbound(params: {
       );
     } else if (dispatch.dispatchResult.deferredToActiveRun === "steer" && activeRun) {
       const from = activeRun.finals.length;
-      const settleSteered = (completion: RunCompletion) =>
-        settle(activeRun.finals.slice(from), completion);
+      const settleSteered = async (completion: RunCompletion) => {
+        await settle(activeRun.finals.slice(from), completion);
+      };
       if (activeRun.completion) {
         await settleSteered(activeRun.completion);
       } else {
