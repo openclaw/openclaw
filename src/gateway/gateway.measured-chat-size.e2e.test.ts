@@ -357,6 +357,34 @@ it.each([
 );
 
 it.each([
+  { change: "drops the history limit", next: undefined, expected: ["summary", "answer"] },
+  { change: "keeps the history limit", next: "64kb", expected: ["answer"] },
+])(
+  "after a restart that $change",
+  async ({ next, expected }) => {
+    await start();
+    const compaction = agentDefaults.compaction;
+    agentDefaults.compaction = { ...compaction, maxActiveTranscriptBytes: "64kb" };
+    await chat.restart();
+    const key = "agent:main:history-limit";
+    measured = 5_000;
+    await send(key, "First");
+    const messageLength = await seedHistory(key, 10);
+    await send(key, "Second");
+    await waitForSessionMaintenance(key);
+    expect(answers.at(-1)!.length).toBeLessThan(messageLength * 5);
+    agentDefaults.compaction = { ...compaction, maxActiveTranscriptBytes: next };
+    await chat.restart();
+    requests.length = 0;
+    await send(key, "Third");
+    expect(requests).toEqual(expected);
+    expect(answers.at(-1)).toContain("Third");
+    expect(compactions(key)).toBe(expected.length - 1);
+  },
+  180_000,
+);
+
+it.each([
   { change: "allows a tool with a large schema", deny: [], expected: ["summary", "answer"] },
   { change: "keeps the same tools", deny: [LARGE_TOOL], expected: ["answer"] },
 ])(
