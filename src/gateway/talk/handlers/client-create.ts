@@ -385,7 +385,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                     entryId,
                     role,
                     text,
-                    providerOwned: controlSource === "delegation",
+                    // Browser Talk keeps unmatched speech visible. Only native readbacks
+                    // use the collapsed provider transcript presentation.
+                    providerOwned: controlSource === "delegation" && !tracksBrowserDelegation,
                     ...(consultDelivery
                       ? { consultDelivery, findConsultReply: findTalkConsultReply }
                       : {}),
