@@ -181,6 +181,7 @@ export type ChatThreadProps = Omit<
     routeLoadingSkeleton?: boolean;
     historyPagination?: ChatHistoryBoundaryProps;
     messages: unknown[];
+    messagesWithContext?: readonly unknown[];
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];

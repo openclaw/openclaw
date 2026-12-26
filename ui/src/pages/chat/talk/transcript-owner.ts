@@ -93,8 +93,8 @@ export class ClientVoiceTranscriptQueue {
       }
       return {
         ...entry,
-        order: reservation.order,
-        ...(reservation.previousItemId ? { previousItemId: reservation.previousItemId } : {}),
+        // Missing predecessors sort after the known prefix until assignOrders connects them.
+        order: reservation.order ?? Infinity,
         ...(entry.final && reservation.order !== undefined
           ? { transcriptId: voiceTranscriptEventId(this.voiceSessionId, String(reservation.order)) }
           : {}),

@@ -374,7 +374,6 @@ export async function startChatRealtimeSession(
             updateRealtimeTalkConversation(conversation, {
               ...entry,
               itemId,
-              previousItemId: entry.previousItemId && `${itemPrefix}${entry.previousItemId}`,
               order,
               pendingCall,
               afterMessageId: talkCaptionAnchor(

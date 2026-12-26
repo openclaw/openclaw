@@ -124,6 +124,7 @@ describe("Talk client Gateway control owner", () => {
       owner.control.bindBridge(bridge);
       await activate(owner, closeProvider);
 
+      owner.control.onTranscript?.("user", "check", false);
       owner.control.onTranscript?.("user", "check the repository", true);
       consult(owner, "item-consult", "call-consult", "check the repository");
       await vi.waitFor(() => expect(runAgentConsult).toHaveBeenCalledOnce());
@@ -153,16 +154,15 @@ describe("Talk client Gateway control owner", () => {
         role: "user",
         text: "check the repository",
       });
-      expect(onEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: "transcript.done",
-          payload: {
-            role: "user",
-            text: "check the repository",
-            transcriptId: `voice:voice-gateway:${appendTranscript.mock.calls[0]![0].entryId}`,
-          },
-        }),
-      );
+      const transcriptId = `voice:voice-gateway:${appendTranscript.mock.calls[0]![0].entryId}`;
+      for (const [type, text] of [
+        ["transcript.delta", "check"],
+        ["transcript.done", "check the repository"],
+      ]) {
+        expect(onEvent).toHaveBeenCalledWith(
+          expect.objectContaining({ type, payload: { role: "user", text, transcriptId } }),
+        );
+      }
       if (outcome === "cancelled") {
         await nextEventLoopTurn();
         owner.control.onTranscript?.("user", "cancel", true);

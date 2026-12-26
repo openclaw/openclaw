@@ -6,7 +6,6 @@ export type RealtimeTalkConversationEntry = {
   text: string;
   isStreaming: boolean;
   order?: number;
-  previousItemId?: string;
   transcriptId?: string;
   pendingCall?: symbol;
   afterMessageId?: string | null;
@@ -23,6 +22,15 @@ export type RealtimeTalkConversationState = {
 };
 
 export const MAX_CONVERSATION_ENTRIES = 60;
+
+// Show the first unlinked caption immediately. A second one might precede it
+// across a missing tool item. Wait for provider order before displaying both.
+export function visibleTalkCaptions(entries: readonly RealtimeTalkConversationEntry[]) {
+  const first = entries.findIndex((entry) => entry.order === Infinity);
+  return first < 0
+    ? entries
+    : entries.filter((entry, index) => entry.order !== Infinity || index === first);
+}
 
 type TalkPlacement = {
   id: string;
@@ -65,12 +73,12 @@ export function createRealtimeTalkConversationState(
   const entries: RealtimeTalkConversationEntry[] = [];
   if (ended) {
     const rows = [...(endedTalkPlacements(ended, sessionKey) ?? [])];
-    for (const { id, afterMessageId, transcriptId, pendingCall, isStreaming } of ended) {
-      if (afterMessageId !== undefined && (pendingCall || (!isStreaming && transcriptId))) {
+    for (const { id, afterMessageId, transcriptId, pendingCall } of ended) {
+      if (afterMessageId !== undefined && (pendingCall || transcriptId)) {
         rows.push({
           id,
           afterMessageId,
-          transcriptId: isStreaming ? undefined : transcriptId,
+          transcriptId,
           pendingCall,
         });
       }

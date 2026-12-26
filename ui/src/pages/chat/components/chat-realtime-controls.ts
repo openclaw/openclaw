@@ -9,6 +9,7 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import {
   endedTalkPlacements,
+  visibleTalkCaptions,
   type RealtimeTalkConversationEntry,
 } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
@@ -108,12 +109,20 @@ function savedCaptionPosition(
 }
 
 function visibleTalkAnchor(
-  messages: readonly unknown[],
+  { messages, messagesWithContext }: Pick<ChatThreadProps, "messages" | "messagesWithContext">,
   anchor: string,
   displayedTails?: ReadonlyMap<string, string>,
 ) {
   const visible = savedMessageIndex(messages).anchors;
   const start = visible.get(anchor);
+  // Only a known hidden Side Chat predecessor belongs before the first local row.
+  if (
+    start === undefined &&
+    messagesWithContext &&
+    savedMessageIndex(messagesWithContext).anchors.has(anchor)
+  ) {
+    return null;
+  }
   const tail = start && displayedTails?.get(start);
   return tail ? visible.get(tail) : start === undefined ? anchor : start;
 }
@@ -125,33 +134,41 @@ function resolveTalkTurns(
 ) {
   const replaced = new Set<string>();
 
-  const turns = entries.filter(hasCaptionText).map((entry) => {
-    const id = entry.transcriptId;
-    const history = id ? savedMessageIndex(messages) : undefined;
-    const replacement = id && history?.anchors.has(id) ? id : undefined;
-    if (replacement) {
-      replaced.add(replacement);
-    }
+  const turns = visibleTalkCaptions(entries)
+    .filter(hasCaptionText)
+    .map((entry) => {
+      const id = entry.transcriptId;
+      const history = id ? savedMessageIndex(messages) : undefined;
+      const replacement = id && history?.anchors.has(id) ? id : undefined;
+      if (replacement) {
+        replaced.add(replacement);
+      }
 
-    const savedSeq =
-      replacement && !entry.isStreaming ? history?.sequences.get(replacement) : undefined;
-    const previous = id && !entry.isStreaming ? savedCaptions?.get(id) : undefined;
-    // A missing row inside the current window may still need its live fallback.
-    const retired =
-      previous !== undefined && history && history.firstSeq !== null && previous < history.firstSeq;
-    return {
-      entry,
-      savedSeq: savedSeq ?? (retired ? previous : undefined),
-      replacement: replacement ?? (retired ? id : undefined),
-    };
-  });
+      const savedSeq =
+        replacement && !entry.isStreaming ? history?.sequences.get(replacement) : undefined;
+      const previous = id && !entry.isStreaming ? savedCaptions?.get(id) : undefined;
+      // A missing row inside the current window may still need its live fallback.
+      const retired =
+        previous !== undefined &&
+        history &&
+        history.firstSeq !== null &&
+        previous < history.firstSeq;
+      return {
+        entry,
+        savedSeq: savedSeq ?? (retired ? previous : undefined),
+        replacement: replacement ?? (retired ? id : undefined),
+      };
+    });
   return { turns, replaced };
 }
 
 // A spoken question or acknowledgement can finish saving in the middle of tool activity. Keep
 // it where its live caption started without changing the stored transcript.
 export function placeTalkCaptions(
-  props: Pick<ChatThreadProps, "messages" | "sessionKey" | "readRealtimeTalkConversation">,
+  props: Pick<
+    ChatThreadProps,
+    "messages" | "messagesWithContext" | "sessionKey" | "readRealtimeTalkConversation"
+  >,
   state: ChatThreadState,
   savedCaptions?: Map<string, number>,
 ) {
@@ -208,7 +225,7 @@ export function placeTalkCaptions(
     }
     for (const [id, anchor] of anchors) {
       if (anchor) {
-        anchors.set(id, visibleTalkAnchor(messages, anchor) ?? null);
+        anchors.set(id, visibleTalkAnchor(props, anchor) ?? null);
       }
     }
     for (let from = 1; from < result.length; from++) {
@@ -259,7 +276,12 @@ function hasCaptionText(entry: RealtimeTalkConversationEntry) {
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,
-    "assistantName" | "userName" | "messages" | "readRealtimeTalkConversation" | "transcriptVisible"
+    | "assistantName"
+    | "userName"
+    | "messages"
+    | "messagesWithContext"
+    | "readRealtimeTalkConversation"
+    | "transcriptVisible"
   >,
   readAvatar?: () => {
     assistant: ChatAvatarProps["assistant"];
@@ -289,7 +311,7 @@ export function projectRealtimeTalkConversation(
           const anchor =
             !replacement &&
             entry.afterMessageId &&
-            visibleTalkAnchor(props.messages, entry.afterMessageId, displayedTails);
+            visibleTalkAnchor(props, entry.afterMessageId, displayedTails);
           return anchor ? [anchor] : [];
         }),
       { equals: transcriptArraysEqual },
@@ -333,7 +355,7 @@ export function projectRealtimeTalkConversation(
           // pending speech past an intervening typed message.
           let anchor = entry.afterMessageId;
           if (anchor) {
-            anchor = visibleTalkAnchor(props.messages, anchor, displayedTails);
+            anchor = visibleTalkAnchor(props, anchor, displayedTails);
             if (anchor) {
               anchor = resolveTalkRowAnchor(
                 history?.messages ?? props.messages,

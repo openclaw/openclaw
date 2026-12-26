@@ -52,7 +52,7 @@ export function updateRealtimeTalkConversation(
   if (
     update.itemId === undefined &&
     update.transcriptId &&
-    state.entries.some((entry) => entry.transcriptId === update.transcriptId)
+    state.entries.some((entry) => !entry.isStreaming && entry.transcriptId === update.transcriptId)
   ) {
     return state;
   }
@@ -123,7 +123,6 @@ function applyRealtimeTalkTranscript(
       id,
       role: update.role,
       order: update.order ?? previous?.order,
-      previousItemId: update.previousItemId,
       text: boundRealtimeConversationText(
         update.final || update.textMode === "snapshot" ? text : (previous?.text ?? "") + text,
       ),
@@ -137,12 +136,7 @@ function applyRealtimeTalkTranscript(
       return { ...state, entries: state.entries.with(index, entry) };
     }
     const order = entry.order ?? Infinity;
-    // The immediate successor can already be visible while an earlier
-    // missing predecessor still prevents assigning either absolute order.
-    const before = state.entries.findIndex(
-      (candidate) =>
-        candidate.previousItemId === update.itemId || (candidate.order ?? Infinity) > order,
-    );
+    const before = state.entries.findIndex((candidate) => (candidate.order ?? Infinity) > order);
     const entries = state.entries.slice();
     entries.splice(before < 0 ? entries.length : before, 0, entry);
     return { ...state, entries: entries.slice(-MAX_CONVERSATION_ENTRIES) };
@@ -196,13 +190,15 @@ export function orderRealtimeTalkConversation(
   orders: ReadonlyArray<RealtimeTalkTranscriptOrder> = [],
 ): RealtimeTalkConversationState {
   const byId = new Map(orders.map(({ itemId, ...update }) => [`item-${itemId}`, update]));
-  return {
-    ...state,
-    entries: state.entries.map((entry) => {
-      const update = byId.get(entry.id);
-      return update ? { ...entry, ...update } : entry;
-    }),
-  };
+  const entries = state.entries.map((entry) => {
+    const update = byId.get(entry.id);
+    return update ? { ...entry, ...update } : entry;
+  });
+  // Only a provider order update can resolve missing links, including tool items.
+  if (state.entries.some((entry) => entry.order === Infinity)) {
+    entries.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  }
+  return { ...state, entries };
 }
 
 function upsertRealtimeConversationEntry(
