@@ -1046,15 +1046,13 @@ test.each([
         postgres: {
           traceparent: traceparent!,
           dropped: 0,
-          statements: [
-            {
-              operation: "UPDATE",
-              store,
-              startedAt: Date.now(),
-              durationMs: 0.2,
-              outcome: "ok",
-            },
-          ],
+          statements: ["UPDATE", "COMMIT"].map((operation) => ({
+            operation,
+            store,
+            startedAt: Date.now(),
+            durationMs: 0.2,
+            outcome: "ok" as const,
+          })),
         },
       },
     );
@@ -1067,9 +1065,19 @@ test.each([
     expect(database.parentSpanContext?.spanId).toBe(
       spanNamed(spans, "openclaw.harness.run")!.spanContext().spanId,
     );
-    const statement = spanNamed(spans, `UPDATE ${store}`);
-    expect(statement?.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
-    expect(statement?.attributes["db.system.name"]).toBe("postgresql");
+    expect(database.attributes["openclaw.postgresql.store"]).toBe(
+      requestEngine === "postgres" ? store : undefined,
+    );
+    for (const operation of ["UPDATE", "COMMIT"]) {
+      const statement = spanNamed(spans, operation)!;
+      expect(statement.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
+      expect(statement.attributes).toEqual({
+        "db.system.name": "postgresql",
+        "db.operation.name": operation,
+        "db.query.summary": operation,
+        "openclaw.postgresql.store": store,
+      });
+    }
   },
 );
 
@@ -1158,24 +1166,21 @@ test.each(["session.history.read", "state.read"])(
 
 test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
   const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
+  const timing = {
+    store: "agent",
+    namespace: "fixture_agent_0123456789abcdef",
+    outcome: "ok",
+    startedAt: Date.now(),
+    durationMs: 0.2,
+  } as const;
   const postgres: Parameters<typeof emitHostPostgres>[1]["postgres"] = {
     traceparent,
     dropped: 2,
     statements: [
-      {
-        operation: "SELECT",
-        store: "agent",
-        outcome: "ok",
-        startedAt: Date.now(),
-        durationMs: 0.2,
-      },
-      {
-        operation: "INSERT",
-        store: "agent",
-        outcome: "error",
-        startedAt: Date.now(),
-        durationMs: 0.3,
-      },
+      { ...timing, operation: "BEGIN" },
+      { ...timing, operation: "SELECT", collection: "session_nodes" },
+      { ...timing, operation: "INSERT", collection: "session_pending_inputs", outcome: "error" },
+      { ...timing, operation: "ROLLBACK" },
     ],
   };
   emitDiagnosticEvent(worker);
@@ -1185,14 +1190,20 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   const spans = sdk.exporter.getFinishedSpans();
   const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
   const database = spanNamed(spans, "openclaw.postgresql.request")!;
-  expect(spans).toHaveLength(4);
+  expect(spans).toHaveLength(6);
   expect(database.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
   expect(database.parentSpanContext?.isRemote).toBe(false);
   expect(database.attributes["db.system.name"]).toBe("postgresql");
   expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
   expect(database.status).toEqual({ code: SpanStatusCode.UNSET });
-  for (const { operation, outcome } of postgres.statements) {
-    const summary = operation + " agent";
+  expect(database.attributes["openclaw.sqlite.request_class"]).toBe("session.transcript.append");
+  expect(database.attributes["openclaw.postgresql.store"]).toBe("agent");
+  for (const [summary, operation, collection] of [
+    ["BEGIN", "BEGIN"],
+    ["SELECT session_nodes", "SELECT", "session_nodes"],
+    ["INSERT session_pending_inputs", "INSERT", "session_pending_inputs"],
+    ["ROLLBACK", "ROLLBACK"],
+  ] as const) {
     const span = spanNamed(spans, summary)!;
     expect(spans.indexOf(dispatch)).toBeLessThan(spans.indexOf(span));
     expect(spans.indexOf(database)).toBeLessThan(spans.indexOf(span));
@@ -1202,10 +1213,13 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
     expect(span.attributes).toEqual({
       "db.system.name": "postgresql",
       "db.operation.name": operation,
+      "db.namespace": "fixture_agent_0123456789abcdef",
+      "openclaw.postgresql.store": "agent",
+      ...(collection ? { "db.collection.name": collection } : {}),
       "db.query.summary": summary,
     });
     expect(span.status).toEqual({
-      code: outcome === "error" ? SpanStatusCode.ERROR : SpanStatusCode.UNSET,
+      code: operation === "INSERT" ? SpanStatusCode.ERROR : SpanStatusCode.UNSET,
     });
   }
 });
@@ -1253,7 +1267,7 @@ test.each(["session.history.read", "state.read"])(
     expect(database.attributes["openclaw.sqlite.request_class"]).toBe(
       name === "state.read" ? "state-read" : "history-page",
     );
-    expect(spanNamed(spans, "SELECT state")?.parentSpanContext?.spanId).toBe(
+    expect(spanNamed(spans, "SELECT")?.parentSpanContext?.spanId).toBe(
       database.spanContext().spanId,
     );
   },
