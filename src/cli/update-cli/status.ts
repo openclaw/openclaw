@@ -18,6 +18,7 @@ import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import {
   auditGatewayServiceConfig,
   reportableDefinitionError,
+  SERVICE_AUDIT_CODES,
   type ServiceDefinitionDrift,
 } from "../../daemon/service-audit.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -340,11 +341,15 @@ async function inspectUpdateStatus(
       : undefined;
     if (audit) {
       const definitionError = reportableDefinitionError(audit);
+      const hostShutdownLimit = audit.issues.find(
+        (issue) => issue.code === SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,
+      );
       serviceDefinition = {
         drift: audit.definitionDrift ?? [],
         warnings: [
           ...(audit.definitionDrift ?? []).map((fact) => fact.message),
           ...(definitionError ? [definitionError] : []),
+          ...(hostShutdownLimit ? [hostShutdownLimit.message] : []),
         ].map(safeMessage),
       };
     }

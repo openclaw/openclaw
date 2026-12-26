@@ -34,8 +34,13 @@ const enOpenClawIdDialogs = {
       "Keep this address and upgrade its security. When you switch, remote sessions end, old invitations and kits stop working, and devices must reconnect. Local access stays available.",
     remoteNew: "Choose an address and save a recovery kit so you can connect from other devices.",
     remoteSign: "Sign in to confirm your account.",
-    remoteUnsupported:
-      "This browser can’t make a recovery kit here. Open this page over HTTPS, or on the computer that runs this claw, in Chrome 160 or later.",
+    remoteKitLoading: "Getting this browser ready…",
+    remoteKitInsecure:
+      "Open this page over HTTPS, or on the computer that runs this claw, to make a recovery kit.",
+    remoteKitBrowser:
+      "This browser is too old to make a recovery kit. Update it, or use another browser.",
+    remoteKitModule:
+      "Couldn’t load what this browser needs to make a recovery kit. Reload the page and try again.",
     remoteOwnerTitle: "Is this your OpenClaw ID?",
     remoteOwnerBody:
       "OpenClaw can’t match account ID {id} to your sign-in here. It will own remote access to this claw and can unlink it. Continue only if it’s yours.",
