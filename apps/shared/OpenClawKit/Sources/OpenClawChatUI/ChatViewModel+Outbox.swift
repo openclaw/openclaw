@@ -232,7 +232,8 @@ extension OpenClawChatViewModel {
         _ scope: OpenClawChatOutboxScope?,
         branches: [OpenClawChatSessionBranch],
         previousState: OpenClawChatOutboxBranchState?,
-        capturedSession: SessionSnapshot? = nil) async -> Bool
+        capturedSession: SessionSnapshot? = nil,
+        activePathEntryIDs: Set<String> = []) async -> Bool
     {
         guard let outbox, let scope, let previousState else { return self.outbox == nil }
         let activeLeaf: String? = branches.isEmpty ? nil : Self.activeBranchLeafEntryID(in: branches)
@@ -247,7 +248,7 @@ extension OpenClawChatViewModel {
         }
         let activeTranscriptEntryIDs = visibleSession() != nil
             ? Set(self.messages.compactMap(\.transcriptMessageID))
-            : []
+            : activePathEntryIDs
         guard let commands = await outbox.reconcileBranchScope(
             scope,
             previousState: previousState,
@@ -284,10 +285,13 @@ extension OpenClawChatViewModel {
                     let response = try await self.requestSessionBranchListing(
                         sessionKey: command.deliverySessionKey,
                         agentID: command.agentID)
+                    let activePath = try await self.activePathEntryIDs(
+                        of: command, branches: response.branches, previousState: state)
                     _ = await self.reconcileOutboxBranchScope(
                         scope,
                         branches: response.branches,
-                        previousState: state)
+                        previousState: state,
+                        activePathEntryIDs: activePath)
                 } catch {
                     if Self.branchListingIsUnsupported(error) {
                         self.reconciledOutboxBranchScopes.insert(scope)
@@ -307,6 +311,21 @@ extension OpenClawChatViewModel {
             }
             self.flushOutboxIfNeeded()
         }
+    }
+
+    private func activePathEntryIDs(
+        of command: OpenClawChatOutboxCommand,
+        branches: [OpenClawChatSessionBranch],
+        previousState: OpenClawChatOutboxBranchState) async throws -> Set<String>
+    {
+        guard branches.count > 1, let last = previousState.lastActiveLeafEntryID,
+              !branches.contains(where: { $0.leafEntryId == last }),
+              self.outboxBranchScope(for: self.currentSessionSnapshot()) != Self.outboxBranchScope(for: command),
+              case let .available(lease) = await self.transport.acquireOutboxRouteLease()
+        else { return [] }
+        let history = try await lease.requestHistory(
+            sessionKey: command.deliverySessionKey, agentID: command.agentID)
+        return await Set(Self.decodeMessages(history.messages ?? []).compactMap(\.transcriptMessageID))
     }
 
     func invalidateOutboxBranchReconciliation() {

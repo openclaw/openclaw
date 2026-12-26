@@ -839,7 +839,6 @@ final class NodeAppModel {
         let gatewayKey: GatewayStableIdentifier.Key
         let generation: UInt64
         let routeGeneration: UInt64
-        let connectGeneration: UInt64
         let storageGeneration: Int
     }
 
@@ -1132,7 +1131,6 @@ final class NodeAppModel {
             gatewayKey: gatewayKey,
             generation: self.chatSessionRoutingRestoreGeneration,
             routeGeneration: self.gatewayRouteGeneration,
-            connectGeneration: self.gatewayConnectGeneration,
             storageGeneration: self.chatTranscriptCacheGeneration)
     }
 

@@ -242,7 +242,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         _ scope: OpenClawChatOutboxScope,
         previousState: OpenClawChatOutboxBranchState,
         activeLeafEntryID: String? = "leaf-b",
-        branchLeafEntryIDs: Set<String> = ["leaf-b"]) async -> [OpenClawChatOutboxCommand]?
+        branchLeafEntryIDs: Set<String> = ["leaf-b", "leaf-c"]) async -> [OpenClawChatOutboxCommand]?
     {
         await reconcileBranchScope(
             scope,
@@ -2041,6 +2041,20 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         let retried = try #require(await store.loadCommands().first)
         #expect(retried.id == "attached-retry")
         #expect(retried.attachments == [attachment])
+    }
+
+    @Test(arguments: ["leaf-a", nil] as [String?])
+    func `a chat that only moved forward keeps its queued messages`(lastLeaf: String?) async throws {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        if let lastLeaf {
+            #expect(await store.updateLastActiveLeafEntryID(lastLeaf, expectedEpoch: 0, for: scope))
+        }
+        let state = try #require(await store.branchState(for: scope))
+        #expect(await store.enqueueCommand(outboxCommand(id: "offline", text: "send me")))
+        _ = try #require(await store.reconcileForTest(
+            scope, previousState: state, branchLeafEntryIDs: ["leaf-b"]))
+        #expect(await store.loadCommands().map(\.status) == [.queued])
+        #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "leaf-b")
     }
 
     @Test func `empty root reconcile permits first row and parks a wiped scope`() async throws {
