@@ -27,7 +27,9 @@ Open **Plugins** in the Control UI, or `/plugins` under the configured base path
 | `/settings/plugins`                                    | The searchable installed inventory. Its **Advanced** tab has the global loading policy, allow and deny lists, load paths, and capability slots |
 | `/settings/plugins/<plugin-id>`                        | One plugin's configuration, effective access, and **Lifecycle** actions (source, version, **Reload**, uninstall)                               |
 
-Use `/plugins?category=web&capabilities=web-fetch` to find web plugins that can fetch pages. Separate capabilities with commas to require all of them, or select a capability chip to remove it. Unknown capabilities are ignored. Results normally continue as you scroll. When a scan pauses with more pages available, choose **Show more** to resume. If the first page times out before returning a cursor, choose **Try again**. If results are incomplete, retry a failed capability check or remove a filter the registry doesn’t support. A card notes when only the published release, not your installed copy, is verified to match.
+The filter button beside the settings gear narrows the catalog. Choose one or more capabilities to show plugins that have all of them, or **Official only** for official plugins. The button shows how many filters are active, and **Clear filters** removes them. Featured and Trending are separate shelves, so choosing one turns **Official only** off.
+
+Filters are part of the address, so you can link to them. Use `/plugins?category=web&capabilities=web-fetch` to find web plugins that can fetch pages. Separate capabilities with commas to require all of them, and add `intent=official` for official plugins only. Unknown capabilities are ignored. Results normally continue as you scroll. When a scan pauses with more pages available, choose **Show more** to resume. If the first page times out before returning a cursor, choose **Try again**. If results are incomplete, retry a failed capability check or remove a filter the registry doesn’t support. A card notes when only the published release, not your installed copy, is verified to match.
 
 **Installed plugins** shows up to 12 plugins, starting with those that are enabled or
 need attention. Choose **Show all** for the rest.
@@ -124,12 +126,14 @@ Linking does not grant trust for hook agent turns or Gateway scope elevation.
 
 ### Install from chat
 
-You can ask your agent to install a plugin from Telegram or another channel. Source review and
-capability approval happen in that chat. Accepting capabilities there does not grant
-conversation access, which is a separate config change.
+When you ask to install a plugin, the agent shows a [card in Control UI chat](/web/control-ui/chat#clawhub-recommendation-cards).
+In Telegram and other channels, it links to the plugin in the Control UI. If there is no public
+Control UI address, open **Plugins** and look up the package there. If the Control UI is disabled,
+an operator can run `openclaw plugins install clawhub:@scope/name` with the exact package.
+Review the source and capabilities before installing. Conversation access is a separate setting.
 
-The optional `/plugins` chat commands also ask for consent. Review the reply, then rerun with
-the flag:
+The optional `/plugins` commands are separate from asking your agent. If enabled and authorized,
+review the command's reply before rerunning it with the consent flag:
 
 ```text
 /plugins install <package> --accept-capabilities
@@ -178,6 +182,15 @@ If a new plugin needs configuration, OpenClaw installs it disabled. Set
 `plugins.entries.<id>.config`, then run `openclaw plugins enable <id>`. If an existing config
 entry is invalid, the install fails without rewriting it.
 
+A plugin that is ready to use becomes the default for the tools it serves when you install it
+from the Control UI, or with `openclaw plugins install` while the Gateway is running: web
+search, the `web_fetch` fallback, image, video, and music generation, and text-to-speech. The
+install result names what it replaced and how to switch back, or why a default was left
+alone. For these installs outside chat, a default that several agents share changes only if
+the provider is ready for all of them; an install from a chat card checks only that
+conversation's agent. The `/plugins install` chat command and installs made while the Gateway
+is stopped leave defaults unchanged.
+
 A package can contain several plugins. It is installed once, each ready child is enabled, and
 children you disabled stay disabled. Control each child through `plugins.entries.<child-id>`,
 allow/deny lists, channel config, load paths, and the `memory` and `contextEngine` slots.
@@ -213,9 +226,12 @@ warnings and leftovers cause problems, restart the Gateway.
 
 ## Manage plugins from an agent conversation
 
-The owner-only `plugins` tool can list, inspect, search, install, enable, disable, uninstall, and
-reload plugins. It installs official catalog plugin IDs or ClawHub packages; `version` applies only
-to ClawHub installs. Installing from local, npm, Git, or archive sources needs the CLI.
+The owner-only `plugins` tool can list, inspect, search, enable, disable, uninstall, and reload
+plugins. Its `reviewOfficialSource` action identifies the source of an official plugin for you
+to review. It does not install the plugin. Replace saved `plugins` tool `install` calls with a
+[request in chat](#install-from-chat).
+For a pinned ClawHub release, run `openclaw plugins install clawhub:@scope/name@1.2.3` yourself,
+using the exact reviewed package and version. Local, npm, Git, and archive sources also need the CLI.
 
 - After editing an installed local TypeScript plugin, use `reload` with its plugin ID. When the
   current turn uses that plugin, use `reloadAndResume`, which resumes the same conversation after

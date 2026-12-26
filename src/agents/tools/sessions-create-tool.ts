@@ -56,7 +56,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
-      for (const key of ["label", "agentId", "cwd", "projectId", "group", "model"]) {
+      for (const key of ["label", "agentId", "projectId", "group", "model"]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
         }
@@ -105,7 +105,6 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
                   ...(params.label ? { label: params.label } : {}),
                   ...(params.group ? { category: params.group } : {}),
                   ...(params.model ? { model: params.model } : {}),
-                  ...(params.cwd ? { cwd: params.cwd } : {}),
                   ...project,
                   ...(message ? { message } : {}),
                 },

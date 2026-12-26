@@ -19,13 +19,16 @@ import { disposePluginRegistryInstances } from "../../plugins/runtime.js";
 import type { ProviderPlugin } from "../../plugins/types.js";
 import { requireRegisteredProvider } from "../../test-utils/plugin-registration.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionCore } from "../model-thinking-default-core.js";
 import { completionChunk, completionContext } from "../simple-completion.test-support.js";
 import { buildInlineProviderModels, completeInlineProviderModel } from "./model.inline-provider.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
-import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider, type ThinkLevel } from "./utils.js";
+import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
+import { prepareEmbeddedThinking, type ThinkLevel } from "./utils.js";
 
 const catalogFetch = vi.hoisted(() => vi.fn<LiveModelCatalogFetchGuard>());
 vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
@@ -76,7 +79,10 @@ async function expectCompletion(
   level: ThinkLevel,
   effort: string,
 ) {
-  const thinkingLevel = mapThinkingLevelForProvider(level, model);
+  const { providerThinkingLevel: thinkingLevel, agentCoreThinkingLevel } = prepareEmbeddedThinking(
+    level,
+    model,
+  );
   const wrapped = owner.wrapStreamFn?.({
     provider: owner.id,
     modelId: model.id,
@@ -97,7 +103,7 @@ async function expectCompletion(
   const result = await runWithAiTransportHost(host, async () => {
     const stream = await wrapped(model, completionContext(), {
       apiKey: "synthetic-key",
-      reasoning: mapThinkingLevel(thinkingLevel),
+      reasoning: agentCoreThinkingLevel,
     });
     return stream.result();
   });
@@ -220,10 +226,12 @@ it.each([
       });
       const alternate = prepareThinkingProfileFixture({ ...identity, level: "off" });
       const startup = { provider, modelId, model, agentRuntime: "openclaw" };
-      expect(resolveInitialThinkLevel(startup)).toBe("medium");
-      expect(resolveInitialThinkLevel({ ...startup, preparedModelProfile: prepared })).toBe(
-        "medium",
-      );
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(startup))).toBe("medium");
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...startup, preparedModelProfile: prepared }),
+        ),
+      ).toBe("medium");
       const configured = { agents: { defaults: { thinkingDefault: "low" as const } } };
       for (const [preparedModelProfile, cfg, level, expected, effort, attributed] of [
         [prepared, {}, undefined, "high", "high", true],
@@ -246,12 +254,14 @@ it.each([
           supported: true,
           ...(attributed ? { requestedProfileDefault: true } : {}),
         });
-        const initial = resolveInitialThinkLevel({
-          ...startup,
-          preparedModelProfile,
-          requested: selected.level,
-          config: cfg,
-        });
+        const initial = resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            ...startup,
+            preparedModelProfile,
+            admittedLevel: selected.level,
+            config: cfg,
+          }),
+        );
         expect(initial).toBe(expected);
         await expectCompletion(owner, model, initial, effort);
       }

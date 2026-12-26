@@ -4,9 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   hasPluginLifecycleLeaseDemand,
   runOutsidePluginLifecycleLease,
@@ -25,6 +24,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { openExistingSqliteWorkerBackend } from "../state/openclaw-state.worker.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import {
   DeferredPluginMigrationConflictError,
   type DeferredPluginMigration,
@@ -64,12 +64,7 @@ describe("deferred configured-plugin migrations", () => {
     reason: "The configured plugin is not installed.",
     command: "openclaw doctor --fix",
   };
-  const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
-    afterEach(() => {
-      closeOpenClawStateDatabaseForTest();
-      cleanup();
-    });
-  });
+  const tempDirs = useStateDatabaseTempDirs();
 
   beforeEach(() => {
     vi.clearAllMocks();

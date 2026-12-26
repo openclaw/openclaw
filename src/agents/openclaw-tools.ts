@@ -457,6 +457,7 @@ function* createOpenClawToolsSteps(
     inlineWidgetClientAvailable &&
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
+  const inventoryScan = options?.toolBindings?.knowledge_conversation_scan;
   const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
   const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
@@ -690,6 +691,8 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
+      inventoryScan:
+        typeof inventoryScan === "function" ? (...args) => inventoryScan(...args) : undefined,
       compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,
@@ -701,6 +704,8 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      modelContextWindowTokens: options?.modelContextWindowTokens,
+      getToolResultMaxBytes: options?.getToolResultMaxBytes,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
             recoveryExhausted:
@@ -709,8 +714,8 @@ function* createOpenClawToolsSteps(
                 : undefined,
             recoverBoundary: (key: string, offset: number) =>
               typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
-            historyAfter: (key: string) => {
-              const stamp: unknown = historyAfter(key);
+            historyAfter: (key: string, result: object) => {
+              const stamp: unknown = historyAfter(key, result);
               return typeof stamp === "number" ? stamp : undefined;
             },
           }

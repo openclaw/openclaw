@@ -137,16 +137,13 @@ it.for([
     });
     expect(inputs[1]?.slice(0, inputs[0]?.length)).toEqual(inputs[0]);
     expect(inputs[2]?.slice(0, inputs[1]?.length)).toEqual(inputs[1]);
+    // Codex 0.180 seeds the initial effort in request.reasoning; only changes append updates.
+    const high = { type: "configuration_update", reasoning: { effort: "high" } };
+    const medium = { type: "configuration_update", reasoning: { effort: "medium" } };
     expect(
-      inputs[2]?.filter((item) => isJsonObject(item) && item.type === "configuration_update"),
-    ).toEqual(
-      updates
-        ? [
-            { type: "configuration_update", reasoning: { effort: "low" } },
-            { type: "configuration_update", reasoning: { effort: "high" } },
-            { type: "configuration_update", reasoning: { effort: "medium" } },
-          ]
-        : [],
-    );
+      inputs.map((input) =>
+        input.filter((item) => isJsonObject(item) && item.type === "configuration_update"),
+      ),
+    ).toEqual(updates ? [[], [high], [high, medium]] : [[], [], []]);
   },
 );

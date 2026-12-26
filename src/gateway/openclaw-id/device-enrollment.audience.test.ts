@@ -7,6 +7,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
 import { emptyRecord } from "./claw-store.js";
+import { advance } from "./client-recovery-operations.js";
 import { prepareClientRecovery } from "./client-recovery.js";
 import type { ClientTrust, Subject } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
@@ -133,7 +134,7 @@ function fixture() {
       method: "openclawId.enrollment.approve",
       params: { operationId: request.operationId, code: "AAAA-BBBB" },
     });
-  return { open, items, claim, complete, attention, alice, bob, owner, prepare };
+  return { open, items, claim, complete, attention, alice, bob, owner, prepare, trust };
 }
 
 it("isolates self and owner decisions through listing, signature preparation, denial, approval and restart", async () => {
@@ -199,6 +200,30 @@ it("retires cancelled owner attention and the exact persisted challenge on the n
   expect(f.attention()).toEqual([]);
   expect(await api.approve(request.operationId, request.code, guard)).toEqual(refused);
   expect(f.claim).not.toHaveBeenCalled();
+});
+
+it("keeps a waiting request through other people's changes and drops it when its own access changes", async () => {
+  const f = fixture();
+  await f.open().serve(signal);
+  const { trust, owner, alice, bob } = f;
+  const waiting = async (next?: Subject, binding = trust.binding) =>
+    (await advance(trust, binding, next ? [owner, next] : [owner])).subjects.find(
+      (s) => s.registration.accountId === "bob",
+    )?.pending;
+  expect(bob.pending).not.toBeNull();
+  expect(await waiting(bob)).toEqual(bob.pending);
+  expect((await advance(trust, trust.binding, [owner, alice])).subjects).toHaveLength(2);
+  expect(await waiting()).toBeUndefined();
+  const { registration, member } = bob;
+  for (const change of [
+    { registration: { ...registration, grantId: "rejoined" } },
+    { registration: { ...registration, recoveryKey: binary(2592) } },
+    { registration: { ...registration, bindingDigest: binary() } },
+    { member: { ...member!, role: "writer", scopeDigest: binary() } },
+    { devices: [] },
+  ]) {
+    expect(await waiting({ ...bob, ...change })).toBeNull();
+  }
 });
 
 it("keeps an owner request open across a late restart and refuses its code once replaced", async () => {

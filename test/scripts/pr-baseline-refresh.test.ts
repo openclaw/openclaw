@@ -569,26 +569,27 @@ syncBuiltinESMExports();
     expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
   });
 
-  it.each([".LOCAL/foreign", "fixup.txt/nested"])(
-    "refuses unsafe baseline entry %s before transition",
-    (path) => {
-      const f = fixture();
-      const blob = f.git("rev-parse", `${f.baseline}:upstream.txt`);
-      f.git("read-tree", f.baseline);
-      f.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
-      const tree = f.git("write-tree");
-      f.git("read-tree", "HEAD");
-      const baseline = f.commitTree(tree, [f.baseline], "unsafe fixture baseline", false);
-      const result = reject(
-        f.run(
-          `PR_MAIN_SHA=${baseline}; prepare_baseline_refresh 42 --expected-head ${f.source} --baseline ${baseline}`,
-        ),
-      );
-      expect(result.stderr).toMatch(/Unsupported product path|Directory\/file overlap/u);
-      expect(f.git("rev-parse", "HEAD")).toBe(f.source);
-      expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
-    },
-  );
+  it.each([
+    [".LOCAL/foreign", "Unsupported product path"],
+    ["fixup.txt/sub/file", "Directory/file overlap requires a separate source repair: fixup.txt."],
+    ["docs", "Directory/file overlap requires a separate source repair: docs/fix.md."],
+  ])("refuses unsafe baseline entry %s before transition", (path, reason) => {
+    const f = fixture();
+    const blob = f.git("rev-parse", `${f.baseline}:upstream.txt`);
+    f.git("read-tree", f.baseline);
+    f.git("update-index", "--add", "--replace", "--cacheinfo", `100644,${blob},${path}`);
+    const tree = f.git("write-tree");
+    f.git("read-tree", "HEAD");
+    const baseline = f.commitTree(tree, [f.baseline], "unsafe fixture baseline", false);
+    const result = reject(
+      f.run(
+        `PR_MAIN_SHA=${baseline}; prepare_baseline_refresh 42 --expected-head ${f.source} --baseline ${baseline}`,
+      ),
+    );
+    expect(result.stderr).toContain(reason);
+    expect(f.git("rev-parse", "HEAD")).toBe(f.source);
+    expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
+  });
   it("rejects mismatched successor review and selected main without changing authority", () => {
     const f = createBaselineFixture(cases.make("openclaw-pr-successor-authority-"), 1);
     f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("initial upstream")));

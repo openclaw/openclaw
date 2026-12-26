@@ -140,11 +140,10 @@ const browserContract = {
 const feature = createFeatureClient<typeof contract>(browserContract, context.host);
 ```
 
-For changing data, declare events in the contract and emit them through the
-`events` argument after the plugin service has started. Clients subscribe with
-`feature.on(...)`, or use `feature.watch(query, input, options)` for a fresh
-result initially, after named events, and after reconnect. `watch` requires
-`onChange` and `onError` and returns a disposer.
+Declare events in the contract and emit through `events` after service startup.
+Subscribe with `feature.on(...)` or use `feature.watch(query, input, options)` to
+refresh initially, on named events, and after reconnect. Supply `onChange` and
+`onError`; `watch` returns a disposer.
 
 ## Contribute and replace views
 
@@ -152,38 +151,42 @@ Export `defineControlUiPlugin({ id, activate(host) })` from the browser entry.
 Its id must match the plugin manifest. Register contributions through `host.ui`;
 each registration returns a disposer.
 
-| Registration                            | Host placement                                                                                                                          |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `registerPage` and `registerNavigation` | Plugin-owned routes and sidebar destinations.                                                                                           |
-| `registerAction`                        | Composer, header, or session menu actions. An optional `resolve` function supplies the current label, hidden state, and disabled state. |
-| `registerPanel`                         | Session panels.                                                                                                                         |
-| `registerAccessory`                     | Session header content.                                                                                                                 |
-| `registerInlineView`                    | Data-populated native views in the chat transcript.                                                                                     |
-| `registerWidget`                        | Native dashboard widget views.                                                                                                          |
-| `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                        |
+| Registration                            | Host placement                                                                                                                                      |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registerPage` and `registerNavigation` | Plugin-owned routes and sidebar destinations.                                                                                                       |
+| `registerAction`                        | Composer, header, memory, session, or message actions. An optional `resolve` function supplies the current label, hidden state, and disabled state. |
+| `registerPanel`                         | Session panels.                                                                                                                                     |
+| `registerAccessory`                     | Session header content.                                                                                                                             |
+| `registerInlineView`                    | Data-populated native views in the chat transcript.                                                                                                 |
+| `registerWidget`                        | Native dashboard widget views.                                                                                                                      |
+| `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                                    |
 
-The `memory` action placement lets Memory settings start the Knowledge import
-for all agents after a switch. It adds no chat menu item.
+After a switch, `memory` lets Memory settings start Knowledge import for all
+agents without adding a chat menu item.
 
-Namespace custom elements and CSS with the plugin id. Call `host.ui.invalidate()`
-when plugin-owned state changes how a contribution looks.
+Use `placement: "message"` for saved assistant answers. `resolve` and `run` receive
+`sessionKey` and the clicked `messageId`, not text or extra permissions. Keep
+`resolve` cheap: it runs per visible answer. One visible action shows its icon;
+several share a menu. Streaming or unidentified answers show none.
 
-**View lifetime.** A view mounts into an `HTMLElement` and receives `context.host`,
-`props`, `signal`, `presented`, and `mountDefault`. Return `update`, `focus`, and
-`dispose` as needed. Props and presentation changes arrive through `update`; use
-`context.host.subscribe(...)` for host snapshot changes. Pause visual work while
-`presented` is false. Removing the view aborts its signal and retires its host
-handles, so check the signal after asynchronous work.
+Namespace elements and CSS with the plugin id. Call `host.ui.invalidate()` when
+plugin state changes a contribution's appearance.
 
-**Session identity.** Session-bound views and actions receive `sessionKey` and
-`agentId`. Carry both in every session request: the application's selected agent
-can differ. Changing either retires the old view's handles. Header and composer
-actions also retire when their pane stops being presented.
+**View lifetime.** Mount into an `HTMLElement` with `context.host`, `props`,
+`signal`, `presented`, and `mountDefault`. Return `update` for props and
+presentation changes, `focus`, or `dispose` as needed. Subscribe to snapshots
+with `context.host.subscribe(...)`. Pause visual work when hidden. Check `signal`
+after awaits: removal aborts it and retires host handles.
 
-**Toasts.** `host.ui.showToast({ message, severity, placement })` shows a transient
-plain-text outcome. Use `severity: "error"` or `"info"`, and `placement: "action"`
-for a user action or `"background"` for an unsolicited notice. An optional `signal`
-removes the notice on recovery. Report each outcome once.
+**Session identity.** For session requests, use the view or action's `sessionKey`
+and `agentId`. The selected agent can differ. Changing either retires view
+handles. Hiding the pane aborts pending header, composer, and message actions.
+Changing `messageId` also aborts the previous message action.
+
+**Toasts.** Report each outcome once with
+`host.ui.showToast({ message, severity, placement })`. Use plain text, `"error"`
+or `"info"`, and `"action"` for user actions or `"background"` for unsolicited
+notices. Pass `signal` to dismiss on recovery.
 
 **Panels.** An optional `icon` takes a fixed host icon name such as
 `bookOpenText`, `barChart`, `activity`, or `terminal`; unknown names, URLs, raw SVG,
@@ -201,10 +204,9 @@ host.ui.registerPanel({
 });
 ```
 
-`host.ui.openPanel("editor", { sessionKey, agentId })` opens one of your own
-registered panels beside a session, or beside the selected session when omitted.
-For a document link, use `host.navigation.pageHref(...)` to link to a registered
-plugin page, which can then call `openPanel`.
+`host.ui.openPanel("editor", { sessionKey, agentId })` opens your registered panel
+beside that session (default: selected session). For document links, use
+`host.navigation.pageHref(...)` with a registered page that calls `openPanel`.
 
 **Navigation.**
 

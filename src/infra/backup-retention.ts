@@ -63,7 +63,7 @@ export function selectBackupRetention(keys: readonly string[], options: BackupRe
       const timestamp = parseRemoteBackupTimestamp(key);
       return timestamp === undefined ? [] : [{ key, timestamp }];
     })
-    .toSorted((a, b) => b.timestamp - a.timestamp || b.key.localeCompare(a.key));
+    .toSorted((a, b) => b.timestamp - a.timestamp);
   if (Object.values(options).every((value) => value === undefined)) {
     return { kept: backups.map(({ key }) => key), deleted: [] };
   }

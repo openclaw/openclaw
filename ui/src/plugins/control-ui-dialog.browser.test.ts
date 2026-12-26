@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { createContext, createGateway, createSessions } from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { afterModalHidden } from "../test-helpers/modal-dialog.ts";
@@ -35,9 +35,10 @@ it("browses a plugin item's files in order and returns focus to its dialog", asy
   await expect.poll(() => document.activeElement).toBe(draft);
   const canvas = document.createElement("canvas");
   const image = await fetch(canvas.toDataURL()).then((response) => response.blob());
+  const notes = `# Notes\nTrail reference: ${"a".repeat(100)}`;
   const dispose = components.mountFilePreview!(container, {
     files: [
-      { name: "notes.txt", contents: "# Notes" },
+      { name: "notes.txt", contents: notes },
       { name: "lake.png", image: new Blob([image]) },
       { name: "dock.png", image },
       { name: "damaged.png", image: new Blob(["unreadable"], { type: "image/png" }) },
@@ -69,7 +70,12 @@ it("browses a plugin item's files in order and returns focus to its dialog", asy
   await userEvent.keyboard("{ArrowLeft}");
   await expect.poll(download).toBeNull();
   await userEvent.keyboard("{ArrowLeft}");
-  await expect.poll(() => container.querySelector("pre")?.textContent).toBe("# Notes");
+  await expect.poll(() => container.querySelector("pre")?.textContent).toBe(notes);
+  const viewport = [innerWidth, innerHeight] as const;
+  onTestFinished(() => page.viewport(...viewport));
+  await page.viewport(390, 844);
+  const text = container.querySelector("pre")!;
+  expect(text.scrollWidth).toBe(text.clientWidth);
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => document.activeElement).toBe(trigger);
   expect(onCancel).not.toHaveBeenCalled();

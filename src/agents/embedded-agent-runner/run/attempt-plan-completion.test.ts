@@ -6,6 +6,7 @@ import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
+import { createAgentToolResultMiddlewareRunner } from "../../harness/tool-result-middleware.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import {
   createAssistant,
@@ -16,6 +17,7 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { snapshotToolSearchTargetTranscriptResult } from "../../tool-search-transcript.js";
 import * as gatewayTool from "../../tools/in-process-gateway.js";
 import { createProgressCardTool } from "../../tools/progress-card-tool.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../runs.test-support.js";
@@ -506,15 +508,19 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
-it("skips a complete empty source and still checkpoints the readable source", () => {
+it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
-  const observe = (name: string, details: Record<string, unknown>) =>
+  const observe = (name: string, details: Record<string, unknown>) => {
+    if (name === "sessions_history" && typeof details.sessionKey === "string") {
+      work.historyAfter(details.sessionKey, details);
+    }
     work.observe(name, { details }, false);
+  };
   observe("sessions_list", {
     sessions: [
       { key: empty, updatedAt: 2000 },
@@ -553,6 +559,28 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
   expect(work.check()).toContain(readable);
   expect(work.publicationWindow(readable, 1234)).toBe(3000);
+  const refresh = (updatedAt?: number) =>
+    observe("sessions_list", {
+      sessions: [
+        { key: empty, updatedAt: 2000 },
+        { key: readable, updatedAt },
+      ],
+      listOffset: 0,
+      archived: false,
+      fullInventory: true,
+      hasMore: false,
+    });
+  refresh();
+  expect(work.inventory()).toMatchObject({ outstanding: [], unavailable: 1 });
+  expect(() => work.publicationWindow(readable, 1234)).toThrow("No complete read");
+  refresh(3000);
+  expect(work.inventory()?.outstanding).toEqual([readable]);
+  observe("knowledge_plan_conversations", {
+    pending: [readable],
+    covered: [],
+    coveredCount: 0,
+    remaining: 0,
+  });
   const receipt = {
     state: "published",
     sessionKey: readable,
@@ -576,11 +604,116 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   });
   expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
   expect(work.check()).toContain(readable);
+  observe("sessions_history", {
+    sessionKey: readable,
+    offset: 0,
+    messages: [],
+    hasMore: true,
+    nextOffset: 1,
+  });
+  expect(work.check()).toContain("offset 1");
   const listing = { fullInventory: true, archived: false, sessions: [] };
   observe("sessions_list", { ...listing, listOffset: 0, hasMore: true, nextOffset: 200 });
   expect(work.check()).toContain("offset 200");
   observe("sessions_list", { ...listing, listOffset: 200, hasMore: false });
   expect(work.inventory()).toMatchObject({ outstanding: [], sources: [] });
+  const repeated = { ...listing, sessions: [{ key: empty, updatedAt: 2000 }] };
+  observe("sessions_list", { ...repeated, listOffset: 0, hasMore: true, nextOffset: 200 });
+  observe("sessions_list", { ...repeated, listOffset: 200, hasMore: false });
+  const finish = () => {
+    expect(work.inventory()).toMatchObject({ sources: [], outstanding: [] });
+    observe("knowledge_plan_conversations", {
+      pending: [],
+      covered: [],
+      coveredCount: 0,
+      remaining: 0,
+    });
+    expect(work.check()).toBeUndefined();
+  };
+  finish();
+  expect(work.formatReport("Scribe status: on")).toContain("remaining unknown");
+  observe("sessions_list", { ...listing, listOffset: 0, hasMore: false });
+  finish();
+  expect(work.formatReport("Scribe status: on")).toContain("0 remaining");
+
+  const replacement = "agent:main:replacement";
+  const refill = (keys: string[], updatedAt = 5000) => {
+    const sessions = keys.map((key) => ({ key, updatedAt }));
+    observe("sessions_list", { ...listing, listOffset: 0, hasMore: false, sessions });
+    const batch = work.inventory();
+    observe("knowledge_plan_conversations", {
+      pending: [replacement],
+      covered: [],
+      remaining: 0,
+      coveredCount: 0,
+    });
+    return batch;
+  };
+  refill([replacement]);
+  const unstamped = {
+    sessionKey: readable,
+    offset: 0,
+    messages: [{ timestamp: 4900 }],
+    hasMore: false,
+  };
+  work.historyAfter(readable, unstamped);
+  expect(refill([readable, replacement])).toMatchObject({
+    outstanding: [replacement],
+    batchLimit: 0,
+  });
+  expect(work.check()).toContain(replacement);
+  observe("sessions_history", {
+    sessionKey: replacement,
+    offset: 0,
+    messages: emptyRefill ? [] : [{ timestamp: 1234 }],
+    hasMore: false,
+  });
+  if (emptyRefill) {
+    expect(work.check()).toContain(`"${readable}" with offset 0`);
+    if (emptyRefill === "unstamped" || emptyRefill === "lost") {
+      const details = emptyRefill === "lost" ? { ...unstamped } : unstamped;
+      work.observe(
+        "sessions_history",
+        snapshotToolSearchTargetTranscriptResult({ content: [], details }),
+        false,
+      );
+      expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
+      return;
+    }
+    const page = { ...unstamped };
+    const continuation = { ...page, offset: 1, messages: [{ timestamp: 3000 }] };
+    work.historyAfter(readable, continuation);
+    refresh(5500);
+    work.inventory();
+    work.historyAfter(readable, page);
+    if (emptyRefill === "stale") {
+      Object.assign(page, { hasMore: true, nextOffset: 1 });
+      work.observe("sessions_history", { details: page }, false);
+      work.observe("sessions_history", { details: continuation }, false);
+      expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
+      return;
+    }
+    refresh(6000);
+    const runner = createAgentToolResultMiddlewareRunner({ runtime: "openclaw" }, [
+      ({ result }) => ({ result: structuredClone(result) }),
+    ]);
+    const copied = await runner.applyToolResultMiddleware({
+      toolCallId: "history",
+      toolName: "sessions_history",
+      args: {},
+      result: { content: [], details: page },
+    });
+    work.observe("sessions_history", snapshotToolSearchTargetTranscriptResult(copied), false);
+    expect(work.publicationWindow(readable, 4900)).toBe(5500);
+    refill([replacement], 7000);
+    expect(work.inventory()?.outstanding).toEqual([replacement]);
+    observe("knowledge_finish_conversation", { ...receipt, through: 4900 });
+    expect(work.inventory()).toMatchObject({ outstanding: [], batchLimit: 0 });
+    return;
+  }
+  observe("knowledge_finish_conversation", { ...receipt, sessionKey: replacement });
+  expect(work.check()).toBeUndefined();
+  expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
 });
 
 it("does not skip a terminal empty page after readable messages", () => {
