@@ -126,6 +126,7 @@ const output = path.resolve(
     `.artifacts/control-ui-history-depth/${new Date().toISOString().replaceAll(":", "-")}`,
 );
 const sessionKey = "agent:main:history-depth-proof";
+const branchMarker = (key: string) => key.replaceAll(":", "-");
 const branchKeys = Array.from({ length: 4 }, (_, index) => `agent:main:branch-demand-${index}`);
 const viewport = { width: 1440, height: 900 };
 const wheelDeltaY = -1_000_000;
@@ -633,22 +634,22 @@ async function runBranchActions(
   const navigate = async (target: string) => {
     await page.locator(`openclaw-app-sidebar [data-session-key="${target}"] > a`).first().click();
     await page.waitForFunction(
-      (expected) => {
+      ({ expected, marker }) => {
         const pane = document.querySelector<BenchPane>(
           "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
         );
         return (
           pane?.sessionKey === expected &&
           !pane.transcriptLoading &&
-          JSON.stringify(pane.state?.chatMessages.at(-1)).includes(expected)
+          JSON.stringify(pane.state?.chatMessages.at(-1)).includes(marker)
         );
       },
-      target,
+      { expected: target, marker: branchMarker(target) },
       { timeout: pageTimeoutMs },
     );
   };
   const inject = async (phase: string) => {
-    const marker = `${key} ${phase}`;
+    const marker = `${branchMarker(key)} ${phase}`;
     const owner = await page.evaluateHandle(createControlUiInjectionCommitOwner, key);
     let outcome: { marker: string; messageId: string };
     try {
@@ -858,7 +859,7 @@ async function runSample(params: {
     }
     await waitForControlUiGatewayReady(page, pageTimeoutMs);
     await page.waitForFunction(
-      ({ key, requireMarker }) => {
+      ({ key, marker }) => {
         const pane = document.querySelector<BenchPane>(
           "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
         );
@@ -866,10 +867,10 @@ async function runSample(params: {
           pane?.sessionKey === key &&
           !pane.transcriptLoading &&
           (pane.state?.chatMessages.length ?? 0) > 0 &&
-          (!requireMarker || JSON.stringify(pane.state?.chatMessages.at(-1)).includes(key))
+          (!marker || JSON.stringify(pane.state?.chatMessages.at(-1)).includes(marker))
         );
       },
-      { key: targetKey, requireMarker: Boolean(params.branchTarget) },
+      { key: targetKey, marker: params.branchTarget ? branchMarker(targetKey) : undefined },
       { timeout: pageTimeoutMs },
     );
     const bootMs = Date.now() - bootStarted;
@@ -1335,7 +1336,7 @@ try {
       await client.request("sessions.rewind", { sessionKey: key, entryId: id });
       await client.request("chat.inject", {
         sessionKey: key,
-        message: `${key} alternate branch fixture`,
+        message: `${branchMarker(key)} alternate branch fixture`,
       });
       const result = await client.request<{ branches: unknown[] }>("sessions.branches.list", {
         sessionKey: key,
