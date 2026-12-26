@@ -435,7 +435,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
             !resolveAccountKey(cfg.channels?.whatsapp?.accounts, accountId) &&
             !normalizeOptionalAccountId(accountId)
           ) {
-            return { cleared: false, loggedOut: false };
+            return { cleared: false, unknownAccount: true };
           }
           const cleared = await (
             await loadWhatsAppChannelRuntime()

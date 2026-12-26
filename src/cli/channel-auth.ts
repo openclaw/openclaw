@@ -269,10 +269,11 @@ export async function runChannelLogout(
   }
   const accountId =
     normalizeOptionalString(opts.account) || resolveChannelDefaultAccountId({ plugin, cfg });
-  let result: { cleared: boolean; loggedOut?: boolean } | null;
+  type LogoutResult = { cleared: boolean; loggedOut?: boolean; unknownAccount?: boolean };
+  let result: LogoutResult | null;
   const channelId = plugin.id;
   try {
-    result = await callGateway<{ cleared: boolean; loggedOut?: boolean }>({
+    result = await callGateway<LogoutResult>({
       config: cfg,
       method: "channels.logout",
       params: {
@@ -302,6 +303,11 @@ export async function runChannelLogout(
     });
   }
   const scope = sanitizeForLog(`${plugin.id}/${accountId}`);
+  if (result.unknownAccount === true) {
+    throw new Error(
+      `No ${sanitizeForLog(channelId)} account "${sanitizeForLog(accountId)}" is configured, so no saved auth was cleared. Run \`${formatCliCommand("openclaw channels list --json")}\` to see account IDs.`,
+    );
+  }
   runtime.log(
     `${result.cleared ? "Cleared saved auth" : "No saved auth was cleared"} for ${scope}.${
       result.loggedOut === false ? " Other credentials may still be active." : ""

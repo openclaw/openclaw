@@ -154,7 +154,7 @@ describe("whatsapp plugin logout", () => {
     "keeps the default account's credentials for unlisted account %j (default listed: %s)",
     async (accountId, listDefault) => {
       expect(await logout(accountId, listDefault)).toEqual({
-        result: { cleared: false, loggedOut: false },
+        result: { cleared: false, unknownAccount: true },
         remaining: ["default", "work", "gongzuo"],
       });
     },
