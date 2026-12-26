@@ -744,6 +744,10 @@ function readsWholeChats(
   if (!value || typeof value !== "object") {
     return true;
   }
+  // SAFETY: this lookup only compares identity; other objects are never keys.
+  if (inlinedRows.has(value as OperationNode)) {
+    return false;
+  }
   if (!("kind" in value) || value.kind !== "SelectQueryNode") {
     return Object.values(value).every((child) => readsWholeChats(child, isWhole, outer));
   }
@@ -789,7 +793,9 @@ function readsWholeChats(
   return (
     sources.every(({ source, alias }) => {
       const name = unqualifiedTable(source)?.name;
-      return whole.has(alias) || !relations.some(({ table }) => table === name);
+      return !relations.some(
+        ({ table, view }) => name === view || (name === table && !whole.has(alias)),
+      );
     }) &&
     [sources.map(({ source }) => source), joins.map(({ on }) => on), clauses].every((part) =>
       readsWholeChats(part, isWhole, whole),

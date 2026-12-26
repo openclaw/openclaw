@@ -382,6 +382,21 @@ it("uses the stored rows directly for a chat that borrows none, and only for tha
         .whereRef("event.session_id", "=", "target.session_id")
         .as("count"),
     ),
+    reader
+      .selectFrom("transcript_events as event")
+      .leftJoin(
+        reader
+          .selectFrom("transcript_event_identities")
+          .select(["session_id", "seq", "event_id"])
+          .as("identity"),
+        (join) =>
+          join
+            .onRef("identity.session_id", "=", "event.session_id")
+            .onRef("identity.seq", "=", "event.seq"),
+      )
+      .select("identity.event_id")
+      .where("event.session_id", "=", id)
+      .where("event.seq", "=", 2),
   ];
   const run = (id: string) =>
     queries(id).map((query) => ({
@@ -395,12 +410,17 @@ it("uses the stored rows directly for a chat that borrows none, and only for tha
       { rows: seqs(0, 1, 2, 3, 4), shared: false },
       { rows: events("parent:1", "parent:2", "parent:3", "parent:4"), shared: false },
       { rows: [{ count: 5 }], shared: false },
+      { rows: [{ event_id: "parent:2" }], shared: true },
     ]);
     expect(run("child")).toEqual([
       { rows: seqs(0, 1, 2, 3, 4), shared: true },
       { rows: events("parent:1", "parent:2", "parent:3", "child:4"), shared: true },
       { rows: [{ count: 5 }], shared: true },
+      { rows: [{ event_id: "parent:2" }], shared: true },
     ]);
+  }
+  for (const query of [...queries("parent"), ...queries("child")]) {
+    expect(query.compile().sql).not.toContain("session_windows");
   }
   const mixed = reader
     .selectFrom("transcript_events as own")

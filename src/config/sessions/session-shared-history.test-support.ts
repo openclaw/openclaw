@@ -551,10 +551,9 @@ async function compareHistories(
       }
     }
     for (const side of sides) {
-      for (let more = true; more;) {
-        transact(side, () => {
-          more = steps.sweep(side);
-        });
+      let more = true;
+      while (more) {
+        more = runSqliteImmediateTransactionSync(side.database.db, () => steps.sweep(side));
       }
       const kept = side.database.db
         .prepare("SELECT DISTINCT session_id FROM transcript_events ORDER BY session_id")
