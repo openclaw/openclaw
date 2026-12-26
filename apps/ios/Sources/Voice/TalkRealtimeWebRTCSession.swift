@@ -218,6 +218,11 @@ final class TalkRealtimeWebRTCSession: NSObject {
         var args: String
     }
 
+    private enum ConsultWaitOutcome: Sendable {
+        case text(String)
+        case emptyFinal
+    }
+
     private struct AgentWaitResponse: Decodable {
         let status: String?
         let startedAt: Double?
@@ -878,8 +883,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
     {
         let runId = run.id
         let target = run.target
-        return try await withThrowingTaskGroup(of: String.self) { group in
-            group.addTask { [gateway, runId, target] in
+        let outcome = try await withThrowingTaskGroup(of: ConsultWaitOutcome.self) { group in
+            group.addTask { [runId, target] in
                 for await evt in stream {
                     guard let payload = evt.payload,
                           payload.dictionaryValue?["runId"]?.stringValue == runId
@@ -902,9 +907,9 @@ final class TalkRealtimeWebRTCSession: NSObject {
                     }
                     if chatEvent.state == "final" {
                         if let text = OpenClawChatEventText.assistantText(from: chatEvent) {
-                            return text
+                            return ConsultWaitOutcome.text(text)
                         }
-                        return await Self.replyForEmptyFinal(gateway: gateway, runId: runId)
+                        return ConsultWaitOutcome.emptyFinal
                     }
                     if chatEvent.state == "aborted" {
                         throw Self.failure(9, "OpenClaw realtime tool call aborted")
@@ -916,11 +921,11 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 throw Self.failure(11, "OpenClaw realtime tool event stream ended")
             }
             group.addTask { [gateway, target] in
-                try await Self.waitForAgentResult(
+                try await ConsultWaitOutcome.text(Self.waitForAgentResult(
                     gateway: gateway,
                     target: target,
                     runId: runId,
-                    timeoutSeconds: timeoutSeconds)
+                    timeoutSeconds: timeoutSeconds))
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(timeoutSeconds) * 1_000_000_000)
@@ -931,6 +936,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
             }
             group.cancelAll()
             return result
+        }
+        switch outcome {
+        case let .text(text):
+            return text
+        case .emptyFinal:
+            return await Self.replyForEmptyFinal(gateway: self.gateway, runId: runId)
         }
     }
 

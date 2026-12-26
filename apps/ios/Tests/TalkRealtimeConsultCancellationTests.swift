@@ -100,11 +100,11 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
     }
 
     func testEmptyFinalSpeaksTheRunReplyFromAgentWait() async throws {
-        let cases: [([String: Any], String)] = [
-            (["disposition": "visible", "text": "The violet badger is ready."], "The violet badger is ready."),
-            (["disposition": "empty"], "OpenClaw finished with no text."),
+        let cases: [(String, String)] = [
+            (#"{"disposition":"visible","text":"The violet badger is ready."}"#, "The violet badger is ready."),
+            (#"{"disposition":"empty"}"#, "OpenClaw finished with no text."),
         ]
-        for (terminalReply, spoken) in cases {
+        for (terminalReplyJSON, spoken) in cases {
             let requests = ConsultRequestCapture()
             let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
                 let data: Data
@@ -116,6 +116,7 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
                 let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 await requests.append(data)
                 guard frame["method"] as? String == "agent.wait" else { return }
+                let terminalReply = try JSONSerialization.jsonObject(with: Data(terminalReplyJSON.utf8))
                 let response = try JSONSerialization.data(withJSONObject: [
                     "type": "res", "id": XCTUnwrap(frame["id"] as? String), "ok": true,
                     "payload": ["status": "ok", "terminalReply": terminalReply],
@@ -135,7 +136,8 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
             await gateway.disconnect()
 
             XCTAssertEqual(reply, spoken)
-            let wait = try await XCTUnwrap(requests.request(method: "agent.wait"))
+            let captured = await requests.request(method: "agent.wait")
+            let wait = try XCTUnwrap(captured)
             let params = try XCTUnwrap(JSONSerialization.jsonObject(with: wait) as? [String: Any])["params"]
             XCTAssertEqual((params as? [String: Any])?["runId"] as? String, "queued-run")
         }
