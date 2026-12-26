@@ -1,9 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { AgentRunTerminalOutcomeError } from "../../agent-run-terminal-error.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
+import { createAgentRunRestartAbortError } from "../../run-termination.js";
 import type {
   AgentSessionEvent,
   AgentSessionEventListener,
@@ -15,6 +17,7 @@ import { RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
 import { useContextEngineAttemptHarness } from "./attempt-context-engine.test-support.js";
 import { createDefaultEmbeddedSession } from "./attempt-spawn-workspace.test-support.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
+import { resolveEmbeddedRunAttemptTerminalOutcome } from "./terminal-outcome.js";
 const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:triage:cleanup");
 
 it.each(["projection", "construction"])("joins cleanup after %s fails", async (stage) => {
@@ -134,6 +137,8 @@ it("preserves a run-budget timeout when abort blocks prompt submission", async (
 const approvalCases = [
   ["abort", "aborted"],
   ["abort before end", "aborted"],
+  ["restart", "aborted"],
+  ["restart before end", "aborted"],
   ["awaited agent_end", "ok"],
   ["nested before agent_end", "ok"],
   ["deadline", "failed"],
@@ -207,6 +212,10 @@ function approvalSession(
     }
     emit({ type: "tool_execution_start", ...tool, args: {} });
     emit({ type: "tool_execution_end", ...tool, isError: unavailable, result: { details } });
+    if (mode === "restart before end") {
+      await aborted.promise;
+      return;
+    }
     if (mode === "deadline" || mode === "deadline after answer") {
       throw new Error("Prompt failed before agent_end");
     }
@@ -282,7 +291,8 @@ it.each(approvalCases)(
     );
     const budget = 10_000;
     const grace = mode.endsWith("grace");
-    const emitsEnd = terminal !== "failed";
+    const restart = mode.startsWith("restart");
+    const emitsEnd = terminal !== "failed" && mode !== "restart before end";
     const timed = terminal !== "aborted";
     const budgetExpires = terminal === "timeout";
     if (timed) {
@@ -331,7 +341,7 @@ it.each(approvalCases)(
           expect(subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
         }
       } else {
-        controller.abort();
+        controller.abort(restart ? createAgentRunRestartAbortError() : undefined);
         expect(subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
       }
       vi.useRealTimers();
@@ -369,8 +379,14 @@ it.each(approvalCases)(
           executionStarted: false,
           errorCode: "approval_delivery_unconfirmed",
         });
+        const outcome = resolveEmbeddedRunAttemptTerminalOutcome({
+          attempt: result,
+          assistant: result.lastAssistant,
+          abortSignal: controller.signal,
+        });
         const payloads = buildEmbeddedRunPayloads({
           sessionKey: "agent:main:triage:cleanup",
+          runStopReason: outcome.stopReason,
           assistantTexts: result.assistantTexts,
           lastAssistant: result.lastAssistant,
           sourceReplyDeliveryState: result.sourceReplyDeliveryState,
@@ -379,11 +395,24 @@ it.each(approvalCases)(
         const warning = expect.objectContaining({
           text: expect.stringContaining("delivery is unconfirmed"),
         });
-        const expected = recovered ? [expect.objectContaining({ text: answer })] : [];
-        if (mode !== "abort before end" && (!recovered || !emitsEnd)) {
-          expected.push(warning);
+        if (restart) {
+          expect(outcome.stopReason).toBe("restart");
+          expect(payloads).toHaveLength(1);
+          const status = expectDefined(payloads[0], "restart status");
+          expect(getReplyPayloadMetadata(status)?.hostNotice).toBe(true);
+          expect(status.text).toContain("Gateway restarting…");
+          if (emitsEnd) {
+            expect(status.text).toBe("Gateway restarting…");
+          } else {
+            expect(status).toEqual(warning);
+          }
+        } else {
+          const expected = recovered ? [expect.objectContaining({ text: answer })] : [];
+          if (mode !== "abort before end" && (!recovered || !emitsEnd)) {
+            expected.push(warning);
+          }
+          expect(payloads).toEqual(expected);
         }
-        expect(payloads).toEqual(expected);
       }
       if (emitsEnd) {
         expect(lifecycle).toEqual([

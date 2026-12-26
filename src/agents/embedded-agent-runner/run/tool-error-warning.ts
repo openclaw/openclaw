@@ -120,8 +120,15 @@ export function createToolFailureWarningPayload(params: {
   verboseLevel?: VerboseLevel;
   useMarkdown: boolean;
 }): ReplyPayload | undefined {
+  const unreported = params.lastToolError.approvalDeliveryUnreported
+    ? UNCONFIRMED_APPROVAL_DELIVERY.error
+    : undefined;
   if (params.runStopReason === "restart") {
-    return setReplyPayloadMetadata({ text: "Gateway restarting…" }, { hostNotice: true });
+    const status = "Gateway restarting…";
+    return setReplyPayloadMetadata(
+      { text: unreported ? [status, unreported].join("\n") : status },
+      { hostNotice: true },
+    );
   }
   const warning = buildFailureWarning({
     lastToolError: params.lastToolError,
@@ -132,10 +139,7 @@ export function createToolFailureWarningPayload(params: {
   const text =
     warning && params.lastToolError.approvalDeliveryUnconfirmed
       ? [warning, UNCONFIRMED_APPROVAL_DELIVERY.error].join("\n")
-      : (warning ??
-        (params.lastToolError.approvalDeliveryUnreported
-          ? "⚠️ " + UNCONFIRMED_APPROVAL_DELIVERY.error
-          : undefined));
+      : (warning ?? (unreported ? "⚠️ " + unreported : undefined));
   return text
     ? setReplyPayloadMetadata(
         { text, isError: true },
