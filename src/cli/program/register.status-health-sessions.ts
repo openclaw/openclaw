@@ -498,30 +498,44 @@ export function registerStatusHealthSessionsCommands(program: Command) {
         )}`,
     )
     .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))
-    .action(async (key: string, opts, command) => {
-      const parentOpts = command.parent?.opts() as SessionsListCliOptions | undefined;
-      rejectUnsupportedSessionsParentOptions(
-        "force-kill",
-        parentOpts,
-        ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
-        "the gateway resolves the target session from <key> and --agent",
-      );
-      await runCommandWithRuntime(defaultRuntime, async () => {
-        const { sessionsForceKillCommand } = await import("../../commands/sessions-force-kill.js");
-        await sessionsForceKillCommand(
-          {
-            key,
-            agent: (opts.agent as string | undefined) ?? parentOpts?.agent,
-            timeout: opts.timeout as string | undefined,
-            url: opts.url as string | undefined,
-            token: opts.token as string | undefined,
-            password: opts.password as string | undefined,
-            json: Boolean(opts.json || parentOpts?.json),
-          },
-          defaultRuntime,
+    .action(
+      async (
+        key: string,
+        opts: {
+          agent?: string;
+          timeout?: string;
+          url?: string;
+          token?: string;
+          password?: string;
+          json?: boolean;
+        },
+        command: Command,
+      ) => {
+        const parentOpts = command.parent?.opts<SessionsListCliOptions>();
+        rejectUnsupportedSessionsParentOptions(
+          "force-kill",
+          parentOpts,
+          ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
+          "the gateway resolves the target session from <key> and --agent",
         );
-      });
-    });
+        await runCommandWithRuntime(defaultRuntime, async () => {
+          const { sessionsForceKillCommand } =
+            await import("../../commands/sessions-force-kill.js");
+          await sessionsForceKillCommand(
+            {
+              key,
+              agent: opts.agent ?? parentOpts?.agent,
+              timeout: opts.timeout,
+              url: opts.url,
+              token: opts.token,
+              password: opts.password,
+              json: Boolean(opts.json || parentOpts?.json),
+            },
+            defaultRuntime,
+          );
+        });
+      },
+    );
 
   addSessionsGatewayOptions(sessionsCmd.command("compact <key>"))
     .description("Compact a stored session transcript via the running gateway")

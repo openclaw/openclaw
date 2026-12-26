@@ -277,11 +277,6 @@ A session belongs to the group in its `category`.
 
 These do not stop an interactive child chat. Stop that chat itself.
 
-For emergencies, `sessions.forceKill { key, agentId? }` (`operator.admin`) ends the
-session's turn, queued inputs and subagents without waiting for them and keeps finished
-subagent results out of the chat. It returns `INVALID_REQUEST` when the session isn't
-running. See [force-kill](/cli/sessions#force-kill).
-
 `aborted: true` means something was cancelled, including queued input. `runIds` can be empty and
 `abortedRunId` can be `null`. If the run had already finished, `status` is `"no-active-run"`.
 

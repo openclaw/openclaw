@@ -8,6 +8,7 @@ import {
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 
 const reaped = vi.hoisted(() => ({ calls: [] as string[] }));
+// mock-isolation: the background cascade needs a subagent registry and state database.
 vi.mock("../agents/subagents/cancel-descendants.js", () => ({
   abortControlledSubagents: async (params: { sessionKey: string }) => {
     reaped.calls.push(params.sessionKey);

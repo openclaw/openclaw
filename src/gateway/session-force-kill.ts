@@ -137,10 +137,11 @@ export function forceKillSession(params: {
     }
   }
 
-  const sessionId = candidates
+  const rootOperation = candidates
     .filter((candidate) => candidate.aliases.has(sessionKey))
     .flatMap((candidate) => candidate.capture.operations)
-    .find((operation) => operation.key === sessionKey)?.sessionId;
+    .find((operation) => operation.key === sessionKey);
+  const sessionId = rootOperation?.sessionId;
   void reap({ cfg: params.cfg, sessionKey, agentId, sessionId, mark, held });
 
   return {

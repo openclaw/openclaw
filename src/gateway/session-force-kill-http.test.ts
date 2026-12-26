@@ -17,6 +17,7 @@ const forceKillMock = vi.fn();
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => cfg }));
 // mock-isolation: Inject authorization outcomes at the HTTP handler boundary.
 vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: authMock }));
+// mock-isolation: route tests check authorization without stopping real sessions.
 vi.mock("./session-force-kill.js", () => ({ forceKillSession: forceKillMock }));
 
 const { handleSessionForceKillHttpRequest } = await import("./session-force-kill-http.js");
