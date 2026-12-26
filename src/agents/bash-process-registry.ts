@@ -19,6 +19,7 @@ import type {
   ProcessRunActivity,
   TerminationReason,
 } from "../process/supervisor/types.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { notifyListeners } from "../shared/listeners.js";
@@ -32,7 +33,7 @@ import {
 } from "./bash-process-output.js";
 import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
-import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import { clampWithDefault, formatProcessListLabel, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 
 export { tail } from "./bash-process-output.js";
@@ -42,6 +43,8 @@ const MIN_JOB_TTL_MS = 60 * 1000;
 const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
+const MAX_UNREAD_SCOPES = 128;
+const MAX_UNREAD_EXITS_PER_SCOPE = 128;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
 
 function clampTtl(value: number | undefined) {
@@ -539,6 +542,7 @@ export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): voi
   if (retiredScopes.size === 0) {
     return;
   }
+  sweepUnreadExits(Date.now(), retiredScopes);
   for (const [id, session] of finishedSessions) {
     if (session.scopeKey && retiredScopes.has(session.scopeKey)) {
       deleteFinishedSession(id);
@@ -739,6 +743,7 @@ export function markCancellationRequested(session: ProcessSession) {
     return;
   }
   session.cancellationRequested = true;
+  forgetUnreadExit(session);
   if (session.backgrounded) {
     queueProcessChange(session);
   }
@@ -801,6 +806,7 @@ export function acknowledgeNotifyOnExitFrom(
 ): void {
   if (!session.mcpTask && matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
+    forgetUnreadExit(session);
     removeNotifyOnExit(session);
   }
 }
@@ -894,6 +900,116 @@ function moveToFinished(session: ProcessSession) {
   pruneFinishedSessions();
 }
 
+export type TaskCommandOwner = Pick<
+  ProcessSession,
+  | "scopeKey"
+  | "sessionKey"
+  | "startedByTaskRunId"
+  | "startedByRunId"
+  | "taskOwnershipChecked"
+  | "pendingSubagentTask"
+  | "startedAt"
+>;
+
+type PrunedExit = TaskCommandOwner &
+  Pick<ProcessSession, "exitCode" | "exitSignal"> & {
+    label: string;
+    id: string;
+    endedAt: number;
+    expiresAt: number;
+  };
+
+const unreadExits = new Map<string, Map<number, PrunedExit>>();
+let nextUnreadExpiry = Infinity;
+
+function sweepUnreadExits(now: number, retiredScopes?: Set<string>) {
+  nextUnreadExpiry = Infinity;
+  for (const [scope, exits] of unreadExits) {
+    for (const [order, exit] of exits) {
+      if (
+        exit.expiresAt <= now ||
+        retiredScopes?.has(scope) ||
+        (exit.scopeKey && retiredScopes?.has(exit.scopeKey))
+      ) {
+        exits.delete(order);
+      } else {
+        nextUnreadExpiry = Math.min(nextUnreadExpiry, exit.expiresAt);
+      }
+    }
+    if (!exits.size) {
+      unreadExits.delete(scope);
+    }
+  }
+}
+
+function rememberUnreadExit(session: ProcessSession & { endedAt: number; expiresAt: number }) {
+  const scope = session.sessionKey ?? session.scopeKey;
+  if (
+    !scope ||
+    !isSubagentSessionKey(scope) ||
+    !session.backgrounded ||
+    session.cancellationRequested ||
+    session.requestCancelled ||
+    session.durable?.restoredResult ||
+    hasDeliveredExit(session) ||
+    (session.taskOwnershipChecked && !session.startedByTaskRunId && !session.pendingSubagentTask)
+  ) {
+    return;
+  }
+  const exits = unreadExits.get(scope) ?? new Map<number, PrunedExit>();
+  unreadExits.delete(scope);
+  unreadExits.set(scope, exits);
+  if (unreadExits.size > MAX_UNREAD_SCOPES) {
+    unreadExits.delete(unreadExits.keys().next().value!);
+  }
+  const summary: PrunedExit = {
+    scopeKey: session.scopeKey,
+    sessionKey: session.sessionKey,
+    startedAt: session.startedAt,
+    startedByTaskRunId: session.startedByTaskRunId,
+    pendingSubagentTask: session.pendingSubagentTask,
+    startedByRunId: session.startedByRunId,
+    taskOwnershipChecked: session.taskOwnershipChecked,
+    label: formatProcessListLabel(session.command),
+    id: session.id,
+    exitCode: session.exitCode,
+    exitSignal: session.exitSignal,
+    endedAt: session.endedAt,
+    expiresAt: session.expiresAt,
+  };
+  const order = processSessionStartOrders.get(session)!;
+  processSessionStartOrders.set(summary, order);
+  exits.set(order, summary);
+  nextUnreadExpiry = Math.min(nextUnreadExpiry, summary.expiresAt);
+  if (exits.size > MAX_UNREAD_EXITS_PER_SCOPE) {
+    exits.delete(exits.keys().next().value!);
+  }
+}
+
+function forgetUnreadExit(session: ProcessSession) {
+  const scope = session.sessionKey ?? session.scopeKey;
+  const exits = scope ? unreadExits.get(scope) : undefined;
+  if (scope && exits?.delete(processSessionStartOrders.get(session)!) && !exits.size) {
+    unreadExits.delete(scope);
+  }
+}
+
+export function listUnreadExitSummaries(scope: string): PrunedExit[] {
+  return [...(unreadExits.get(scope)?.values() ?? [])];
+}
+
+export function listPrunedTaskExits(scope: string) {
+  const now = Date.now();
+  return listUnreadExitSummaries(scope).filter((exit) => {
+    const active = activeExecSessions.get(exit.id);
+    return (
+      exit.expiresAt > now &&
+      (!active ||
+        processSessionStartOrders.get(active.session) !== processSessionStartOrders.get(exit))
+    );
+  });
+}
+
 function pruneFinishedSessions(): void {
   const newest = [...finishedSessions.keys()].at(-1);
   for (const [id, retained] of finishedSessions) {
@@ -905,6 +1021,7 @@ function pruneFinishedSessions(): void {
       break;
     }
     if (id !== newest && !awaitsRunDelivery(retained)) {
+      rememberUnreadExit(retained);
       deleteFinishedSession(id);
     }
   }
@@ -979,6 +1096,7 @@ const adoptedExitNotices = new WeakSet<ProcessSession>();
 
 export function markExitNoticeAdopted(session: ProcessSession): void {
   adoptedExitNotices.add(session);
+  forgetUnreadExit(session);
 }
 
 export function hasDeliveredExit(session: ProcessSession): boolean {
@@ -1012,6 +1130,8 @@ function resetProcessRegistryForTests() {
   pendingChanges.clear();
   runningSessions.clear();
   finishedSessions.clear();
+  unreadExits.clear();
+  nextUnreadExpiry = Infinity;
   processSessionStartOrders = new WeakMap();
   nextProcessSessionStartOrder = 0;
   finishedSessionOutputChars = 0;
@@ -1031,7 +1151,10 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 
 function scheduleSweeper() {
   const now = Date.now();
-  let nextExpiration = Number.POSITIVE_INFINITY;
+  if (now >= nextUnreadExpiry) {
+    sweepUnreadExits(now);
+  }
+  let nextExpiration = nextUnreadExpiry;
   for (const [id, session] of finishedSessions) {
     if (session.expiresAt <= now) {
       if (!awaitsRunDelivery(session)) {

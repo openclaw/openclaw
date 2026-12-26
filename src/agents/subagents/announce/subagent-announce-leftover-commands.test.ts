@@ -5,7 +5,11 @@ import {
   resetSystemEventsForTest,
 } from "../../../infra/system-events.js";
 import {
+  acknowledgeNotifyOnExitFrom,
   addSession,
+  clearFinishedSessionsForScopes,
+  getFinishedSession,
+  listFinishedSessions,
   markBackgrounded,
   markExited,
   type ProcessSession,
@@ -14,6 +18,7 @@ import { createProcessSessionFixture } from "../../bash-process-registry.test-he
 import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import { maybeNotifyOnExit } from "../../bash-tools.exec-notify.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { settlePendingSubagentProcessTask } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "../registry/subagent-registry.test-helpers.js";
 import { readChildCompletionFindings } from "./subagent-announce-output.js";
@@ -34,12 +39,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function startCommand(id: string, command: string, at: number): ProcessSession {
+function startCommand(
+  id: string,
+  command: string,
+  at: number,
+  scope = childSessionKey,
+): ProcessSession {
   vi.setSystemTime(at);
   const session = createProcessSessionFixture({ id, command, startedAt: at });
   Object.assign(session, {
-    scopeKey: childSessionKey,
-    sessionKey: childSessionKey,
+    scopeKey: scope,
+    sessionKey: scope,
     agentId: "main",
   });
   addSession(session);
@@ -55,7 +65,7 @@ function exitCommand(session: ProcessSession, code: number, at: number) {
 async function readFindings(
   overrides: Partial<Parameters<typeof createSubagentRunRecord>[0]> = {},
 ) {
-  vi.setSystemTime(endedAt + 5_000);
+  vi.setSystemTime(Math.max(Date.now(), endedAt + 5_000));
   seedSubagentRunForReadTest({
     runId: "leftover-run",
     childSessionKey,
@@ -128,4 +138,98 @@ it("counts an exit notice the child's turn adopted as received, and reports noth
 
   startCommand("tests", "bash scripts/run-tests.sh", startedAt + 10_000);
   expect(await readFindings({ spawnMode: "session" })).not.toContain("Commands left behind");
+});
+
+function finishUnrelatedCommands(count: number) {
+  for (let i = 0; i < count; i++) {
+    const noise = startCommand("noise-" + i, "unrelated", startedAt + 10 + i, "agent:main:main");
+    exitCommand(noise, 0, startedAt + 11 + i);
+  }
+}
+
+it("keeps unread exits in the parent's report when other sessions evict the output", async () => {
+  const lint = startCommand("lint", "pnpm lint", startedAt);
+  lint.startedByTaskRunId = "leftover-run";
+  exitCommand(lint, 3, startedAt + 1);
+  const other = startCommand("other", "pnpm other", startedAt + 2);
+  other.startedByTaskRunId = "other-run";
+  exitCommand(other, 1, startedAt + 3);
+  const build = startCommand("build", "pnpm build", startedAt + 4);
+  exitCommand(build, 2, startedAt + 5);
+  await maybeNotifyOnExit(build, "failed", true);
+  finishUnrelatedCommands(50);
+  expect(listFinishedSessions()).toHaveLength(50);
+  expect(getFinishedSession(lint.id)).toBeUndefined();
+  const text = await readFindings();
+  expect(text).toContain("- pnpm lint (code 3)\n- pnpm build (code 2)");
+  expect(text).not.toContain("pnpm other");
+
+  adoptSelectedSystemEventEntries(childSessionKey, peekSystemEventEntries(childSessionKey));
+  const afterDelivery = await readFindings();
+  expect(afterDelivery).toContain("- pnpm lint (code 3)");
+  expect(afterDelivery).not.toContain("pnpm build");
+  clearFinishedSessionsForScopes([childSessionKey]);
+  expect(await readFindings()).not.toContain("Commands left behind");
+});
+
+it("counts pruned and retained results together until the original expiry", async () => {
+  for (let i = 0; i < 6; i++) {
+    exitCommand(startCommand("check-" + i, "check " + i, startedAt + i), i, startedAt + i + 1);
+  }
+  finishUnrelatedCommands(49);
+  expect(getFinishedSession("check-4")).toBeUndefined();
+  const retained = getFinishedSession("check-5")!;
+  const text = await readFindings();
+  expect(text).toContain("- check 0 (code 0)");
+  expect(text).toContain("- check 4 (code 4)\n- 1 more not shown");
+  vi.setSystemTime(retained.expiresAt - 1);
+  const beforeLastExpiry = await readFindings();
+  expect(beforeLastExpiry).toContain("- check 5 (code 5)");
+  expect(beforeLastExpiry).not.toContain("- check 4");
+  expect(beforeLastExpiry).not.toContain("more not shown");
+});
+
+it("drops an evicted exit whose pending task lookup is rejected", async () => {
+  const lint = startCommand("lint", "pnpm lint", startedAt);
+  lint.taskOwnershipChecked = true;
+  lint.pendingSubagentTask = {
+    taskRunId: "leftover-run",
+    runtimeKey: {},
+    binding: Promise.resolve(true),
+  };
+  exitCommand(lint, 3, startedAt + 1);
+  finishUnrelatedCommands(50);
+  expect(await readFindings()).toContain("- pnpm lint (code 3)");
+
+  settlePendingSubagentProcessTask(lint);
+  await vi.waitFor(() => expect(lint.pendingSubagentTask).toBeUndefined());
+  expect(await readFindings()).not.toContain("Commands left behind");
+});
+
+it("lists an evicted command that exited at task end under its status", async () => {
+  const lint = startCommand("lint", "pnpm lint", startedAt);
+  exitCommand(lint, 3, endedAt);
+  finishUnrelatedCommands(50);
+  expect(getFinishedSession(lint.id)).toBeUndefined();
+  const text = await readFindings();
+  expect(text).toMatch(/Command status:\n- pnpm lint \(ran \w+, exited, code 3\)/);
+  expect(text).not.toContain("never received the result");
+});
+
+it("frees the place of a subagent whose evicted exits were all read", async () => {
+  exitCommand(startCommand("lint", "pnpm lint", startedAt), 3, startedAt + 1);
+  const read = Array.from({ length: 127 }, (_, i) => {
+    const scope = `agent:main:subagent:read-${i}`;
+    const session = startCommand(`read-${i}`, "pnpm read", startedAt + 2 + i, scope);
+    exitCommand(session, 0, startedAt + 3 + i);
+    return session;
+  });
+  finishUnrelatedCommands(50);
+  for (const session of read) {
+    acknowledgeNotifyOnExitFrom(session, { agentId: "main", sessionKey: session.sessionKey! });
+  }
+  const last = startCommand("last", "pnpm last", startedAt + 200, "agent:main:subagent:last");
+  exitCommand(last, 1, startedAt + 201);
+  finishUnrelatedCommands(100);
+  expect(await readFindings()).toContain("- pnpm lint (code 3)");
 });
