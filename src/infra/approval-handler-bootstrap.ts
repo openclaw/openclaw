@@ -49,10 +49,15 @@ export async function startChannelApprovalHandlerBootstrap(params: {
   accountId: string;
   channelRuntime?: ChannelRuntimeSurface;
   gatewayRuntime?: GatewayNativeApprovalRuntime;
+  abortSignal?: AbortSignal;
   logger?: ReturnType<typeof createSubsystemLogger>;
 }): Promise<() => Promise<void>> {
   const capability = resolveChannelApprovalCapability(params.plugin);
-  if (!(capability?.nativeRuntimeAsync ?? capability?.nativeRuntime) || !params.channelRuntime) {
+  if (
+    !(capability?.nativeRuntimeAsync ?? capability?.nativeRuntime) ||
+    !params.channelRuntime ||
+    params.abortSignal?.aborted
+  ) {
     return async () => {};
   }
 
@@ -74,11 +79,18 @@ export async function startChannelApprovalHandlerBootstrap(params: {
     retryJob = undefined;
   };
 
+  let stopping: Promise<void> | undefined;
   const stopHandler = async () => {
     const handler = activeHandler;
+    if (!handler) {
+      return stopping;
+    }
     activeHandler = null;
-    if (handler) {
-      await handler.stop();
+    stopping = handler.stop();
+    try {
+      await stopping;
+    } finally {
+      stopping = undefined;
     }
   };
 
@@ -108,11 +120,10 @@ export async function startChannelApprovalHandlerBootstrap(params: {
       await withGatewayNativeApprovalRuntime(params.gatewayRuntime, () => handler.start());
     } catch (error) {
       if (activeHandler === handler) {
-        activeHandler = null;
+        await stopHandler().catch((stopError: unknown) => {
+          logger.error(`failed to clean up native approval handler: ${String(stopError)}`);
+        });
       }
-      await handler.stop().catch((stopError: unknown) => {
-        logger.error(`failed to clean up native approval handler: ${String(stopError)}`);
-      });
       throw error;
     }
   };
@@ -130,6 +141,9 @@ export async function startChannelApprovalHandlerBootstrap(params: {
     try {
       await startHandlerForContext(context);
     } catch (error) {
+      if (context !== currentContext()) {
+        return;
+      }
       if (isExecApprovalChannelRuntimeTerminalStartError(error)) {
         logger.error(`native approval handler disabled: ${String(error)}`);
         return;
@@ -164,10 +178,19 @@ export async function startChannelApprovalHandlerBootstrap(params: {
 
   spawn("failed to start native approval handler", startRegisteredHandler());
 
-  return async () => {
-    stopped = true;
-    unsubscribe();
-    cancelRetry();
-    await stopHandler();
+  const cleanup = () => {
+    if (!stopped) {
+      stopped = true;
+      params.abortSignal?.removeEventListener("abort", onAbort);
+      unsubscribe();
+      cancelRetry();
+    }
+    return stopHandler();
   };
+  const onAbort = () => spawn("failed to stop aborted native approval handler", cleanup());
+  params.abortSignal?.addEventListener("abort", onAbort, { once: true });
+  if (params.abortSignal?.aborted) {
+    await cleanup();
+  }
+  return cleanup;
 }

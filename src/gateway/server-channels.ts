@@ -644,6 +644,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                   accountId: id,
                   channelRuntime: channelRuntimeForTask,
                   gatewayRuntime: opts.getNativeApprovalRuntime?.(),
+                  abortSignal: abort.signal,
                   logger: log,
                 }),
             );
