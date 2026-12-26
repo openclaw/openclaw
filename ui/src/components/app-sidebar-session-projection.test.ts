@@ -399,7 +399,7 @@ describe("pages of cached rows", () => {
   const rows = Array.from({ length: 60 }, (_, index) => sessionRow(`row-${index}`));
   const keys = rows.map(({ key }) => key);
   const visited = [...keys.slice(0, 15), keys[30]];
-  const cached = (activeKey: string, overrides: Partial<ProjectionInput> = {}) =>
+  const cached = (activeKey: string | null, overrides: Partial<ProjectionInput> = {}) =>
     projection
       .pageCachedSections(
         [{ id: "ungrouped", rows }],
@@ -431,6 +431,16 @@ describe("pages of cached rows", () => {
       cached(keys[index]!, { collapsedSections });
     }
     expect(live({ collapsedSections })).toEqual(visited);
+  });
+
+  it.each([
+    [30, 0],
+    [0, 30],
+  ])("stay while a chat switch has no route yet (%i, then %i)", (from, to) => {
+    for (const activeKey of [keys[0]!, keys[from]!, null, keys[to]!]) {
+      cached(activeKey);
+    }
+    expect(cached(keys[to]!)).toEqual(visited);
   });
 
   it("start again after Collapse", () => {

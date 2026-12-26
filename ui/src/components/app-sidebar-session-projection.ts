@@ -795,9 +795,13 @@ export class SidebarSessionProjection {
         previousWindows.get(section.id),
         (row) => row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route),
       );
-      // Startup draws once before the route is known; that draw must not widen a page.
-      if (route.activeKey !== null) {
-        this.#stickySections.set(section.id, new Set(rows.map((row) => row.key)));
+      // A draw before the route is known, at startup or in a chat switch, changes no window.
+      const window =
+        route.activeKey === null
+          ? previousWindows.get(section.id)
+          : new Set(rows.map((row) => row.key));
+      if (window) {
+        this.#stickySections.set(section.id, window);
       }
       return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
     });
