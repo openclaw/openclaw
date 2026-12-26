@@ -59,7 +59,7 @@ import {
   refuseHeadlessPasskeyDialogs,
 } from "./pw-session-webauthn.js";
 import { detachTabAudio, restoreTabAudio } from "./pw-tab-audio.js";
-import { sandboxDownloadDirs } from "./sandbox-downloads.js";
+import { sandboxDownloadDir } from "./sandbox-downloads.js";
 
 export { pageTargetInfo } from "./pw-session-page-target.js";
 
@@ -416,7 +416,7 @@ export async function connectBrowser(
                 headers,
                 lookup,
                 ...(engine ? { engine } : {}),
-                downloadDir: sandboxDownloadDirs.get(normalized),
+                downloadDir: sandboxDownloadDir(normalized),
                 noDefaults: isExtensionRelayCdpUrl(normalized),
               });
             }),

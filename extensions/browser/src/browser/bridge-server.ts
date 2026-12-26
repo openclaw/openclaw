@@ -16,7 +16,7 @@ import type { ResolvedBrowserConfig } from "./config.js";
 import { listenBrowserHttpServer } from "./http-listen.js";
 import { normalizeCdpUrl } from "./pw-session-state.js";
 import { stopBrowserBridgeRuntime } from "./runtime-lifecycle.js";
-import { sandboxDownloadDirs } from "./sandbox-downloads.js";
+import { releaseSandboxDownloadDirs, retainSandboxDownloadDir } from "./sandbox-downloads.js";
 import type { BrowserServerState, ProfileContext } from "./server-context.js";
 import {
   hasVerifiedBrowserAuth,
@@ -180,7 +180,7 @@ export async function startBrowserBridgeServer(params: {
   if (params.resolveSandboxNoVncToken) {
     for (const { cdpUrl } of Object.values(state.resolved.profiles)) {
       if (cdpUrl) {
-        sandboxDownloadDirs.set(normalizeCdpUrl(cdpUrl), "/tmp/openclaw-downloads");
+        retainSandboxDownloadDir(normalizeCdpUrl(cdpUrl), server);
       }
     }
   }
@@ -222,6 +222,7 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
   if (failed) {
     throw failed.reason;
   }
+  releaseSandboxDownloadDirs(server);
   bridgeStates.delete(server);
 }
 

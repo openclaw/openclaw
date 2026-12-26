@@ -16,6 +16,11 @@ export class DownloadGoneError extends Error {}
 class DownloadOpenError extends Error {}
 const OPEN_FAILED = "Could not open the download. Close any dialog, then try again.";
 const SETUP_TIMEOUT_MS = 5_000;
+const unreadDownloads = new WeakSet<Download>();
+
+export function canReadDownloadAgain(download: Download): boolean {
+  return unreadDownloads.has(download);
+}
 
 type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
@@ -76,9 +81,13 @@ async function isBrowserFileGone(
   browserPath: string,
 ) {
   await send("DOM.setFileInputFiles", { objectId, files: [browserPath] });
-  const functionDeclaration = "function() { return this.files[0].size; }";
-  const request = { objectId, functionDeclaration, returnByValue: true };
-  return (await send("Runtime.callFunctionOn", request)).result.value === 0;
+  const functionDeclaration = `function() {
+    const file = this.files[0];
+    const missing = (error) => error.name === "NotFoundError";
+    return file.size === 0 && file.arrayBuffer().then(() => false, missing);
+  }`;
+  const request = { objectId, functionDeclaration, returnByValue: true, awaitPromise: true };
+  return (await send("Runtime.callFunctionOn", request)).result.value === true;
 }
 
 async function* readBrowserFile(send: CDPSession["send"], file: string, signal?: AbortSignal) {
@@ -185,10 +194,17 @@ export async function saveBrowserDownload(
     !requestedPath &&
     path.resolve(implicitRoot) === path.resolve(DEFAULT_DOWNLOAD_DIR)
   ) {
-    const result = await opts.pendingDownload.saved;
-    opts.signal?.throwIfAborted();
-    onReadyToPublish?.();
-    return result;
+    const result = await opts.pendingDownload.saved.catch((error: unknown) => {
+      if (!canReadDownloadAgain(download)) {
+        throw error;
+      }
+      return undefined;
+    });
+    if (result) {
+      opts.signal?.throwIfAborted();
+      onReadyToPublish?.();
+      return result;
+    }
   }
   const managedPath = requestedPath || buildManagedDownloadPath(implicitRoot, suggestedFilename);
   const savedPath = await writeExternalFileWithinOutputRoot({
@@ -210,7 +226,14 @@ export async function saveBrowserDownload(
           throw error;
         }
         const reading = copyFromBrowser(download.page(), file, tempPath, signal);
-        await racePromiseWithAbortSignal(reading, signal, (aborted) => aborted.reason);
+        await racePromiseWithAbortSignal(reading, signal, (aborted) => aborted.reason).catch(
+          (cause: unknown) => {
+            if (!(cause instanceof DownloadGoneError)) {
+              unreadDownloads.add(download);
+            }
+            throw cause;
+          },
+        );
       });
       opts.signal?.throwIfAborted();
       onReadyToPublish?.();

@@ -230,7 +230,7 @@ describe("downloads that finish on the browser's own filesystem", () => {
           throw new Error(attached ? "Protocol error (IO.read): Read failed" : "Session closed");
         }
         if (method === "Runtime.callFunctionOn" && params && "returnByValue" in params) {
-          return { result: { value: browser.files.includes(selected) ? contents.length : 0 } };
+          return { result: { value: !browser.files.includes(selected) } };
         }
         browser.streamOpen = method === "IO.read" || (browser.streamOpen && method !== "IO.close");
         if (method === "IO.read") {
@@ -303,6 +303,26 @@ describe("downloads that finish on the browser's own filesystem", () => {
     await wait();
     await expect(fs.readFile(output)).resolves.toEqual(contents);
   });
+
+  it.each([{ destination: "named" }, { destination: "default" }])(
+    "keeps a late download whose first copy fails, for a $destination wait",
+    async ({ destination }) => {
+      let failing = true;
+      const { state, emit, rootDir } = await openRemotePage(async () => {
+        if (failing) {
+          failing = false;
+          throw new Error("Protocol error (IO.read): Read failed");
+        }
+      });
+      emit();
+      await expect(state.unreportedDownloads![0]!.saved).rejects.toThrow("Read failed");
+      const named = destination === "named" ? { rootDir, path: path.join(rootDir, "a.bin") } : {};
+      const result = await waitForDownloadViaPlaywright({ ...target, ...named });
+      onTestFinished(async () => await fs.rm(result.path, { force: true }));
+      await expect(fs.readFile(result.path)).resolves.toEqual(contents);
+      expect(state.unreportedDownloads).toEqual([]);
+    },
+  );
 
   it.each([{ closes: "before" }, { closes: "during" }])(
     "saves a download whose tab closes $closes the copy",

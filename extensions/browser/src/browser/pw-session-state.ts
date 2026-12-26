@@ -9,7 +9,7 @@ import {
   currentBrowserObservationSource,
   currentBrowserObservationTargetId,
 } from "./cdp-observation-source.js";
-import { saveBrowserDownload } from "./pw-download-capture.js";
+import { canReadDownloadAgain, saveBrowserDownload } from "./pw-download-capture.js";
 import {
   MAX_CONSOLE_MESSAGES,
   MAX_PAGE_ERRORS,
@@ -234,6 +234,9 @@ export function ensurePageState(page: Page): PageState {
     const browserPath = download.path?.bind(download);
     const managedSave = saveBrowserDownload(download, actionCapture);
     managedSave.catch(() => {
+      if (canReadDownloadAgain(download)) {
+        return;
+      }
       const unreported = state.unreportedDownloads;
       const index = unreported?.findIndex((entry) => entry.saved === managedSave) ?? -1;
       if (index >= 0) {
