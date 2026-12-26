@@ -95,12 +95,17 @@ it("retains connection guidance without treating DNS as an error code", () => {
   expect(isKnownTransportErrorCode("DNS")).toBe(false);
 });
 
+const ORDINARY_REFUSAL =
+  "The AI model declined to answer. This can happen with ordinary requests, so please try again.";
+
 it.each([
   [
     "misalignment",
     "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
-  ["bio", "The provider refused this request (category: bio). Revise the request and try again."],
+  ["bio", ORDINARY_REFUSAL],
+  [undefined, ORDINARY_REFUSAL],
+  ["bio\nprivate upstream detail", ORDINARY_REFUSAL],
 ])("formats %s refusal guidance", (category, expected) => {
   const diagnostics = [{ type: "provider_refusal", details: { category } }];
   expect(formatRefusal({ diagnostics })).toBe(expected);
@@ -124,12 +129,8 @@ it.each([
 });
 
 it("leaves paraphrased refusal reminders out of canonical notice copy", () => {
-  expect(isProviderRefusalNoticeText("The provider refused this request.")).toBe(false);
-  expect(
-    isProviderRefusalNoticeText(
-      "Note: The provider refused this request. Revise the request and try again.",
-    ),
-  ).toBe(false);
+  expect(isProviderRefusalNoticeText("The AI model declined to answer.")).toBe(false);
+  expect(isProviderRefusalNoticeText(`Note: ${ORDINARY_REFUSAL}`)).toBe(false);
   expect(
     isProviderRefusalNoticeText("The provider stopped this request as a safety precaution."),
   ).toBe(false);

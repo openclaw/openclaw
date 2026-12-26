@@ -15,7 +15,7 @@ import { listenLoopback, sendChat } from "./gateway-recovery.test-support.js";
 
 const REFUSAL_EXPLANATION = "Service unavailable. Try again.";
 const REFUSAL_TEXT =
-  "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+  "The AI model declined to answer. This can happen with ordinary requests, so please try again.";
 const REFUSAL_NOTICE = `Your request couldn't be completed: ${REFUSAL_TEXT}`;
 
 type GatewayHistory = {
