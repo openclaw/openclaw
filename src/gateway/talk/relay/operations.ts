@@ -414,7 +414,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
       }
     }
     if (text && speak) {
-      speak(text);
+      speak(text, !final);
     } else if (text) {
       replies?.push(text);
     }

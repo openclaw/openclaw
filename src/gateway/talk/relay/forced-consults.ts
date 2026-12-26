@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  buildRealtimeVoiceAgentConsultProgressPrompt,
   buildRealtimeVoiceAgentConsultSpeechPrompt,
   buildRealtimeVoiceAgentConsultWorkingResponse,
 } from "../../../talk/agent-consult-tool.js";
@@ -50,10 +51,15 @@ export function speakConsultReply(
   text: string,
   replies?: string[],
   maxChars = Number.MAX_SAFE_INTEGER,
+  progress = false,
 ): void {
   const reply =
     readSpeakableRealtimeVoiceToolResult(omitSpokenReplies(text, replies), { maxChars }) ?? text;
-  session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(reply));
+  session.bridge.sendUserMessage(
+    progress
+      ? buildRealtimeVoiceAgentConsultProgressPrompt(reply)
+      : buildRealtimeVoiceAgentConsultSpeechPrompt(reply),
+  );
   if (replies) {
     replies.push(reply);
     session.outputOwnership.onSpeechLost(() => replies.splice(replies.lastIndexOf(reply), 1));
@@ -400,7 +406,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const replies = session.activeAgentToolCalls.get(callId)?.steeredReplies;
   const speakReply = (reply: string) =>
     speakForcedConsult(session, forcedConsult, () =>
-      speakConsultReply(session, reply, replies, FORCED_CONSULT_RESULT_MAX_CHARS),
+      speakConsultReply(session, reply, replies, FORCED_CONSULT_RESULT_MAX_CHARS, !final),
     );
   const providerOptions = suppressedToolResultOptions(session);
   const openNativeCallIds = session.harness.forcedConsults

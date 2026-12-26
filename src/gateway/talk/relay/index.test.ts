@@ -31,6 +31,7 @@ import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events
 import { drainGlobalSingletonLifecycleState } from "../../../shared/global-singleton.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
+import { REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION as PROGRESS_INSTRUCTION } from "../../../talk/agent-consult-tool.js";
 import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import type { RealtimeVoiceBridgeCreateRequest } from "../../../talk/provider-contexts.js";
 import { resolveRealtimeVoiceProviderCapabilitiesAsync } from "../../../talk/provider-resolver.js";
@@ -1705,6 +1706,30 @@ describe("talk realtime gateway relay", () => {
     }
 
     it.each(["forced", "native"] as const)(
+      "asks the voice to speak a progress line only if it answers the question (%s)",
+      async (start) => {
+        const fixture = await createSteered(start);
+        fixture.followUp();
+        fixture.reply("Checking the notes");
+        await fixture.finishSpeaking();
+        await fixture.finalAnswer("Storage check done");
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        const sent = [
+          ...fixture.sendUserMessage.mock.calls.map(([text]) => text),
+          ...fixture.bridge.submitToolResult.mock.calls.map(([, result]) => JSON.stringify(result)),
+        ];
+        const onlyIfAnswer = "only if it answers the person's latest question";
+        expect(sent.filter((text) => text.includes("Checking the notes"))).toEqual([
+          expect.stringContaining(onlyIfAnswer),
+        ]);
+        const final = sent.filter((text) => text.includes("Storage check done"));
+        expect(final).toHaveLength(1);
+        expect(final[0]).not.toContain(onlyIfAnswer);
+      },
+    );
+
+    it.each(["forced", "native"] as const)(
       "speaks a followed-up result once after the voice time limit (%s)",
       async (start) => {
         const fixture = await createSteered(start);
@@ -1884,7 +1909,9 @@ describe("talk realtime gateway relay", () => {
           ["native", WORKING_RESULT, { willContinue: true }],
           [
             "native",
-            suppression ? DELIVERED_RESULT : { result: "forty-two" },
+            suppression
+              ? DELIVERED_RESULT
+              : { result: "forty-two", instruction: PROGRESS_INSTRUCTION },
             { willContinue: true, ...(suppression ? { suppressResponse: true } : {}) },
           ],
           [
@@ -1919,7 +1946,7 @@ describe("talk realtime gateway relay", () => {
         await fixture.finishSpeaking();
         await fixture.finishSpeaking();
         expect(submitToolResult.mock.calls).toEqual([
-          ["matched", { result: "forty-two" }, undefined],
+          ["matched", { result: "forty-two", instruction: PROGRESS_INSTRUCTION }, undefined],
         ]);
         expect(fixture.spoken).toEqual(["Original done"]);
       },
@@ -1943,7 +1970,12 @@ describe("talk realtime gateway relay", () => {
           : fixture.sendUserMessage.mock.calls.map(([text]) => ({
               result: text.split("internal routing.\n\n")[1],
             }));
-      expect(sent).toEqual([{ result: "Checking" }, { result: last }]);
+      expect(sent).toEqual([
+        start === "native"
+          ? { result: "Checking", instruction: PROGRESS_INSTRUCTION }
+          : { result: "Checking" },
+        { result: last },
+      ]);
     });
 
     it.each(["refused", "lost on reconnect", "failed by the service"] as const)(

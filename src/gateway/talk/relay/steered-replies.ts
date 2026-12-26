@@ -1,5 +1,6 @@
 import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION } from "../../../talk/agent-consult-tool.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { buildAlreadyDeliveredToolResult, speakConsultReply } from "./forced-consults.js";
@@ -61,9 +62,9 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   const { signal } = target;
   const epoch = session.toolResultEpoch;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
-    registration.speakSteeredResult = (text) =>
+    registration.speakSteeredResult = (text, progress) =>
       session.outputOwnership.speak(
-        () => speakConsultReply(session, text, replies),
+        () => speakConsultReply(session, text, replies, undefined, progress),
         () =>
           !signal.aborted &&
           session.toolResultEpoch === epoch &&
@@ -72,7 +73,12 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   }
   const deliver = (text: string) => {
     if (text.trim()) {
-      void submitRelayResult(session, callId, { result: text }, { willContinue: true });
+      void submitRelayResult(
+        session,
+        callId,
+        { result: text, instruction: REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION },
+        { willContinue: true },
+      );
     }
   };
   let cursor: { itemId?: string; text: string; start: number } | undefined;

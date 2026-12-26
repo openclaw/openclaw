@@ -366,7 +366,7 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
-  speakSteeredResult?: (text: string) => void;
+  speakSteeredResult?: (text: string, progress: boolean) => void;
   steeredReplies?: string[];
 };
 

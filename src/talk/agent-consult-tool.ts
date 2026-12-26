@@ -68,6 +68,18 @@ export function buildRealtimeVoiceAgentConsultSpeechPrompt(text: string): string
   ].join("\n");
 }
 
+export const REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION =
+  "OpenClaw is still working. Speak this update only if it answers the person's latest question, and then only that answer, concisely. Otherwise stay quiet and say nothing.";
+
+export function buildRealtimeVoiceAgentConsultProgressPrompt(text: string): string {
+  return [
+    REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
+    "Do not mention tool calls, JSON, or internal routing.",
+    "",
+    text,
+  ].join("\n");
+}
+
 export function buildRealtimeVoiceAgentConsultWorkingResponse(
   audienceLabel = "person",
 ): Record<string, unknown> {
