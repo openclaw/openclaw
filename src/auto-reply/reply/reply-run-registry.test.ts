@@ -892,9 +892,12 @@ it("keeps a message that wasn't typed out of a reply offering reminders, with th
     toolAuthorityFingerprint: "owner",
     typedInChatWindow: true,
   });
-  createInjectableOperation("session-offers-off", queueMessage, {
-    toolAuthorityFingerprint: "owner",
-  });
+  createInjectableOperation(
+    "session-offers-off",
+    queueMessage,
+    { toolAuthorityFingerprint: "owner" },
+    { sessionKey: "agent:main:offers-off" },
+  );
   const inbound = { isInboundUserMessage: true, toolAuthorityFingerprint: "owner" };
   const typed: ReplyMessageInjectionOptions & TypedChatSteeringOptions = {
     ...inbound,
