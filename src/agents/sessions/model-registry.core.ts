@@ -501,7 +501,7 @@ export class ModelRegistry {
         return emptyCustomModelsResult();
       }
 
-      if (options.requireGeneratedCatalog && this.config) {
+      if (options.requireGeneratedCatalog) {
         restorePluginModelSources(parsed, declarations);
       }
       const valid = validateModelsConfig.Check(parsed);
