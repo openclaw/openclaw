@@ -32,6 +32,10 @@ CI continues during Full Release Validation; the legacy release-priority variabl
 does not pause workflow admission. See [deferred CI recovery](https://github.com/openclaw/openclaw/blob/main/.agents/skills/release-openclaw-ci/SKILL.md#deferred-ci-recovery)
 for runs already deferred by older workflow revisions.
 
+On Boat, [scheduled main validation](ci/scheduled-workflows.md#nightly-full-release-validation)
+runs at 06:07 and 18:07 UTC. Use manual dispatch to validate `main` again
+between those times.
+
 The protected dependency publisher rebuilds a new hosted Linux pnpm store before
 saving it, preserving authenticated bootstrap archives and the full dependency
 inventory. Blacksmith, macOS, and independent code warming keep their current
