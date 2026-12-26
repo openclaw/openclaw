@@ -305,7 +305,9 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   connId: string;
   markName: string;
 }): void {
-  getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  session.outputOwnership.unplayedMarks.delete(params.markName);
+  session.bridge.acknowledgeMark(params.markName);
 }
 
 export function submitTalkRealtimeRelayToolResult(params: {
@@ -568,6 +570,7 @@ export function prepareTalkRealtimeRelayAgentControl(
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
       runTarget,
+      fromChatWindow: true,
       getToolAuthorityOverlayAsync: () => {
         if (!session.getToolAuthorityOverlay) {
           throw new Error("Relay steering caller authority is unavailable");

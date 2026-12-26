@@ -20,8 +20,8 @@ export function registerCliWatchdogNoticeTests(fixture: {
   run: (context: PreparedCliRunContext) => Promise<EmbeddedAgentRunResult>;
   historyPrompt: string;
 }) {
-  it.each(["automatic", "message_tool_only", "private-run"] as const)(
-    "retains %s delivery for watchdog followups without retrying after diagnostic output",
+  it.each(["automatic", "message_tool_only", "private-run", "no-timeout-retry"] as const)(
+    "retains %s delivery for watchdog followups when no retry follows",
     async (policy) => {
       enqueueSessionEventMock.mockClear();
       const clearBeforeRetry = vi.fn(async () => true);
@@ -31,7 +31,7 @@ export function registerCliWatchdogNoticeTests(fixture: {
           exitCode: null,
           exitSignal: "SIGKILL",
           durationMs: 500,
-          stdout: "partial progress before the stall",
+          stdout: policy === "no-timeout-retry" ? "" : "partial progress before the stall",
           timedOut: true,
           noOutputTimedOut: true,
         }),
@@ -49,9 +49,13 @@ export function registerCliWatchdogNoticeTests(fixture: {
       });
       context.params = {
         ...context.params,
-        sourceReplyDeliveryMode: policy === "private-run" ? "automatic" : policy,
+        sourceReplyDeliveryMode: policy === "message_tool_only" ? policy : "automatic",
         onBeforeFreshCliSessionRetry: clearBeforeRetry,
       };
+      if (policy === "no-timeout-retry") {
+        context.preparedBackend.backend.freshSessionRecovery = "invalidated-only";
+        delete context.preparedBackend.backend.forkArg;
+      }
       await expect(fixture.run(context)).rejects.toThrow("produced no output");
       expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
       expect(clearBeforeRetry).not.toHaveBeenCalled();
@@ -65,7 +69,7 @@ export function registerCliWatchdogNoticeTests(fixture: {
           expectedTarget: expect.objectContaining({
             sessionKey: "agent:main:timeout-after-output",
           }),
-          deliver: policy === "automatic" ? undefined : false,
+          deliver: policy === "automatic" || policy === "no-timeout-retry" ? undefined : false,
         }),
       );
     },

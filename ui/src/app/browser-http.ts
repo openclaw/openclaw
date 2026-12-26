@@ -112,6 +112,7 @@ let browserAuth:
     }
   | undefined;
 const restoredListeners = createChangeListeners({ snapshot: true });
+export const browserSignIn = { refused: false };
 
 export function bindBrowserHttpFailures(
   reportFailure: (url: string | null) => void,
