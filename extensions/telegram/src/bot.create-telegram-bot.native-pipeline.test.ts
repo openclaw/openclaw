@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { addChannelAllowFromStoreEntry } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { loadPluginInstanceForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
   getSessionEntry,
@@ -542,21 +541,15 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
       message_thread_id: 99,
       is_topic_message: true,
     });
-    const instance = await loadPluginInstanceForTest({
-      pluginId: "telegram",
-      config: { plugins: { allow: ["telegram"], entries: { telegram: { enabled: true } } } },
-    });
     try {
-      const bot = await instance.run(() =>
-        configuredBot(
-          {
-            ...openUnstreamed,
-            autoTopicLabel: true,
-            direct: { [String(chat.id)]: { autoTopicLabel: true } },
-          },
-          {},
-          true,
-        ),
+      const bot = await configuredBot(
+        {
+          ...openUnstreamed,
+          autoTopicLabel: true,
+          direct: { [String(chat.id)]: { autoTopicLabel: true } },
+        },
+        {},
+        true,
       );
       harness.transcribeFirstAudio.mockResolvedValue(
         kind === "voice" ? "Plan a hiking trip" : undefined,
@@ -572,7 +565,7 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
                 ? { photo }
                 : { voice: { file_id: "voice", file_unique_id: "voice-unique", duration: 2 } }),
             };
-      await instance.run(() => handleMessage(bot, 2700, firstMessage));
+      await handleMessage(bot, 2700, firstMessage);
       expect(generated).toHaveBeenCalledTimes(1);
       await renamed.promise;
       expect(generated.mock.calls[0]?.[0].userMessage).toBe(
@@ -598,11 +591,10 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
         sessionKey,
         entry: { sessionId: "delivered-dm-topic", updatedAt: Date.now(), systemSent: true },
       });
-      await instance.run(() => handleMessage(bot, 2701, topicMessage("Continue the same topic")));
+      await handleMessage(bot, 2701, topicMessage("Continue the same topic"));
       expect(generated).toHaveBeenCalledTimes(1);
       expect(apiPayloads("sendMessage")).toHaveLength(2);
     } finally {
-      await instance.dispose();
       generated.mockRestore();
     }
   },

@@ -109,7 +109,6 @@ type Selection = {
   context: ReturnType<typeof captureOpenClawStateReadWorkerContext>;
   preserveArtifacts: boolean;
   preferIndependentWarmRead?: true;
-  admitRead?: OpenClawStateReadOptions["admitRead"];
   snapshotPreparation?: "awaited";
   onChunk?: OpenClawStateReadOptions["onChunk"];
   onChunkAsync?: OpenClawStateReadOptions["onChunkAsync"];
@@ -142,7 +141,6 @@ export function startOpenClawStateReadOperation(
   let stateAccess: Awaited<ReturnType<typeof prepareStateDatabaseReadAccess>>;
   let cleaned = false;
   const authority: OpenClawStateReadAuthority = {
-    admitRead: selection.admitRead,
     signal,
     assertCurrent() {
       signal.throwIfAborted();

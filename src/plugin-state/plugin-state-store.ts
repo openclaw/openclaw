@@ -137,51 +137,35 @@ function createReadAvailabilityAssertion(
 function createKeyedStoreForPluginId<T>(
   pluginId: string,
   options: OpenAsyncKeyedStoreOptions,
-  assertActive?: () => void,
+  admit?: () => void,
   moduleSource?: PluginStateOperationModuleSource,
   warningPluginId?: string,
-  assertPluginActive?: () => void,
 ): Required<PluginStateKeyedStore<T>> {
-  const assertStoreActive = () => {
-    assertPluginActive?.();
-    assertActive?.();
-  };
-  assertStoreActive();
+  admit?.();
   const prepared = prepareKeyedStoreOptions(pluginId, options);
   let legacyStore: Required<PluginStateSyncKeyedStore<T>> | undefined;
   const getLegacyStore = () =>
     (legacyStore ??= createSyncKeyedStore<T>(
       prepared,
-      assertStoreActive,
+      admit,
       "PluginStateKeyedStore",
       warningPluginId,
-      assertActive,
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
-    ...createAsyncKeyedStore<T>(
-      prepared,
-      assertActive,
-      undefined,
-      moduleSource,
-      assertPluginActive,
-    ),
-    withCurrent: (authority) => {
-      const assertCurrent = authority.assertCurrent;
+    ...createAsyncKeyedStore<T>(prepared, undefined, undefined, undefined, moduleSource, admit),
+    withCurrent: ({ assertCurrent, sessionEntryCurrent }) => {
       if (typeof assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
       }
-      const assertActionCurrent = assertCurrent.bind(authority);
-      assertStoreActive();
-      assertActionCurrent();
+      admit?.();
+      assertCurrent();
       return createAsyncKeyedStore<T>(
         prepared,
-        () => {
-          assertActive?.();
-          assertActionCurrent();
-        },
-        authority.sessionEntryCurrent,
+        assertCurrent,
+        assertCurrent,
+        sessionEntryCurrent,
         moduleSource,
-        assertPluginActive,
+        admit,
       );
     },
     /** @deprecated Use observe and compareAndApply; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -192,32 +176,32 @@ function createKeyedStoreForPluginId<T>(
   return bindPluginStateNativeBindingStore(
     asyncStore,
     prepared,
-    createReadAvailabilityAssertion(prepared, assertStoreActive),
-    assertActive,
+    createReadAvailabilityAssertion(prepared, admit),
+    undefined,
     undefined,
     moduleSource,
-    assertPluginActive,
+    admit,
   );
 }
 
 function createAsyncKeyedStore<T>(
   prepared: PreparedKeyedStoreOptions,
   assertActive?: () => void,
+  assertRangeActive = assertActive,
   sessionEntryCurrent?: SessionEntryCurrentCheck | SessionEntriesCurrentCheck,
   moduleSource?: PluginStateOperationModuleSource,
-  assertPluginActive?: () => void,
+  admit?: () => void,
 ): Required<PluginStateKeyedStore<T, 2>> {
-  const assertStoreActive = () => {
-    assertPluginActive?.();
-    assertActive?.();
-  };
   const scope = {
     pluginId: prepared.pluginId,
     namespace: prepared.namespace,
     env: prepared.env,
     assertActive,
-    assertPluginActive,
     sessionEntryCurrent,
+  };
+  const admitted = () => {
+    admit?.();
+    return scope;
   };
 
   const store: Required<PluginStateKeyedStore<T, 2>> = {
@@ -226,7 +210,7 @@ function createAsyncKeyedStore<T>(
     deleteKeys: (keys, options) => deletePluginStateKeys(store, keys, options?.alsoFrom),
     observe: async (key) => {
       const observation = await observePluginStateInWorker({
-        ...scope,
+        ...admitted(),
         key: validateKey(key, "lookup"),
       });
       // SAFETY: The namespace's JSON value type is caller-owned, as with lookup.
@@ -251,7 +235,7 @@ function createAsyncKeyedStore<T>(
         };
       });
       const common = {
-        ...scope,
+        ...admitted(),
         key: normalizedKey,
         comparison,
         conditions,
@@ -303,7 +287,7 @@ function createAsyncKeyedStore<T>(
         prepared.namespace,
       );
       await registerPluginStateInWorker({
-        ...scope,
+        ...admitted(),
         ...entry,
         assertCurrent: opts?.assertCurrent,
         maxEntries: prepared.maxEntries,
@@ -319,7 +303,7 @@ function createAsyncKeyedStore<T>(
         prepared.namespace,
       );
       return await registerPluginStateIfAbsentInWorker({
-        ...scope,
+        ...admitted(),
         maxEntries: prepared.maxEntries,
         overflowPolicy: prepared.overflowPolicy,
         ...entry,
@@ -340,7 +324,7 @@ function createAsyncKeyedStore<T>(
         },
       });
       return await deletePluginStateIfEqualInWorker({
-        ...scope,
+        ...admitted(),
         key: normalizedKey,
         expected,
       });
@@ -348,24 +332,29 @@ function createAsyncKeyedStore<T>(
     lookup: async (key) => {
       const normalizedKey = validateKey(key, "lookup");
       // SAFETY: This namespace stores the caller's serialized JSON value type.
-      return (await lookupPluginStateInWorker({ ...scope, key: normalizedKey })) as T | undefined;
+      return (await lookupPluginStateInWorker({ ...admitted(), key: normalizedKey })) as
+        | T
+        | undefined;
     },
     lookupMany: async (keys) => {
       const normalizedKeys = prepareLookupKeys(keys);
       // SAFETY: Successful slots carry this namespace's caller-selected JSON value type.
-      return (await lookupManyPluginStateInWorker({ ...scope, keys: normalizedKeys })) as Array<
-        Result<T | undefined, PluginStateStoreError>
-      >;
+      return (await lookupManyPluginStateInWorker({
+        ...admitted(),
+        keys: normalizedKeys,
+      })) as Array<Result<T | undefined, PluginStateStoreError>>;
     },
     consume: async (key) => {
       const normalizedKey = validateKey(key, "consume");
       // SAFETY: The atomically consumed value has this namespace's caller-selected JSON type.
-      return (await consumePluginStateInWorker({ ...scope, key: normalizedKey })) as T | undefined;
+      return (await consumePluginStateInWorker({ ...admitted(), key: normalizedKey })) as
+        | T
+        | undefined;
     },
     delete: async (key, opts) => {
       const normalizedKey = validateKey(key, "delete");
       return await deletePluginStateInWorker({
-        ...scope,
+        ...admitted(),
         key: normalizedKey,
         assertCurrent: opts?.assertCurrent,
         signal: opts?.signal,
@@ -373,7 +362,7 @@ function createAsyncKeyedStore<T>(
     },
     entries: async () => {
       const entries = await listPluginStateInWorker({
-        ...scope,
+        ...admitted(),
         signal: getAsyncWorkSignal(),
       });
       // SAFETY: Entries come from this namespace and retain the caller's JSON value type.
@@ -381,20 +370,21 @@ function createAsyncKeyedStore<T>(
     },
     entriesInKeyRange: async (range) => {
       const params = {
-        ...scope,
+        ...admitted(),
         keyStartInclusive: range.keyStartInclusive,
         keyEndExclusive: range.keyEndExclusive,
         limit: range.limit,
         order: range.order,
         exclusiveStart: range.exclusiveStart,
         valueFilter: range.valueFilter,
+        assertActive: assertRangeActive,
       };
       validatePluginStateKeyRange(params);
       // SAFETY: The range remains bound to this store's namespace and JSON value type.
       return (await listPluginStateInKeyRangeInWorker(params)) as PluginStateEntry<T>[];
     },
     moveEntriesFrom: async (source) => {
-      assertStoreActive();
+      assertActive?.();
       if (!isRetainedPluginStateNamespace(prepared.namespace)) {
         throw invalidInput("Plugin state moves require a retained destination.");
       }
@@ -417,25 +407,28 @@ function createAsyncKeyedStore<T>(
         return entry;
       });
       return movePluginStateEntriesInWorker({
-        ...scope,
+        ...admitted(),
         sourceNamespace,
         entries,
         assertActive,
       });
     },
-    count: async () => await countPluginStateInWorker(scope),
+    count: async () => await countPluginStateInWorker(admitted()),
     clear: async () => {
-      await clearPluginStateInWorker(scope);
+      await clearPluginStateInWorker(admitted());
     },
   };
   return bindPluginStateNativeBindingStore(
     store,
     prepared,
-    createReadAvailabilityAssertion(prepared, assertStoreActive),
-    assertActive,
+    createReadAvailabilityAssertion(prepared, () => {
+      admit?.();
+      assertRangeActive?.();
+    }),
+    assertRangeActive,
     sessionEntryCurrent,
     moduleSource,
-    assertPluginActive,
+    admit,
   );
 }
 
@@ -460,15 +453,14 @@ export function createPluginStateKeyedStoreV2<T>(
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
-  const assertCurrent = authority.assertCurrent;
-  if (typeof assertCurrent !== "function") {
+  if (typeof authority.assertCurrent !== "function") {
     throw invalidInput("Plugin state action authority requires assertCurrent.");
   }
-  const assertActionCurrent = assertCurrent.bind(authority);
-  assertActionCurrent();
+  authority.assertCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
-    assertActionCurrent,
+    authority.assertCurrent,
+    authority.assertCurrent,
     authority.sessionEntryCurrent,
     moduleSource,
   );
@@ -483,26 +475,25 @@ export function createPluginStateRuntimeStores(
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
   return {
-    openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
-      return createKeyedStoreForPluginId<T>(
+    openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) =>
+      createKeyedStoreForPluginId<T>(
         pluginId,
         options,
-        undefined,
+        assertRuntimeCurrent,
         captureModuleSource?.(),
         pluginId,
-        assertRuntimeCurrent,
-      );
-    },
+      ),
     openKeyedStoreV2: <T>(
       options: OpenAsyncKeyedStoreOptions,
       authority?: PluginStateActionAuthority,
     ) => {
+      const assertCurrent = authority && (() => authority.assertCurrent());
       assertRuntimeCurrent();
-      const assertActionCurrent = authority?.assertCurrent.bind(authority);
-      assertActionCurrent?.();
+      assertCurrent?.();
       return createAsyncKeyedStore<T>(
         prepareKeyedStoreOptions(pluginId, options),
-        assertActionCurrent,
+        assertCurrent,
+        assertCurrent,
         authority?.sessionEntryCurrent,
         captureModuleSource?.(),
         assertRuntimeCurrent,
@@ -637,15 +628,14 @@ export function createCorePluginStateKeyedStoreV2<T>(
   options: OpenAsyncKeyedStoreOptions & { ownerId: `core:${string}` },
   authority: PluginStateActionAuthority,
 ): PluginStateKeyedStore<T, 2> {
-  const assertCurrent = authority.assertCurrent;
-  if (typeof assertCurrent !== "function") {
+  if (typeof authority.assertCurrent !== "function") {
     throw invalidInput("Plugin state action authority requires assertCurrent.");
   }
-  const assertActionCurrent = assertCurrent.bind(authority);
-  assertActionCurrent();
+  authority.assertCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(options.ownerId, options),
-    assertActionCurrent,
+    authority.assertCurrent,
+    authority.assertCurrent,
     authority.sessionEntryCurrent,
   );
 }

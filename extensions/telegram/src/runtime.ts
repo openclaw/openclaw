@@ -1,4 +1,4 @@
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-entry-contract";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { TelegramRuntime } from "./runtime.types.js";
 
@@ -10,21 +10,19 @@ const {
   pluginId: "telegram",
   errorMessage: "Telegram runtime not initialized",
 });
-const telegramBackgroundContext = createPluginRuntimeStore<
-  NonNullable<OpenClawPluginApi["lifecycle"]["runInBackgroundContext"]>
->({
+type BackgroundRunner = <T>(run: () => T) => T;
+const telegramBackgroundContext = createPluginRuntimeStore<BackgroundRunner>({
   key: "openclaw.telegramBackgroundContext",
   errorMessage: "Telegram background context not initialized",
 });
 
-export function setTelegramBackgroundContext(
-  run: OpenClawPluginApi["lifecycle"]["runInBackgroundContext"],
-): void {
-  if (!run) {
-    throw new Error("Telegram requires a managed plugin background context");
+export function setTelegramBackgroundContext(run: BackgroundRunner | undefined): void {
+  if (run) {
+    telegramBackgroundContext.setRuntime(run);
   }
-  telegramBackgroundContext.setRuntime(run);
 }
 
-export const getTelegramBackgroundContext = telegramBackgroundContext.getRuntime;
+export function getTelegramBackgroundContext(): BackgroundRunner {
+  return telegramBackgroundContext.tryGetRuntime() ?? runInDetachedAsyncContext;
+}
 export { getOptionalTelegramRuntime, getTelegramRuntime, setTelegramRuntime };

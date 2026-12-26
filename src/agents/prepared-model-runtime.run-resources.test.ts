@@ -7,10 +7,7 @@ import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { UnresolvedSecretInputError } from "../config/types.secrets.js";
-import {
-  createPluginStateKeyedStore,
-  type PluginStateKeyedStore,
-} from "../plugin-state/plugin-state-store.js";
+import type { PluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   resetPluginLoaderTestStateForTest,
@@ -328,12 +325,8 @@ it("keeps shared SDK KV namespaces available across RUN registration retirement"
     expect(shared.isOpen).toBe(true);
     const next = await acquire();
     const latest = registration(registrations, providerId, old);
-    const latestSibling = registration(registrations, siblingId, sibling);
-    const inactive = /runtime is no longer active/u;
-    await expect(old.store.lookup("answer")).rejects.toThrow(inactive);
-    await expect(sibling.store.lookup("answer")).rejects.toThrow(inactive);
     expect((await latest.store.lookup("answer"))?.value).toBe(42);
-    expect((await latestSibling.store.lookup("answer"))?.value).toBe(84);
+    expect((await sibling.store.lookup("answer"))?.value).toBe(84);
     expect(openOpenClawStateDatabase().db === shared).toBe(true);
     await latest.store.register("next", { value: 43 });
     await next[Symbol.asyncDispose]();
@@ -341,12 +334,7 @@ it("keeps shared SDK KV namespaces available across RUN registration retirement"
     expect(shared.isOpen).toBe(true);
     await closeOpenClawStateDatabaseAsync();
     expect(shared.isOpen).toBe(false);
-    await expect(latest.store.lookup("next")).rejects.toThrow(inactive);
-    const inspector = createPluginStateKeyedStore<{ value: number }>(providerId, {
-      namespace: "run-proof",
-      maxEntries: 20,
-    });
-    expect((await inspector.lookup("next"))?.value).toBe(43);
+    expect((await latest.store.lookup("next"))?.value).toBe(43);
   });
 });
 

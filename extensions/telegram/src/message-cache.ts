@@ -1,9 +1,9 @@
 import type { Message } from "grammy/types";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramPrimaryMedia } from "./bot/body-helpers.js";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
@@ -106,6 +106,7 @@ export type TelegramMessageCache = {
 type TelegramMessageCacheBucket = {
   messages: Map<string, TelegramCachedMessageNode>;
   hydratePromise?: Promise<void>;
+  persistentStore?: TelegramMessageCachePersistentStore;
   promoted?: boolean;
   promotePromise?: Promise<void>;
   chatRetention?: Map<string, "bounded" | "retained">;
@@ -113,10 +114,7 @@ type TelegramMessageCacheBucket = {
 
 const DEFAULT_MAX_MESSAGES = 5000;
 const PERSISTENT_BUCKET_KEY = `plugin-state:${TELEGRAM_MESSAGE_CACHE_PERSISTENT_NAMESPACE}`;
-const messageCacheBuckets = createPluginRuntimeStore<Map<string, TelegramMessageCacheBucket>>({
-  key: "openclaw.telegram.messageCacheBuckets",
-  errorMessage: "Telegram message cache not initialized",
-});
+const TELEGRAM_MESSAGE_CACHE_BUCKETS_KEY = Symbol.for("openclaw.telegram.messageCacheBuckets");
 
 type TelegramMessageCachePersistentStore = {
   register(key: string, value: PersistedTelegramMessageCacheValue): Promise<void>;
@@ -179,24 +177,28 @@ function resolveDefaultPersistentStore(): TelegramMessageCachePersistentStore | 
   }
 }
 
-function resolveMessageCacheBucket(bucketKey?: string): TelegramMessageCacheBucket {
+function resolveMessageCacheBucket(params: {
+  bucketKey?: string;
+  persistentStore?: TelegramMessageCachePersistentStore;
+}): TelegramMessageCacheBucket {
+  const { bucketKey } = params;
   if (!bucketKey) {
     return {
       messages: new Map<string, TelegramCachedMessageNode>(),
       hydratePromise: Promise.resolve(),
     };
   }
-  let persistedMessageCacheBuckets = messageCacheBuckets.tryGetRuntime();
-  if (!persistedMessageCacheBuckets) {
-    persistedMessageCacheBuckets = new Map();
-    messageCacheBuckets.setRuntime(persistedMessageCacheBuckets);
-  }
+  const persistedMessageCacheBuckets = resolveGlobalMap<string, TelegramMessageCacheBucket>(
+    TELEGRAM_MESSAGE_CACHE_BUCKETS_KEY,
+  );
   const existing = persistedMessageCacheBuckets.get(bucketKey);
   if (existing) {
+    existing.persistentStore = params.persistentStore ?? existing.persistentStore;
     return existing;
   }
   const bucket = {
     messages: new Map<string, TelegramCachedMessageNode>(),
+    ...(params.persistentStore ? { persistentStore: params.persistentStore } : {}),
   };
   persistedMessageCacheBuckets.set(bucketKey, bucket);
   return bucket;
@@ -204,7 +206,6 @@ function resolveMessageCacheBucket(bucketKey?: string): TelegramMessageCacheBuck
 
 function hydrateMessageCacheBucket(
   bucket: TelegramMessageCacheBucket,
-  persistentStore: TelegramMessageCachePersistentStore | undefined,
   maxMessages: number,
   scopeKey?: string,
   excludeGroups = false,
@@ -212,7 +213,7 @@ function hydrateMessageCacheBucket(
   bucket.hydratePromise ??= (async () => {
     let storeEntries: Array<{ key: string; value: unknown }> = [];
     try {
-      storeEntries = (await persistentStore?.entries()) ?? [];
+      storeEntries = (await bucket.persistentStore?.entries()) ?? [];
     } catch (error) {
       logVerbose(`telegram: failed to hydrate message cache from plugin state: ${String(error)}`);
     }
@@ -291,10 +292,11 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       : undefined;
   const bucketKey =
     persistentStore || hasRetainedStore ? `${PERSISTENT_BUCKET_KEY}:${scopeKey}` : undefined;
-  const bucket = resolveMessageCacheBucket(bucketKey);
+  const bucket = resolveMessageCacheBucket({
+    bucketKey,
+    ...(persistentStore ? { persistentStore } : {}),
+  });
   const { messages } = bucket;
-  const hydrate = () =>
-    hydrateMessageCacheBucket(bucket, persistentStore, maxMessages, scopeKey, hasRetainedStore);
   let retainedStore: TelegramMessageCacheRetainedStore | undefined;
   const chatRetention = (bucket.chatRetention ??= new Map<string, "bounded" | "retained">());
 
@@ -366,7 +368,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     node: TelegramCachedMessageNode;
     botUserId?: number;
   }): Promise<void> => {
-    const store = persistentStore;
+    const store = bucket.persistentStore;
     if (!store) {
       return;
     }
@@ -404,7 +406,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     if (!messageId) {
       return null;
     }
-    await hydrate();
+    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
     if (usesRetainedHistory(accountId, chatId)) {
       const id = retainedMessageId(messageId);
       if (!id) {
@@ -451,7 +453,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     const matches = (node: TelegramCachedMessageNode) =>
       node.threadId === thread && (!options.historyOnly || node.historyEligible === true);
     const prefix = telegramMessageCacheKeyPrefix({ scopeKey, ...options });
-    await hydrate();
+    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
     if (usesRetainedHistory(options.accountId, options.chatId)) {
       const store = await openRetainedStore();
       let keyStartInclusive = `${prefix}${String(minId).padStart(10, "0")}`;
@@ -519,7 +521,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       const retained = hasRetainedStore && isGroupMessage(msg);
       const store = retained ? await openRetainedStore() : undefined;
       if (!retained) {
-        await hydrate();
+        await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
       }
       const threadBinding = createTelegramMessageThreadBinding(providerObservedThread);
       const observations = normalizeMessageNodes(msg, {
@@ -574,7 +576,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       return recordedEntry;
     },
     recordResolvedMedia: async ({ accountId, botUserId, chatId, messageId, media }) => {
-      await hydrate();
+      await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
       const resolvedMedia = parseTelegramResolvedMedia(media);
       if (!resolvedMedia) {
         throw new Error(`Telegram message ${messageId} has invalid resolved media`);

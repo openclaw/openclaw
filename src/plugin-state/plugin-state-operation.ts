@@ -117,7 +117,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
     if (!binding) {
       throw invalidInput("Plugin state operations require host-owned stores.");
     }
-    binding.assertPluginActive?.();
+    binding.admit?.();
     binding.assertCurrent?.();
     return binding;
   };
@@ -174,7 +174,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         },
       }
     : undefined;
-  const assertActionCurrent = () => {
+  const assertActive = () => {
     for (const captured of contexts.values()) {
       captured.admission.assertCurrent();
     }
@@ -182,15 +182,6 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
       binding.assertCurrent?.();
     }
     authority?.assertCurrent();
-  };
-  const assertPluginActive = () => {
-    for (const binding of allBindings) {
-      binding.assertPluginActive?.();
-    }
-  };
-  const assertActive = () => {
-    assertPluginActive();
-    assertActionCurrent();
   };
   const select = (indices: readonly number[]) =>
     [...new Set(indices)].map((index) => {
@@ -204,6 +195,9 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
   let preparedEmptyShortcut = false;
   return {
     async execute(command, options) {
+      for (const binding of allBindings) {
+        binding.admit?.();
+      }
       assertActive();
       const writes = select(options.writeStores);
       const emptyStores = options.ifEmpty ? select([options.ifEmpty.store]) : [];
@@ -256,8 +250,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         const result = await executePluginStateOperationInWorker(
           {
             context,
-            assertPluginActive,
-            assertActive: assertActionCurrent,
+            assertActive,
             sessionEntryCurrent,
             ...handler,
             stores: bindings.map(({ options: { env: _env, ...scope } }) => scope),
@@ -283,7 +276,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         preparedEmptyShortcut ||= result.emptyShortcut === true;
         validUntil = result.validUntil;
         if (writes.length === 0) {
-          assertActionCurrent();
+          assertActive();
         }
         const receipt = {
           // SAFETY: The registered handler owns this discriminated operation's output contract.

@@ -30,7 +30,7 @@ type SentMessageBucket = {
 };
 
 type SentMessageState = {
-  bucketsByScope: Map<string, Promise<SentMessageBucket> | SentMessageBucket>;
+  bucketsByScope: Map<string, Promise<SentMessageBucket>>;
 };
 
 function openSentMessageStore(): SentMessagePersistentStore {
@@ -56,19 +56,22 @@ function cleanupExpired(
   }
 }
 
-async function readPersistedSentMessages(scopeKey: string, store: SentMessageStore): Promise<void> {
+async function readPersistedSentMessages(scopeKey: string): Promise<SentMessageStore> {
   const now = Date.now();
-  for (const entry of await openSentMessageStore().entries()) {
-    if (entry.value.scopeKey !== scopeKey || now - entry.value.timestamp > TTL_MS) {
-      continue;
+  const store: SentMessageStore = new Map();
+  try {
+    for (const entry of await openSentMessageStore().entries()) {
+      if (entry.value.scopeKey !== scopeKey || now - entry.value.timestamp > TTL_MS) {
+        continue;
+      }
+      const messages = store.get(entry.value.chatId) ?? new Map<string, number>();
+      store.set(entry.value.chatId, messages);
+      messages.set(entry.value.messageId, entry.value.timestamp);
     }
-    const messages = store.get(entry.value.chatId) ?? new Map<string, number>();
-    store.set(entry.value.chatId, messages);
-    messages.set(
-      entry.value.messageId,
-      Math.max(messages.get(entry.value.messageId) ?? 0, entry.value.timestamp),
-    );
+  } catch (error) {
+    logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
   }
+  return store;
 }
 
 type SentMessageOwner = { accountId?: string; agentId?: string };
@@ -91,23 +94,15 @@ function getSentMessageBucket(scopeKey: string): Promise<SentMessageBucket> {
     bucketsByScope: new Map(),
   }));
   const existing = state.bucketsByScope.get(scopeKey);
-  if (existing instanceof Promise) {
+  if (existing) {
     return existing;
   }
-  const bucket = existing ?? {
-    store: new Map<string, Map<string, number>>(),
+  const bucket = readPersistedSentMessages(scopeKey).then((store) => ({
+    store,
     nextCleanupAt: Date.now() + CLEANUP_INTERVAL_MS,
-  };
-  const ready = readPersistedSentMessages(scopeKey, bucket.store).then(
-    () => bucket,
-    (error: unknown) => {
-      state.bucketsByScope.set(scopeKey, bucket);
-      logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
-      return bucket;
-    },
-  );
-  state.bucketsByScope.set(scopeKey, ready);
-  return ready;
+  }));
+  state.bucketsByScope.set(scopeKey, bucket);
+  return bucket;
 }
 
 async function persistSentMessage(

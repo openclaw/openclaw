@@ -9,7 +9,7 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getDiscordComponentRegistryPersistenceState } from "../components-registry-state.js";
+import { discordComponentRegistryState } from "../components-registry-state.js";
 import { resolveDiscordComponentEntryWithPersistence } from "../components-registry.js";
 import { clearDiscordComponentEntriesForTest } from "../components-registry.test-support.js";
 import { parseDiscordComponentCustomId } from "../components.js";
@@ -198,7 +198,7 @@ it.each([false, true])(
   async (fail) => {
     const started = createDeferred<void>();
     const registered = createDeferred<void>();
-    getDiscordComponentRegistryPersistenceState().persistentComponentStore = {
+    discordComponentRegistryState.persistentComponentStore = {
       register: async () => {
         started.resolve();
         await registered.promise;
@@ -228,6 +228,7 @@ it.each([false, true])(
         registered.resolve();
       }
       expect(await delivery).toBe(true);
+      expect(discordComponentRegistryState.persistentRegistryDisabled).toBe(fail);
     } finally {
       registered.resolve();
       await delivery;

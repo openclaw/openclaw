@@ -124,7 +124,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
       }
       return resolvePluginRuntime(owner);
     };
-    const runtimeInactive = () => new Error(`Plugin "${pluginId}" runtime is no longer active.`);
     const assertRuntimeCurrent = () => {
       if (
         !capturePluginLifecycleAuthority(currentRegistry(), record, {
@@ -133,7 +132,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           admittedRuntime: true,
         })?.()
       ) {
-        throw runtimeInactive();
+        throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
       }
     };
     const assertStateRuntimeCurrent = () => {
@@ -144,7 +143,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           currentRegistry: true,
         })
       ) {
-        throw runtimeInactive();
+        throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
       }
     };
     const evaluateDecision = async <Evaluation, Outcome>(
@@ -288,7 +287,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             ...createPluginStateRuntimeStores(pluginId, assertStateRuntimeCurrent, () =>
               capturePluginStateOperationModuleSource(
                 getPluginInstance(record),
-                assertStateRuntimeCurrent,
+                assertRuntimeCurrent,
               ),
             ),
             openChannelIngressQueue: <TPayload, TMetadata = unknown, TCompletedMetadata = unknown>(

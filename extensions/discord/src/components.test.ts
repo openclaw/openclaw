@@ -407,10 +407,10 @@ describe("discord component registry", () => {
       `${componentsRegistryStateModuleUrl}?t=second-${Date.now()}`
     )) as typeof import("./components-registry-state.js");
 
+    first.discordComponentRegistryState.persistentRegistryDisabled = true;
+
     expect(second.discordComponentRegistryState).toBe(first.discordComponentRegistryState);
-    expect(second.getDiscordComponentRegistryPersistenceState()).toBe(
-      first.getDiscordComponentRegistryPersistenceState(),
-    );
+    expect(second.discordComponentRegistryState.persistentRegistryDisabled).toBe(true);
     clearDiscordComponentEntriesForTest();
   });
 
@@ -435,7 +435,6 @@ describe("discord component registry", () => {
       lookup: vi.fn(),
       consume: vi.fn(),
       delete: vi.fn(),
-      deleteKeys: vi.fn(),
     };
   }
 
@@ -537,6 +536,25 @@ describe("discord component registry", () => {
     const inMemoryComponent = await lookupComponent("btn_undefined");
     expect(inMemoryComponent).toHaveProperty("modalId", undefined);
     expect(inMemoryComponent).toHaveProperty("sessionKey", undefined);
+  });
+
+  it("deletes sibling persistent component entries when a group entry is consumed", async () => {
+    const { componentStore } = installPersistentRegistryStores();
+    const entry = {
+      ...buttonEntry("btn_confirm", "Confirm"),
+      consumptionGroupId: "grp_1",
+      consumptionGroupEntryIds: ["btn_confirm", "btn_cancel"],
+    };
+    componentStore.consume.mockResolvedValue({ version: 1, entry });
+    componentStore.delete.mockResolvedValue(true);
+
+    clearDiscordComponentEntriesForTest();
+    await expect(
+      resolveDiscordComponentEntryWithPersistence({ id: "btn_confirm" }),
+    ).resolves.toStrictEqual(entry);
+
+    await vi.waitFor(() => expect(componentStore.delete).toHaveBeenCalledWith("btn_cancel"));
+    expect(componentStore.delete).toHaveBeenCalledWith("btn_confirm");
   });
 
   it("falls back to the in-memory registry when persistent state cannot open", async () => {

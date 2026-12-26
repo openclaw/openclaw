@@ -89,7 +89,6 @@ export type OpenClawStateReadLocation = {
 };
 
 export type OpenClawStateReadAuthority = {
-  admitRead?: () => void;
   signal: AbortSignal;
   assertCurrent(this: void): void;
 };
@@ -320,7 +319,6 @@ export type OpenClawStateReadOutcome =
 type OpenClawStateReadPhase = "before-read" | "read" | "unobserved";
 export type OpenClawStateReadReceipt = { phase: OpenClawStateReadPhase };
 export type OpenClawStateReadOptions = {
-  admitRead?: () => void;
   signal?: AbortSignal;
   context?: OpenClawStateWorkerContext;
   current?: boolean;

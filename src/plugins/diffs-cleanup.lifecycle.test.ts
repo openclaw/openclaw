@@ -12,10 +12,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { PluginInstance } from "./plugin-instance.js";
-import {
-  markPluginRegistryActive,
-  withPluginRegistryPreparationScope,
-} from "./registry-lifecycle.js";
 import { createPluginRegistry } from "./registry.js";
 import { startPluginServices, type PluginServicesHandle } from "./services.test-support.js";
 import { createPluginRecord as pluginRecord } from "./status.test-helpers.js";
@@ -55,8 +51,7 @@ it.each([false, true])(
       const { default: diffsPlugin } = await loadBundledPluginFacade<{
         default: OpenClawPluginDefinition;
       }>({ pluginId: id, artifactBasename: "index.js" });
-      const register = diffsPlugin.register;
-      assert(register, "Diffs has no plugin registration entry point");
+      assert(diffsPlugin.register, "Diffs has no plugin registration entry point");
       const config = {};
       const builder = createPluginRegistry({
         logger: { info() {}, warn() {}, error() {}, debug() {} },
@@ -64,13 +59,8 @@ it.each([false, true])(
       });
       const record = pluginRecord({ id, origin: "bundled", contracts: { tools: [id] } });
       instance = new PluginInstance(id, { record, registry: builder.registry });
-      withPluginRegistryPreparationScope(builder.registry, () =>
-        registerTestPlugin({ registry: builder, config, record, register }),
-      );
-      markPluginRegistryActive(builder.registry);
+      registerTestPlugin({ registry: builder, config, record, register: diffsPlugin.register });
       const opened = vi.mocked(blobs.createPluginBlobStore).mock.results.at(-1);
-      const openedArgs = vi.mocked(blobs.createPluginBlobStore).mock.calls.at(-1);
-      assert(openedArgs, "Diffs did not open its registered Blob namespace");
       assert(opened?.type === "return", "Diffs did not open its registered Blob store");
       const store = opened.value;
       services = await startPluginServices({ registry: builder.registry, config });
@@ -153,8 +143,7 @@ it.each([false, true])(
       expect(outcome.error).toBe(failSibling ? failure : undefined);
       if (!failSibling) {
         expect(outcome.value?.details).toMatchObject({ changed: true });
-        const inspector = blobs.createPluginBlobStoreForTests(id, openedArgs[1], process.env);
-        expect(await inspector.entries()).toHaveLength(1);
+        expect(await store.entries()).toHaveLength(1);
       }
     } finally {
       releaseQuota.resolve();

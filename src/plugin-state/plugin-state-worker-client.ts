@@ -75,7 +75,6 @@ import { selectRuntimeHealthClearKeys } from "./runtime-health-records.js";
 type HostAdmission = {
   context?: OpenClawStateWorkerContext;
   env?: NodeJS.ProcessEnv;
-  assertPluginActive?: () => void;
   assertActive?: () => void;
   assertCurrent?: () => void;
   signal?: AbortSignal;
@@ -97,14 +96,7 @@ async function execute<Key extends keyof PluginStateWorkerOperations>(
 }
 
 async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
-  {
-    env,
-    assertPluginActive,
-    assertActive,
-    sessionEntryCurrent,
-    context: capturedContext,
-    signal,
-  }: HostAdmission,
+  { env, assertActive, sessionEntryCurrent, context: capturedContext, signal }: HostAdmission,
   command: { type: Key; input: PluginStateWorkerOperations[Key]["input"] },
   missing?: () => PluginStateWorkerRequests[Key]["output"],
   checks: {
@@ -124,14 +116,13 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           assertCurrent: ([entry]) => sessionEntryCurrent.assertCurrent(entry),
         }
       : sessionEntryCurrent;
-  const assertActionCurrent = assertCurrent
+  const assertAdmission = assertCurrent
     ? () => {
         assertActive?.();
         assertCurrent();
       }
     : assertActive;
-  assertPluginActive?.();
-  assertActionCurrent?.();
+  assertAdmission?.();
   const databasePath =
     capturedContext?.admission.databasePath ?? resolveOpenClawStateSqlitePath(env ?? process.env);
   const description = pluginStateWorkerOperations[command.type];
@@ -170,8 +161,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     }
     if (order?.ready) {
       await order.ready;
-      assertPluginActive?.();
-      assertActionCurrent?.();
+      assertAdmission?.();
     }
     const readOperation =
       typedCommand.type === "pluginState.executeOperation" &&
@@ -218,7 +208,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             ]
           : [typedCommand.input];
       if (scopes.length <= PLUGIN_STATE_RESIDENT_NAMESPACES) {
-        let waitedForNamespace = false;
         for (const scope of scopes) {
           const loading = ensurePluginStateNamespace(identity, scope, async (maxBytes) => {
             const loader = pluginStateWorkerOperations["pluginState.loadNamespace"];
@@ -249,7 +238,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             }
           });
           if (loading) {
-            waitedForNamespace = true;
             try {
               await loading;
             } catch (error) {
@@ -272,11 +260,8 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
               throw error;
             }
             operationStarted = true;
-            assertActionCurrent?.();
+            assertAdmission?.();
           }
-        }
-        if (waitedForNamespace) {
-          assertPluginActive?.();
         }
         const rows = scopes.map((scope) =>
           typedCommand.type === "pluginState.clearRuntimeHealth" ||
@@ -292,7 +277,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           operationStarted = true;
           context.admission.assertCurrent();
           assertStateDatabaseReadAllowed(databasePath);
-          assertActionCurrent?.();
+          assertAdmission?.();
           const view = rows[0]!;
           const postgres = context.databaseEngineSelection?.effectiveEngines.state === "postgres";
           switch (typedCommand.type) {
@@ -431,14 +416,13 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           signal,
           current: true,
           preferIndependentWarmRead: true,
-          admitRead: assertPluginActive,
           mapError(error, phase) {
             operationStarted = phase === "read";
             return error;
           },
         },
       );
-      assertActionCurrent?.();
+      assertAdmission?.();
       if (!reply) {
         return missing!();
       }
@@ -474,32 +458,17 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       return result.value as PluginStateWorkerRequests[Key]["output"];
     };
     if (missing) {
-      const needsRead =
-        typedCommand.type === "pluginState.executeOperation" &&
-        !typedCommand.input.namespaceSnapshots;
       const result = await runOpenClawStateWorkerOperation(context, operation, {
         signal,
         existingOnly: true,
-        assertCurrent: assertActionCurrent,
-        createAdmission:
-          needsRead && assertPluginActive
-            ? () => {
-                assertPluginActive();
-                return {
-                  nativeLocations: [databasePath],
-                  admission: createSqliteWorkerOperationAdmission(() => {
-                    throw new Error("Read-only plugin state operations cannot write");
-                  }),
-                };
-              }
-            : undefined,
+        assertCurrent: assertAdmission,
       });
       assertActive?.();
       return result === undefined ? missing() : result;
     }
     const assertWriteCurrent = (request: SqliteWorkerAdmissionRequest) => {
       context.admission.assertCurrent();
-      assertActionCurrent?.();
+      assertAdmission?.();
       assertSessionEntriesCurrentAdmission(request, currentEntries);
     };
     const baseAdmission: SqliteWorkerAdmissionFactory =
@@ -522,28 +491,24 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             };
           }
         : createSqliteWorkerWriteAdmission(assertWriteCurrent, [databasePath]);
-    const admission = withPluginStatePublication(
-      baseAdmission,
-      context,
-      preparePluginStateReceiptInput(typedCommand),
-      onCommitted,
-      writeScope,
-      effect,
-    );
     const result = await runOpenClawStateWorkerOperation(context, operation, {
       signal,
-      assertCurrent: assertActionCurrent,
-      createAdmission: (lifecycle) => {
-        assertPluginActive?.();
-        return admission(lifecycle);
-      },
+      assertCurrent: assertAdmission,
+      createAdmission: withPluginStatePublication(
+        baseAdmission,
+        context,
+        preparePluginStateReceiptInput(typedCommand),
+        onCommitted,
+        writeScope,
+        effect,
+      ),
       existingOnly: existingOnly !== undefined,
     });
     if (result === undefined && existingOnly) {
       return existingOnly.missing();
     }
     if (isObservation?.(result)) {
-      assertActionCurrent?.();
+      assertAdmission?.();
     }
     return result;
   } catch (error) {
@@ -583,17 +548,9 @@ export function executePluginStateOperationInWorker(
     onCommitted: (facts: PluginStateOperationCommit["pluginStateOperation"]) => void;
   },
 ): Promise<PluginStateOperationResult> {
-  const {
-    env,
-    assertPluginActive,
-    assertActive,
-    assertCurrent,
-    sessionEntryCurrent,
-    context,
-    ...input
-  } = params;
+  const { env, assertActive, assertCurrent, sessionEntryCurrent, context, ...input } = params;
   return execute(
-    { env, assertPluginActive, assertActive, sessionEntryCurrent, context },
+    { env, assertActive, sessionEntryCurrent, context },
     { type: "pluginState.executeOperation", input },
     input.writeStores.length === 0
       ? (options.missing ??
@@ -620,24 +577,15 @@ function createOperation<Key extends keyof PluginStateWorkerOperations>(
 ) {
   return (params: Input<Key>): Promise<PluginStateWorkerRequests[Key]["output"]> => {
     const input = { ...params };
-    const {
-      env,
-      assertPluginActive,
-      assertActive,
-      assertCurrent,
-      sessionEntryCurrent,
-      context,
-      signal,
-    } = input;
+    const { env, assertActive, assertCurrent, sessionEntryCurrent, context, signal } = input;
     delete input.context;
     delete input.env;
-    delete input.assertPluginActive;
     delete input.assertActive;
     delete input.assertCurrent;
     delete input.sessionEntryCurrent;
     delete input.signal;
     return execute(
-      { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal },
+      { env, assertActive, sessionEntryCurrent, context, signal },
       { type, input },
       missing,
       {
@@ -685,16 +633,14 @@ export const lookupPluginStateInWorker = createOperation(
 export async function lookupManyPluginStateInWorker(
   params: Input<"pluginState.lookupMany">,
 ): Promise<Array<Result<unknown, PluginStateStoreError>>> {
-  const { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal, ...input } =
-    params;
+  const { env, assertActive, sessionEntryCurrent, context, signal, ...input } = params;
+  params.assertActive?.();
   if (input.keys.length === 0) {
-    assertPluginActive?.();
-    assertActive?.();
     return [];
   }
   input.keys = [...input.keys];
   const results = await execute(
-    { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal },
+    { env, assertActive, sessionEntryCurrent, context, signal },
     { type: "pluginState.lookupMany", input },
     () => input.keys.map(() => ok<unknown, PluginStateWorkerFailure>(undefined)),
     { readDependency: { pluginId: input.pluginId, namespace: input.namespace, keys: input.keys } },
@@ -714,18 +660,10 @@ export const clearPluginStateInWorker = createOperation("pluginState.clear");
 export function clearRuntimeHealthInWorker(
   params: Input<"pluginState.clearRuntimeHealth"> & { assertCurrent?: () => void },
 ): Promise<void> {
-  const {
-    env,
-    assertPluginActive,
-    assertActive,
-    assertCurrent,
-    sessionEntryCurrent,
-    context,
-    signal,
-    ...input
-  } = params;
+  const { env, assertActive, assertCurrent, sessionEntryCurrent, context, signal, ...input } =
+    params;
   return execute(
-    { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal },
+    { env, assertActive, sessionEntryCurrent, context, signal },
     { type: "pluginState.clearRuntimeHealth", input },
     undefined,
     { assertCurrent, existingOnly: { missing: () => undefined } },

@@ -11,11 +11,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as mutationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import type { OpenClawConfig, OpenClawPluginToolContext } from "../plugin-sdk/plugin-entry.js";
-import {
-  preparePluginStateGuard,
-  preparePluginStateRead,
-} from "../plugin-sdk/plugin-state-runtime.js";
-import { createPluginStateKeyedStore as createPublishedPluginStateKeyedStore } from "../plugin-sdk/plugin-state-store-runtime.js";
+import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
 import {
   createPluginStateKeyedStoreForTests,
   createPluginStateKeyedStoreV2ForTests,
@@ -25,12 +21,9 @@ import {
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import {
-  capturePluginLifecycleAuthority,
   markPluginRegistryActive,
-  markPluginRegistryRetired,
   revokePluginRecord,
   supersedePluginRegistry,
-  withPluginRegistryPreparationScope,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRecord } from "../plugins/registry-types.js";
 import { createPluginRegistry } from "../plugins/registry.js";
@@ -49,7 +42,6 @@ import { createVisitorAccessPluginConfig } from "../test-utils/visitor-access-co
 import { resetPluginBlobStoreForTests } from "./plugin-blob-store.js";
 import { stateTest } from "./plugin-state-fixtures.test-support.js";
 import {
-  createCorePluginStateKeyedStoreV2,
   createPluginStateKeyedStore,
   createPluginStateKeyedStoreV2,
   createPluginStateRuntimeStores,
@@ -294,7 +286,6 @@ describe("plugin-state-store.authority", () => {
     ["manager", "transaction", "register"],
     ["manager", "commit", "register"],
     ["manager", "after commit", "register"],
-    ["plugin", "transaction", "delete"],
     ["plugin", "commit", "delete"],
   ] as const)(
     "preserves %s authority settlement at %s for %s",
@@ -305,24 +296,15 @@ describe("plugin-state-store.authority", () => {
           throw new Error(`Synthetic ${authority} authority closed`);
         }
       });
-      const options = {
-        namespace: "visitors",
-        maxEntries: 10,
-        overflowPolicy: "reject-new" as const,
-        env: state.env,
-      };
-      const store =
-        authority === "plugin"
-          ? createPluginStateRuntimeStores(
-              "visitor-access",
-              assertInvocationCurrent,
-            ).openKeyedStore<{
-              expiresAt: number;
-            }>(options)
-          : createPluginStateKeyedStore<{ expiresAt: number }>("visitor-access", options);
-      const inspector = createPluginStateKeyedStore<{ expiresAt: number }>(
+      const store = createPluginStateKeyedStore<{ expiresAt: number }>(
         "visitor-access",
-        options,
+        {
+          namespace: "visitors",
+          maxEntries: 10,
+          overflowPolicy: "reject-new",
+          env: state.env,
+        },
+        authority === "plugin" ? assertInvocationCurrent : undefined,
       );
       const email = "visitor@example.test";
       const previous = { expiresAt: Date.now() + 60_000 };
@@ -355,11 +337,10 @@ describe("plugin-state-store.authority", () => {
 
       const writing =
         operation === "delete" ? action.delete(email) : action.register(email, renewed);
-      const settles = revocation === "after commit" || authority === "plugin";
-      if (settles && operation === "delete") {
-        await expect(writing).resolves.toBe(true);
-      } else if (settles) {
+      if (revocation === "after commit") {
         await expect(writing).resolves.toBeUndefined();
+      } else if (authority === "plugin") {
+        await expect(writing).resolves.toBe(true);
       } else {
         await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
       }
@@ -367,11 +348,17 @@ describe("plugin-state-store.authority", () => {
       expect(assertInvocationCurrent).toHaveBeenCalled();
       if (revocation !== "dispatch") {
         expect(stages).toEqual(
-          revocation === "transaction" && !settles ? ["transaction"] : ["transaction", "commit"],
+          revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
         );
       }
-      expect(await inspector.lookup(email)).toEqual(
-        settles ? (operation === "delete" ? undefined : renewed) : previous,
+      const reader = createPluginStateKeyedStore<{ expiresAt: number }>("visitor-access", {
+        namespace: "visitors",
+        maxEntries: 10,
+        overflowPolicy: "reject-new",
+        env: state.env,
+      });
+      expect(await reader.lookup(email)).toEqual(
+        revocation === "after commit" ? renewed : authority === "plugin" ? undefined : previous,
       );
     },
   );
@@ -412,112 +399,12 @@ describe("plugin-state-store.authority", () => {
   );
 });
 
-describe("plugin-state-store.published-caller", () => {
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    await closeOpenClawStateDatabaseAsync();
-  });
-
-  it.for([
-    ["direct", "transaction", "caller"],
-    ["direct", "commit", "caller"],
-    ["withCurrent", "transaction", "caller"],
-    ["withCurrent", "commit", "caller"],
-    ["withCurrent", "commit", "action"],
-    ["native", "commit", "caller"],
-  ] as const)(
-    "preserves the published %s caller guard at %s when %s authority expires",
-    async ([entrypoint, revocation, revoked], { state }) => {
-      let callerCurrent = true;
-      const assertCallerCurrent = () => {
-        if (!callerCurrent) {
-          throw new Error("Caller authority expired");
-        }
-      };
-      const action = {
-        current: true,
-        assertCurrent() {
-          if (!this.current) {
-            throw new Error("Action authority expired");
-          }
-        },
-      };
-      const options = { namespace: "published-caller", maxEntries: 10, env: state.env };
-      const runtime = createPluginStateRuntimeStores("caller-owner", () => {});
-      const inspector = runtime.openKeyedStore<string>(options);
-      await inspector.register("key", "before");
-      const published = createPublishedPluginStateKeyedStore<string>(
-        "caller-owner",
-        options,
-        assertCallerCurrent,
-      );
-      const store = entrypoint === "withCurrent" ? published.withCurrent(action) : published;
-      const facts = await preparePluginStateRead(store, "key");
-      expect(facts?.read()).toBe("before");
-      const stages: string[] = [];
-      probe.admission(mutationAdmission, (request, grant, admit) => {
-        stages.push(request.stage);
-        if (request.stage === revocation) {
-          if (revoked === "caller") {
-            callerCurrent = false;
-          } else {
-            action.current = false;
-          }
-        }
-        admit(request, grant);
-      });
-      const writing =
-        entrypoint === "native" ? store.deleteKeys!(["key"]) : store.register("key", "denied");
-      try {
-        await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
-        expect(stages).toEqual(
-          revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
-        );
-        await expect(store.lookup("key")).rejects.toThrow(/authority expired/u);
-        expect(() => facts?.read()).toThrow(/authority expired/u);
-        expect(await inspector.lookup("key")).toBe("before");
-      } finally {
-        facts?.release();
-      }
-    },
-  );
-
-  it.for(["update", "deleteIf"] as const)(
-    "rechecks the published caller guard after a legacy %s callback",
-    async (operation, { state }) => {
-      let current = true;
-      const options = { namespace: "legacy-caller", maxEntries: 10, env: state.env };
-      const inspector = createPublishedPluginStateKeyedStore<string>("caller-owner", options);
-      await inspector.register("key", "before");
-      const store = createPublishedPluginStateKeyedStore<string>("caller-owner", options, () => {
-        if (!current) {
-          throw new Error("Caller authority expired");
-        }
-      });
-      const writing =
-        operation === "update"
-          ? store.update("key", () => {
-              current = false;
-              return "denied";
-            })
-          : store.deleteIf("key", () => {
-              current = false;
-              return true;
-            });
-      await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
-      expect(current).toBe(false);
-      expect(await inspector.lookup("key")).toBe("before");
-    },
-  );
-});
-
 describe("plugin-state-store.runtime", () => {
   function setup(
     id: string,
     origin: PluginRecord["origin"] = "bundled",
     active = true,
     trustedOfficialInstall?: boolean,
-    activateGlobalSideEffects?: boolean,
   ) {
     const record = pluginRecord({
       id,
@@ -527,7 +414,6 @@ describe("plugin-state-store.runtime", () => {
     });
     const registry = createPluginRegistry({
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-      activateGlobalSideEffects,
       runtime: {
         state: {
           resolveStateDir,
@@ -560,312 +446,6 @@ describe("plugin-state-store.runtime", () => {
 
   const keyedOptions = { namespace: "runtime", maxEntries: 10 };
   const blobOptions = { ...keyedOptions, maxBytesPerEntry: 1024, maxBytesPerNamespace: 4096 };
-
-  it("returns an admitted comparison conflict when the plugin retires", async ({
-    state: _state,
-  }) => {
-    const previous = setup("comparison-retirement");
-    const store = previous.runtime.openKeyedStoreV2<string>(keyedOptions);
-    const { comparison } = await store.observe!("key");
-    await store.register("key", "current");
-    const admission = probe.admission(mutationAdmission, (request, grant, admit) => {
-      if (request.stage === "transaction") {
-        markPluginRegistryRetired(previous.registry.registry);
-      }
-      admit(request, grant);
-    });
-    try {
-      await expect(
-        store.compareAndApply!("key", comparison, { operation: "update", action: "keep" }),
-      ).resolves.toMatchObject({ status: "conflict", current: { value: "current" } });
-      await expect(store.lookup("key")).rejects.toThrow(/runtime is no longer active/u);
-    } finally {
-      admission.mockRestore();
-    }
-  });
-
-  it("keeps pending successor values out of retired guard predicates", async ({
-    state: _state,
-  }) => {
-    const previous = setup("guard-retirement");
-    const options = { ...keyedOptions, overflowPolicy: "reject-new" as const };
-    const old = previous.runtime.openKeyedStore<string>(options);
-    await old.register("key", "before");
-    const observed: (string | undefined)[] = [];
-    const guard = await preparePluginStateGuard(old, "key", (value) => observed.push(value));
-    markPluginRegistryRetired(previous.registry.registry);
-    const next = setup(previous.record.id).runtime.openKeyedStore<string>(options);
-    const current = await next.observe!("key");
-    const pending = next.compareAndApply!("key", current.comparison, {
-      operation: "update",
-      action: "set",
-      value: "successor",
-    });
-    try {
-      expect(() => guard!.assertCurrent()).toThrow(/runtime is no longer active/u);
-      expect(observed).toEqual([]);
-    } finally {
-      guard?.release();
-      await pending;
-    }
-    await expect(preparePluginStateRead(old, "key")).rejects.toThrow(
-      /runtime is no longer active/u,
-    );
-  });
-
-  it("refuses a Blob read waiting for storage when the plugin retires", async ({
-    state: _state,
-  }) => {
-    const access = await import("../infra/gateway-state-owner.js");
-    const previous = setup("pending-blob");
-    const store = previous.runtime.openBlobStore<string>(blobOptions);
-    await store.register("key", new Uint8Array([1]), "before");
-    const started = createDeferredCore();
-    const release = createDeferredCore();
-    const prepare = access.prepareStateDatabaseReadAccess;
-    const gate = vi
-      .spyOn(access, "prepareStateDatabaseReadAccess")
-      .mockImplementationOnce(async (admission) => {
-        started.resolve();
-        await release.promise;
-        return prepare(admission);
-      });
-    const pending = store.lookup("key");
-    try {
-      await started.promise;
-      markPluginRegistryRetired(previous.registry.registry);
-      const next = setup(previous.record.id).runtime.openBlobStore<string>(blobOptions);
-      await next.register("key", new Uint8Array([2]), "successor");
-      release.resolve();
-      await expect(pending).rejects.toMatchObject({
-        cause: expect.objectContaining({
-          message: expect.stringMatching(/runtime is no longer active/u),
-        }),
-      });
-    } finally {
-      release.resolve();
-      gate.mockRestore();
-      await Promise.allSettled([pending]);
-    }
-  });
-
-  it.for([true, false])(
-    "refuses fresh state work while a superseded managed invocation drains (global=%s)",
-    async (activateGlobalSideEffects, { state: _state }) => {
-      const previous = setup(
-        "overlapping-state-owner",
-        "bundled",
-        true,
-        undefined,
-        activateGlobalSideEffects,
-      );
-      const instance = getPluginInstance(previous.record)!;
-      const old = previous.runtime;
-      const sync = old.openSyncKeyedStore<string>(keyedOptions);
-      const keyed = old.openKeyedStore<string>(keyedOptions);
-      const v2 = old.openKeyedStoreV2<string>(keyedOptions);
-      const blob = old.openBlobStore<string>(blobOptions);
-      await keyed.register("key", "A");
-      await blob.register("key", new Uint8Array([1]), "A");
-      const started = createDeferredCore();
-      const published = createDeferredCore();
-      const attempts: Array<{ name: string; run: () => unknown }> = [
-        { name: "sync write", run: () => sync.register("key", "late") },
-        { name: "keyed write", run: () => keyed.register("key", "late") },
-        { name: "V2 write", run: () => v2.register("key", "late") },
-        { name: "native write", run: () => v2.deleteKeys!(["key"]) },
-        { name: "Blob write", run: () => blob.register("key", new Uint8Array([3]), "late") },
-        { name: "sync read", run: () => sync.lookup("key") },
-        { name: "keyed read", run: () => keyed.lookup("key") },
-        { name: "V2 read", run: () => v2.lookup("key") },
-        { name: "Blob read", run: () => blob.lookup("key") },
-        { name: "sync open", run: () => old.openSyncKeyedStore(keyedOptions) },
-        { name: "keyed open", run: () => old.openKeyedStore(keyedOptions) },
-        { name: "V2 open", run: () => old.openKeyedStoreV2(keyedOptions) },
-        { name: "Blob open", run: () => old.openBlobStore(blobOptions) },
-      ];
-      const pending = instance.run(async () => {
-        started.resolve();
-        await published.promise;
-        expect(instance.hasActiveCall).toBe(true);
-        expect(
-          capturePluginLifecycleAuthority(previous.registry.registry, previous.record, {
-            admittedRuntime: true,
-          })?.(),
-        ).toBe(true);
-        const results: Array<{ name: string; error?: string }> = [];
-        for (const { name, run } of attempts) {
-          try {
-            await run();
-            results.push({ name });
-          } catch (error) {
-            results.push({ name, error: error instanceof Error ? error.message : String(error) });
-          }
-        }
-        return results;
-      });
-      try {
-        await started.promise;
-        const successor = setup(previous.record.id);
-        supersedePluginRegistry(previous.registry.registry);
-        expect(instance.acceptingCalls).toBe(false);
-        const current = successor.runtime.openKeyedStoreV2<string>(keyedOptions);
-        const currentBlob = successor.runtime.openBlobStore<string>(blobOptions);
-        await current.register("key", "B");
-        await currentBlob.register("key", new Uint8Array([2]), "B");
-        published.resolve();
-        const results = await pending;
-        expect.soft(results).toEqual(
-          attempts.map(({ name }) => ({
-            name,
-            error: expect.stringMatching(/runtime is no longer active/u),
-          })),
-        );
-        expect.soft(await current.lookup("key")).toBe("B");
-        expect((await currentBlob.lookup("key"))?.metadata).toBe("B");
-      } finally {
-        published.resolve();
-        await Promise.allSettled([pending]);
-        await instance.dispose();
-      }
-    },
-  );
-  it.for(["runtime", "direct", "core", "withCurrent"] as const)(
-    "preserves the %s action-authority binding and receiver through commit admission",
-    async (entrypoint, { state }) => {
-      const pluginId = `authority-receiver-${entrypoint}`;
-      const runtime = setup(pluginId).runtime;
-      const authority = {
-        current: false,
-        assertCurrent() {
-          if (!this.current) {
-            throw new Error("Action expired");
-          }
-        },
-      };
-      const open = (maxEntries: number) => {
-        const options = { namespace: "receiver", maxEntries, env: state.env };
-        if (entrypoint === "runtime") {
-          return runtime.openKeyedStoreV2<string>(options, authority);
-        }
-        if (entrypoint === "direct") {
-          return createPluginStateKeyedStoreV2<string>(pluginId, options, authority);
-        }
-        if (entrypoint === "core") {
-          return createCorePluginStateKeyedStoreV2<string>(
-            { ...options, ownerId: `core:${pluginId}` },
-            authority,
-          );
-        }
-        return runtime.openKeyedStore<string>(options).withCurrent!(authority);
-      };
-      expect(() => open(entrypoint === "withCurrent" ? 10 : 1)).toThrow("Action expired");
-      authority.current = true;
-      const store = open(10);
-      authority.assertCurrent = () => {};
-      await store.register("key", "before");
-      expect(await store.lookup("key")).toBe("before");
-      const stages: string[] = [];
-      const admission = probe.admission(mutationAdmission, (request, grant, admit) => {
-        stages.push(request.stage);
-        if (request.stage === "commit") {
-          authority.current = false;
-        }
-        admit(request, grant);
-      });
-      try {
-        await expect(store.register("key", "denied")).rejects.toMatchObject({
-          code: "PLUGIN_STATE_WRITE_FAILED",
-        });
-        expect([...new Set(stages)]).toEqual(["transaction", "commit"]);
-      } finally {
-        admission.mockRestore();
-      }
-      await expect(store.lookup("key")).rejects.toThrow("Action expired");
-      authority.current = true;
-      expect(await open(10).lookup("key")).toBe("before");
-    },
-  );
-
-  it("does not reserve namespace options for a retired V2 open", async ({ state: _state }) => {
-    const previous = setup("refused-v2-open");
-    markPluginRegistryRetired(previous.registry.registry);
-    const retiredOptions = { namespace: "retired", maxEntries: 1 };
-    expect(() => previous.runtime.openKeyedStoreV2(retiredOptions)).toThrow(
-      /runtime is no longer active/u,
-    );
-    const successor = setup(previous.record.id);
-    const current = successor.runtime.openKeyedStoreV2<string>({
-      ...retiredOptions,
-      maxEntries: 10,
-    });
-    await current.register("key", "successor");
-    expect(await current.lookup("key")).toBe("successor");
-  });
-
-  it.for(["keyed", "v2", "retained", "blob", "native"] as const)(
-    "settles admitted %s writes across managed replacement",
-    async (kind, { state: _state }) => {
-      const previous = setup(`settlement-${kind}`);
-      const open = (runtime: typeof previous.runtime) => {
-        if (kind === "blob") {
-          const store = runtime.openBlobStore<string>(blobOptions);
-          return {
-            write: (key: string, value: string) => store.register(key, new Uint8Array([1]), value),
-            read: async (key: string) => (await store.lookup(key))?.metadata,
-          };
-        }
-        const store =
-          kind === "keyed"
-            ? runtime.openKeyedStore<string>(keyedOptions)
-            : runtime.openKeyedStoreV2<string>(
-                kind === "retained"
-                  ? { namespace: "settlement", retention: "retained" }
-                  : keyedOptions,
-              );
-        return {
-          write: (key: string, value: string) =>
-            kind === "native" && value === "A"
-              ? store.deleteKeys!([key])
-              : store.register(key, value),
-          read: (key: string) => store.lookup(key),
-        };
-      };
-      const old = open(previous.runtime);
-      await old.write("key", "before");
-      let successor: ReturnType<typeof open> | undefined;
-      let queued: Promise<unknown> | undefined;
-      let later: Promise<unknown> | undefined;
-      const posting = vi.spyOn(Worker.prototype, "postMessage");
-      posting.mockImplementationOnce(function (this: Worker, message, transferList) {
-        posting.mockRestore();
-        this.postMessage(message, transferList);
-        queued = old.write("queued", "denied");
-        void queued.catch(() => {});
-        markPluginRegistryRetired(previous.registry.registry);
-        successor = open(setup(previous.record.id).runtime);
-        later = successor.write("key", "B");
-        void later.catch(() => {});
-      });
-      try {
-        await expect(old.write("key", "A")).resolves.toBeUndefined();
-        expect(successor).toBeDefined();
-        await expect(queued).rejects.toMatchObject({
-          cause: expect.objectContaining({
-            message: expect.stringMatching(/runtime is no longer active/u),
-          }),
-        });
-        await expect(old.write("stale", "denied")).rejects.toThrow(/runtime is no longer active/u);
-        await later;
-        expect(await successor!.read("key")).toBe("B");
-        expect(await successor!.read("queued")).toBeUndefined();
-        expect(await successor!.read("stale")).toBeUndefined();
-      } finally {
-        posting.mockRestore();
-        await Promise.allSettled([queued, later]);
-      }
-    },
-  );
   async function ingress(origin: PluginRecord["origin"] = "bundled", id = "retained") {
     const { record, registry, runtime } = setup("ingress-owner", origin, true);
     const queue = runtime.openChannelIngressQueue<{ text: string }>({ now: () => 10 });
@@ -881,6 +461,56 @@ describe("plugin-state-store.runtime", () => {
     resetPluginBlobStoreForTests();
     resetPluginStateStoreForTests();
   });
+
+  it.for(["keyed", "v2", "sync", "blob"] as const)(
+    "keeps a replaced plugin's %s store away from its successor's data",
+    async (kind, { state: _state }) => {
+      const open = (runtime: PluginRuntime["state"]) => {
+        if (kind === "blob") {
+          const store = runtime.openBlobStore<string>(blobOptions);
+          return {
+            write: (value: string) => store.register("key", new Uint8Array([1]), value),
+            read: async () => (await store.lookup("key"))?.metadata,
+            clear: () => store.clear(),
+          };
+        }
+        const store =
+          kind === "keyed"
+            ? runtime.openKeyedStore<string>(keyedOptions)
+            : kind === "v2"
+              ? runtime.openKeyedStoreV2<string>(keyedOptions)
+              : runtime.openSyncKeyedStore<string>(keyedOptions);
+        return {
+          write: (value: string) => store.register("key", value),
+          read: () => store.lookup("key"),
+          clear: () => store.clear(),
+        };
+      };
+      const previous = setup(`replaced-${kind}`);
+      const old = open(previous.runtime);
+      await old.write("A");
+      const instance = getPluginInstance(previous.record)!;
+      const successor = await instance.run(async () => {
+        const admitted = old.write("admitted");
+        supersedePluginRegistry(previous.registry.registry);
+        const next = open(setup(previous.record.id).runtime);
+        const later = next.write("B");
+        await expect(Promise.resolve(admitted)).resolves.toBeUndefined();
+        await later;
+        for (const stale of [
+          () => old.write("late"),
+          () => old.read(),
+          () => old.clear(),
+          () => open(previous.runtime),
+        ]) {
+          await expect((async () => stale())()).rejects.toThrow(/runtime is no longer active/u);
+        }
+        return next;
+      });
+      expect(await successor.read()).toBe("B");
+      await instance.dispose();
+    },
+  );
 
   it("warns once per legacy factory and leaves V2 factories silent", async ({ state: _state }) => {
     const pluginId = "sdk-state-factory-warning";
@@ -972,7 +602,7 @@ describe("plugin-state-store.runtime", () => {
       entries: [{ sourceKey: "legacy", targetKey: "promoted" }],
     });
     revokePluginRecord(registry.registry, record);
-    await expect(pendingMove).rejects.toThrow();
+    await expect(pendingMove).resolves.toBe(1);
     for (const operation of [
       () => retained.register("denied", 3),
       () => retained.registerIfAbsent("denied", 3),
@@ -1001,115 +631,10 @@ describe("plugin-state-store.runtime", () => {
     expect(() => runtime.openKeyedStore(retainedOptions)).toThrow();
     const canonicalSource = createPluginStateKeyedStore<number>(record.id, sourceOptions);
     const canonicalRetained = createPluginStateKeyedStore<number>(record.id, retainedOptions);
-    expect(await canonicalSource.lookup("legacy")).toBe(1);
+    expect(await canonicalSource.lookup("legacy")).toBeUndefined();
     expect(await canonicalRetained.lookup("current")).toBe(2);
-    expect(await canonicalRetained.lookup("promoted")).toBeUndefined();
+    expect(await canonicalRetained.lookup("promoted")).toBe(1);
     expect(await canonicalRetained.lookup("denied")).toBeUndefined();
-  });
-
-  it("preserves successor state against retired legacy and blob handles", async ({
-    state: _state,
-  }) => {
-    const previous = setup("replacement-owner");
-    const keyed = previous.runtime.openKeyedStore<string>(keyedOptions);
-    const sync = previous.runtime.openSyncKeyedStore<string>(keyedOptions);
-    const blob = previous.runtime.openBlobStore<string>(blobOptions);
-    await keyed.register("key", "A");
-    await blob.register("key", new Uint8Array([1]), "A");
-    const observed = await keyed.observe!("key");
-    const staged = setup("replacement-owner", "bundled", false);
-    const stagedWrites = [
-      async () => {
-        const candidate = staged.runtime.openKeyedStoreV2<string>({
-          ...keyedOptions,
-          maxEntries: 1,
-        });
-        await candidate.register("candidate", "eviction");
-      },
-      async () => {
-        const candidate = staged.runtime.openBlobStore<string>({ ...blobOptions, maxEntries: 1 });
-        await candidate.register("candidate", new Uint8Array([3]), "eviction");
-      },
-    ];
-    const stagedResults = await withPluginRegistryPreparationScope(staged.registry.registry, () =>
-      Promise.allSettled(stagedWrites.map((run) => run())),
-    );
-    markPluginRegistryRetired(staged.registry.registry);
-    expect(await keyed.lookup("key")).toBe("A");
-    expect((await blob.lookup("key"))?.metadata).toBe("A");
-    for (const result of stagedResults) {
-      expect(result).toMatchObject({
-        status: "rejected",
-        reason: expect.objectContaining({
-          message: expect.stringMatching(/incompatible options/u),
-        }),
-      });
-    }
-    markPluginRegistryRetired(previous.registry.registry);
-    const next = setup("replacement-owner");
-    const current = next.runtime.openKeyedStoreV2<string>(keyedOptions);
-    const currentBlob = next.runtime.openBlobStore<string>(blobOptions);
-    await current.register("key", "B");
-    await currentBlob.register("key", new Uint8Array([2]), "B");
-    const sibling = next.addPlugin("other-owner", "bundled").openKeyedStoreV2<string>(keyedOptions);
-    await sibling.register("key", "other");
-    markPluginRegistryActive(previous.registry.registry);
-    const inactive = /runtime is no longer active/u;
-    for (const operation of [
-      () => keyed.register("key", "late"),
-      () => keyed.registerIfAbsent("fresh", "late"),
-      () => keyed.observe!("key"),
-      () =>
-        keyed.compareAndApply!("key", observed.comparison, {
-          operation: "delete",
-          action: "delete",
-        }),
-      () => keyed.update!("key", () => "late"),
-      () => keyed.deleteIf!("key", () => true),
-      () => keyed.deleteIfEqual!("key", "B"),
-      () => keyed.lookup("key"),
-      () => keyed.lookupMany!(["key"]),
-      () => keyed.consume("key"),
-      () => keyed.delete("key"),
-      () => keyed.entries(),
-      () => keyed.entriesInKeyRange!({ keyStartInclusive: "a", keyEndExclusive: "z", limit: 1 }),
-      () => keyed.count!(),
-      () => keyed.clear(),
-      () => blob.register("key", new Uint8Array([3]), "late"),
-      () => blob.registerIfAbsent("fresh", new Uint8Array([3]), "late"),
-      () => blob.registerIfAbsentWithReceipt("fresh", new Uint8Array([3]), "late"),
-      () => blob.lookup("key"),
-      () => blob.entries(),
-      () => blob.delete("key"),
-      () => blob.deleteExpiredKey("key"),
-      () => blob.deleteExpired(),
-      () => blob.clear(),
-    ]) {
-      await expect(operation()).rejects.toThrow(inactive);
-    }
-    for (const operation of [
-      () => sync.register("key", "late"),
-      () => sync.registerIfAbsent("fresh", "late"),
-      () => sync.update!("key", () => "late"),
-      () => sync.deleteIf!("key", () => true),
-      () => sync.lookup("key"),
-      () => sync.lookupMany!(["key"]),
-      () => sync.consume("key"),
-      () => sync.delete("key"),
-      () => sync.entries(),
-      () => sync.count!(),
-      () => sync.clear(),
-      () => keyed.withCurrent!({ assertCurrent() {} }),
-      () => previous.runtime.openKeyedStore(keyedOptions),
-      () => previous.runtime.openKeyedStoreV2(keyedOptions),
-      () => previous.runtime.openSyncKeyedStore(keyedOptions),
-      () => previous.runtime.openBlobStore(blobOptions),
-    ]) {
-      expect(operation).toThrow(inactive);
-    }
-    expect(await current.lookup("key")).toBe("B");
-    expect((await currentBlob.lookup("key"))?.metadata).toBe("B");
-    expect(await sibling.lookup("key")).toBe("other");
   });
 
   it("fences revoked ingress reads, admission, and recovery", async ({ state }) => {

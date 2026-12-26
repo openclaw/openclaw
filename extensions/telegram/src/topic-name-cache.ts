@@ -140,7 +140,8 @@ function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
   return state.hydratePromise;
 }
 
-function nextUpdatedAt(state: TopicNameStoreState): number {
+function nextUpdatedAt(scope?: string): number {
+  const state = getTopicStoreState(scope);
   const now = Date.now();
   state.lastUpdatedAt = now > state.lastUpdatedAt ? now : state.lastUpdatedAt + 1;
   return state.lastUpdatedAt;
@@ -162,7 +163,7 @@ export async function updateTopicName(
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
   const merged: TopicEntry = {
     name: patch.name ?? existing?.name ?? "",
-    updatedAt: nextUpdatedAt(state),
+    updatedAt: nextUpdatedAt(scope),
     ...(iconColor !== undefined ? { iconColor } : {}),
     ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
     ...(closed !== undefined ? { closed } : {}),
@@ -189,7 +190,7 @@ export async function getTopicName(
   const key = cacheKey(chatId, threadId);
   const entry = state.store.get(key);
   if (entry) {
-    entry.updatedAt = nextUpdatedAt(state);
+    entry.updatedAt = nextUpdatedAt(scope);
     await state.persistentStore.register(key, entry);
   }
   return entry?.name;

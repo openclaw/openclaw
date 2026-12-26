@@ -108,9 +108,9 @@ function createPluginBlobStoreInternal<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   env?: NodeJS.ProcessEnv,
-  assertActive?: () => void,
+  admit?: () => void,
 ): PluginBlobStoreWithReceipts<TMetadata> {
-  assertActive?.();
+  admit?.();
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
@@ -143,7 +143,11 @@ function createPluginBlobStoreInternal<TMetadata>(
     defaultTtlMs,
   });
 
-  const scope = { pluginId, namespace, assertActive, ...(env ? { env } : {}) };
+  const scope = { pluginId, namespace, ...(env ? { env } : {}) };
+  const admitted = () => {
+    admit?.();
+    return scope;
+  };
   const prepareWrite = (
     key: string,
     bytes: Uint8Array,
@@ -164,7 +168,7 @@ function createPluginBlobStoreInternal<TMetadata>(
     });
     const ttlMs = validateTtl(opts?.ttlMs, "register") ?? defaultTtlMs;
     return {
-      ...scope,
+      ...admitted(),
       key: normalizedKey,
       bytes,
       metadataJson,
@@ -190,30 +194,30 @@ function createPluginBlobStoreInternal<TMetadata>(
     },
     async lookup(key) {
       return lookupPluginBlobInWorker<TMetadata>({
-        ...scope,
+        ...admitted(),
         key: validateKey(key, "lookup"),
       });
     },
     async entries() {
-      return listPluginBlobsInWorker<TMetadata>(scope);
+      return listPluginBlobsInWorker<TMetadata>(admitted());
     },
     async delete(key) {
       return deletePluginBlobInWorker({
-        ...scope,
+        ...admitted(),
         key: validateKey(key, "delete"),
       });
     },
     async deleteExpiredKey(key) {
       return deleteExpiredPluginBlobKeyInWorker<TMetadata>({
-        ...scope,
+        ...admitted(),
         key: validateKey(key, "sweep"),
       });
     },
     async deleteExpired() {
-      return deleteExpiredPluginBlobsInWorker<TMetadata>(scope);
+      return deleteExpiredPluginBlobsInWorker<TMetadata>(admitted());
     },
     async clear() {
-      await clearPluginBlobsInWorker(scope);
+      await clearPluginBlobsInWorker(admitted());
     },
   };
 }
@@ -221,9 +225,9 @@ function createPluginBlobStoreInternal<TMetadata>(
 export function createPluginBlobStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
-  assertActive: () => void,
+  admit?: () => void,
 ): PluginBlobStoreWithReceipts<TMetadata> {
-  return createPluginBlobStoreInternal<TMetadata>(pluginId, options, undefined, assertActive);
+  return createPluginBlobStoreInternal<TMetadata>(pluginId, options, undefined, admit);
 }
 
 export function createPluginBlobStoreForTests<TMetadata>(

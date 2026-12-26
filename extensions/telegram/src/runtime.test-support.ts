@@ -2,6 +2,7 @@ import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { TelegramRuntime } from "./runtime.types.js";
 
 const TELEGRAM_ACCOUNT_THROTTLERS_KEY = Symbol.for("openclaw.telegram.accountThrottlers");
+const TELEGRAM_MESSAGE_CACHE_BUCKETS_KEY = Symbol.for("openclaw.telegram.messageCacheBuckets");
 const TELEGRAM_POLLING_LEASES_KEY = Symbol.for("openclaw.telegram.pollingLeases");
 const TELEGRAM_SENT_MESSAGES_STATE_KEY = Symbol.for("openclaw.telegramSentMessagesState");
 
@@ -13,11 +14,6 @@ const { clearRuntime } = createPluginRuntimeStore<TelegramRuntime>({
 const { clearRuntime: clearTopicNameCache } = createPluginRuntimeStore<unknown>({
   key: "openclaw.telegramTopicNameCacheState",
   errorMessage: "Telegram topic-name cache not initialized",
-});
-
-const { clearRuntime: clearMessageCache } = createPluginRuntimeStore<unknown>({
-  key: "openclaw.telegram.messageCacheBuckets",
-  errorMessage: "Telegram message cache not initialized",
 });
 
 function clearMapState(key: symbol): void {
@@ -37,7 +33,7 @@ export function resetTelegramAccountThrottlersForTest(): void {
 }
 
 export function resetTelegramMessageCacheForTest(): void {
-  clearMessageCache();
+  clearMapState(TELEGRAM_MESSAGE_CACHE_BUCKETS_KEY);
 }
 
 export function resetTelegramPollingLeasesForTest(): void {
