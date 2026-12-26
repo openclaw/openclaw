@@ -167,15 +167,14 @@ it("publishes initialization once and rolls back a later refused append without 
         window: 1,
         header: 0,
         boundaryWindow: 0,
-        metadata: 1,
+        metadata: 0,
         boundaryCount: 0,
-        payload: 1,
+        payload: 0,
         payloadWrite: 1,
         identityWrite: 1,
         activeWrite: 1,
         indexWrite: 1,
       });
-      expect(sql.rowCounts.payload).toBe(3);
       expect(observations).toBeGreaterThan(0);
       const append = result.receipt.transcript.append;
       assert(append?.kind === "metadata" && append.value.snapshot.ok);
@@ -190,25 +189,7 @@ it("publishes initialization once and rolls back a later refused append without 
         transcript_updated_at: result.receipt.transcript.after.updatedAt,
       });
       expect(result.receipt.postimage.transcript.watermark.maxSeq).toBe(2);
-      const reload = append.value.reload;
-      assert(reload?.ok && reload.value.kind === "bounded");
-      expect(reload.value.snapshot.events).toEqual(expectedEvents);
-      expect(reload.value.snapshot.serializedBytes).toBe(
-        expectedEventJson.reduce((bytes, eventJson) => bytes + Buffer.byteLength(eventJson) + 1, 0),
-      );
-      expect(reload.value.snapshot).toMatchObject({
-        version: result.receipt.transcript.after,
-        activeLeafEntryId: "thinking",
-        totalEvents: 2,
-        boundaryCount: 0,
-        truncated: false,
-      });
-      expect(reload.value.snapshot.parents).toEqual(
-        new Map([
-          ["model", null],
-          ["thinking", "model"],
-        ]),
-      );
+      expect(append.value.reload).toBeUndefined();
       const rows = readTranscriptEventRows(f.database, f.scope.sessionId);
       expect(rows.map(({ eventJson }) => JSON.parse(eventJson))).toEqual(expectedEvents);
       const before = f.read();

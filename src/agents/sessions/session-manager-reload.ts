@@ -117,7 +117,7 @@ export function consumeSessionManagerReload(
 export function readCommittedSessionManagerReload(
   target: SessionTranscriptRuntimeTarget,
   limits: SessionManagerBoundedContextLimits | undefined,
-  recovery?: { signal: AbortSignal; fence?: SessionTranscriptWriterValidation },
+  recovery?: { signal?: AbortSignal; fence?: SessionTranscriptWriterValidation },
 ): Promise<PreparedSessionTranscriptReload> {
   const memory = captureSessionManagerIncognitoBinding(target);
   if (memory) {

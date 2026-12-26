@@ -19,7 +19,6 @@ import {
 } from "../../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { encodeOpenClawStateWorkerError } from "../../state/openclaw-state-worker-error.js";
 import {
   prepareSessionActorEntryWrite,
   writeSessionEntry,
@@ -219,20 +218,7 @@ export function deferSessionActorOutcome({
   recordReceipt: () => void;
   requiresTransaction?: Error;
 }): void {
-  let captured: ReturnType<typeof captureSqliteWorkerCommitReceipt>;
-  try {
-    captured = captureSqliteWorkerCommitReceipt(outcome);
-  } catch (error) {
-    const append = outcome.receipt.transcript.append;
-    if (append?.kind !== "metadata" || !append.value.reload?.ok) {
-      throw error;
-    }
-    append.value.reload = {
-      ok: false,
-      error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
-    };
-    captured = captureSqliteWorkerCommitReceipt(outcome);
-  }
+  const captured = captureSqliteWorkerCommitReceipt(outcome);
   diagnosticContext.actorReceiptBytes =
     captured.kind === "inline" ? captured.payloadBytes : captured.serialized.byteLength;
   if (captured.kind === "oversized") {
