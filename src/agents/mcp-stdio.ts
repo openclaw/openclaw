@@ -1,4 +1,6 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { redactSensitiveArgv } from "../config/redact-argv.js";
 import { toMcpEnvRecord } from "./mcp-config-shared.js";
@@ -45,6 +47,11 @@ export function resolveStdioMcpServerLaunchConfig(
       cwd,
     },
   };
+}
+
+export function mcpStdioTraceTarget(name: string, server: unknown): string | undefined {
+  const launch = resolveStdioMcpServerLaunchConfig(server);
+  return launch.ok ? "stdio:" + sha256Hex(stableStringify([name, launch.config])) : undefined;
 }
 
 export function describeStdioMcpServerLaunchConfig(config: StdioMcpServerLaunchConfig): string {

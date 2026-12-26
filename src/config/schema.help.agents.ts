@@ -244,7 +244,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "mcp.servers":
     "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
   "mcp.traceContextTargets":
-    "Map each trusted Gateway MCP server name to its HTTP(S) origin or stdio to share sampled trace IDs and vendor trace state. Overrides traceparentOrigins for that server. Off by default.",
+    "Map each trusted Gateway MCP server name to its HTTP(S) origin or the launch fingerprint from mcp show --trace-target to share sampled trace IDs and vendor trace state. Overrides traceparentOrigins for that server. Off by default.",
   "mcp.traceparentOrigins":
     "Map each trusted Gateway MCP server name to the HTTP(S) origin allowed to receive sampled trace and span IDs on resource POSTs. No servers are opted in by default.",
   "mcp.servers.*.codex":

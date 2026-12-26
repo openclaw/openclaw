@@ -251,6 +251,17 @@ it("adds a configured MCP server from flags without replacing operator knobs", a
   });
 });
 
+it("prints only the resolved launch fingerprint or HTTP origin for trace opt-in", async () => {
+  await writeMcpServers({
+    local: { command: "node", args: ["private-argument.mjs"] },
+    remote: { url: "https://mcp.example.test/private-path" },
+  });
+  const target = await runReport("show", "local", "--trace-target");
+  expect(target).toMatch(/^stdio:[a-f0-9]{64}$/);
+  expect(await readJson("show", "local", "--trace-target")).toBe(target);
+  expect(await readJson("show", "remote", "--trace-target")).toBe("https://mcp.example.test");
+});
+
 it("redacts MCP registry inspection without changing saved credentials", async () => {
   vi.stubEnv("MCP_DISPLAY_TOKEN", "example-resolved-token-not-real");
   vi.stubEnv("MCP_DISPLAY_HEADER", "example-header-token-not-real");

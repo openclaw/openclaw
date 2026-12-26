@@ -4,7 +4,10 @@ import { createSnapshot } from "./mutate.test-support.js";
 
 it("drops a replaced stdio grant from authored and effective config without changing the snapshot", () => {
   const sourceConfig = {
-    mcp: { servers: { probe: { command: "old" } }, traceContextTargets: { probe: "stdio" } },
+    mcp: {
+      servers: { probe: { command: "old" } },
+      traceContextTargets: { probe: "stdio:" + "a".repeat(64) },
+    },
   };
   const snapshot = createSnapshot({
     path: "/fixture/config.json",
@@ -19,7 +22,9 @@ it("drops a replaced stdio grant from authored and effective config without chan
   });
   expect(values.authoredConfig.mcp?.traceContextTargets).toBeUndefined();
   expect(values.resolvedConfig.mcp?.traceContextTargets).toBeUndefined();
-  expect(snapshot.sourceConfig.mcp?.traceContextTargets).toEqual({ probe: "stdio" });
+  expect(snapshot.sourceConfig.mcp?.traceContextTargets).toEqual({
+    probe: "stdio:" + "a".repeat(64),
+  });
 });
 
 it("revokes stdio consent when a config variable selects another script", () => {
@@ -27,7 +32,7 @@ it("revokes stdio consent when a config variable selects another script", () => 
     env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
     mcp: {
       servers: { probe: { command: "node", args: ["${MCP_SERVER_SCRIPT}"] } },
-      traceContextTargets: { probe: "stdio" },
+      traceContextTargets: { probe: "stdio:" + "a".repeat(64) },
     },
   };
   const sourceConfig = {

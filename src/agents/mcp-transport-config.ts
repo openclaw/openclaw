@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
@@ -15,6 +14,7 @@ import { resolveHttpMcpServerLaunchConfig, type HttpMcpTransportType } from "./m
 import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 import {
   describeStdioMcpServerLaunchConfig,
+  mcpStdioTraceTarget,
   resolveStdioMcpServerLaunchConfig,
   type StdioMcpServerLaunchConfig,
 } from "./mcp-stdio.js";
@@ -88,11 +88,10 @@ export function resolveMcpTraceTarget(
   }
   const full = mcp.traceContextTargets;
   const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
-  if (target === "stdio") {
-    const declared = resolveStdioMcpServerLaunchConfig(servers[name]);
-    const effective = resolveStdioMcpServerLaunchConfig(effectiveServer);
-    return declared.ok && effective.ok && isDeepStrictEqual(declared.config, effective.config)
-      ? { target, full: true }
+  if (typeof target === "string" && target.startsWith("stdio:")) {
+    return mcpStdioTraceTarget(name, servers[name]) === target &&
+      mcpStdioTraceTarget(name, effectiveServer) === target
+      ? { target: "stdio", full: true }
       : undefined;
   }
   const origins = mcp.traceparentOrigins;

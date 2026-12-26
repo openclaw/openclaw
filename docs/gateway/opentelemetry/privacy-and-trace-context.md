@@ -37,19 +37,19 @@ With trace export enabled, each MCP request made by the built-in agent during a 
 
 Sharing trace context with servers and their proxies is off by default. Enable trace export through `diagnostics-otel` and choose one setting per trusted server in the Gateway config:
 
-| Setting                   | Type                                       | Default | Shares                                                                     |
-| ------------------------- | ------------------------------------------ | ------- | -------------------------------------------------------------------------- |
-| `mcp.traceparentOrigins`  | Server name to HTTP(S) origin              | Empty   | Sampled trace and span IDs (`traceparent`) only                            |
-| `mcp.traceContextTargets` | Server name to HTTP(S) origin or `"stdio"` | Empty   | `traceparent` and vendor-specific `tracestate` when present, never baggage |
+| Setting                   | Type                                                      | Default | Shares                                                                     |
+| ------------------------- | --------------------------------------------------------- | ------- | -------------------------------------------------------------------------- |
+| `mcp.traceparentOrigins`  | Server name to HTTP(S) origin                             | Empty   | Sampled trace and span IDs (`traceparent`) only                            |
+| `mcp.traceContextTargets` | Server name to HTTP(S) origin or stdio launch fingerprint | Empty   | `traceparent` and vendor-specific `tracestate` when present, never baggage |
 
 ```json5
-{ mcp: { traceContextTargets: { docs: "https://mcp.example.test", local: "stdio" } } }
+{ mcp: { traceContextTargets: { docs: "https://mcp.example.test" } } }
 ```
 
 The name must match a current `mcp.servers` entry. A server record alone, bundle manifest or node-host setting cannot grant permission. If both settings name a server, `traceContextTargets` takes precedence. Only opt in servers you trust with vendor trace state.
 
 - **Streamable HTTP and SSE:** Use the exact origin without a path or credentials. OpenClaw adds headers only to resource POSTs to that origin. It checks each redirect and skips GET streams, OAuth requests and other origins. The server needs HTTP instrumentation that reads W3C headers. A server that only reads MCP `_meta` starts a separate trace.
-- **Stdio:** OpenClaw adds the fields to the request's `params._meta` only for the configured launch. Removing the server or changing its command, arguments, working directory or environment through MCP commands clears the grant. Opt in again after the change. If you edit the config directly, remove the grant before replacing a launch.
+- **Stdio:** Review the configured launch. Run `openclaw mcp show local --trace-target` in the same environment as the Gateway and copy the printed `stdio:` fingerprint into `mcp.traceContextTargets.local`. Replace `local` with your server name. Only a matching server name, command, arguments, working directory and configured environment receive trace fields in `params._meta`. A different resolved launch needs a new fingerprint, even after a restart. This checks the launch settings, not the contents of the executable.
 
 Automatic forwarding for connection handshakes and detached task polling also requires the full-context opt-in. Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
 

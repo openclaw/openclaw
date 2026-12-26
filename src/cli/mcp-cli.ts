@@ -13,6 +13,7 @@ import {
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
@@ -489,8 +490,27 @@ export function registerMcpCli(program: Command) {
     .description("Show one OpenClaw-managed MCP server or the full mcp.servers config")
     .argument("[name]", "MCP server name")
     .option("--json", "Print JSON")
-    .action(async (name: string | undefined, opts: { json?: boolean }) => {
+    .option("--trace-target", "Print the trace-sharing target for one configured MCP server")
+    .action(async (name: string | undefined, opts: { json?: boolean; traceTarget?: boolean }) => {
       const loaded = await loadMcpConfig(opts);
+      if (opts.traceTarget) {
+        if (!name || !Object.hasOwn(loaded.mcpServers, name)) {
+          failUnknownMcpServer(name, loaded.path, opts);
+        }
+        const server = requireMcpServer(loaded, name, opts);
+        const launch = resolveMcpTransportConfig(name, server, { logWarnings: false });
+        const target =
+          launch?.kind === "http" ? new URL(launch.url).origin : mcpStdioTraceTarget(name, server);
+        if (!target) {
+          fail("Cannot determine a trace target for this server.", opts.json);
+        }
+        if (opts.json) {
+          defaultRuntime.writeJson(target);
+        } else {
+          defaultRuntime.log(target);
+        }
+        return;
+      }
       const value = redactMcpServersForDisplay(selectMcpServers(loaded, name, opts));
       if (!opts.json) {
         defaultRuntime.log(

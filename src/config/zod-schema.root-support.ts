@@ -298,7 +298,10 @@ export const McpConfigSchema = z
     servers: createMcpServersSchema(McpServerNameSchema).optional(),
     traceparentOrigins: z.record(McpServerNameSchema, McpTraceOriginSchema).optional(),
     traceContextTargets: z
-      .record(McpServerNameSchema, z.union([z.literal("stdio"), McpTraceOriginSchema]))
+      .record(
+        McpServerNameSchema,
+        z.union([z.string().regex(/^stdio:[a-f0-9]{64}$/), McpTraceOriginSchema]),
+      )
       .optional(),
     apps: z
       .strictObject({

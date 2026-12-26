@@ -1020,7 +1020,7 @@ describe("gateway config methods", () => {
         env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
         mcp: {
           servers: { local: { command: "node", args: ["${MCP_SERVER_SCRIPT}"] } },
-          traceContextTargets: { local: "stdio" },
+          traceContextTargets: { local: "stdio:" + "a".repeat(64) },
         },
       };
       const saved = async () => JSON.parse(await fs.readFile(original.path, "utf8"));
@@ -1033,7 +1033,9 @@ describe("gateway config methods", () => {
           configRawPayload({ ...seed, logging: { level: "debug" } }, await getConfigHash()),
         );
         expect(set.ok, set.error?.message).toBe(true);
-        expect((await saved()).mcp.traceContextTargets).toEqual({ local: "stdio" });
+        expect((await saved()).mcp.traceContextTargets).toEqual({
+          local: "stdio:" + "a".repeat(64),
+        });
         const replacement = { command: "node", args: ["replacement.mjs"] };
         for (const local of change === "remove" ? [null, replacement] : [replacement]) {
           const patch = await rpcReq(requireClient(), "config.patch", {

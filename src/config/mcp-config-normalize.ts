@@ -33,7 +33,8 @@ export function withoutReplacedMcpStdioGrants(
   }
   let retained: Record<string, string> | undefined;
   for (const name of Object.keys(targets)) {
-    if (effective.mcp?.traceContextTargets?.[name] !== "stdio" || prior[name] !== "stdio") {
+    const target = effective.mcp?.traceContextTargets?.[name];
+    if (typeof target !== "string" || !target.startsWith("stdio:") || prior[name] !== target) {
       continue;
     }
     const before = previous.mcp?.servers?.[name];

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { logWarn } from "../logger.js";
+import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 vi.mock("../logger.js", () => ({ logWarn: vi.fn() }));
@@ -20,7 +22,10 @@ describe("resolveMcpTransportConfig", () => {
 
   it("does not transfer a stdio grant to a replacement launch", () => {
     const probe = { command: "node", args: ["server.mjs"] };
-    const mcp = { servers: { probe }, traceContextTargets: { probe: "stdio" } };
+    const mcp = {
+      servers: { probe },
+      traceContextTargets: { probe: mcpStdioTraceTarget("probe", probe)! },
+    };
     expect(resolveMcpTraceTarget(mcp, "probe", probe)?.target).toBe("stdio");
     expect(
       resolveMcpTraceTarget(mcp, "probe", { ...probe, args: ["replacement.mjs"] }),
@@ -28,6 +33,26 @@ describe("resolveMcpTransportConfig", () => {
     expect(
       resolveMcpTraceTarget(mcp, "probe", { ...probe, env: { MODE: "other" } }),
     ).toBeUndefined();
+  });
+
+  it("requires a new stdio grant after a restart resolves a different script", () => {
+    const authored = { command: "node", args: ["${MCP_SERVER_SCRIPT}"] };
+    const approved = { command: "node", args: ["approved.mjs"] };
+    const traceContextTargets = { probe: mcpStdioTraceTarget("probe", approved)! };
+    const afterRestart = (script: string) => {
+      const arg = resolveConfigEnvVars(authored.args[0], { MCP_SERVER_SCRIPT: script });
+      if (typeof arg !== "string") {
+        throw new Error("Expected resolved script");
+      }
+      const server = { command: authored.command, args: [arg] };
+      return resolveMcpTraceTarget(
+        { servers: { probe: server }, traceContextTargets },
+        "probe",
+        server,
+      );
+    };
+    expect(afterRestart(approved.args[0]!)).toBeDefined();
+    expect(afterRestart("replacement.mjs")).toBeUndefined();
   });
 
   it("drops dangerous env overrides from stdio config", () => {

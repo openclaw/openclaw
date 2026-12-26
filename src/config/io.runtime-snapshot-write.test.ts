@@ -38,7 +38,7 @@ it.each(["replace", "remove", "environment"] as const)(
       env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
       mcp: {
         servers: { local: server, remote: { url: remote } },
-        traceContextTargets: { local: "stdio", remote },
+        traceContextTargets: { local: "stdio:" + "a".repeat(64), remote },
       },
     };
     await withTempHomeConfig(config, async ({ configPath }) => {

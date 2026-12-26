@@ -5,6 +5,7 @@ import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { traceMcpHandshake } from "./mcp-tool-call.js";
 
 const first = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
@@ -126,7 +127,7 @@ it.each([true, false])("only injects stdio context with operator consent (%s)", 
       plugins: { enabled: false },
       mcp: {
         servers: { probe: server },
-        traceContextTargets: allow ? { probe: "stdio" } : undefined,
+        traceContextTargets: allow ? { probe: mcpStdioTraceTarget("probe", server)! } : undefined,
       },
     },
   });
