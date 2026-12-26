@@ -633,6 +633,7 @@ describe("Barnacle maintainer handoffs", () => {
 
   it("does not invalidate an expired warning when the same fork run is retried", async () => {
     const h = forkRun("2026-07-02T00:05:00Z");
+    delete h.job.run_attempt;
     const scan = () => runStaleLifecycle({ ...h.options, dryRun: false });
     assert.equal((await scan()).closed, 1);
     assert.deepEqual(h.writes, ["close-comment", "close"]);

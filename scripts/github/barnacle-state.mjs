@@ -490,7 +490,7 @@ async function firstAttemptStart(io, run) {
     .filter(
       (job) =>
         job.run_id === run.id &&
-        job.run_attempt === 1 &&
+        (job.run_attempt === undefined || job.run_attempt === 1) &&
         job.head_sha === run.head_sha &&
         time(job.started_at) >= time(run.created_at) &&
         job.steps?.some(
