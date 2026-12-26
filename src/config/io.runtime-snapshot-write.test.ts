@@ -124,6 +124,23 @@ it.each(["replace", "remove", "remove last"] as const)(
           change === "replace" ? replacement : local,
         ),
       ).toBeUndefined();
+      if (change === "remove last") {
+        await replaceConfigFile({
+          sourceConfig: { ...saved.config, logging: { level: "debug" } },
+          baseHash: saved.baseHash,
+        });
+        const root = JSON.parse(await fs.readFile(configPath, "utf8"));
+        expect(root.logging.level).toBe("debug");
+        expect(root.mcp).toEqual(authored.mcp);
+        expect(await mcpConfigInternal.set({ name: "local", server: local })).toMatchObject({
+          ok: true,
+        });
+        const restored = await listConfiguredMcpServers();
+        if (!restored.ok) {
+          throw new Error(restored.error);
+        }
+        expect(resolveMcpTraceTarget(restored.config.mcp, "local", local)?.target).toBe("stdio");
+      }
     });
   },
 );
