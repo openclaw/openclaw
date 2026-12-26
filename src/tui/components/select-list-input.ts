@@ -6,14 +6,9 @@ export function renderScreenReaderOption(
   label: string,
   description?: string,
 ): string {
-  const prefix = selected ? "→ " : "  ";
-  if (!description || width <= 4) {
-    return truncateToWidth(prefix + label, width, "");
-  }
-  const room = width - 4;
-  const reserved = Math.min(visibleWidth(description), Math.floor(room / 2), 12);
-  const name = truncateToWidth(label, room - reserved, "");
-  return truncateToWidth(`${prefix}${name}, ${description}`, width, "");
+  const row = (selected ? "→ " : "  ") + label;
+  const detail = truncateToWidth(description ?? "", width - visibleWidth(row) - 2, "");
+  return visibleWidth(detail) > 0 ? `${row}, ${detail}` : truncateToWidth(row, width, "");
 }
 
 export class SelectListInput {

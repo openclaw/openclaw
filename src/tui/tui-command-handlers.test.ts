@@ -1,7 +1,11 @@
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionProjection } from "../../packages/gateway-client/src/session-projection.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { SearchableSelectList } from "./components/searchable-select-list.js";
+import { SelectionCursor } from "./components/selection-cursor.js";
 import { registerTuiCommandForwardingTests } from "./tui-command-forwarding.test-support.js";
 import type {
   LoadHistoryMock,
@@ -152,6 +156,41 @@ describe("tui command handlers", () => {
     pendingRefresh.resolve(true);
     await olderPicker;
     expect(harness.openOverlay).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps model IDs distinct when navigating a narrow screen-reader /models picker", async () => {
+    const h = createHarness({
+      listModels: vi.fn().mockResolvedValue([
+        { provider: "local", id: "team-shared-model-a", name: "Team Shared Model A" },
+        { provider: "local", id: "team-shared-model-b", name: "Team Shared Model B" },
+        { provider: "local", id: "短", name: "東京" },
+      ]),
+    });
+    await h.handleCommand("/models");
+    const picker = firstMockArg(h.openOverlay, "openOverlay");
+    if (!(picker instanceof SearchableSelectList)) {
+      throw new Error("expected a model picker");
+    }
+    picker.screenReaderRows = () => 24;
+    const view = new SelectionCursor(picker);
+    view.focused = true;
+    const rows = (width: number) =>
+      view.render(width).map((row) => stripAnsi(row.replace(CURSOR_MARKER, "|")));
+    expect(rows(32).slice(-3)).toEqual([
+      "  |local/team-shared-model-a, Tea",
+      "  local/team-shared-model-b, Tea",
+      "  local/短, 東京",
+    ]);
+    expect(rows(15)).toContain("  local/短, 東");
+    expect(rows(13)).toContain("  local/短");
+    view.handleInput("\x1b[B");
+    expect(rows(32)).toContain("  |local/team-shared-model-b, Tea");
+    view.handleInput("\r");
+    await flushAsyncSelect();
+    expect(h.patchSession).toHaveBeenCalledExactlyOnceWith({
+      key: "agent:main:main",
+      model: "local/team-shared-model-b",
+    });
   });
 
   it("consumes a model selection before its patch finishes", async () => {

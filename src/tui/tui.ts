@@ -2332,7 +2332,7 @@ async function runConfiguredTui(
     };
 
     boundEditor.onSendNow = sendNow;
-    boundEditor.onOpenSideAnswer = screenReader ? btw.openNext : undefined;
+    boundEditor.onOpenSideAnswer = screenReader ? () => btw.openNext() : undefined;
     boundEditor.onRecallQueued = () => {
       const recalled = busyQueue.recall(
         boundEditor.getExpandedText(),
