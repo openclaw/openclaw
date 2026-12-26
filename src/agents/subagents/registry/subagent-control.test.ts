@@ -2275,6 +2275,132 @@ describe("killSubagentRunAdmin", () => {
     });
   });
 
+  it.each([
+    {
+      state: "delivered status",
+      delivery: (at: number) => ({
+        status: "delivered" as const,
+        disposition: "delivered" as const,
+        deliveredAt: at,
+        announcedAt: at,
+      }),
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: "delivered",
+    },
+    {
+      state: "delivered disposition",
+      delivery: () => ({
+        status: "pending" as const,
+        disposition: "delivered" as const,
+      }),
+      delivered: true,
+      expectedStatus: "pending",
+      expectedDisposition: "delivered",
+    },
+    {
+      state: "consumed input",
+      delivery: (at: number) => ({
+        status: "pending" as const,
+        requesterDelivery: { state: "consumed" as const, runId: "requester-turn", at },
+      }),
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: "delivered",
+    },
+    {
+      state: "undelivered",
+      delivery: () => ({ status: "pending" as const }),
+      delivered: false,
+      expectedStatus: "not_required",
+      expectedDisposition: undefined,
+    },
+  ] as const)(
+    "handles a yielded cleanup:delete subagent on Stop ($state)",
+    async ({ state, delivery, delivered, expectedStatus, expectedDisposition }) => {
+      const endedAt = Date.now() - 1_000;
+      const suffix = `yield-stop-${state.replaceAll(" ", "-")}`;
+      const runId = `run-${suffix}`;
+      const { run, storePath, childSessionKey } = await storedRun(suffix, {
+        ...adminOwner,
+        ...pendingCompletion(endedAt, "yielded result"),
+        cleanup: "delete",
+        delivery: delivery(endedAt),
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          batchRunIds: [runId],
+          rearmGeneration: 1,
+        },
+      });
+      setRuntimeConfigSnapshot(cfgWithSessionStore(storePath));
+      fixture.gateway.mockImplementation(async (request) => {
+        if (request.method === "sessions.delete") {
+          return { ok: true };
+        }
+        if (request.method !== "agent.wait") {
+          throw new Error(`Unexpected registry RPC ${request.method}`);
+        }
+        return await new Promise<never>(() => {});
+      });
+
+      const stoppedAt = Date.now();
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+      });
+      expect(result).toMatchObject({
+        status: "ok",
+        killed: 0,
+        continuationRetired: true,
+      });
+      expect(result.unaddedResults).toBe(delivered ? undefined : 1);
+
+      const retired = subagentRuns.get(run.runId);
+      expect(retired?.requesterSettleWake).toBeUndefined();
+      expect(retired?.suppressCompletionDelivery).toBe(true);
+      expect(retired?.delivery?.status).toBe(expectedStatus);
+      expect(retired?.delivery?.disposition).toBe(expectedDisposition);
+      if (delivered) {
+        expect(retired?.delivery?.discardedAt).toBeUndefined();
+        expect(retired?.archiveAtMs).toBeUndefined();
+      } else {
+        expect(retired?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(retired?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+
+      subagentRegistry.resumeSubagentRun(run.runId);
+      if (delivered) {
+        await vi.waitFor(() => expect(subagentRuns.has(run.runId)).toBe(false), {
+          timeout: 30_000,
+        });
+        expect(fixture.gateway).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: "sessions.delete",
+            params: expect.objectContaining({
+              key: childSessionKey,
+              expectedSessionId: run.childSessionIdentity?.sessionId,
+            }),
+          }),
+        );
+      } else {
+        await vi.waitFor(
+          () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+          { timeout: 30_000 },
+        );
+        expect(fixture.gateway).not.toHaveBeenCalledWith(
+          expect.objectContaining({ method: "sessions.delete" }),
+        );
+        const kept = subagentRuns.get(run.runId);
+        expect(kept?.delivery?.status).toBe("not_required");
+        expect(kept?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(kept?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+    },
+  );
+
   it("leaves a result dropped by a timed-out local run to normal cleanup", async () => {
     const { run, storePath, childSessionKey } = await storedRun("local-timeout", {
       ...pendingCompletion(Date.now() - 1_000),

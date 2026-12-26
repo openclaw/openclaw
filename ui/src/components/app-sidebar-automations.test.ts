@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { sectionListsItems } from "../lib/section-navigation.ts";
@@ -99,6 +100,68 @@ it("keeps a failed compact inventory reachable and retries its own read", async 
   );
   expect(inventory.read.mock.calls.length).toBeGreaterThan(reads);
   expect(sidebar.textContent).not.toContain("Compact inventory unavailable");
+});
+
+it("keeps loaded rows until the Gateway refuses the list", async () => {
+  const gateway = createGatewayHarness({} as GatewayBrowserClient);
+  gateway.publish({ hello: gatewayHelloForMethods(["cron.list"]) });
+  const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
+  const { sidebar } = await mountSidebarContext(context);
+  Object.assign(sidebar, { connected: true, navigationView: "automations" });
+  await sidebar.updateComplete;
+  const rows = () => sidebar.querySelectorAll(".sidebar-automations a[href*='?job=']");
+  await waitForSolid(() => expect(rows()).toHaveLength(250));
+
+  const reads = inventory.read.mock.calls.length;
+  gateway.publish({ phase: "reconnecting" });
+  await sidebar.updateComplete;
+  await waitForSolid(() => expect(rows()).toHaveLength(250));
+  expect(sectionListsItems("automations")).toBe(true);
+  expect(inventory.read).toHaveBeenCalledTimes(reads);
+
+  inventory.read.mockRejectedValueOnce(
+    new GatewayProtocolRequestError({
+      code: "UNAVAILABLE",
+      message: "Gateway starting",
+      retryable: true,
+    }),
+  );
+  gateway.publish({ phase: "connected" });
+  await waitForSolid(() => expect(sidebar.textContent).toContain("Gateway starting"));
+  expect(rows()).toHaveLength(250);
+
+  inventory.read.mockRejectedValueOnce(
+    new GatewayProtocolRequestError({
+      code: "UNAVAILABLE",
+      message: "Storage unavailable",
+      details: { code: "unavailable" },
+    }),
+  );
+  gateway.publishEvent("cron", {});
+  await waitForSolid(() => expect(sidebar.textContent).toContain("Storage unavailable"));
+  expect(rows()).toHaveLength(250);
+
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof inventory.read>>>();
+  inventory.read.mockImplementationOnce(() => late.promise);
+  const beforeLate = inventory.read.mock.calls.length;
+  gateway.publishEvent("cron", {});
+  await waitForSolid(() => expect(inventory.read).toHaveBeenCalledTimes(beforeLate + 1));
+  inventory.read.mockRejectedValueOnce(
+    new GatewayProtocolRequestError({
+      code: "UNAVAILABLE",
+      message: "Cron list visibility changed; refresh the page",
+    }),
+  );
+  gateway.publishEvent("cron", {});
+  await waitForSolid(() => expect(sidebar.textContent).toContain("visibility changed"));
+  expect(rows()).toHaveLength(0);
+  late.resolve(await inventory.read({}, { limit: 250 }));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  gateway.publish({ phase: "reconnecting" });
+  await waitForSolid(() => expect(sidebar.textContent).not.toContain("visibility changed"));
+  expect(rows()).toHaveLength(0);
 });
 
 it("keeps its rows while the tab is hidden and reads again when it returns", async () => {

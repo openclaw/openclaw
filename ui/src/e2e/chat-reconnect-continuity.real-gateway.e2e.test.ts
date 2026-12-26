@@ -452,7 +452,7 @@ suite.define(() => {
           await capture("queued", row, stop);
           await link.disconnect();
           await waitForControlUiGatewayReconnecting(page);
-          await stop.click();
+          await stop.press("Enter");
           const paused = pane.getByText("Queue paused", { exact: true });
           await paused.waitFor();
           expect(requests("chat.abort")).toHaveLength(0);
@@ -530,6 +530,13 @@ suite.define(() => {
           console.info("[proof:chat/stop-reconnect]", JSON.stringify(summary));
         } finally {
           link.reconnect();
+        }
+      },
+      async ({ page, context }) => {
+        const video = page.video();
+        await suite.closeBrowserContext(context);
+        if (dir) {
+          await video?.saveAs(path.join(dir, "stop-reconnect.webm"));
         }
       },
     );

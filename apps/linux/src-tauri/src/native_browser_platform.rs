@@ -1855,153 +1855,21 @@ mod mac_download {
     }
 }
 
-#[cfg(target_os = "linux")]
-const BROWSER_OVERLAY_NAME: &str = "openclaw-dashboard-browser-overlay";
-
-/// Queue teardown before replacing the dashboard WebView. Native window children
-/// outlive an individual WebView, so leaving this wrapper behind would give the
-/// replacement dashboard a second expanding row in the GTK window.
-pub fn detach_surface(webview: &Webview) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    return webview
-        .with_webview(|platform| {
-            use gtk::prelude::*;
-            let primary = platform.inner();
-            let Some(overlay) = primary
-                .parent()
-                .and_then(|parent| parent.downcast::<gtk::Overlay>().ok())
-            else {
-                return;
-            };
-            if overlay.widget_name().as_str() != BROWSER_OVERLAY_NAME {
-                return;
-            }
-            let Some(vbox) = overlay
-                .parent()
-                .and_then(|parent| parent.downcast::<gtk::Box>().ok())
-            else {
-                return;
-            };
-            // Keep child WebViews owned by Tauri until the browser host retires them.
-            // Hidden children do not contribute another row to GtkBox allocation.
-            for child in overlay.children() {
-                if let Ok(fixed) = child.downcast::<gtk::Fixed>() {
-                    for child in fixed.children() {
-                        child.hide();
-                        fixed.remove(&child);
-                        vbox.pack_start(&child, true, true, 0);
-                    }
-                }
-            }
-            overlay.remove(&primary);
-            vbox.pack_start(&primary, true, true, 0);
-            vbox.remove(&overlay);
-        })
-        .map_err(|error| format!("Could not detach the native browser surface: {error}"));
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = webview;
-        Ok(())
-    }
-}
-
-pub async fn prepare_surface(webview: &Webview) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    return native(webview, |platform| {
-        use gtk::prelude::*;
-        let primary = platform.inner();
-        let parent = primary
-            .parent()
-            .ok_or("The browser has no layout container.")?;
-        if parent.is::<gtk::Overlay>() {
-            return Ok(());
-        }
-        let vbox = parent
-            .downcast::<gtk::Box>()
-            .map_err(|_| "The browser layout container is unavailable.")?;
-        let overlay = gtk::Overlay::new();
-        overlay.set_widget_name(BROWSER_OVERLAY_NAME);
-        let fixed = gtk::Fixed::new();
-        vbox.remove(&primary);
-        overlay.add(&primary);
-        fixed.set_halign(gtk::Align::Fill);
-        fixed.set_valign(gtk::Align::Fill);
-        overlay.add_overlay(&fixed);
-        overlay.set_overlay_pass_through(&fixed, true);
-        vbox.pack_start(&overlay, true, true, 0);
-        fixed.show();
-        overlay.show();
-        Ok(())
-    })
-    .await;
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = webview;
-        Ok(())
-    }
-}
-
 pub async fn set_bounds(
     webview: &Webview,
     position: LogicalPosition<f64>,
     size: LogicalSize<f64>,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    return native(webview, move |platform| {
-        use gtk::prelude::*;
-        set_gtk_child_bounds(
-            &platform.inner().upcast(),
-            position,
-            size,
-            [
-                "The browser has no layout container.",
-                "The browser layout is unavailable.",
-                "The browser surface is unavailable.",
-                "The browser layout is unavailable.",
-            ],
-        )
-    })
-    .await;
+    return webview
+        .set_bounds(tauri::Rect {
+            position: position.into(),
+            size: size.into(),
+        })
+        .map_err(|error| error.to_string());
     #[cfg(not(target_os = "linux"))]
     {
         webview.set_position(position).map_err(|e| e.to_string())?;
         webview.set_size(size).map_err(|e| e.to_string())
     }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn set_gtk_child_bounds(
-    widget: &gtk::Widget,
-    position: LogicalPosition<f64>,
-    size: LogicalSize<f64>,
-    [missing_parent, invalid_parent, missing_surface, missing_layout]: [&str; 4],
-) -> Result<(), String> {
-    use gtk::prelude::*;
-    let parent = widget.parent().ok_or(missing_parent)?;
-    let fixed = match parent.downcast::<gtk::Fixed>() {
-        Ok(fixed) => fixed,
-        Err(parent) => {
-            let vbox = parent.downcast::<gtk::Box>().map_err(|_| invalid_parent)?;
-            let overlay = vbox
-                .children()
-                .into_iter()
-                .find_map(|child| child.downcast::<gtk::Overlay>().ok())
-                .ok_or(missing_surface)?;
-            let fixed = overlay
-                .children()
-                .into_iter()
-                .find_map(|child| child.downcast::<gtk::Fixed>().ok())
-                .ok_or(missing_layout)?;
-            vbox.remove(widget);
-            fixed.put(widget, 0, 0);
-            fixed
-        }
-    };
-    // Wry's GtkBox-created views ignore bounds even after reparenting; GTK owns this layout.
-    let (x, y) = (position.x.round() as i32, position.y.round() as i32);
-    let (width, height) = (size.width.round() as i32, size.height.round() as i32);
-    widget.set_size_request(width, height);
-    fixed.move_(widget, x, y);
-    widget.size_allocate(&gtk::Allocation::new(x, y, width, height));
-    Ok(())
 }
