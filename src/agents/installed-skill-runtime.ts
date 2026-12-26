@@ -6,7 +6,10 @@ import {
 import { prepareSkillResourceRoot } from "../skills/runtime/refresh.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import { resolveSkillReadPath } from "../skills/workspace-skill-read-path.js";
+import {
+  isWorkspaceSkillReadPath,
+  resolveSkillReadPath,
+} from "../skills/workspace-skill-read-path.js";
 import { resolveCodeModeSkills, type CodeModeSkillReader } from "./code-mode-skills.js";
 import { MAX_SKILL_INSTRUCTION_BYTES, type InstalledSkill } from "./installed-skill-catalog.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -113,13 +116,14 @@ export function prepareInstalledSkillCatalog(params: {
         sandbox?.enabled && typeof deliveredContent === "string"
           ? resource?.contentHash
           : skill.contentHash;
+      const location = resolveSkillReadPath(skill);
       return {
         instructionDelivery: params.instructionDelivery,
         catalogRevision: contentHash,
         name: skill.name,
         promptListed: promptListed.has(skill.name),
         description: [skill.description, skill.locationNote].filter(Boolean).join("\n"),
-        location: resolveSkillReadPath(skill),
+        location,
         locationNote: skill.locationNote,
         source: {
           filePath: skill.filePath,
@@ -127,10 +131,8 @@ export function prepareInstalledSkillCatalog(params: {
         },
         companionFileReadable:
           !sandbox?.enabled &&
-          !reader &&
-          fileHost !== "workspace" &&
-          fileHost !== "gateway" &&
-          workspace?.loadSkills
+          ((fileHost === "workspace" && !isWorkspaceSkillReadPath(location)) ||
+            (workspace?.loadSkills && fileHost !== "workspace" && fileHost !== "gateway"))
             ? false
             : undefined,
         reader,
