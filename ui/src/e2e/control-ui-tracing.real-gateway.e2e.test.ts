@@ -159,7 +159,7 @@ suite.define(() => {
           const server = socket.connectToServer();
           socket.onMessage((payload) => {
             const frame = JSON.parse(payload.toString()) as { id?: string; method?: string };
-            if (holdProbes && frame.method === "health" && frame.id) {
+            if (holdProbes && frame.method === "health.ping" && frame.id) {
               heldProbes.add(frame.id);
             }
             if (holdProbes && frame.method === "chat.send") {
@@ -307,7 +307,7 @@ suite.define(() => {
           .poll(
             () =>
               receiver.capturedSpans.find(
-                (span) => span.name === "gateway.rpc health" && span.attributes["rpc.outcome"],
+                (span) => span.name === "gateway.rpc health.ping" && span.attributes["rpc.outcome"],
               ),
             { timeout: 30_000 },
           )

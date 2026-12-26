@@ -47,6 +47,7 @@ import type {
 } from "../../daemon/service-stage.js";
 import {
   assertServiceDefinitionWritable,
+  hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceCommand,
 } from "../../daemon/service-types.js";
 import {
@@ -602,22 +603,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         ) {
           return "Gateway service trusts the outdated macOS CA bundle; refreshing the install.";
         }
-        const expectedNodeExtraCaCerts = resolveNodeStartupTlsEnvironment({
-          env: {
-            ...autoRefreshEnv,
-            ...currentEnvironment,
-            NODE_EXTRA_CA_CERTS: undefined,
-          },
-          execPath: currentExecPath,
-          includeDarwinDefaults: false,
-        }).NODE_EXTRA_CA_CERTS;
-        if (!expectedNodeExtraCaCerts) {
+        if (omitProcessLocalServiceEnv(currentEnvironment).NODE_EXTRA_CA_CERTS?.trim()) {
           return undefined;
         }
-        if (currentNodeExtraCaCerts !== expectedNodeExtraCaCerts) {
-          return "Gateway service is missing the nvm TLS CA bundle; refreshing the install.";
-        }
-        return undefined;
+        return resolveNodeStartupTlsEnvironment({
+          env: { ...autoRefreshEnv, ...currentEnvironment, NODE_EXTRA_CA_CERTS: undefined },
+          execPath: currentExecPath,
+          includeDarwinDefaults: false,
+        }).NODE_EXTRA_CA_CERTS
+          ? "Gateway service is missing the nvm TLS CA bundle; refreshing the install."
+          : undefined;
       } catch {
         return undefined;
       }
@@ -742,6 +737,66 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       return;
     }
   }
+  const replaceSavedPort = async (nextPort: number | undefined) => {
+    const { snapshot, writeOptions } = await readInstallConfig();
+    if (!snapshot.valid) {
+      throw new Error("the config is invalid");
+    }
+    const config = snapshot.sourceConfig;
+    const previousPort = config.gateway?.port;
+    if (previousPort !== nextPort) {
+      await replaceConfigFile({
+        sourceConfig: { ...config, gateway: { ...config.gateway, port: nextPort } },
+        snapshot,
+        writeOptions: {
+          baseSnapshot: snapshot,
+          ...writeOptions,
+          skipRuntimeSnapshotRefresh: true,
+        },
+        afterWrite: { mode: "auto" },
+      });
+    }
+    return previousPort;
+  };
+  const installWithSavedPort = async (installService: () => Promise<void>) => {
+    const installed = existingServiceCommand?.foreignServiceAccount ? null : existingServiceCommand;
+    const servicePort = parseTcpPortFromArgs(installed?.programArguments);
+    const portPinned =
+      servicePort !== null &&
+      !installed?.reloadPending &&
+      hasGatewayServiceLauncherOverride(installed, { includeWorkingDirectory: false });
+    if (opts.stageOnly || portOverride === null || portOverride === servicePort || portPinned) {
+      await installService();
+      return;
+    }
+    const activePort = resolveGatewayPort({ gateway: { port: portOverride } });
+    if (activePort !== portOverride) {
+      warn(
+        `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${portOverride} so other commands find this Gateway.`,
+      );
+    }
+    let restorePort: (() => Promise<unknown>) | undefined;
+    try {
+      const previousPort = await replaceSavedPort(portOverride);
+      if (previousPort !== portOverride) {
+        restorePort = () => replaceSavedPort(previousPort);
+      }
+    } catch (error) {
+      warn(
+        `Could not save port ${portOverride} in the config: ${String(error)}. Other commands may not find this Gateway until you run ${formatCliCommand(`openclaw config set gateway.port ${portOverride}`)}.`,
+      );
+    }
+    try {
+      await installService();
+    } catch (error) {
+      await restorePort?.().catch((restoreError: unknown) => {
+        warn(
+          `Could not restore gateway.port after the failed install: ${String(restoreError)}. Check it with ${formatCliCommand("openclaw config get gateway.port")}.`,
+        );
+      });
+      throw error;
+    }
+  };
   const successMessage = opts.stageOnly
     ? "Gateway service files refreshed without starting the service."
     : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
@@ -788,7 +843,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
               warn,
             });
           } else {
-            await install(beforeMutation, beforeRecovery)();
+            await installWithSavedPort(install(beforeMutation, beforeRecovery));
           }
         },
       }),

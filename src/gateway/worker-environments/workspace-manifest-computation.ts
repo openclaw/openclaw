@@ -23,7 +23,7 @@ export type WorkspaceComputationHashes = {
 
 export type WorkspaceManifestHostEffects = {
   "workspace.manifest.read": {
-    input: { knownTreeRoot?: string };
+    input: { knownTreeRoot?: string; workerId: number };
     output: Uint8Array<ArrayBuffer>;
   };
 };

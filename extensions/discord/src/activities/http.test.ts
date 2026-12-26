@@ -434,18 +434,37 @@ describe("Discord Activity widget routes", () => {
 });
 
 describe("Discord Activity shell assets", () => {
-  it("retries a failed SDK read and serves the generated asset from a dist plugin root", async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-discord-activity-dist-"));
-    const asset = path.join(root, "dist/extensions/discord/assets/embedded-app-sdk.mjs");
+  it.each([
+    { layout: "source", plugin: "discord", entry: "discord/index.ts" },
+    {
+      layout: "bundled",
+      plugin: "dist/extensions/discord",
+      entry: "dist/extensions/discord/index.js",
+    },
+    { layout: "standalone", plugin: "discord", entry: "discord/dist/index.js" },
+    { layout: "runtime mirror", plugin: "discord", entry: "mirror/discord/index.js" },
+  ])("retries the SDK read beside the $layout entry", async ({ plugin, entry }) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-discord-activity-"));
     try {
-      await fs.mkdir(path.dirname(asset), { recursive: true });
-      await fs.writeFile(asset, "export class DiscordSDK {}\n");
-      const f = await serve(createRegisteredActivityFixture(undefined, asset));
-      vi.spyOn(fs, "readFile").mockRejectedValueOnce(new Error("transient read failure"));
+      const runtimeSource = path.join(root, entry);
+      const resolvePath = (input: string) => path.join(root, plugin, input);
+      const sdk = "assets/embedded-app-sdk.mjs";
+      const asset = path.join(path.dirname(runtimeSource), sdk);
+      const discovered = resolvePath(sdk);
+      if (asset !== discovered) {
+        await fs.mkdir(path.dirname(discovered), { recursive: true });
+        await fs.writeFile(discovered, "stale");
+      }
+      const f = await serve(
+        createRegisteredActivityFixture(undefined, { runtimeSource, resolvePath }),
+      );
       expect((await f.get(vendorRoute)).status).toBe(404);
+      await fs.mkdir(path.dirname(asset), { recursive: true });
+      const contents = "export class DiscordSDK {}\n";
+      await fs.writeFile(asset, contents);
       const vendor = await f.get(vendorRoute);
       expect(vendor.status).toBe(200);
-      await expect(vendor.text()).resolves.toContain("DiscordSDK");
+      await expect(vendor.text()).resolves.toBe(contents);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

@@ -199,16 +199,11 @@ function reconcileProjectedInput(
   if (state.chatDisplayedLeafEntryId === input.id) {
     return true;
   }
-  const leaf = accepted.activeLeafEntryId;
-  if (!incoming || leaf !== state.chatDisplayedLeafEntryId) {
-    return false;
-  }
-  const previous = readSessionMessageIdentity(state.chatMessages.at(-2));
-  const followsLeaf =
-    leaf === null
-      ? input.sequence === 1
-      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.sequence - 1);
-  return followsLeaf && advanceProjectedInputLeaf(state, input.id);
+  return Boolean(
+    incoming &&
+    accepted.activeLeafEntryId === state.chatDisplayedLeafEntryId &&
+    advanceProjectedInputLeaf(state, input.id),
+  );
 }
 
 function handleSessionMessageEvent(

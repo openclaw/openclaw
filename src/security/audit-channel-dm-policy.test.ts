@@ -116,6 +116,18 @@ describe("security audit channel dm policy", () => {
     expect(finding?.detail).not.toContain("pairing code");
   });
 
+  it.each(["pairing", "allowlist"])(
+    "does not call %s DMs with a wildcard locked",
+    async (policy) => {
+      const findings = await collectChannelSecurityFindingsCore({
+        mode: "audit",
+        cfg: {},
+        plugins: [createDmPlugin({ default: { policy, allowFrom: ["*"] } })],
+      });
+      expect(getFinding(findings, "channels.whatsapp.dm.locked")).toBeUndefined();
+    },
+  );
+
   it("reports unowned DM routes without losing sibling findings in audit mode", async () => {
     const findings = await collectChannelSecurityFindingsCore({
       mode: "audit",
