@@ -107,12 +107,6 @@
         }
         try {
           var bootScope = location.origin.replace("http", "ws") + bootBase;
-          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
-          if (selected) {
-            var target = new URL(selected, location.href);
-            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
-          }
-          if (!s) s = readSettings(bootScope);
           if (
             window.navigation?.activation?.navigationType === "reload" ||
             performance.navigation?.type === 1
@@ -133,6 +127,12 @@
               });
             }
           }
+          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
+          if (selected) {
+            var target = new URL(selected, location.href);
+            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
+          }
+          if (!s) s = readSettings(bootScope);
           if (typeof s?.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
             root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
