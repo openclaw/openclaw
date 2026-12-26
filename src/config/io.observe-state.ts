@@ -25,11 +25,11 @@ export function readConfigHealthEntry(
   return isRecord(entry) ? entry : {};
 }
 
-export function* readConfigBaselineContentBytes(
+export function* readConfigBaselineContent(
   deps: ConfigFingerprintDeps,
   configPath: string,
   hash: string,
-): ConfigIoOperation<number | null> {
+): ConfigIoOperation<Record<string, unknown> | null> {
   for (const suffix of [".last-good", ".bak"]) {
     try {
       const file = `${configPath}${suffix}`;
@@ -41,9 +41,7 @@ export function* readConfigBaselineContentBytes(
         continue;
       }
       const parsed = parseConfigJson5(raw);
-      return parsed.ok && isRecord(parsed.parsed)
-        ? Buffer.byteLength(JSON.stringify(parsed.parsed), "utf8")
-        : null;
+      return parsed.ok && isRecord(parsed.parsed) ? parsed.parsed : null;
     } catch {
       continue;
     }

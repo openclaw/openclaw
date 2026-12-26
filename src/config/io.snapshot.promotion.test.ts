@@ -486,6 +486,66 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
+  it.each(["section", "nested setting", "array item", "metadata only"] as const)(
+    "checks for dropped settings on a valid compact rewrite (%s)",
+    async (change) => {
+      const { configPath, env, io, root } = acceptedWriteFixture();
+      const config = { ...verboseConfig(), update: { channel: "stable", checkOnStart: false } };
+      const verbose = JSON.stringify(config, null, 10);
+      fs.writeFileSync(configPath, verbose);
+      await promoteCurrent(io);
+
+      const telegram = config.channels.telegram;
+      const compact = JSON.stringify({
+        ...config,
+        meta: undefined,
+        gateway: { ...config.gateway, port: 19187 },
+        update: change === "section" ? undefined : config.update,
+        channels: {
+          telegram: {
+            enabled: change === "nested setting" ? undefined : telegram.enabled,
+            allowFrom: change === "array item" ? telegram.allowFrom.slice(1) : telegram.allowFrom,
+          },
+        },
+      });
+      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+      expect(Buffer.byteLength(compact)).toBeGreaterThan(
+        Buffer.byteLength(JSON.stringify(config)) / 2,
+      );
+      fs.writeFileSync(configPath, compact);
+      const source = await io.readConfigFileSnapshot();
+      expect(source.valid).toBe(true);
+      const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
+      await observeConfigSnapshot(deps, source);
+      const safe = change === "metadata only";
+      const expected = safe ? compact : verbose;
+      expect(readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.hash).toBe(
+        hashConfigRaw(expected),
+      );
+      await expectPromotion(io, source, safe);
+      await expectRaw(`${configPath}.last-good`, expected);
+    },
+  );
+
+  it("accepts reordering and adding entries with different optional fields", async () => {
+    const { configPath, io } = acceptedWriteFixture();
+    const primary = { id: "first", name: "First", reasoning: true };
+    const other = { id: "next", name: "Next" };
+    const provider = { baseUrl: "https://example.test/v1", api: "openai-completions" };
+    const config = (models: (typeof other)[]) => ({
+      ...verboseConfig(),
+      models: { providers: { example: { ...provider, models } } },
+    });
+    const verbose = JSON.stringify(config([primary, other]), null, 10);
+    fs.writeFileSync(configPath, verbose);
+    await promoteCurrent(io);
+    const compact = JSON.stringify(config([{ id: "new", name: "New" }, other, primary]));
+    expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+    fs.writeFileSync(configPath, compact);
+    await promoteCurrent(io);
+    await expectRaw(`${configPath}.last-good`, compact);
+  });
+
   it("keeps the raw size guard when a compact source fails validation", async () => {
     const { configPath, env, io, root } = acceptedWriteFixture();
     const config = verboseConfig();

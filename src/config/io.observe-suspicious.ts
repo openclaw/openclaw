@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { runConfigIoAsync, runConfigIoSync, type ConfigIoOperation } from "./io.effects.js";
-import { readConfigBaselineContentBytes } from "./io.observe-state.js";
+import { readConfigBaselineContent } from "./io.observe-state.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 
 type ConfigObserveSuspiciousBaseline = {
@@ -45,6 +45,26 @@ export function resolveConfigShapeAnomalies(
   return reasons;
 }
 
+// A compact rewrite can drop settings even if other values grew. Compare authored
+// paths, before defaults or includes can hide a loss. Reseeds may omit writer metadata.
+function retainsSettings(before: unknown, after: unknown, root = true): boolean {
+  if (Array.isArray(before)) {
+    // List entries can move. Comparing by index would reject a reorder or insertion.
+    return Array.isArray(after) && before.length <= after.length;
+  }
+  if (!isRecord(before)) {
+    return true;
+  }
+  return (
+    isRecord(after) &&
+    Object.keys(before).every(
+      (key) =>
+        (root && (key === "meta" || key === "$schema")) ||
+        (Object.hasOwn(after, key) && retainsSettings(before[key], after[key], false)),
+    )
+  );
+}
+
 export function createConfigObservationCheck(
   deps: Pick<NormalizedConfigIoDeps, "fs">,
   configPath: string,
@@ -67,12 +87,13 @@ export function createConfigObservationCheck(
     if (baseline.bytes >= 512 && params.bytes < Math.floor(baseline.bytes * 0.5)) {
       const before =
         params.valid && baseline.hash
-          ? yield* readConfigBaselineContentBytes(deps, configPath, baseline.hash)
+          ? yield* readConfigBaselineContent(deps, configPath, baseline.hash)
           : null;
       if (
         before === null ||
-        !isRecord(params.parsed) ||
-        Buffer.byteLength(JSON.stringify(params.parsed), "utf8") < Math.floor(before * 0.5)
+        !retainsSettings(before, params.parsed) ||
+        Buffer.byteLength(JSON.stringify(params.parsed), "utf8") <
+          Math.floor(Buffer.byteLength(JSON.stringify(before), "utf8") * 0.5)
       ) {
         reasons.unshift(`size-drop-vs-last-good:${baseline.bytes}->${params.bytes}`);
       }
