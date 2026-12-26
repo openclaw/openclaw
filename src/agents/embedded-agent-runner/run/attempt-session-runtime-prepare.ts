@@ -40,6 +40,7 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
+  detachSessionPromptState,
   hasSessionToolPin,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
@@ -213,7 +214,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           },
         })
       : undefined;
-  const promptRouteKey = buildSystemPromptRouteKey({
+  const promptRoute = {
     provider: attempt.provider,
     model: attempt.modelId,
     wireModel: attempt.model.wireModelId ?? attempt.model.id,
@@ -222,7 +223,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
     surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.size === 0 || attempt.sessionForkRequest?.sharedAudience ? ":shared" : ""}`,
-  });
+  };
+  const promptRouteKey = buildSystemPromptRouteKey(promptRoute);
   const rankingEnabled =
     usesSystemPromptSeries &&
     attempt.config?.agents?.defaults?.experimental?.usageRankedToolIndex === true;
@@ -308,7 +310,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     }
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
-    const sessionPromptState = promptStateLease.state;
+    const sessionPromptState = attempt.exactToolGrant
+      ? detachSessionPromptState({
+          state: promptStateLease.state,
+          ...prepared.sessionManager[sessionManagerReadPromptHistory](),
+          route: promptRoute,
+          chatSurfaces: ["code-mode", toolSearchConfig.mode, toolSurface],
+          fallbackActive: attempt.fallbackActive,
+        })
+      : promptStateLease.state;
     const rankingStartedAt = Date.now();
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
     input.setup.recordPrepWait?.("history.usage-ranking", rankingStartedAt);
