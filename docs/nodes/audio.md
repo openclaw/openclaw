@@ -29,6 +29,8 @@ A transcript drops tone, music and other sounds. To also send the original recor
 - `"quoted"` sends only a recording you reply to, on channels that supply the quoted media.
 - `"off"` is the default.
 
+This covers normal agent replies. A conversation bound to a Codex thread with `/codex` does not receive the recordings.
+
 In chat apps such as Telegram and WhatsApp, the transcript stays in the message for commands, search and history. To send audio without transcribing first, also set `enabled: false`; models that cannot accept audio then see only the attachment. `tools.media.audio.scope` applies to both.
 
 In the OpenClaw apps and the Control UI, `"all"` sends the recording when the selected model accepts audio. Set `echoTranscript: true` to keep the transcript in the conversation too, for example to switch to a text-only model later. If the model does not accept audio, the recording is transcribed as usual.

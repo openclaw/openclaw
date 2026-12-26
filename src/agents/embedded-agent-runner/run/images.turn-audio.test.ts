@@ -13,6 +13,7 @@ it("sends a chat-app recording until its turn is answered", async () => {
   await withOpenClawTestState({ label: "turn-audio" }, async (state) => {
     const saved = await saveMediaBuffer(wav, "audio/wav", "inbound", wav.length, "clip.wav");
     const voice = buildPersistedUserTurnMessage({
+      idempotencyKey: "voice",
       text: "[Audio] hello",
       timestamp: 1,
       media: [
@@ -43,7 +44,8 @@ it("sends a chat-app recording until its turn is answered", async () => {
         timestamp: 3,
       },
     ];
-    const user = { role: "user", content: "and this", timestamp: 4 };
+    const user = { role: "user", content: "and this", timestamp: 4, idempotencyKey: "text" };
+    let currentTurnKey: string | undefined;
     const answered = reply([{ type: "text", text: "done" }], "stop");
     const failed = reply([], "error");
     const audio = wav.toString("base64");
@@ -51,6 +53,7 @@ it("sends a chat-app recording until its turn is answered", async () => {
       const request = await materializeProviderContext({
         workspaceDir: state.workspaceDir,
         supportsNativeAudio: true,
+        currentTurnKey,
         context: { messages: [voice, ...later] as never },
       });
       expect(JSON.stringify(request.messages[0])).toContain("hello");
@@ -63,5 +66,10 @@ it("sends a chat-app recording until its turn is answered", async () => {
     expect(await sends(answered, user)).toBe(false);
     expect(await sends(...tool, answered, user)).toBe(false);
     expect(await sends(failed, user)).toBe(false);
+    currentTurnKey = "voice";
+    expect(await sends(...tool, user)).toBe(true);
+    // The voice turn was interrupted after a tool call; this run answers the later text.
+    currentTurnKey = "text";
+    expect(await sends(...tool, user)).toBe(false);
   });
 });

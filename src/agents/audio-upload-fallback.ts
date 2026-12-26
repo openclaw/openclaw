@@ -38,7 +38,8 @@ export async function transcribeAudioUploads(
   requested: readonly MediaFact[],
   scope: UploadContext,
 ) {
-  const uploads = requested.filter((file) => !file.transcribed);
+  // Reply preparation already applied the transcription settings to converted and channel recordings.
+  const uploads = requested.filter((file) => !file.transcribed && !file.audioTurnOnly);
   if (uploads.length === 0) {
     return undefined;
   }

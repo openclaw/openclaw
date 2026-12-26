@@ -590,6 +590,8 @@ type PromptMediaOptions = {
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
+  /** Idempotency key of the message this run answers. */
+  currentTurnKey?: string;
 };
 
 export function buildPromptImageFailureNotice(count: number): string {
@@ -609,7 +611,17 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
-function findOpenTurnStart(messages: readonly AgentMessage[]): number {
+function findOpenTurnStart(messages: readonly AgentMessage[], currentTurnKey?: string): number {
+  // An interrupted turn has no final answer, so prefer the message this run answers.
+  const current = currentTurnKey
+    ? messages.findLastIndex(
+        (message) =>
+          message.role === "user" && Reflect.get(message, "idempotencyKey") === currentTurnKey,
+      )
+    : -1;
+  if (current >= 0) {
+    return current;
+  }
   let laterUser = false;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
@@ -763,7 +775,7 @@ async function materializePromptMediaMessages(
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
-  const openTurnStart = findOpenTurnStart(messages);
+  const openTurnStart = findOpenTurnStart(messages, options.currentTurnKey);
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;

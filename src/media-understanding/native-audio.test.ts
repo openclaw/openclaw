@@ -137,17 +137,14 @@ describe("attachNativeAudio", () => {
     expect(media.some((fact) => fact.nativeAudio)).toBe(false);
   });
 
-  it("stops while a local recording is being read", async () => {
+  it("stops while a recording is being converted", async () => {
     const controller = new AbortController();
-    const pending = run("all", undefined, undefined, controller.signal);
-    setImmediate(() => controller.abort(new Error("stopped")));
-    transcode.mockImplementation(
-      async ({ signal }) =>
-        await new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        }),
-    );
-    await expect(pending).rejects.toThrow("stopped");
+    transcode.mockImplementation(async ({ signal }) => {
+      controller.abort(new Error("stopped"));
+      signal.throwIfAborted();
+    });
+    await expect(run("all", undefined, undefined, controller.signal)).rejects.toThrow("stopped");
+    expect(transcode).toHaveBeenCalledOnce();
   });
 
   it("stops before converting when the reply is cancelled", async () => {
@@ -155,5 +152,35 @@ describe("attachNativeAudio", () => {
     controller.abort(new Error("stopped"));
     await expect(run("all", undefined, undefined, controller.signal)).rejects.toThrow("stopped");
     expect(transcode).not.toHaveBeenCalled();
+  });
+
+  it("counts a recording the Gateway already attached", async () => {
+    await withTestDir({ prefix: "openclaw-native-audio-" }, async (dir) =>
+      withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
+        const inbound = path.join(dir, "media", "inbound");
+        await fs.mkdir(inbound, { recursive: true });
+        const attached = path.join(inbound, "tone.wav");
+        const upload = path.join(inbound, "voice.ogg");
+        await fs.writeFile(attached, Buffer.alloc(8 * 1024 * 1024));
+        await fs.writeFile(upload, ogg);
+        transcode.mockResolvedValue({
+          buffer: Buffer.concat([mp3, Buffer.alloc(6 * 1024 * 1024)]),
+          contentType: "audio/mpeg",
+        });
+        const ctx: MsgContext = {
+          Body: "",
+          Provider: "webchat",
+          media: [
+            { path: attached, contentType: "audio/wav", kind: "audio", nativeAudio: true },
+            { path: upload, contentType: "audio/ogg", kind: "audio" },
+          ],
+        };
+        await attachNativeAudio({
+          ctx,
+          cfg: { tools: { media: { audio: { native: "all" } } } },
+        });
+        expect(ctx.media?.map((fact) => fact.nativeAudio === true)).toEqual([true, false]);
+      }),
+    );
   });
 });

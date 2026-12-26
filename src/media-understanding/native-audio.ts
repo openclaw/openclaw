@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import {
   isNativeAudioMime,
   MAX_AUDIO_BYTES,
@@ -46,10 +47,15 @@ export async function attachNativeAudio(params: {
   }
   const cache = createScopedMediaAttachmentCache(attachments, params);
   // Recordings the Gateway already attached use the same limit.
-  let remaining = facts.reduce(
-    (bytes, fact) => (fact.nativeAudio ? bytes - (fact.sizeBytes ?? 0) : bytes),
-    MAX_CONVERTED_AUDIO_BYTES,
-  );
+  let remaining = MAX_CONVERTED_AUDIO_BYTES;
+  for (const fact of facts) {
+    if (fact.nativeAudio) {
+      const size =
+        fact.sizeBytes ??
+        (fact.path ? (await fs.stat(fact.path).catch(() => undefined))?.size : undefined);
+      remaining -= size ?? MAX_CONVERTED_AUDIO_BYTES;
+    }
+  }
   const maxMb = cfg.agents?.defaults?.mediaMaxMb;
   const clipLimit = maxMb === undefined ? MAX_AUDIO_BYTES : Math.floor(maxMb * 1024 * 1024);
   const clips = new Map<number, { buffer: Buffer; contentType: string }>();
