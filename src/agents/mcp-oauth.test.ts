@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { handleMcpOAuthCallback } from "../gateway/mcp-oauth-callback.js";
 import { createRequest, createResponse } from "../gateway/server-http.test-harness.js";
 import { redactSensitiveText } from "../logging/redact.js";
+import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -17,6 +18,8 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { formatOperatorMcpOAuthLinkResult } from "./agent-bundle-mcp-requester-connect.js";
+import { loadMergedBundleMcpConfig } from "./bundle-mcp-config.js";
+import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import {
@@ -910,6 +913,38 @@ describe("MCP OAuth provider", () => {
     });
     await completeMcpOAuthAuthorization(REMOTE_IDENTITY, config, { code: "code-123" });
     await expect(resolveRemoteToken({ config: oauth })).resolves.toBe("own-access");
+  });
+
+  itWithHome("keeps saved sign-ins for plugin servers that declare their own client", async () => {
+    const { serverName, serverUrl: url } = REMOTE_IDENTITY;
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+      clientInformation: { client_id: "dynamic-client", issuer: ISSUER },
+      tokens: makeTokens("saved-access", "saved-refresh"),
+      tokenExpiresAt: Date.now() + 3_600_000,
+    });
+    for (const client of [{ clientId: "plugin-app" }, registeredClient("plugin-app", ISSUER)]) {
+      const oauth = { ...client, scope: "docs.read" };
+      const plugin = createPluginManifestRecordFixture({
+        id: "docs",
+        enabledByDefault: true,
+        rootDir: import.meta.dirname,
+        mcpServers: {
+          [serverName]: { url, transport: "streamable-http", auth: "oauth", oauth },
+          external: { url, transport: "streamable-http", oauth },
+        },
+      });
+      const { config } = loadMergedBundleMcpConfig({
+        workspaceDir: plugin.rootDir,
+        manifestRegistry: { plugins: [plugin] },
+        cfg: { plugins: { entries: { docs: { enabled: true } } } },
+      });
+      expect(config.mcpServers[serverName]?.oauth).toMatchObject({ scope: "docs.read" });
+      expect(config.mcpServers.external?.oauth).toEqual(oauth);
+      const projected = await resolveMcpBearerBundleConfig({ config, tokenProjection: "literal" });
+      expect(projected.config.mcpServers[serverName]?.headers).toEqual({
+        Authorization: "Bearer saved-access",
+      });
+    }
   });
 
   itWithHome(
