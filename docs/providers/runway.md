@@ -81,6 +81,10 @@ Set custom headers, proxy settings, and private-network policy for Runway API
 requests in `models.providers.runway.request`. Generated video downloads do not
 use those credentials or private-network exceptions.
 
+If Runway finishes but the video download stops receiving data, OpenClaw keeps the
+completed task ID and returns the hosted video link when it is safe to share.
+Download that video instead of requesting another edit.
+
 ## Related
 
 <CardGroup cols={2}>

@@ -32,6 +32,7 @@ export async function readGeneratedVideoAsset(
     index?: number;
     validateBinaryResponse?: boolean;
     overflowUrl?: string;
+    fallbackOnIdleTimeout?: boolean;
     readOptions?: Omit<
       NonNullable<Parameters<typeof readProviderBinaryResponse>[3]>,
       "maxBytes" | "onOverflow"
@@ -43,6 +44,7 @@ export async function readGeneratedVideoAsset(
   const asset = { mimeType, fileName: `video-${(params.index ?? 0) + 1}.${ext}` };
   const maxBytes = params.maxBytes ?? maxBytesForKind("video");
   let exceededMaxBytes = false;
+  let idleTimeoutError: Error | undefined;
   const readOptions = {
     ...params.readOptions,
     maxBytes,
@@ -51,13 +53,26 @@ export async function readGeneratedVideoAsset(
       return new Error(`${params.label} exceeds ${limit} bytes`);
     },
   };
+  if (params.fallbackOnIdleTimeout) {
+    const { onIdleTimeout } = readOptions;
+    readOptions.onIdleTimeout = (timeout) => {
+      idleTimeoutError =
+        onIdleTimeout?.(timeout) ??
+        new Error(`${params.label}: response body stalled for ${timeout.chunkTimeoutMs}ms`);
+      return idleTimeoutError;
+    };
+  }
   try {
     const buffer = params.validateBinaryResponse
       ? await readProviderBinaryResponse(response, params.label, "video", readOptions)
       : await readResponseWithLimit(response, maxBytes, readOptions);
     return { buffer, ...asset };
   } catch (error) {
-    if (exceededMaxBytes && params.overflowUrl && canShareVideoUrl(params.overflowUrl)) {
+    if (
+      (exceededMaxBytes || (idleTimeoutError !== undefined && error === idleTimeoutError)) &&
+      params.overflowUrl &&
+      canShareVideoUrl(params.overflowUrl)
+    ) {
       return { url: params.overflowUrl, ...asset };
     }
     throw error;
@@ -76,6 +91,7 @@ export async function downloadGeneratedVideoAsset(params: {
   maxBytes?: number;
   validateBinaryResponse?: boolean;
   chunkTimeoutMs?: number;
+  fallbackOnIdleTimeout?: boolean;
   metadata?: Record<string, unknown>;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   fetchResponse?: GeneratedVideoResponseFactory;
@@ -106,6 +122,7 @@ export async function downloadGeneratedVideoAsset(params: {
       index: params.index,
       overflowUrl: params.fetchResponse ? params.overflowUrl : params.url,
       validateBinaryResponse: params.validateBinaryResponse,
+      fallbackOnIdleTimeout: params.fallbackOnIdleTimeout,
       readOptions: {
         chunkTimeoutMs: params.chunkTimeoutMs,
         timeoutMs,

@@ -451,6 +451,7 @@ export default definePluginEntry({
               index,
               maxBytes,
               validateBinaryResponse: true,
+              fallbackOnIdleTimeout: true,
               metadata: { sourceUrl: url },
               dispatcherPolicy,
             }),

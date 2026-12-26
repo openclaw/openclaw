@@ -469,6 +469,40 @@ it("returns the hosted video above the configured media cap", async () => {
   ).resolves.toMatchObject({ videos: [{ url: outputUrl }] });
 });
 
+it("keeps the completed edit when its video download stalls", async () => {
+  vi.useFakeTimers();
+  const cancel = vi.fn();
+  try {
+    mockSuccessfulTask(
+      [],
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+          },
+          cancel,
+        }),
+        { headers: { "content-type": "video/mp4" } },
+      ),
+    );
+    const outcome = generateVideo({
+      model: "aleph2",
+      inputVideos: [{ url: "https://example.com/input.mp4" }],
+    });
+    const result = expect(outcome).resolves.toMatchObject({
+      videos: [{ url: outputUrl, mimeType: "video/mp4", fileName: "video-1.mp4" }],
+      metadata: { taskId: "task-1", status: "SUCCEEDED", outputUrls: [outputUrl] },
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await result;
+    expect((await outcome).videos[0]?.buffer).toBeUndefined();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],

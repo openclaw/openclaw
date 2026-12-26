@@ -44,7 +44,9 @@ describe("downloadGeneratedVideoAsset", () => {
     "blocks private default-download URL %s before connecting",
     async (url) => {
       const fetchFn = vi.fn<typeof fetch>().mockRejectedValue(new Error("unguarded download"));
-      await expect(download({ url, fetchFn })).rejects.toMatchObject({ name: "SsrFBlockedError" });
+      await expect(download({ url, fetchFn, fallbackOnIdleTimeout: true })).rejects.toMatchObject({
+        name: "SsrFBlockedError",
+      });
       expect(fetchFn).not.toHaveBeenCalled();
     },
   );
@@ -110,7 +112,7 @@ describe("downloadGeneratedVideoAsset", () => {
 
   it("releases failed downloads without returning the URL", async () => {
     const fetchFn = videoFetch({ status: 404 });
-    await expect(download({ fetchFn })).rejects.toThrow(
+    await expect(download({ fetchFn, fallbackOnIdleTimeout: true })).rejects.toThrow(
       /Example generated video download failed.*404/,
     );
     expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
@@ -148,6 +150,52 @@ describe("downloadGeneratedVideoAsset", () => {
     expect(await result).toMatchObject({ buffer: Buffer.from([1, 2, 3]) });
   });
 
+  it.each([
+    [false, "https://cdn.example/video.mp4", 100, false],
+    [true, "https://cdn.example/video.mp4?signature=example", 100, true],
+    [true, "https://user@cdn.example/video.mp4", 100, false],
+    [true, "https://cdn.example/video.mp4?access_token=private", 100, false],
+    [true, undefined, 100, false],
+    [true, "https://cdn.example/video.mp4", 2_000, false],
+  ] as const)(
+    "recovers only an opted-in idle timeout with a shareable URL (%s, %s, %s)",
+    async (fallbackOnIdleTimeout, overflowUrl, chunkTimeoutMs, returnsUrl) => {
+      vi.useFakeTimers();
+      const cancel = vi.fn();
+      const release = vi.fn(async () => undefined);
+      const response = videoResponse(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+          },
+          cancel,
+        }),
+      );
+      const outcome = download({
+        validateBinaryResponse: true,
+        fallbackOnIdleTimeout,
+        chunkTimeoutMs,
+        overflowUrl,
+        fetchResponse: respond(response, release),
+      });
+      const result = returnsUrl
+        ? expect(outcome).resolves.toEqual({
+            url: overflowUrl,
+            mimeType: "video/mp4",
+            fileName: "video-1.mp4",
+          })
+        : expect(outcome).rejects.toThrow(
+            chunkTimeoutMs < 1_000
+              ? "Example generated video download: response body stalled for 100ms"
+              : "Example generated video download timed out after 1000ms",
+          );
+      await vi.advanceTimersByTimeAsync(1_000);
+      await result;
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+
   it("preserves indexed filenames, metadata, and caller-owned response cleanup", async () => {
     const release = vi.fn(async () => undefined);
     const asset = await download({
@@ -171,6 +219,7 @@ describe("downloadGeneratedVideoAsset", () => {
     await expect(
       download({
         validateBinaryResponse: true,
+        fallbackOnIdleTimeout: true,
         fetchResponse: respond(response, release),
       }),
     ).rejects.toThrow("Example generated video download: malformed video response");
