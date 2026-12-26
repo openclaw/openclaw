@@ -50,7 +50,6 @@ export type ProviderUsageSnapshot = {
   displayName: string;
   windows: UsageWindow[];
   billing?: ProviderUsageBilling[];
-  resetCredits?: { availableCount: number };
   costHistory?: {
     unit: string;
     periodDays: number;

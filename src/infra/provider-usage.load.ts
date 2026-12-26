@@ -28,8 +28,6 @@ import type {
   UsageSummary,
 } from "./provider-usage.types.js";
 
-const RESET_CREDITS_OBSERVED_AT_MS = Symbol.for("openclaw.providerUsage.resetCreditsObservedAtMs");
-
 export async function loadProviderUsageSummary(
   opts: {
     timeoutMs?: number;
@@ -160,38 +158,21 @@ export async function loadProviderUsageSummary(
               },
             },
           });
-          if (!snapshot) {
-            return {
-              provider: auth.provider,
-              displayName: resolveProviderDisplayName(auth.provider, { config }),
-              windows: [],
-              error: "Unsupported provider",
-            };
-          }
-          const { authProfileId: snapshotAuthProfileId, ...rest } = snapshot;
-          const authProfileId = Object.hasOwn(snapshot, "authProfileId")
-            ? snapshotAuthProfileId
-            : auth.authProfileId;
-          if (opts.requiredAuthProfileId && authProfileId !== opts.requiredAuthProfileId) {
-            return undefined;
-          }
-          const wrapped: ProviderUsageSnapshot = {
-            ...rest,
-            displayName: resolveProviderDisplayName(snapshot.provider, {
-              config,
-              fallbackName: snapshot.displayName,
-            }),
-            ...(authProfileId ? { authProfileId } : {}),
-          };
-          const observedAtMs = (snapshot as Record<symbol, unknown>)[RESET_CREDITS_OBSERVED_AT_MS];
-          if (typeof observedAtMs === "number") {
-            Object.defineProperty(wrapped, RESET_CREDITS_OBSERVED_AT_MS, {
-              value: observedAtMs,
-              enumerable: false,
-              configurable: true,
-            });
-          }
-          return wrapped;
+          return snapshot
+            ? {
+                ...snapshot,
+                displayName: resolveProviderDisplayName(snapshot.provider, {
+                  config,
+                  fallbackName: snapshot.displayName,
+                }),
+                authProfileId: auth.authProfileId,
+              }
+            : {
+                provider: auth.provider,
+                displayName: resolveProviderDisplayName(auth.provider, { config }),
+                windows: [],
+                error: "Unsupported provider",
+              };
         }),
       timeoutMs,
       failureSnapshot(provider, "Timeout"),

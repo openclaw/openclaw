@@ -1,8 +1,4 @@
-import {
-  asSafeIntegerInRange,
-  parseStrictFiniteNumber,
-} from "@openclaw/normalization-core/number-coercion";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import { fetchUsageJson } from "./provider-usage.fetch.shared.js";
@@ -66,7 +62,6 @@ export async function fetchCodexUsage(
     };
     plan_type?: string;
     credits?: { balance?: number | string | null };
-    rate_limit_reset_credits?: unknown;
   };
   const windows: UsageWindow[] = [];
 
@@ -108,19 +103,11 @@ export async function fetchCodexUsage(
     }
   }
 
-  const availableResetCredits = asSafeIntegerInRange(
-    asOptionalRecord(data.rate_limit_reset_credits)?.available_count,
-    { min: 0 },
-  );
-
   return {
     provider: "openai",
     displayName: PROVIDER_LABELS.openai,
     windows,
     plan,
     ...(billing ? { billing } : {}),
-    ...(availableResetCredits !== undefined
-      ? { resetCredits: { availableCount: availableResetCredits } }
-      : {}),
   };
 }

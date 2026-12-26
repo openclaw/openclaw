@@ -304,23 +304,4 @@ describe("provider-usage.load", () => {
       vi.stubGlobal("fetch", previousFetch);
     }
   });
-
-  it("respects an explicit undefined authProfileId and rejects it when a profile is required", async () => {
-    resolveProviderUsageSnapshotWithPluginMock.mockResolvedValue({
-      provider: "openai",
-      displayName: "OpenAI",
-      windows: [{ label: "5h", usedPercent: 10 }],
-      authProfileId: undefined,
-    });
-    const unbound = await load({
-      auth: [{ provider: "openai", token: "codex-app-server", authProfileId: "openai:work" }],
-    });
-    expect(unbound.providers[0]).not.toHaveProperty("authProfileId");
-
-    const required = await load({
-      requiredAuthProfileId: "openai:work",
-      auth: [{ provider: "openai", token: "codex-app-server", authProfileId: "openai:work" }],
-    });
-    expect(required.providers).toEqual([]);
-  });
 });

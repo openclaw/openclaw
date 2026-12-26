@@ -36,7 +36,6 @@ it("parses windows, reset times, plan, and credit balance", async () => {
         primary_window: window(10_800, 35.5, 1_700_000_000),
         secondary_window: window(86_400, 75, 1_700_050_000),
       },
-      rate_limit_reset_credits: { available_count: 2 },
       plan_type: "Plus",
       credits: { balance: "12.5" },
     });
@@ -49,8 +48,6 @@ it("parses windows, reset times, plan, and credit balance", async () => {
     plan: "Plus",
     billing: [{ type: "balance", amount: 12.5, unit: "credits" }],
   });
-  expect(mockFetch).toHaveBeenCalledOnce();
-  expect(result.resetCredits).toStrictEqual({ availableCount: 2 });
   expect(result.windows).toEqual([
     { label: "3h", usedPercent: 35.5, resetAt: 1_700_000_000_000 },
     { label: "Day", usedPercent: 75, resetAt: 1_700_050_000_000 },
@@ -83,25 +80,4 @@ it("labels short secondary windows in hours", async () => {
   });
   expect(result.windows).toEqual([{ label: "6h", usedPercent: 11, resetAt: undefined }]);
   expect(result.billing).toBeUndefined();
-});
-
-it("preserves confirmed zero resetCredits and omits missing or invalid counts", async () => {
-  const zeroFetch = createProviderUsageFetch(async () =>
-    makeResponse(200, { rate_limit_reset_credits: { available_count: 0 } }),
-  );
-  const zeroResult = await fetchCodexUsage("token", undefined, 5000, zeroFetch);
-  expect(zeroResult.resetCredits).toStrictEqual({ availableCount: 0 });
-  expect(zeroFetch).toHaveBeenCalledTimes(1);
-
-  for (const count of [undefined, -1, 1.5, "1"]) {
-    const fetchFn = createProviderUsageFetch(async () =>
-      makeResponse(
-        200,
-        count === undefined ? {} : { rate_limit_reset_credits: { available_count: count } },
-      ),
-    );
-    const result = await fetchCodexUsage("token", undefined, 5000, fetchFn);
-    expect(result).not.toHaveProperty("resetCredits");
-    expect(fetchFn).toHaveBeenCalledTimes(1);
-  }
 });

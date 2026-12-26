@@ -116,10 +116,6 @@ describe("codex.accountUsage", () => {
         },
         ordinaryUsageAllowed: null,
         rateLimitUpsell: null,
-        rateLimitResetCredits: {
-          availableCount: 1,
-          credits: [{ id: "reset-1", expiresAt: 4_000_000_000, title: "Banked reset" }],
-        },
       },
     });
     const respond = await request({ agentId: "work", profileId: "openai:alex" });
@@ -129,7 +125,6 @@ describe("codex.accountUsage", () => {
         providers: [
           expect.objectContaining({
             summary: expect.stringContaining("Ordinary Luna does not use this reserve"),
-            resetCredits: { availableCount: 1 },
             windows: expect.arrayContaining([
               expect.objectContaining({
                 groupLabel: "Luna Reserve (separate route)",

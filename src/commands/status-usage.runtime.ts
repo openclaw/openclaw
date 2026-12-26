@@ -80,17 +80,10 @@ export async function resolveStatusUsageSummary(params: StatusUsageSummaryOption
   if (resolveUsageCredentialType(authLabel) === "api_key") {
     return usage;
   }
-  const existingOpenAiProfileId = usage.providers
-    .find((provider) => provider.provider === "openai")
-    ?.authProfileId?.trim();
   const codexUsage = await loadProviderUsageSummary({
     timeoutMs: resolveStatusGatewayProbeTimeoutMs(params),
     providers: ["openai"],
-    auth: [
-      buildCodexSyntheticUsageAuth(
-        existingOpenAiProfileId ? { authProfileId: existingOpenAiProfileId } : {},
-      ),
-    ],
+    auth: [buildCodexSyntheticUsageAuth()],
     config: params.config,
     agentDir,
   });

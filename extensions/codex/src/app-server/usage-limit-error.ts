@@ -19,11 +19,7 @@ import {
 import {
   describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
-  isCodexBlockingLimitConfirmedAvailable,
-  pruneRecoveredCodexRateLimits,
   readCodexRateLimitReachedType,
-  resolveCodexBlockingLimitIds,
-  resolveCodexBlockingReset,
   resolveCodexRateLimitsReadParams,
   resolveCodexUsageLimitResetAtMs,
 } from "./rate-limits.js";
@@ -117,7 +113,7 @@ export function resolveCodexPromptError(
       usageLimit.message,
       source.message,
       readCodexRateLimitReachedType(source.rateLimits),
-      usageLimit.needsRateLimitRefresh ? source : undefined,
+      usageLimit.refreshMode ? source : undefined,
     );
   }
   const info = source.codexErrorInfo;
@@ -322,50 +318,25 @@ async function refreshCodexUsageLimitError(params: {
   if (!initial) {
     return undefined;
   }
-  const rateLimits = initial.needsRateLimitRefresh
+  const rateLimits = initial.refreshMode
     ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
     : undefined;
-  const trustedRateLimits = params.source.rateLimitsTrustedForProfile
-    ? params.source.rateLimits
-    : undefined;
-  const trustedBlock = resolveCodexBlockingReset(trustedRateLimits);
-  const trustedBlockingIds = resolveCodexBlockingLimitIds(trustedRateLimits);
-  const refreshedBlock = resolveCodexBlockingReset(rateLimits);
-  const recoveredTrustedBucket =
-    rateLimits !== undefined &&
-    trustedBlock !== undefined &&
-    trustedBlockingIds.length > 0 &&
-    trustedBlockingIds.every((limitId) =>
-      isCodexBlockingLimitConfirmedAvailable(rateLimits, limitId),
-    );
-  const refreshedReplacesTrustedBlock =
-    refreshedBlock !== undefined &&
-    trustedBlock !== undefined &&
-    (refreshedBlock.limitId === trustedBlock.limitId ||
-      (trustedBlockingIds.includes(refreshedBlock.limitId) &&
-        isCodexBlockingLimitConfirmedAvailable(rateLimits, trustedBlock.limitId)));
-  const preserveBlockingLimits =
-    rateLimits !== undefined &&
-    trustedBlock !== undefined &&
-    !recoveredTrustedBucket &&
-    !refreshedReplacesTrustedBlock;
-  const preservedTrustedRateLimits = preserveBlockingLimits
-    ? pruneRecoveredCodexRateLimits(trustedRateLimits, rateLimits)
-    : trustedRateLimits;
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??
     readCodexRateLimitReachedType(params.source.rateLimits);
+  const isCountOnlyRefresh = initial.refreshMode === "count-only";
   const message =
     rateLimits !== undefined
       ? (formatCodexUsageLimitErrorMessage({
           ...params.source,
-          rateLimits,
+          ...(isCountOnlyRefresh ? { resetCreditsRateLimits: rateLimits } : { rateLimits }),
           rateLimitsAuthoritative: true,
-          priorBlockingRateLimits: preserveBlockingLimits ? preservedTrustedRateLimits : undefined,
           priorRateLimitReachedType,
-          ...(recoveredTrustedBucket ? { recoveredLimitId: trustedBlock.limitId } : {}),
         }) ?? initial.message)
       : initial.message;
+  const trustedRateLimits = params.source.rateLimitsTrustedForProfile
+    ? params.source.rateLimits
+    : undefined;
   return {
     message,
     promptError: new CodexUsageLimitPromptError(
@@ -373,13 +344,9 @@ async function refreshCodexUsageLimitError(params: {
       params.source.message,
       priorRateLimitReachedType ?? readCodexRateLimitReachedType(rateLimits),
     ),
-    rateLimitsForProfile: recoveredTrustedBucket
-      ? undefined
-      : preserveBlockingLimits
-        ? preservedTrustedRateLimits
-        : rateLimits === undefined
-          ? trustedRateLimits
-          : rateLimits,
+    rateLimitsForProfile: isCountOnlyRefresh
+      ? trustedRateLimits
+      : (rateLimits ?? trustedRateLimits),
   };
 }
 

@@ -125,19 +125,16 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     const message = usageError({ rateLimits, nowMs });
     expect(message).toContain("Codex reported a usage or quota limit.");
     expect(message).not.toMatch(/banked reset|redeem/i);
-    expect(
-      describeCodexUsageLimitError({
-        codexErrorInfo: "usageLimitExceeded",
-        rateLimits: {
-          ordinaryUsageAllowed: false,
-          rateLimits: bucket({ ...block, primary: window(100, nowSeconds + 3600) }),
-        },
-        nowMs,
-      }),
-    ).toMatchObject({
-      message: expect.stringContaining("Next reset in"),
-      needsRateLimitRefresh: false,
+    const described = describeCodexUsageLimitError({
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: {
+        ordinaryUsageAllowed: false,
+        rateLimits: bucket({ ...block, primary: window(100, nowSeconds + 3600) }),
+      },
+      nowMs,
     });
+    expect(described?.message).toContain("Next reset in");
+    expect(described?.refreshMode).toBeUndefined();
   });
 
   it("honors account spend control when the only exhausted window is model-specific", () => {
@@ -160,25 +157,6 @@ describe("formatCodexUsageLimitErrorMessage", () => {
 });
 
 describe("buildCodexAppServerUsageSnapshot", () => {
-  it("projects only the available count, including on windowless reads", () => {
-    const rateLimitResetCredits = {
-      availableCount: 2,
-      credits: [{ id: "voucher", expiresAt: 4_000_000_000, title: "Private" }],
-    };
-    expect(buildCodexAppServerUsageSnapshot({ rateLimitResetCredits }).resetCredits).toStrictEqual({
-      availableCount: 2,
-    });
-    expect(
-      buildCodexAppServerUsageSnapshot({ rateLimitResetCredits: { availableCount: 0 } })
-        .resetCredits,
-    ).toStrictEqual({ availableCount: 0 });
-    for (const availableCount of [-1, 1.5, "1", null]) {
-      expect(
-        buildCodexAppServerUsageSnapshot({ rateLimitResetCredits: { availableCount } }),
-      ).not.toHaveProperty("resetCredits");
-    }
-  });
-
   it("includes additional quota groups and precise balances for account rows", () => {
     const payload = byLimitId(
       {

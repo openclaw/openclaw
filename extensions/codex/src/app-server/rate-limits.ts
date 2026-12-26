@@ -101,10 +101,9 @@ type CodexUsageLimitErrorParams = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
+  resetCreditsRateLimits?: JsonValue;
   rateLimitsAuthoritative?: boolean;
-  priorBlockingRateLimits?: JsonValue;
   priorRateLimitReachedType?: string;
-  recoveredLimitId?: string;
   nowMs?: number;
 };
 
@@ -136,40 +135,23 @@ export function formatCodexUsageLimitErrorMessage(
 
 export function describeCodexUsageLimitError(
   params: CodexUsageLimitErrorParams,
-): { message: string; needsRateLimitRefresh: boolean } | undefined {
+): { message: string; refreshMode?: "full" | "count-only" } | undefined {
   const message = normalizeOptionalString(params.message);
   if (params.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
   }
   const nowMs = params.nowMs ?? Date.now();
-  const currentOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
-  const priorOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.priorBlockingRateLimits);
-  const ordinaryUsageAllowed = params.priorBlockingRateLimits
-    ? (currentOrdinaryUsageAllowed ?? priorOrdinaryUsageAllowed)
-    : currentOrdinaryUsageAllowed;
+  const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
-  const priorSnapshots = collectCodexRateLimitSnapshots(params.priorBlockingRateLimits);
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
-  const currentBlockingSnapshot = params.recoveredLimitId
-    ? undefined
-    : selectBlockingRateLimitSnapshot(snapshots, currentOrdinaryUsageAllowed);
-  const priorBlockingSnapshot = selectBlockingRateLimitSnapshot(
-    priorSnapshots,
-    priorOrdinaryUsageAllowed,
-  );
-  const blockingSnapshot =
-    currentBlockingSnapshot &&
-    (!priorBlockingSnapshot ||
-      (currentBlockingSnapshot.limitId ?? CODEX_LIMIT_ID) ===
-        (priorBlockingSnapshot.limitId ?? CODEX_LIMIT_ID))
-      ? currentBlockingSnapshot
-      : (priorBlockingSnapshot ?? currentBlockingSnapshot);
+  const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
   const usageSummary = usageSnapshot
     ? summarizeRateLimitUsage(usageSnapshot, blockingSnapshot, nowMs)
     : undefined;
   if (
     params.rateLimitsAuthoritative &&
+    !params.resetCreditsRateLimits &&
     ((ordinaryUsageAllowed === true && !blockingSnapshot) ||
       (ordinaryUsageAllowed === undefined && usageSummary?.blocked === false))
   ) {
@@ -179,16 +161,11 @@ export function describeCodexUsageLimitError(
         ...(message ? [message] : []),
         "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
       ].join(" "),
-      needsRateLimitRefresh: false,
     };
   }
-  const blockingReset =
-    (blockingSnapshot ? selectSnapshotBlockingReset(blockingSnapshot, nowMs) : undefined) ??
-    (priorBlockingSnapshot &&
-    (currentBlockingSnapshot?.limitId ?? CODEX_LIMIT_ID) ===
-      (priorBlockingSnapshot.limitId ?? CODEX_LIMIT_ID)
-      ? selectSnapshotBlockingReset(priorBlockingSnapshot, nowMs)
-      : undefined);
+  const blockingReset = blockingSnapshot
+    ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)
+    : undefined;
   const nextReset =
     blockingReset ??
     (ordinaryUsageAllowed === undefined && !usageSummary?.blocked
@@ -213,27 +190,36 @@ export function describeCodexUsageLimitError(
       parts.push("OpenClaw could not determine a reset time from Codex.");
     }
   }
-  const accountBlock =
-    allSnapshots.find(isCodexLimitSnapshot) ?? priorSnapshots.find(isCodexLimitSnapshot);
-  const currentForBlockingLimit = blockingSnapshot
-    ? allSnapshots.find(
+  const accountBlock = allSnapshots.find(isCodexLimitSnapshot);
+  const refreshSnapshots = params.resetCreditsRateLimits
+    ? collectCodexRateLimitSnapshots(params.resetCreditsRateLimits)
+    : [];
+  const refreshAccountBlock = refreshSnapshots.find(isCodexLimitSnapshot);
+  const refreshForBlockingLimit = blockingSnapshot
+    ? refreshSnapshots.find(
         (snapshot) =>
           (snapshot.limitId ?? CODEX_LIMIT_ID) === (blockingSnapshot.limitId ?? CODEX_LIMIT_ID),
       )
     : undefined;
+  const refreshOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.resetCreditsRateLimits);
   const canOfferResetCredits =
     !blockingSnapshot?.spendControlReached &&
-    !currentForBlockingLimit?.spendControlReached &&
     !accountBlock?.spendControlReached &&
+    !refreshAccountBlock?.spendControlReached &&
+    !refreshForBlockingLimit?.spendControlReached &&
     !isNonRedeemableReachedType(blockingSnapshot?.rateLimitReachedType) &&
-    !isNonRedeemableReachedType(currentForBlockingLimit?.rateLimitReachedType) &&
     !isNonRedeemableReachedType(accountBlock?.rateLimitReachedType) &&
+    !isNonRedeemableReachedType(refreshAccountBlock?.rateLimitReachedType) &&
+    !isNonRedeemableReachedType(refreshForBlockingLimit?.rateLimitReachedType) &&
     !isNonRedeemableReachedType(params.priorRateLimitReachedType) &&
+    refreshOrdinaryUsageAllowed !== true &&
     (ordinaryUsageAllowed === false ||
       (ordinaryUsageAllowed === undefined &&
         blockingSnapshot !== undefined &&
         isCodexLimitSnapshot(blockingSnapshot)));
-  const count = canOfferResetCredits ? readResetCount(params.rateLimits) : undefined;
+  const count = canOfferResetCredits
+    ? readResetCount(params.resetCreditsRateLimits ?? params.rateLimits)
+    : undefined;
   if (count && count > 0) {
     parts.push(`${count} banked reset${count === 1 ? " is" : "s are"} available.`);
     recoveryAction += ", redeem a banked reset in Codex (/usage) or ChatGPT usage settings";
@@ -244,9 +230,13 @@ export function describeCodexUsageLimitError(
   const hasKnownResetCount = readResetCount(params.rateLimits) !== undefined;
   return {
     message: parts.join(" "),
-    needsRateLimitRefresh:
-      !params.rateLimitsAuthoritative &&
-      (!nextReset || (canOfferResetCredits && !hasKnownResetCount)),
+    ...(!params.rateLimitsAuthoritative
+      ? !nextReset
+        ? { refreshMode: "full" as const }
+        : canOfferResetCredits && !hasKnownResetCount
+          ? { refreshMode: "count-only" as const }
+          : {}
+      : {}),
   };
 }
 
@@ -302,103 +292,13 @@ export function resolveCodexUsageLimitResetAtMs(
   value: JsonValue | undefined,
   nowMs = Date.now(),
 ): number | undefined {
-  return resolveCodexBlockingReset(value, nowMs)?.resetsAtMs;
-}
-
-export function resolveCodexBlockingReset(
-  value: JsonValue | undefined,
-  nowMs = Date.now(),
-): { limitId: string; resetsAtMs: number } | undefined {
   const blockingSnapshot = selectBlockingRateLimitSnapshot(
     collectCodexRateLimitSnapshots(value),
     readOrdinaryUsageAllowed(value),
   );
-  const resetsAtMs = blockingSnapshot
+  return blockingSnapshot
     ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)?.resetsAtMs
     : undefined;
-  return resetsAtMs === undefined
-    ? undefined
-    : { limitId: blockingSnapshot?.limitId ?? CODEX_LIMIT_ID, resetsAtMs };
-}
-
-export function resolveCodexBlockingLimitIds(value: JsonValue | undefined): string[] {
-  const snapshots = collectCodexRateLimitSnapshots(value);
-  const selected = selectBlockingRateLimitSnapshot(snapshots, readOrdinaryUsageAllowed(value));
-  if (!selected) {
-    return [];
-  }
-  if (isCodexLimitSnapshot(selected)) {
-    return [CODEX_LIMIT_ID];
-  }
-  return [
-    ...new Set(
-      snapshots
-        .filter(
-          (snapshot) =>
-            !isCodexLimitSnapshot(snapshot) &&
-            (snapshotHasLimitBlock(snapshot) || Boolean(snapshot.spendControlReached)),
-        )
-        .map((snapshot) => snapshot.limitId ?? CODEX_LIMIT_ID),
-    ),
-  ];
-}
-
-export function pruneRecoveredCodexRateLimits(
-  trusted: JsonValue | undefined,
-  refreshed: JsonValue | undefined,
-): JsonValue | undefined {
-  if (!isJsonObject(trusted) || refreshed === undefined) {
-    return trusted;
-  }
-  const blockingIds = resolveCodexBlockingLimitIds(trusted);
-  const recoveredIds = new Set(
-    blockingIds.filter((limitId) => isCodexBlockingLimitConfirmedAvailable(refreshed, limitId)),
-  );
-  if (recoveredIds.size === 0) {
-    return trusted;
-  }
-  const result: JsonObject = { ...trusted };
-  if (isJsonObject(trusted.rateLimitsByLimitId)) {
-    const remaining: JsonObject = {};
-    for (const [key, bucket] of Object.entries(trusted.rateLimitsByLimitId)) {
-      const limitId =
-        isJsonObject(bucket) && typeof bucket.limitId === "string" && bucket.limitId.trim()
-          ? bucket.limitId.trim()
-          : key;
-      if (!recoveredIds.has(limitId)) {
-        remaining[key] = bucket;
-      }
-    }
-    result.rateLimitsByLimitId = remaining;
-  }
-  if (isJsonObject(trusted.rateLimits)) {
-    const primaryId =
-      typeof trusted.rateLimits.limitId === "string" && trusted.rateLimits.limitId.trim()
-        ? trusted.rateLimits.limitId.trim()
-        : CODEX_LIMIT_ID;
-    if (recoveredIds.has(primaryId)) {
-      delete result.rateLimits;
-    }
-  }
-  return result;
-}
-
-export function isCodexBlockingLimitConfirmedAvailable(
-  value: JsonValue | undefined,
-  limitId: string,
-): boolean {
-  const ordinaryUsageAllowed = readOrdinaryUsageAllowed(value);
-  if (limitId === CODEX_LIMIT_ID) {
-    return ordinaryUsageAllowed === true;
-  }
-  const matching = collectCodexRateLimitSnapshots(value).filter(
-    (snapshot) =>
-      (snapshot.limitId ?? CODEX_LIMIT_ID) === limitId && snapshotHasDisplayableData(snapshot),
-  );
-  return (
-    matching.length > 0 &&
-    matching.every((snapshot) => !snapshotHasLimitBlock(snapshot) && !snapshot.spendControlReached)
-  );
 }
 
 export function readCodexRateLimitReachedType(value: JsonValue | undefined): string | undefined {
@@ -500,14 +400,12 @@ export function buildCodexAppServerUsageSnapshot(
     .map((entry) => readProviderUsageWindow(entry, entries))
     .filter((window): window is UsageWindow => Boolean(window));
   const summary = reserveUsageNotice(snapshots);
-  const availableCount = readResetCount(value);
   const result: ProviderUsageSnapshot = {
     ...(summary ? { summary } : {}),
     provider: "openai",
     displayName: PROVIDER_LABELS.openai,
     windows,
     ...(planSnapshot ? { plan: resolveCodexProviderUsagePlan(planSnapshot) } : {}),
-    ...(availableCount !== undefined ? { resetCredits: { availableCount } } : {}),
   };
   if (options.accountDetails && snapshot) {
     result.plan = snapshot.planType;

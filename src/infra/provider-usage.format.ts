@@ -61,6 +61,10 @@ export function formatUsageWindowSummary(snapshot: ProviderUsageSnapshot): strin
   if (snapshot.error) {
     return null;
   }
+  if (snapshot.windows.length === 0) {
+    const billing = snapshot.billing?.[0];
+    return snapshot.summary?.trim() || (billing ? formatBillingEntry(billing) : null);
+  }
   const windows = snapshot.windows.slice(0, 2);
   const parts = windows.map((window) => {
     const remaining = clampPercent(100 - window.usedPercent);
@@ -68,18 +72,7 @@ export function formatUsageWindowSummary(snapshot: ProviderUsageSnapshot): strin
     const resetSuffix = reset ? ` ⏱${reset}` : "";
     return `${window.label} ${remaining.toFixed(0)}% left${resetSuffix}`;
   });
-  if (parts.length === 0) {
-    const billing = snapshot.billing?.[0];
-    const summary = snapshot.summary?.trim() || (billing && formatBillingEntry(billing));
-    if (summary) {
-      parts.push(summary);
-    }
-  }
-  const count = snapshot.resetCredits?.availableCount ?? 0;
-  if (count > 0) {
-    parts.push(`${count} banked reset${count === 1 ? "" : "s"}${parts.length ? "" : " available"}`);
-  }
-  return parts.join(" · ") || null;
+  return parts.join(" · ");
 }
 
 export function formatUsageReportLines(summary: UsageSummary): string[] {
@@ -94,8 +87,7 @@ export function formatUsageReportLines(summary: UsageSummary): string[] {
       lines.push(`  ${entry.displayName}${planSuffix}: ${entry.error}`);
       continue;
     }
-    const count = entry.resetCredits?.availableCount ?? 0;
-    if (entry.windows.length === 0 && !entry.billing?.length && count <= 0) {
+    if (entry.windows.length === 0 && !entry.billing?.length) {
       lines.push(`  ${entry.displayName}${planSuffix}: ${entry.summary?.trim() || "no data"}`);
       continue;
     }
@@ -111,9 +103,6 @@ export function formatUsageReportLines(summary: UsageSummary): string[] {
     }
     for (const billing of entry.billing ?? []) {
       lines.push(`    ${formatBillingEntry(billing)}`);
-    }
-    if (count > 0) {
-      lines.push(`    Banked resets: ${count} available`);
     }
   }
   return lines;

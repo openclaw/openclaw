@@ -18,7 +18,6 @@ import type {
   CodexGetAccountResponse,
   JsonValue,
 } from "./protocol.js";
-import { resolveCodexRateLimitsReadParams } from "./rate-limits.js";
 import type {
   CodexControlRequestFailureCategory,
   CodexControlRequestObservation,
@@ -248,8 +247,8 @@ export async function readCodexAppServerUsage(
     | "preparedAuth"
     | "authRequirement"
     | "assertCurrent"
-  > & { timeoutMs: number; authProfileId?: string | null },
-): Promise<{ rateLimits: JsonValue; accountEmail?: string; resetCreditsObservedAtMs?: number }> {
+  > & { timeoutMs: number; authProfileId?: string },
+): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
   const deadline = performance.now() + options.timeoutMs;
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
@@ -278,7 +277,7 @@ export async function readCodexAppServerUsage(
       signal: options.signal,
       timeoutMessage: "codex app-server usage read timed out",
       agentDir: options.agentDir,
-      ...(options.authProfileId !== undefined ? { authProfileId: options.authProfileId } : {}),
+      ...(options.authProfileId ? { authProfileId: options.authProfileId } : {}),
       config: options.config,
       startOptions: options.startOptions,
       preparedAuth: options.preparedAuth,
@@ -287,11 +286,8 @@ export async function readCodexAppServerUsage(
       isolated: true,
       isolatedShutdown: CODEX_USAGE_ISOLATED_SHUTDOWN,
     },
-    async (request, client) => {
-      const rateLimits = await request<JsonValue>({
-        method: "account/rateLimits/read",
-        requestParams: resolveCodexRateLimitsReadParams(client.getServerVersion?.()),
-      });
+    async (request) => {
+      const rateLimits = await request<JsonValue>({ method: "account/rateLimits/read" });
       const accountEmail = await readCodexAccountEmailBestEffort(request, deadline);
       return { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
     },
