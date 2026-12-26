@@ -568,7 +568,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   >();
   /** Rows shown in a cached section since a chat outside its page was opened, by section. */
   protected snapshotWindows: ReadonlyMap<string, ReadonlySet<string>> = new Map();
-  protected snapshotRouteListed = false;
+  /** Open cached sections drawn since the route was known. */
+  protected snapshotShownSections: ReadonlySet<string> = new Set();
 
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
     const saved = this.snapshotNavigation.read(
@@ -597,6 +598,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     const page = readPage();
     // Only a chat that is not on screen changes the rows, and rows on screen stay beside it.
     const route = this.sidebarRouteSelection();
+    if (route.activeKey === null) {
+      return page; // Startup draws once before the route is known; that draw must not widen a page.
+    }
+    const previouslyShown = this.snapshotShownSections;
+    this.snapshotShownSections = new Set(open.map(({ id }) => id));
     const isRouted = (row: SidebarRecentSession) =>
       row.key === route.activeKey || sidebarRouteBelow(row, route);
     const section = open.find(({ rows }) => rows.some(isRouted));
@@ -604,12 +610,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return page;
     }
     const shown = page.sections.find(({ id }) => id === section.id)!.rows;
-    // Startup draws once before the route is known; that draw must not widen the page.
-    const kept = this.snapshotRouteListed ? shown : [];
-    this.snapshotRouteListed = true;
     if (shown.some(isRouted)) {
       return page;
     }
+    const kept = previouslyShown.has(section.id) ? shown : [];
     const window = [...kept, section.rows.find(isRouted)!].map((row) => row.key);
     this.snapshotWindows = new Map(this.snapshotWindows).set(section.id, new Set(window));
     return readPage();

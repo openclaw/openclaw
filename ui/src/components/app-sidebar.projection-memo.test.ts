@@ -1195,6 +1195,36 @@ describe("sidebar projection memo", () => {
     expect(shown("A")).toEqual(a.slice(0, 15));
   });
 
+  it.each(["Collapse", "closing and reopening"])(
+    "returns to one page after %s with an off-page chat open",
+    async (reset) => {
+      const { sidebar, owner, keys, shown } = await restoreGroups();
+      const a = keys("A");
+      for (const sessionKey of [a[0]!, a[19]!]) {
+        await update(sidebar, { activeRouteId: "chat", sessionKey });
+      }
+      expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+
+      if (reset === "Collapse") {
+        owner.resetVisibleSessionLimit("category:A");
+      } else {
+        owner.sessionOrganizer.toggleSection("category:A");
+        await settleLitElement(sidebar);
+        owner.sessionOrganizer.toggleSection("category:A");
+      }
+      await settleLitElement(sidebar);
+      expect(shown("A")).toEqual([...a.slice(0, 14), a[19]]);
+    },
+  );
+
+  it("keeps rows on screen when the first listed chat opened is off the cached page", async () => {
+    const { sidebar, keys, shown } = await restoreGroups();
+    const a = keys("A");
+    await update(sidebar, { activeRouteId: "chat", sessionKey: key("main") });
+    await update(sidebar, { sessionKey: a[19]! });
+    expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+  });
+
   it("leaves the rows of a closed cached group out of the selectable order", async () => {
     const { owner, keys } = await restoreGroups();
     owner.sessionOrganizer.toggleSection("category:B");

@@ -191,7 +191,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
 
   clearSidebarSnapshot(): void {
     this.snapshotWindows = new Map();
-    this.snapshotRouteListed = false;
+    this.snapshotShownSections = new Set();
     this.sidebarSnapshot = null;
     this.sidebarPluginSnapshot = null;
     this.sessionProjection.children.restore([]);
@@ -424,6 +424,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
 
   resetVisibleSessionLimit(sectionId: string): void {
     this.snapshotWindows = new Map([...this.snapshotWindows].filter(([id]) => id !== sectionId));
+    this.snapshotShownSections = new Set(
+      [...this.snapshotShownSections].filter((id) => id !== sectionId),
+    );
     this.setVisibleSessionLimit(
       sectionId,
       sidebarSessionPagination(this.effectiveSessionsGrouping(), sectionId).initialLimit,
