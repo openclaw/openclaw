@@ -101,9 +101,9 @@ If a `--local` error points to logs, use the file it names. `openclaw logs --fol
 
 When the agent hands work to subagents and yields, the command waits for the follow-up turn. Plain output prints both replies. JSON output adds [`followUpPayloads`](#json-follow-up-payloads).
 
-On the Gateway, the command also waits when the agent yields for anything else that resumes the session: a background command it started, a subagent from an earlier turn, or, in a subagent session, a message from its requester. The first turn that starts in the session after the yield counts as the follow-up. If the CLI cannot read the session's messages, for example because its Gateway token lacks read access, it returns after the agent's waiting note and the reply is added to the session.
+On the Gateway, the command also waits when the agent yields to wait for a background command it started. It prints the reply of the turn that the finished command resumes, even if other turns run in the session meanwhile. When the agent yields for anything else, such as a message, the command returns after the agent's waiting note and the reply is added to the session.
 
-- Without `--timeout`, there is no limit on this wait. A subagent session waiting for its requester's message waits until that message arrives. Pass `--timeout` in unattended scripts.
+- Without `--timeout`, there is no limit on this wait. Pass `--timeout` in unattended scripts.
 - On the Gateway, `--timeout` counts from the yield. When it expires the command exits `75` and the work continues.
 - With `--local`, unfinished subagents are cancelled at the deadline or when the turn fails. Each one is named on stderr and the command exits `1`.
 - A `--local` run cannot start threads, visible sessions, `mode: "session"` subagents, ACP subagents, or subagents that do not report back. Use a Gateway session or a cron job.
@@ -244,8 +244,9 @@ When the agent yields to subagents, `openclaw agent --json` adds a top-level `fo
 
 - With `--local`, the field also appears when the agent answers while its subagents are still running.
 - If the follow-up fails or times out, the command prints the [failure envelope](#json-failures) instead.
-- If the field is missing after exit `0` on a yielded turn, read the reply in the session. This is always the case when the follow-up turn was started by a finished background command.
-- The first turn after a subagent ends, or after a yield that waits on something else, counts as the follow-up, even if it is a heartbeat or an inbound message.
+- When the agent yielded to a background command, the field holds the reply of the turn that the finished command resumed.
+- If the field is missing after exit `0` on a yielded turn, read the reply in the session.
+- The first turn after a subagent ends counts as the follow-up, even if it is a heartbeat or an inbound message.
 
 ## JSON failures
 
