@@ -563,6 +563,39 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     },
   );
 
+  it("keeps a failed summary hand-off for the next attempt only", async () => {
+    await writeAuthStore(agentDir);
+    const refused = new FailoverError("summary refused", {
+      reason: "format",
+      provider: "openai",
+      model: "mock-1",
+    });
+    const boundary = {
+      terminal: {
+        kind: "failed",
+        source: "precheck",
+        error: new RequestBoundaryCompactedSignal(),
+      },
+      requestBoundaryCompacted: true,
+    } as const;
+    runEmbeddedAttemptMock
+      .mockResolvedValueOnce(makeAttempt({ ...boundary, boundarySummaryFailure: refused }))
+      .mockResolvedValueOnce(makeAttempt(boundary))
+      .mockResolvedValueOnce(makeSuccessfulAttempt());
+
+    await runTurn({
+      authProfileId: "openai:p1",
+      runId: "run:summary-hand-off-once",
+      config: makeConfig({ fallbacks: ["openai/mock-2"] }),
+    });
+
+    expect(runEmbeddedAttemptMock.mock.calls.map(([params]) => params)).toMatchObject([
+      { summaryFallback: {} },
+      { summaryFallback: { handOff: { failed: refused } } },
+      { summaryFallback: {} },
+    ]);
+  });
+
   it.each([
     { stage: "initial", handsOff: true },
     { stage: "fallback", handsOff: false },

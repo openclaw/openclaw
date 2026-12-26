@@ -349,9 +349,7 @@ export async function runPreparedEmbeddedLoop(
           prepareAndDispatchEmbeddedRunAttempt(
             {
               permissionChange: permissionChanges.forAttempt(),
-              ...(contextRecoveryState.summaryHandOff
-                ? { summaryHandOff: contextRecoveryState.summaryHandOff }
-                : {}),
+              summaryHandOff: contextRecoveryState.takeSummaryHandOff(),
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,

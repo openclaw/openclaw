@@ -6,8 +6,6 @@ import type {
   SummaryHandOff,
 } from "./internal-params.js";
 
-const noSummaryHandOff = (): SummaryHandOff | undefined => undefined;
-
 // Capture only these scalars, never the model's headers or the request history.
 // A fallback or a live switch must build its own prompt.
 export function captureOverflowSystemPrompt(
@@ -30,6 +28,7 @@ export function captureOverflowSystemPrompt(
 
 export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
   let settledToolEffects = initialSettledToolEffects;
+  let summaryHandOff: SummaryHandOff | undefined;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
@@ -46,7 +45,14 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
     repetitiveOutputContinueAttempted: false,
-    summaryHandOff: noSummaryHandOff(),
+    handOffSummary(next: SummaryHandOff | undefined) {
+      summaryHandOff = next;
+    },
+    takeSummaryHandOff() {
+      const handOff = summaryHandOff;
+      summaryHandOff = undefined;
+      return handOff;
+    },
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;

@@ -144,10 +144,6 @@ export async function recoverEmbeddedRunAttempt(input: {
   } = input;
   const params = runInput.runParams;
   const { runtime } = input;
-  const recoveryState = input.contextRecoveryState;
-  if (recoveryState.summaryHandOff && "retrying" in recoveryState.summaryHandOff) {
-    recoveryState.summaryHandOff = undefined;
-  }
   const {
     attempt,
     sessionIdUsed,
@@ -511,7 +507,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         input.runtimeAuthRetry,
       )
     ) {
-      recoveryState.summaryHandOff = { retrying: true };
+      input.contextRecoveryState.handOffSummary({ retrying: true });
       return true;
     }
     const failedProfileId = runtime.lastProfileId;
@@ -573,13 +569,13 @@ export async function recoverEmbeddedRunAttempt(input: {
           });
       }
       logFailoverDecision("rotate_profile", { profileRotationCount: 1 });
-      recoveryState.summaryHandOff = { retrying: true };
+      input.contextRecoveryState.handOffSummary({ retrying: true });
       return false;
     }
     const compacted =
       outcome.decision.action === "fallback_model" &&
       (await compactForEngineRequest(commonRecoveryInput));
-    recoveryState.summaryHandOff = compacted ? undefined : { failed: failure };
+    input.contextRecoveryState.handOffSummary(compacted ? undefined : { failed: failure });
     return false;
   };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
