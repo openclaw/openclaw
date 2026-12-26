@@ -95,6 +95,7 @@ import {
   loadStoredSidebarSessionsShowPreview,
   loadStoredSidebarSessionsShowSystem,
   resolveSidebarSessionSortMode,
+  sidebarSessionPagination,
   storeSidebarProjectGroups,
   storeSidebarSessionSortMode,
   type SidebarEmptyGroupsMode,
@@ -574,9 +575,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       () => restoreSnapshotNavigation(model),
     );
     const collapsed = this.collapsedSessionSections;
+    const roster = model.mode === "roster";
+    const limits = roster ? this.rosterVisibleSessionLimits : this.sessionData.visibleSessionLimits;
+    const currentLimit = (id: string) =>
+      limits.get(roster ? id : sidebarSessionPagination(this.effectiveSessionsGrouping(), id).key);
     const page = this.snapshotPage.read(
-      () => [saved, collapsed],
-      () => pageSnapshotNavigation(saved, collapsed),
+      () => [saved, collapsed, limits],
+      () => pageSnapshotNavigation(saved, collapsed, currentLimit),
     );
     if (page.visibleRows.length === saved.visibleRows.length) {
       return page;
@@ -590,7 +595,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       ? page
       : this.routedSnapshotPage.read(
           () => [page, routed],
-          () => pageSnapshotNavigation(saved, collapsed, routed),
+          () => pageSnapshotNavigation(saved, collapsed, currentLimit, routed),
         );
   }
 

@@ -1000,6 +1000,7 @@ describe("sidebar projection memo", () => {
       selected?: number;
       attention?: number;
       nestedUnder?: number;
+      savedOpen?: boolean;
     } = {},
   ) {
     const rows = Array.from({ length: 20 }, (_, index) =>
@@ -1033,7 +1034,7 @@ describe("sidebar projection memo", () => {
           ...(id === "work" ? { work: true } : { category: "Alpha" }),
           rows: saved,
           totalRowCount: 20,
-          visibleRowCount: 0,
+          visibleRowCount: options.savedOpen ? 20 : 0,
           visibleLimit: options.visibleLimit ?? 15,
           collapsedVisibleRowCount: 15,
           renderHeader: true,
@@ -1118,6 +1119,30 @@ describe("sidebar projection memo", () => {
     expect(shown()).toEqual(keys);
     expect(group.querySelector(".sidebar-session-pagination")).toBeNull();
   });
+
+  it.each([false, true])(
+    "applies page controls to cached rows before live data (saved open: %s)",
+    async (savedOpen) => {
+      const { sidebar, owner, keys, shown, pageButton } = await restoreClosedSection(
+        "category:Alpha",
+        { visibleLimit: savedOpen ? 30 : 15, savedOpen },
+      );
+      const press = async () => {
+        (await pageButton()).click();
+        await settleLitElement(sidebar);
+      };
+      if (!savedOpen) {
+        expect(shown()).toEqual(keys.slice(0, 15));
+        await press();
+      }
+      expect(shown()).toEqual(keys);
+      await press();
+      expect(shown()).toEqual(keys.slice(0, 15));
+      await press();
+      expect(shown()).toEqual(keys);
+      expect(owner.sidebarSnapshot).not.toBeNull();
+    },
+  );
 
   it("does not load more after showing less in a reopened snapshot group", async () => {
     const { owner, pageButton } = await restoreClosedSection("category:Alpha", {

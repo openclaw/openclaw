@@ -402,6 +402,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.invalidate();
     } else {
       this.sessionData.setVisibleSessionLimit(key, limit);
+      if (this.sidebarSnapshot) {
+        // Session data does not redraw the sidebar while cached rows are showing.
+        this.invalidate();
+      }
     }
   }
 

@@ -355,19 +355,25 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
   };
 }
 
-/** Pages sections that were saved closed and are open now, keeping the routed row in view. */
+/** Pages open cached sections: those saved closed, and those whose limit changed since. */
 export function pageSnapshotNavigation(
   saved: ReturnType<typeof restoreSnapshotNavigation>,
   collapsedSections: ReadonlySet<string>,
+  currentLimit: (sectionId: string) => number | undefined,
   routedRow?: SidebarRecentSession,
 ): ReturnType<typeof restoreSnapshotNavigation> {
   const sections = saved.sections.map((section) => {
+    const limit = currentLimit(section.id);
     // Older snapshots can hold a Coding section, which has no paging controls.
-    if (section.id === "work" || section.visibleRowCount > 0 || collapsedSections.has(section.id)) {
+    if (
+      section.id === "work" ||
+      collapsedSections.has(section.id) ||
+      (section.visibleRowCount > 0 && limit === undefined)
+    ) {
       return section;
     }
     const required = (row: SidebarRecentSession) => row.pinned || row === routedRow;
-    let optionalSlots = section.visibleLimit - section.rows.filter(required).length;
+    let optionalSlots = (limit ?? section.visibleLimit) - section.rows.filter(required).length;
     const rows = section.rows.filter((row) => required(row) || optionalSlots-- > 0);
     return { ...section, rows, visibleRowCount: rows.length };
   });
