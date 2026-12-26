@@ -4080,8 +4080,14 @@ describe("prepareCliRunContext", () => {
         imageArg: "@",
         prepareExecution: async () => (singleUse ? { singleUseSession: true as const } : {}),
       });
+      const runAuthorizedPromptBuild = vi.fn(async () => undefined);
+      mockGetGlobalHookRunner.mockReturnValue({
+        hasHooks: () => false,
+        runAuthorizedPromptBuild,
+      } as never);
 
       const context = await prepare({
+        toolAuthorityFingerprint: "turn-authority",
         sessionKey: "agent:main:main",
         prompt: `limited follow-up on @current.txt${"x".repeat(padding)}`,
         provider: "google-gemini-cli",
@@ -4093,6 +4099,16 @@ describe("prepareCliRunContext", () => {
         sessionId && !singleUse ? { mode: "reuse", sessionId } : { mode: "none" },
       );
       expect(context.preparedBackend.backend.sessionMode).toBe(singleUse ? "none" : "existing");
+      expect(runAuthorizedPromptBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          continuity:
+            sessionId && !singleUse
+              ? { state: "resumed", history: "none" }
+              : { state: "fresh", history: "included" },
+        }),
+        expect.any(Object),
+        expect.any(Object),
+      );
       expect(context.openClawHistoryPrompt).toContain(
         "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );

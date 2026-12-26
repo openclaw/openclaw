@@ -1638,7 +1638,7 @@ async function prepareCliRunContextWithinReadFence(
       history: {
         replayed: Boolean(
           sessionPromptContext?.resumeContext ||
-          (shouldPrepareOpenClawHistoryPrompt && sessionPromptContext?.reseedMessages.length),
+          (!reusableCliSessionId && sessionPromptContext?.reseedMessages.length),
         ),
         gapNotice: Boolean(sessionPromptContext?.sessionGapContext),
       },

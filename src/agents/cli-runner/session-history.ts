@@ -219,9 +219,7 @@ export async function prepareCliSessionHistoryInput(
     const split = noticeSpans.find(([start, end]) => cut > start && cut < end);
     const keep = split ? tailRaw.length - split[1] : budget;
     kept = keep > 0 ? sliceUtf16Safe(tailRaw, -keep).trimStart() : "";
-    if (params.escapeFileReferences) {
-      kept = kept.replace(/^@/u, "");
-    }
+    kept = params.escapeFileReferences ? kept.replace(/^@/u, "") : kept;
     return kept;
   };
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
