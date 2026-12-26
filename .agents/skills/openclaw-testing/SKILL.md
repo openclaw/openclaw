@@ -11,7 +11,13 @@ Verify user-visible changes through the actual product. Repeat the affected flow
 
 For a fix, cite an existing test that fails on the original defect, not setup, and passes after the repair. Otherwise commit the cheapest regression that does. Report unavailable baseline evidence.
 
-Name the failure existing coverage misses. Extend a case or fixture first. A new function or type guarantee alone needs no runtime test. Reuse conventions, not necessarily the surrounding harness. Add a layer only for a distinct failure. If a helper passes while its caller is broken, test the caller.
+Before you add or update a test, review the existing cases for that behavior as a group. Treat nearby code as an example, not a template. Include the cleanup in your patch, not a follow-up:
+
+- When cases repeat the same steps with different inputs, share the steps and keep each distinct scenario visible. Remove obsolete setup. Leave unrelated tests alone.
+- Ask what wrong implementation would still pass. Fix weak checks where they are. Keep expected values independent of mutable inputs. Make negative cases fail for the intended reason.
+- Before replacing a fixture, check which failures the replacement would miss. For example, a fixed answer can hide a caller dropping an argument. Check the relevant inputs instead of copying the implementation.
+
+Extend a case first. Add a layer only for a distinct failure existing coverage misses. A new function or type guarantee alone needs no runtime test. If a helper passes while its caller is broken, test the caller.
 
 ## Cost budget
 

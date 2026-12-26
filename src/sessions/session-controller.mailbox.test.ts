@@ -1,14 +1,19 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
-import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import {
+  createQueueTestRun,
+  rejectQueuePreparation,
+} from "../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { FollowupRunDeferredError, type FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { beginGatewayRestartSignalAdmission } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -491,6 +496,120 @@ describe("controller mailbox scheduling", () => {
       );
       expect(order.at(-1)).toBe("result 1");
     });
+
+    it("does not count a turn that was put back before it started", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const putBack = reserveSource();
+      putBack.fromPerson = true;
+      const first = claimSessionControllerTask(putBack, () => {});
+      const people = [2, 3, 4, 5].map((index) => queueTask(order, `person ${index}`));
+      active.complete();
+      const claim = await first;
+      expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
+      // The turn asks again before the queue picks the next one, as a refused start does.
+      const release = releaseClaim(claim);
+      const again = claimSessionControllerTask(putBack, () => order.push("person 1")).then(
+        async (retried) => {
+          retireSessionControllerInput(putBack);
+          await releaseClaim(retried);
+        },
+      );
+      await Promise.all([release, again, result.done, ...people.map((person) => person.done)]);
+      expect(order).toEqual(["person 1", "person 2", "person 3", "person 4", "person 5", "result"]);
+    });
+
+    it("lets an older result run when a person's turn keeps being put back", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const person = reserveSource();
+      person.fromPerson = true;
+      const ask = () => claimSessionControllerTask(person, () => {});
+      let next = ask();
+      active.complete();
+      for (let tries = 0; tries < 20 && !order.length; tries++) {
+        const claim = await next;
+        expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
+        const release = releaseClaim(claim);
+        next = ask();
+        await release;
+      }
+      expect(order).toEqual(["result"]);
+      await result.done;
+      const last = await next;
+      retireSessionControllerInput(person);
+      await releaseClaim(last);
+    });
+
+    it("lets an older result run when a group that keeps being put back grows", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      let tries = 0;
+      const dispatch = async (run: FollowupRun) => {
+        if (order.length || tries >= 20) {
+          return;
+        }
+        tries++;
+        addPerson();
+        rejectQueuePreparation(run, new FollowupRunDeferredError("busy"));
+      };
+      const addPerson = () => {
+        const run = source(`person ${tries}`);
+        const settings = { mode: "collect" as const, debounceMs: 0 };
+        expect(enqueueFollowupRun(key, run, settings, "none", dispatch)).toBe(true);
+        run.controllerInput!.fromPerson = true;
+        ownedInputs.push(run.controllerInput!);
+      };
+      addPerson();
+      active.complete();
+      await result.done;
+      expect(tries).toBeGreaterThan(1);
+      expect(tries).toBeLessThan(20);
+    });
+
+    it.each(["result", "person"])(
+      "holds a queued %s but not a live turn while a restart is pending",
+      async (held) => {
+        const active = activeOperation("running-turn");
+        const order: string[] = [];
+        const queued = source(held);
+        const settings = { mode: "followup" as const, debounceMs: 0 };
+        const dispatch = async (run: typeof queued) => {
+          order.push(run.prompt);
+        };
+        const queueHeld = () => {
+          expect(enqueueFollowupRun(key, queued, settings, "none", dispatch)).toBe(true);
+          const input = queued.controllerInput!;
+          input.fromPerson = held === "person";
+          ownedInputs.push(input);
+        };
+        // The live turn is behind a queued result, or ahead of a queued message from a person.
+        if (held === "result") {
+          queueHeld();
+        }
+        const live = queueTask(order, held === "result" ? "person live" : "result live");
+        if (held === "person") {
+          queueHeld();
+        }
+        const restart = beginGatewayRestartSignalAdmission();
+        assert(restart);
+        try {
+          active.complete();
+          await live.done;
+          await new Promise((resolve) => {
+            setImmediate(resolve);
+          });
+          expect(order).toEqual([held === "result" ? "person live" : "result live"]);
+        } finally {
+          restart.rollback();
+        }
+        await vi.waitFor(() => expect(order.at(-1)).toBe(held));
+        expect(order).toHaveLength(2);
+      },
+    );
   });
 
   it("keeps participating inputs separate from owner collect batches and steering", async () => {
@@ -927,6 +1046,27 @@ describe("early source injection custody", () => {
     b.finish(false);
     const claim = await claimSessionControllerTask(second, () => {});
     expect(claim.inputs).toEqual([second]);
+  });
+
+  it("lets a later source go once the runtime has an earlier one it has not read", async () => {
+    const first = earlySource();
+    const second = earlySource();
+    const a = inject(first);
+    const b = inject(second);
+    a.submitted();
+    const { admitted, pending } = observeAdmission(b);
+    await new Promise(setImmediate);
+    expect(admitted).not.toHaveBeenCalled();
+    expect(await a.admit()).toBe(true);
+    a.submitted();
+    expect(await pending).toBe(true);
+    expect([first.phase, second.phase]).toEqual(["injecting", "injecting"]);
+
+    b.finish(false);
+    a.finish(false);
+    const claim = await claimSessionControllerTask(first, () => {});
+    expect(claim.inputs).toEqual([first]);
+    expect(second.phase).toBe("preparing");
   });
 
   it("keeps uncertain cancelled native work until finish and joins source cleanup", async () => {

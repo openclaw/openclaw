@@ -816,6 +816,7 @@ describe("openclaw.chat", () => {
           setting: { path: ["accounts", "name.with.dots"], label: "Account" },
         },
       },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -835,7 +836,9 @@ describe("openclaw.chat", () => {
       });
 
       expect(call.ok).toBe(true);
-      expect(handle).toHaveBeenCalledWith("Status please.");
+      expect(handle).toHaveBeenCalledWith("Status please.", {
+        assertCurrent: expect.any(Function),
+      });
     },
   );
 
@@ -854,6 +857,7 @@ describe("openclaw.chat", () => {
     expect(call.ok).toBe(true);
     expect(handle).toHaveBeenCalledWith("Help with this", {
       uiContext: { page: "plugin-settings" },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -875,6 +879,7 @@ describe("openclaw.chat", () => {
     });
     expect(handle).toHaveBeenCalledWith("Help with this", {
       uiContext: { page: "plugin-settings", plugin: { id: "example", name: "Example" } },
+      assertCurrent: expect.any(Function),
     });
   });
 

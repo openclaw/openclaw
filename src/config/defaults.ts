@@ -35,6 +35,7 @@ import {
 } from "./model-input.js";
 import {
   materializeConfiguredProviderModelRows,
+  recordDefaultedInput,
   recordDefaultedReasoning,
   recordModelThinkingDefaults,
 } from "./model-provider-rows.js";
@@ -96,6 +97,7 @@ function resolveModelCost(
     cacheRead: typeof raw?.cacheRead === "number" ? raw.cacheRead : DEFAULT_MODEL_COST.cacheRead,
     cacheWrite:
       typeof raw?.cacheWrite === "number" ? raw.cacheWrite : DEFAULT_MODEL_COST.cacheWrite,
+    ...(raw?.unpriced?.length ? { unpriced: raw.unpriced } : {}),
     ...(raw?.tieredPricing ? { tieredPricing: raw.tieredPricing } : {}),
   };
 }
@@ -410,6 +412,9 @@ export function applyModelDefaults(
         }
         if (typeof raw.reasoning !== "boolean" && catalogModel?.reasoning === undefined) {
           recordDefaultedReasoning(result);
+        }
+        if (raw.input === undefined) {
+          recordDefaultedInput(result);
         }
         return result;
       });

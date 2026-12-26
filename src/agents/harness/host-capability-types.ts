@@ -62,6 +62,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
       tokenBudget?: number;
     }>,
   ) => Promise<readonly AgentMessage[]>;
+  /** Finds an ACP request's reply, else its prompt; without an ID, any entry an ACP turn saved. */
+  findAcpRequest?: (requestId?: string, signal?: AbortSignal) => Promise<unknown>;
   prepareContinuationRetryCount?: (workspace: Readonly<{ cwd: string }>) => void;
   captureRequestCustody?: () =>
     | import("../../infra/exec-request-context.js").ExecRequestCustody
@@ -90,6 +92,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
   resolveInputAttachmentMedia?: () => Promise<
     readonly Readonly<import("../../media/media-facts.js").MediaFact>[]
   >;
+  prepareInputAudio?: () => Promise<readonly { mimeType: string; data: string }[]>;
   prepareInputAttachments?: (request: {
     placement: "local-host";
     maxChars: number;

@@ -9,6 +9,7 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var entries: [String] = []
     private(set) var cursor: Int?
     private(set) var stashedDraft: String?
+    private(set) var stashedPicks: [ChatMentionPick] = []
     private var stashedDraftRevision: UInt64?
     private(set) var lastEditRevision: UInt64 = 0
     private var hasSeededTranscript = false
@@ -138,11 +139,12 @@ struct ChatInputHistory: Equatable, Sendable {
         return offset >= 0 ? self.provisionalIDs[offset] : nil
     }
 
-    mutating func previous(draft: String, revision: UInt64? = nil) -> String? {
+    mutating func previous(draft: String, revision: UInt64? = nil, picks: [ChatMentionPick] = []) -> String? {
         let index = self.cursor.map { $0 + 1 } ?? 0
         guard self.entries.indices.contains(index) else { return nil }
         if !self.isRecalling {
             self.stashedDraft = draft
+            self.stashedPicks = picks
             self.stashedDraftRevision = revision
         }
         self.cursor = index
@@ -165,6 +167,7 @@ struct ChatInputHistory: Equatable, Sendable {
     mutating func retireStashedDraft(matching input: String) -> Bool {
         guard let stash = self.stashedDraft, Self.normalized(stash) == Self.normalized(input) else { return false }
         self.stashedDraft = ""
+        self.stashedPicks = []
         return true
     }
 
@@ -180,6 +183,7 @@ struct ChatInputHistory: Equatable, Sendable {
     mutating func resetNavigation() {
         self.cursor = nil
         self.stashedDraft = nil
+        self.stashedPicks = []
         self.stashedDraftRevision = nil
     }
 
@@ -301,7 +305,10 @@ extension OpenClawChatViewModel {
     func recallPreviousInput(caretOnFirstLine: Bool) -> Bool {
         self.recallInput { history in
             guard history.isRecalling || caretOnFirstLine || self.input.isEmpty else { return nil }
-            return history.previous(draft: self.input, revision: self.composerRevision(for: self.sessionKey))
+            return history.previous(
+                draft: self.input,
+                revision: self.composerRevision(for: self.sessionKey),
+                picks: self.composerMentionPicks)
         }
     }
 
@@ -314,12 +321,14 @@ extension OpenClawChatViewModel {
     }
 
     func editComposerDraft(_ edit: (String) -> String) {
+        let stashedPicks = self.inputHistoriesBySession[self.visibleComposerKey]?.stashedPicks ?? []
         let reserved = self.inputHistoriesBySession[self.visibleComposerKey]?.cancel()
         let draft = reserved ?? self.input
         let edited = edit(draft)
         let changed = !edited.utf8.elementsEqual(draft.utf8)
         if reserved != nil {
             self.applyRecalledInput(edited, advancesRevision: true)
+            if !changed { self.sessionPresence.mentionPicks = stashedPicks }
             if changed { self.recordComposerEdit() }
         } else if changed {
             self.input = edited
@@ -329,9 +338,11 @@ extension OpenClawChatViewModel {
     private func recallInput(_ navigate: (inout ChatInputHistory) -> String?) -> Bool {
         let key = self.visibleComposerKey
         var history = self.inputHistoriesBySession[key] ?? ChatInputHistory()
+        let picks = history.stashedPicks
         guard let draft = navigate(&history) else { return false }
         self.inputHistoriesBySession[key] = history
         self.applyRecalledInput(draft, advancesRevision: true)
+        if !history.isRecalling { self.sessionPresence.mentionPicks = picks }
         return true
     }
 
@@ -401,7 +412,6 @@ extension OpenClawChatViewModel {
     func noteComposerInputChanged() {
         self.noteTypingInput()
         self.loadMentionCandidates()
-        if self.input.isEmpty { self.sessionPresence.mentionPicks = [] }
         guard !self.isApplyingRecalledInput else { return }
         self.recordComposerEdit()
     }
@@ -482,6 +492,7 @@ extension OpenClawChatViewModel {
 
     private func applyRecalledInput(_ value: String, advancesRevision: Bool) {
         self.isApplyingRecalledInput = true
+        self.sessionPresence.mentionPicks = []
         self.input = value
         self.isApplyingRecalledInput = false
         if advancesRevision {

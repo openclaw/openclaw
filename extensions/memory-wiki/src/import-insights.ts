@@ -47,9 +47,7 @@ function extractHeadingSection(body: string, heading: string): string[] {
     if (line.startsWith("## ")) {
       break;
     }
-    if (line.trim().length > 0) {
-      section.push(line.trimEnd());
-    }
+    section.push(line.trimEnd());
   }
   return section;
 }
@@ -207,7 +205,7 @@ export function projectMemoryWikiImportInsight(
   const labels = normalizeStringArray(parsed.frontmatter.labels);
   const topic = resolveTopic(labels);
   const triageLines = extractHeadingSection(parsed.body, "Auto Triage");
-  const digestLines = extractHeadingSection(parsed.body, "Auto Digest");
+  const digestLines = extractHeadingSection(parsed.body, "Auto Digest").filter(Boolean);
   const transcriptTurns = parseTranscriptTurns(parsed.body);
   const digestStatus: "withheld" | "available" = digestLines.some((line) =>
     line.toLowerCase().includes("withheld from durable-candidate generation"),

@@ -39,7 +39,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
-import { normalizeThinkLevel } from "../thinking.js";
+import { resolveThinkingPreference } from "../thinking.shared.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -183,12 +183,9 @@ export function buildRunEntryThinking(
   run: InternalFollowupRun["run"],
   sessionThinkLevel: SessionEntry["thinkingLevel"],
 ): RunEntryThinkingInput {
-  const override = run.thinkLevelOverride === "default" ? undefined : run.thinkLevelOverride;
+  const preference = resolveThinkingPreference(run.thinkLevelOverride, sessionThinkLevel);
   return {
-    pinnedLevel:
-      run.thinkLevelOverride === "default"
-        ? undefined
-        : (override ?? normalizeThinkLevel(sessionThinkLevel)),
+    pinnedLevel: preference.level,
     // A live switch or queued probe can replace the model after admission. Only an
     // explicit choice should outrank the candidate planner's current profile.
     selected:
@@ -196,7 +193,7 @@ export function buildRunEntryThinking(
         ? {
             provider: run.provider,
             model: run.model,
-            level: override ?? run.thinkLevel,
+            level: preference.source === "turn" ? preference.level : run.thinkLevel,
             explicit: true,
           }
         : undefined,
@@ -453,13 +450,13 @@ export async function buildEmbeddedRunExecutionParams(params: {
         workspaceDir: params.run.workspaceDir,
       }),
     );
-    const thinkingCatalog = findModelInCatalog(observedCatalog, params.provider, params.model)
-      ? observedCatalog
-      : params.run.thinkingCatalog;
-    modelThinkingCapability = prepareModelRunCapabilities(
-      [thinkingCatalog, []],
-      [params.provider, params.model, params.agentRuntime],
-    ).modelThinkingCapability;
+    const entry =
+      findModelInCatalog(observedCatalog, params.provider, params.model) ??
+      findModelInCatalog(params.run.thinkingCatalog ?? [], params.provider, params.model);
+    modelThinkingCapability = prepareModelRunCapabilities({
+      entry,
+      agentRuntime: params.agentRuntime,
+    }).modelThinkingCapability;
   }
   const enforceFinalTag =
     !params.run.skipProviderRuntimeHints &&

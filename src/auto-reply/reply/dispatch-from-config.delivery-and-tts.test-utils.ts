@@ -27,7 +27,12 @@ import type { SessionBindingRecord } from "../../infra/outbound/session-binding-
 import type { PluginTargetedInboundClaimOutcome } from "../../plugins/hooks.test-fixtures.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
-import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  markCommandReplyForDelivery,
+  markReplyPayloadAsTtsSupplement,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
@@ -2113,9 +2118,17 @@ describe("dispatchReplyFromConfig", () => {
     {
       name: "unknown send",
       result: { ok: false, delivered: false, cause: new Error("unknown") },
-      calls: 1,
+      calls: 2,
+      notice: true,
     },
-    { name: "partial send", result: { ok: false, delivered: true }, calls: 1 },
+    { name: "partial send", result: { ok: false, delivered: true }, calls: 2, notice: true },
+    {
+      name: "partial send with a failing notice",
+      result: { ok: false, delivered: true },
+      fallbackResult: { ok: false, delivered: false, cause: new Error("unknown") },
+      calls: 2,
+      notice: true,
+    },
     {
       name: "send without identity",
       result: { ok: true, delivered: true, ambiguous: true },
@@ -2123,7 +2136,7 @@ describe("dispatchReplyFromConfig", () => {
     },
   ])(
     "uses caption fallback only when a routed $name permits retry",
-    async ({ result, fallbackResult, calls }) => {
+    async ({ result, fallbackResult, calls, notice }) => {
       setNoAbort();
       installCaptionedVoiceTestPlugin("telegram");
       ttsMocks.state.synthesizeFinalAudio = true;
@@ -2148,6 +2161,13 @@ describe("dispatchReplyFromConfig", () => {
       expect(mocks.routeReply.mock.calls[0]?.[0]).toMatchObject({
         payload: { text: "voice caption", mediaUrl: "https://example.com/tts-synth.opus" },
       });
+      if (notice) {
+        expect(mocks.routeReply.mock.calls[1]?.[0]).toMatchObject({
+          channel: "telegram",
+          to: "original",
+          payload: { text: "Part of my reply may be missing. Please ask again." },
+        });
+      }
     },
   );
 
@@ -2325,6 +2345,171 @@ describe("dispatchReplyFromConfig", () => {
       expect(result.observedReplyDelivery).toBeUndefined();
     },
   );
+
+  it.each([
+    { failure: "partial", notices: 1 },
+    { failure: "partial-held", notices: 1 },
+    { failure: "partial-notice-refused", notices: 1 },
+    { failure: "partial-notice-lost", notices: 1 },
+    { failure: "partial-channel-owned", notices: 0 },
+    { failure: "partial-approval", notices: 0 },
+    { failure: "partial-error-text", notices: 0 },
+    { failure: "partial-command", notices: 0 },
+    { failure: "recording", notices: 0 },
+    { failure: "refused", notices: 1 },
+    { failure: "response-lost", notices: 1 },
+    { failure: "held-for-retry", notices: 0 },
+    { failure: "response-lost-held", notices: 0 },
+    { failure: "none", notices: 0 },
+  ])("tells the person when the final reply fails ($failure)", async ({ failure, notices }) => {
+    setNoAbort();
+    const delivered: ReplyPayload[] = [];
+    const dispatcher = createReplyDispatcher({
+      ...(failure === "partial-channel-owned"
+        ? { handlesFinalDeliveryFailure: true as const }
+        : {}),
+      deliver: async (reply) => {
+        delivered.push(reply);
+        const refused = new PlatformMessageNotDispatchedError("later part rejected", {
+          cause: undefined,
+          retryable: false,
+        });
+        if (delivered.length > 1 && failure === "partial-notice-lost") {
+          throw new Error("provider response lost after dispatch");
+        }
+        if (delivered.length > 1 && failure === "partial-notice-refused") {
+          throw refused;
+        }
+        if (delivered.length > 1 || failure === "none") {
+          return { visibleReplySent: true };
+        }
+        if (failure.startsWith("partial")) {
+          const cause =
+            failure === "partial-held"
+              ? Object.assign(
+                  new OutboundDeliveryError("later part rejected", { cause: refused }),
+                  {
+                    queueCustody: "held" as const,
+                  },
+                )
+              : refused;
+          throw createChannelPartialDeliveryError(cause, {
+            visibleReplySent: true,
+            messageIds: ["accepted-prefix"],
+          });
+        }
+        if (failure === "recording") {
+          throw Object.assign(new Error("history unavailable"), {
+            sentBeforeError: true,
+            visibleReplySent: true,
+            deliveredInFull: true,
+          });
+        }
+        if (failure === "refused") {
+          throw refused;
+        }
+        if (failure === "held-for-retry" || failure === "response-lost-held") {
+          throw Object.assign(
+            new OutboundDeliveryError("queued final", {
+              cause:
+                failure === "held-for-retry"
+                  ? new PlatformMessageNotDispatchedError("offline", { cause: undefined })
+                  : new Error("provider response lost after dispatch"),
+            }),
+            { queueCustody: "held" as const },
+          );
+        }
+        throw new Error("provider response lost after dispatch");
+      },
+    });
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "signal", Surface: "signal" }),
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver: async () => {
+        const reply = {
+          text: "The full answer.",
+          ...(failure === "partial-approval"
+            ? { channelData: { execApproval: { approvalId: "exec-1", approvalSlug: "exec-1" } } }
+            : {}),
+          ...(failure === "partial-error-text" ? { isError: true } : {}),
+        };
+        return failure === "partial-command" ? markCommandReplyForDelivery(reply) : reply;
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(delivered[0]).toMatchObject({ text: "The full answer." });
+    expect(delivered.slice(1)).toEqual(
+      Array.from({ length: notices }, () =>
+        expect.objectContaining({
+          text: "Part of my reply may be missing. Please ask again.",
+          isError: true,
+          isStatusNotice: true,
+        }),
+      ),
+    );
+    expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
+  });
+
+  it("waits for a later final reply and tells the person when it breaks off", async () => {
+    setNoAbort();
+    const delivered: Array<string | undefined> = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (reply) => {
+        delivered.push(reply.text);
+        if (reply.text === "Second answer.") {
+          await nextEventLoopTurn();
+          throw createChannelPartialDeliveryError(new Error("later part rejected"), {
+            messageIds: ["first-part"],
+            visibleReplySent: true,
+          });
+        }
+      },
+    });
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "signal", Surface: "signal" }),
+      emptyConfig,
+      dispatcher,
+      async () => [{ text: "First answer." }, { text: "Second answer." }],
+    );
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(delivered).toEqual([
+      "First answer.",
+      "Second answer.",
+      "Part of my reply may be missing. Please ask again.",
+    ]);
+  });
+
+  it("stays silent when only the audio of a delivered routed reply fails", async () => {
+    setNoAbort();
+    mocks.routeReply
+      .mockResolvedValueOnce({ ok: true, delivered: true })
+      .mockResolvedValue({ ok: false, delivered: false, cause: new Error("unknown") });
+    await dispatchTestReply(
+      buildTestCtx({
+        Provider: "discord",
+        Surface: "discord",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "original",
+      }),
+      emptyConfig,
+      createDispatcher(),
+      async () => [
+        { text: "The full answer." },
+        markReplyPayloadAsTtsSupplement(
+          { mediaUrl: "https://example.com/tts-synth.opus" },
+          "The full answer.",
+          { visibleTextAlreadyDelivered: true },
+        ),
+      ],
+    );
+
+    expect(mocks.routeReply).toHaveBeenCalledTimes(2);
+  });
 
   it("shares a deferred native block settlement with its callback before admitting a final", async () => {
     setNoAbort();

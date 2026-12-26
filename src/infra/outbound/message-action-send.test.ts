@@ -443,6 +443,7 @@ describe("runMessageAction plugin dispatch", () => {
           mediaUrl: "file:///tmp/openclaw-voice.ogg",
           asVoice: true,
           audioAsVoice: true,
+          spokenText: "hello there",
         },
         "gateway message params",
       );

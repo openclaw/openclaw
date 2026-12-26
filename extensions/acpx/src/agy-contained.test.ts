@@ -161,6 +161,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       message: expect.stringContaining("1.5.24 is older than 1.5.25"),
       desktopMessage: expect.stringContaining("Update it with `agy update`"),
       userMessage: CONTAINMENT_USER_MESSAGE,
+      scope: undefined,
     });
   });
 
@@ -171,6 +172,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       message: expect.stringContaining("not a configured"),
       desktopMessage: expect.stringContaining("not a configured"),
       userMessage: CONTAINMENT_USER_MESSAGE,
+      scope: "harness",
     });
   });
 });

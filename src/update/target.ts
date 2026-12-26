@@ -22,10 +22,7 @@ import {
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runStep } from "../infra/update-runner-command.js";
-import {
-  resolveGitNoLazyFetchArgs,
-  type StepFactory,
-} from "../infra/update-runner-git-commands.js";
+import { resolveGitNoLazyFetchArgs } from "../infra/update-runner-git-commands.js";
 import {
   DEV_UPDATE_CANDIDATE_LIMIT,
   hasSameReplayConflictObjects,
@@ -127,19 +124,6 @@ export async function gitTargetIsCurrent(
   );
 }
 
-export async function addGitCandidateWorktree(
-  checkout: string,
-  releaseRoot: string,
-  sha: string,
-  step: StepFactory,
-) {
-  const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", releaseRoot, sha]);
-  const result = await runStep(step("worktree", argv, checkout));
-  if (isFailedUpdateStep(result)) {
-    throw new Error(result.stderrTail || "Could not create the candidate Git worktree.");
-  }
-}
-
 export async function gitTargetSupportsReleaseUpdates(
   checkout: string,
   sha: string,
@@ -173,7 +157,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
-  npm?: string;
+  npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -235,8 +219,8 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
-    const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
+    const npm = params.npm ? [params.npm.command] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm?.node ?? process.execPath);
     const runCommand: NpmMetadataCommandRunner | undefined =
       params.npm || process.versions.bun || resolveExecutablePath("npm")
         ? (argv, options) =>
@@ -313,7 +297,6 @@ export async function resolveTarget(params: {
   if (!fetched.ok) {
     throw new Error(
       steps.at(-1)?.stderrTail ||
-        fetched.reason ||
         (params.tag
           ? `Could not fetch Git release tag ${params.tag}.`
           : "Git target fetch failed."),
@@ -357,7 +340,11 @@ export async function resolveTarget(params: {
       throw new Error("Replaying local main requires a candidate worktree.");
     }
     const worktreeDir = path.join(params.staging, "openclaw");
-    await addGitCandidateWorktree(checkout, worktreeDir, upstream, step);
+    const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", worktreeDir, upstream]);
+    const result = await runStep(step("worktree", argv, checkout));
+    if (isFailedUpdateStep(result)) {
+      throw new Error(result.stderrTail || "Could not create the candidate Git worktree.");
+    }
     const candidates = (
       await git(["rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstream])
     ).split("\n");
