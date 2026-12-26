@@ -418,7 +418,7 @@ describe("sessions_send communication boundary", () => {
       }
       const input = () => operation(run, endpoint("peer"));
       if (kind === "linked source") {
-        await denied(input(), "lineage changed");
+        await denied(input(), "deleted or replaced");
       } else {
         await delivered(input());
         state.config.session = { communication: { send: "never" } };
@@ -691,7 +691,47 @@ describe("sessions_send communication boundary", () => {
             parentSessionId: previousSessionId ?? "missing-original",
           }),
         ),
-        "The child's parent session lineage changed; re-spawn the child.",
+        "Session agent:main:child cannot exchange messages: a session it was created from was deleted or replaced.",
+      );
+    },
+  );
+  it.each(["send", "receive"] as const)(
+    "asks the creator's approver to %s for every session created from it",
+    async (direction) => {
+      let creator = endpoint("creator", { communication: { [direction]: "ask" } });
+      for (const name of ["first", "second"]) {
+        creator = endpoint(name, {
+          createdIndependently: true,
+          $creatorSession: {
+            sessionKey: creator.sessionKey,
+            sessionId: creator.entry!.sessionId,
+            requesterSenderIsOwner: false,
+            spawnDepth: 1,
+          },
+          permissionMode: "full",
+          fullAccessConsentSessionId: name,
+        });
+        state.approve.mockClear();
+        const input = direction === "send" ? operation(creator) : operation(undefined, creator);
+        input.callGateway.mockClear();
+        await delivered(input);
+        expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
+          { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
+        ]);
+      }
+      endpoint("creator", { communication: { [direction]: "never" } });
+      const disabled = direction === "send" ? operation(creator) : operation(undefined, creator);
+      disabled.callGateway.mockClear();
+      await denied(
+        disabled,
+        `Session communication ${direction} is disabled for agent:main:second by a session it was created from.`,
+      );
+      state.rows.delete("agent:main:creator");
+      const orphaned = direction === "send" ? operation(creator) : operation(undefined, creator);
+      orphaned.callGateway.mockClear();
+      await denied(
+        orphaned,
+        "Session agent:main:second cannot exchange messages: a session it was created from was deleted or replaced.",
       );
     },
   );

@@ -4,6 +4,7 @@ import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -372,7 +373,8 @@ async function runCommandAttempts(
   for (;;) {
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
-      const spawnedBy = normalizedSpawned.spawnedBy ?? sessionEntry?.spawnedBy;
+      const spawnedBy =
+        normalizedSpawned.spawnedBy ?? resolveSessionLimitSource(sessionEntry).sessionKey;
       const speedModel = resolveSessionSpeedModelRef(cfg, sessionEntry, sessionAgentId) ?? {
         provider,
         model,

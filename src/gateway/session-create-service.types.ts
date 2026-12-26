@@ -196,6 +196,7 @@ export type CreateGatewaySessionParams = {
     surface?: SessionEntry["createdSurface"];
     createdIndependently?: true;
     actor?: SessionCreatedActor;
+    requesterSessionKey?: string;
     requesterProfileId?: string;
     gitContributorProfileId?: string;
     requesterSenderIsOwner?: boolean;

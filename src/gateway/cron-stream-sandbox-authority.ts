@@ -10,6 +10,7 @@ import type { SandboxContext } from "../agents/sandbox/types.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
 import type { SessionSharingEntry } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { parseCronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
@@ -160,7 +161,7 @@ export async function prepareCronStreamSandboxAuthority(params: {
       agentId: target.agentId,
       sessionKey: target.sessionKey,
       sessionId: entry.sessionId,
-      spawnedBy: entry.spawnedBy,
+      spawnedBy: resolveSessionLimitSource(entry).sessionKey,
       preparedSessionEntry: { sessionKey: target.sessionKey, entry },
       preparedSessionCapabilityStore: {
         authoritative: true,

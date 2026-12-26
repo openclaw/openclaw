@@ -32,6 +32,10 @@ To override either direction for one session, open its menu in the Control UI an
 select **Advanced**. **Reset** removes the override. New child sessions and forks
 inherit it. Changes apply to new messages, not ones already accepted.
 
+Messages to or from a session that an agent creates also follow the creating session's
+settings. For `ask`, whoever can answer in the creating session decides. If the creating
+session is deleted, the new session can't exchange messages with other sessions.
+
 These settings do not replace `tools.sessions.visibility`, human sharing, or
 `sendPolicy`.
 

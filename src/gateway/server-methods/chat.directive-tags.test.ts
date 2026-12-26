@@ -52,6 +52,7 @@ import {
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { resolveSessionTranscriptActiveLeafEntryId } from "../../config/sessions/transcript-tree.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   emitAgentEvent,
@@ -127,6 +128,7 @@ import {
   lazyChatCronAuthorityCases,
   admittedInternal,
   handedOffDashboardSession,
+  independentDashboardSession,
   createChatDirectiveUserMessageReader,
   expectManagedAudioBlock,
   managedAudioBlocks,
@@ -647,6 +649,7 @@ async function createSqliteTranscriptFixture(
   options: {
     fixtureStore?: "fixed";
     owner?: Pick<SessionAccessScope, "agentId" | "sessionKey">;
+    entry?: Partial<SessionEntry>;
   } = {},
 ) {
   const owner = options.owner ?? { agentId: "main", sessionKey: "main" };
@@ -665,6 +668,7 @@ async function createSqliteTranscriptFixture(
     {
       sessionId: mockState.sessionId,
       updatedAt: 1,
+      ...options.entry,
     },
   );
   return dir;
@@ -5380,20 +5384,22 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
 });
 
 describe("chat.send local operator client sender context", () => {
-  it.each(["operator.write", "operator.admin"])(
-    "admits only scoped scheduling for fresh %s input in a previously spawned dashboard chat",
-    async (scope) => {
-      const sessionKey = "agent:main:dashboard:delegated-task";
+  it.each([
+    ["operator.write", "spawned", handedOffDashboardSession, undefined],
+    ["operator.admin", "spawned", handedOffDashboardSession, undefined],
+    ["operator.write", "independent", independentDashboardSession, undefined],
+    ["operator.admin", "independent", independentDashboardSession, undefined],
+    ["operator.admin", "started by the operator", {}, { source: "operator" }],
+  ])(
+    "limits scheduling by origin for fresh %s input from a dashboard chat that is %s",
+    async (scope, origin, sessionEntry, managementEntitlement) => {
+      const sessionKey = `agent:main:dashboard:${origin.replaceAll(" ", "-")}-${scope}`;
       const owner = { sessionKey, agentId: "main" };
-      await createSqliteTranscriptFixture("openclaw-child-chat-scheduling-", { owner });
-      mockState.sessionEntry = { ...handedOffDashboardSession };
-      await upsertSessionEntryCore(
-        { ...owner, storePath: mockState.storePath },
-        {
-          sessionId: mockState.sessionId,
-          ...mockState.sessionEntry,
-        },
-      );
+      await createSqliteTranscriptFixture("openclaw-child-chat-scheduling-", {
+        owner,
+        entry: sessionEntry,
+      });
+      mockState.sessionEntry = { ...sessionEntry };
       const probe = vi.fn();
       mockState.cronAuthorityProbe = async (_runId, capability) => probe(capability);
       await createChatRequestFixture().send({
@@ -5416,7 +5422,7 @@ describe("chat.send local operator client sender context", () => {
       expect(probe).toHaveBeenCalledWith(
         expect.objectContaining({ callerScopedCreation: true, callerOrigin: { kind: "unknown" } }),
       );
-      expect(probe.mock.calls[0]?.[0]?.managementEntitlement).toBeUndefined();
+      expect(probe.mock.calls[0]?.[0]?.managementEntitlement).toEqual(managementEntitlement);
     },
   );
 

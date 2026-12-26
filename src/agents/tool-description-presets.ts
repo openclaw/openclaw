@@ -140,7 +140,13 @@ export function describeSessionsSpawnTool(options?: {
     const limits = delegation
       ? `Inherits this conversation's sandbox and permission limits. ${grant}`
       : "Inherits this conversation's sandbox and permission mode. Normal delegation rules apply to tools. This is not a supervised child or transcript fork.";
-    return `Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. ${limits} Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.`;
+    const reach =
+      options.spawnRestricted ||
+      options.sessionToolsVisibility === "tree" ||
+      options.sessionToolsVisibility === "self"
+        ? " Your session tools may not reach it afterwards, so put the whole brief in message."
+        : "";
+    return `Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. ${limits} Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. The session is top-level: this conversation is not its parent, archiving or deleting this conversation does not affect it, and nothing reports back.${reach}`;
   }
   const visibilityLine = options?.sessionToolsVisibility
     ? `Session listing/addressing obeys \`tools.sessions.visibility\` (${options.sessionToolsVisibility}: ${describeSessionVisibilityScope(options.sessionToolsVisibility, { spawnRestricted: options.spawnRestricted })}).`

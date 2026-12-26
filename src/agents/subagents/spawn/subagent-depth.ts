@@ -88,6 +88,7 @@ export function getSubagentDepthFromSessionStore(
     cfg?: OpenClawConfig;
     store?: SessionCapabilityStore;
     agentId?: string;
+    lineageOnly?: boolean;
   },
 ): number {
   const cache = new Map<string, SessionCapabilityLookup>();
@@ -95,14 +96,17 @@ export function getSubagentDepthFromSessionStore(
   if (store?.scope) {
     cache.set(`${store.scope.storePath}\0${normalizeAgentId(store.scope.agentId)}`, store);
   }
-  return getSubagentDepthFromEntryLookup(sessionKey, (key) =>
-    resolveEntryForSessionKey({
-      sessionKey: key,
-      cfg: opts?.cfg,
-      store,
-      cache,
-      agentId: opts?.agentId,
-    }),
+  return getSubagentDepthFromEntryLookup(
+    sessionKey,
+    (key) =>
+      resolveEntryForSessionKey({
+        sessionKey: key,
+        cfg: opts?.cfg,
+        store,
+        cache,
+        agentId: opts?.agentId,
+      }),
+    opts,
   );
 }
 

@@ -45,9 +45,8 @@ Selecting a person does not mean that they asked for or approved the action.
 
 ## Creating an independent session
 
-`sessions_create` starts a normal, visible session that you can return to. Use it when
-someone asks for a new session or task. It does not report back to the session that
-created it.
+`sessions_create` starts a visible session with no parent. It does not report back, and
+stays when its creator is archived or deleted.
 
 | Parameter   | Meaning                                                                   |
 | ----------- | ------------------------------------------------------------------------- |
@@ -60,13 +59,16 @@ created it.
 | `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
-started. If the session was created but the turn failed to start, `runError` explains
-why and the session remains. Check it before you retry.
+started. If `runError` says the turn failed to start, the session remains. Check it
+before retrying.
 
 The new session inherits the requester's sandbox requirement, permission mode, and tool
 limits. The `subagents` limits on agents, depth, and children apply. To give a different
 agent its own tools, use a
 [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent).
+
+A sandboxed requester, or a non-main one with `tree` [visibility](#visibility), cannot
+reach it later: put everything in `message`.
 
 Related tools:
 

@@ -62,7 +62,10 @@ const log = createSubsystemLogger("agents/subagent-announce");
 export { loadRequesterSessionEntry, loadSessionEntryByKey, resolveSubagentAnnounceTimeoutMs };
 
 export function isInternalAnnounceRequesterSession(sessionKey: string | undefined): boolean {
-  return getSubagentDepthFromSessionStore(sessionKey) >= 1 || isCronSessionKey(sessionKey);
+  return (
+    getSubagentDepthFromSessionStore(sessionKey, { lineageOnly: true }) >= 1 ||
+    isCronSessionKey(sessionKey)
+  );
 }
 
 function collectExpectedMediaFromInternalEvents(events: AgentInternalEvent[] | undefined): {

@@ -361,6 +361,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   const requesterDepth = await getSubagentDepthFromSessionStoreInWorker(requesterSessionKey, {
     cfg,
     agentId: requesterAgentId,
+    lineageOnly: true,
   });
   if (
     !pauseNotice &&

@@ -1,3 +1,4 @@
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -18,7 +19,10 @@ export function assertSandboxedDelegatedChildNotCli(params: {
 }): void {
   if (
     !params.useCliExecution ||
-    !isDelegatedCliSession(params.sessionKey, params.sessionEntry?.spawnedBy)
+    !isDelegatedCliSession(
+      params.sessionKey,
+      resolveSessionLimitSource(params.sessionEntry).sessionKey,
+    )
   ) {
     return;
   }

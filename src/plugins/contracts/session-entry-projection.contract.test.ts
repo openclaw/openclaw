@@ -2,6 +2,7 @@ import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listSessionEntriesCore } from "../../config/sessions/session-accessor.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { withTempConfig } from "../../gateway/test-temp-config.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -159,6 +160,22 @@ describe("plugin session extension SessionEntry projection", () => {
       const value = "agent:main:dashboard:existing";
       await expectOkResult(patch({ pluginId: "room-plugin", namespace: "room", value }), "patch");
       expect(readEntry().sidebarParentKey).toBe(value);
+    });
+  });
+
+  it("keeps a creatorSession plugin projection apart from a child's limits", async () => {
+    setActivePluginRegistry(registerProjectionSlots("room-plugin", { room: "creatorSession" }));
+    await withProjectionSessionStore(async ({ storePath, patch, readEntry }) => {
+      await seedPluginSessionEntry(storePath);
+      const value = { sessionKey: "agent:main:dashboard:other" };
+      await expectOkResult(patch({ pluginId: "room-plugin", namespace: "room", value }), "patch");
+      const entry = readEntry();
+      expect(entry.creatorSession).toEqual(value);
+      const spawned = { spawnedBy: "agent:main:main", spawnDepth: 1 };
+      expect(resolveSessionLimitSource({ ...entry, ...spawned })).toEqual({
+        sessionKey: "agent:main:main",
+        spawnDepth: 1,
+      });
     });
   });
 

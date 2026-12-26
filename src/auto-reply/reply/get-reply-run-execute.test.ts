@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isFreshChannelCronAuthorityTurn } from "../../agents/cron-creator-authority-context.js";
+import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
 
 const BASE = {
   messageProvider: "telegram",
@@ -26,4 +27,22 @@ describe("fresh channel cron authority turn", () => {
   ])("rejects $name", ({ overrides }) => {
     expect(isFreshChannelCronAuthorityTurn({ ...BASE, ...overrides })).toBe(false);
   });
+});
+
+it("applies the creator's tool policy to an independent session", () => {
+  const creator = "agent:main:slack:channel:restricted";
+  const overlay = resolveInboundReplyToolAuthorityOverlay({
+    ctx: {},
+    sessionEntry: {
+      $creatorSession: {
+        sessionKey: creator,
+        sessionId: "creator",
+        requesterSenderIsOwner: false,
+        spawnDepth: 1,
+      },
+    },
+    senderIsOwner: true,
+    disableTools: false,
+  });
+  expect(overlay.spawnedBy).toBe(creator);
 });

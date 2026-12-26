@@ -41,16 +41,19 @@ export async function readSessionCommunicationLineage(
       child.policyDefaults ??= currentDefaults;
     }
     const policy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
-    let requiresParent = Boolean(child.entry?.spawnedBy || child.entry?.scheduledMemoryParent);
-    let linkedAgentId: string | undefined;
-    let link = child.entry?.spawnedBy
+    const spawner = child.entry?.spawnedBy
       ? { sessionKey: child.entry.spawnedBy, sessionId: child.entry.parentSessionId }
-      : options.includeScheduled
+      : child.entry?.$creatorSession;
+    let requiresParent = Boolean(spawner || child.entry?.scheduledMemoryParent);
+    let linkedAgentId: string | undefined;
+    let link =
+      spawner ??
+      (options.includeScheduled
         ? (child.entry?.scheduledMemoryParent ??
           (policy?.mode === "account"
             ? { sessionKey: policy.ownerSessionKey, sessionId: undefined }
             : undefined))
-        : undefined;
+        : undefined);
     const scope = parseCronRunScopeSuffix(child.sessionKey);
     const jobId = /^cron:([^:]+)$/.exec(parseAgentSessionKey(child.sessionKey)?.rest ?? "")?.[1];
     if (options.includeScheduled && !link && jobId && options.cron) {
@@ -117,12 +120,11 @@ export async function readSessionCommunicationLineage(
       break;
     }
     if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
-      throw new Error("The child's parent session lineage changed; re-spawn the child.");
+      throw new Error(
+        `Session ${endpoint.sessionKey} cannot exchange messages: a session it was created from was deleted or replaced. Create a new session to continue.`,
+      );
     }
-    if (
-      options.includeScheduled &&
-      (policyChild !== child || scope.runId || !child.entry?.spawnedBy)
-    ) {
+    if (options.includeScheduled && (policyChild !== child || scope.runId || !spawner)) {
       policyChild.policyDefaults = explicitOnlyDefaults;
     }
     if (automationPolicy) {

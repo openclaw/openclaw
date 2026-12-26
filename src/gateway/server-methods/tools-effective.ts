@@ -39,7 +39,10 @@ import type {
 import { resolveSessionToolPreviewSandboxPolicy } from "../../agents/tools-effective-sandbox-policy.js";
 import { resolveReplyToMode } from "../../auto-reply/reply/reply-threading.js";
 import { resolveRuntimeConfigCacheKey } from "../../config/config.js";
-import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
+import {
+  buildSessionCreationStamp,
+  resolveSessionLimitSource,
+} from "../../config/sessions/session-entry-provenance.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { toErrorObject } from "../../infra/errors.js";
@@ -574,7 +577,7 @@ async function resolveTrustedToolsEffectiveContext(
     groupId: entry?.groupId,
     groupChannel: entry?.groupChannel,
     groupSpace: entry?.space,
-    spawnedBy: normalizeOptionalString(entry?.spawnedBy),
+    spawnedBy: resolveSessionLimitSource(entry).sessionKey,
     agentHarnessId: normalizeOptionalString(entry?.agentHarnessId),
     githubPublicationAvailable,
     sessionProjectMoveEligible: isSessionProjectMoveEligible(
