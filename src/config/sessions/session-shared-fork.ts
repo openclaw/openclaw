@@ -36,6 +36,7 @@ import {
 } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   readActiveForkPosition,
   readSharedForkPath,
@@ -265,27 +266,31 @@ function readForkLabels(
   endPosition: number,
   markers: readonly ForkMarker[],
 ): ParentForkSourceTranscript["labelsToWrite"] | undefined {
-  const rows = markers.filter(
-    (marker) => marker.event_type === "label" && !pathIncludes(path, marker.seq),
-  );
+  const labels = markers
+    .filter((marker) => marker.event_type === "label")
+    .toSorted((left, right) => left.seq - right.seq);
+  const first = labels.findIndex((marker) => !pathIncludes(path, marker.seq));
+  const rows = first < 0 ? [] : labels.slice(first);
   if (rows.length > SHARED_FORK_TAIL) {
     return undefined;
   }
-  return rows.flatMap((row) => {
+  const latest = new Map<string, ParentForkSourceTranscript["labelsToWrite"][number]>();
+  for (const row of rows) {
     const event = readTranscriptEventAtSeqInTransaction(database, sessionId, row.seq)?.event;
-    if (
-      !isRecord(event) ||
-      typeof event.label !== "string" ||
-      typeof event.targetId !== "string" ||
-      typeof event.timestamp !== "string"
-    ) {
-      return [];
+    if (!isIndexedSessionEntry(event) || event.type !== "label") {
+      continue;
     }
-    const position = readActiveForkPosition(database, sessionId, event.targetId);
-    return position !== undefined && position < endPosition
-      ? [{ targetId: event.targetId, label: event.label, timestamp: event.timestamp }]
-      : [];
-  });
+    const { targetId, timestamp } = event;
+    if (pathIncludes(path, row.seq)) {
+      latest.delete(targetId);
+      continue;
+    }
+    const position = readActiveForkPosition(database, sessionId, targetId);
+    if (position !== undefined && position < endPosition) {
+      latest.set(targetId, { targetId, label: event.label || undefined, timestamp });
+    }
+  }
+  return [...latest.values()];
 }
 
 function selectSharedSessionFork(

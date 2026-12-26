@@ -47,6 +47,7 @@ import {
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   buildSessionForkSource,
@@ -59,6 +60,7 @@ import type {
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPreparation,
+  ParentForkTailOptions,
   SharedParentForkRequest,
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
@@ -87,6 +89,32 @@ export function prepareParentForkEntry(
   });
 }
 
+function readThreadContextSource(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  forkFrom?: "last-completed",
+  skipLabels?: boolean,
+) {
+  return readSqliteParentForkContextSource(
+    database,
+    { agentId: database.agentId, path: database.path, sessionId },
+    { forkFrom, carryCustomEntries: true, skipLabels },
+  );
+}
+
+function decideFromThreadContext(
+  database: OpenClawAgentDatabase,
+  parentEntry: SessionEntry,
+  options: ParentForkTailOptions,
+) {
+  const source = readSessionColdTranscript(database.db, parentEntry.sessionId)
+    ? null
+    : readThreadContextSource(database, parentEntry.sessionId, options.forkFrom, true);
+  return (
+    source && planParentForkDecision(parentEntry, estimateParentForkPromptTokens(source), options)
+  );
+}
+
 export function readParentForkSource(
   input: SessionForkOperations["session.parentFork.source"]["input"],
   { open }: Pick<AgentWorkerOperationContext, "open">,
@@ -96,11 +124,19 @@ export function readParentForkSource(
     return { waitForIndex: needsParentForkIndex(database, input.decideFor, input) };
   }
   if (input.decideFor) {
-    return decideSqliteParentForkFromTail(database, input.decideFor, input) ?? null;
+    return (
+      decideSqliteParentForkFromTail(database, input.decideFor, input) ??
+      (input.fromContext ? decideFromThreadContext(database, input.decideFor, input) : null)
+    );
   }
-  return resolveParentForkSourceTranscript(
-    loadTranscriptEventsFromDatabase(database, input.sessionId),
-    input.forkFrom,
+  return (
+    (input.fromContext
+      ? readThreadContextSource(database, input.sessionId, input.forkFrom)
+      : null) ??
+    resolveParentForkSourceTranscript(
+      loadTranscriptEventsFromDatabase(database, input.sessionId),
+      input.forkFrom,
+    )
   );
 }
 
@@ -360,6 +396,7 @@ function forkSqliteParentTranscriptInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedSqliteScope,
   params: {
+    contextOnly?: boolean;
     enforceTokenLimit?: boolean;
     maxTokens?: number;
     parentEntry: SessionEntry;
@@ -415,7 +452,11 @@ function forkSqliteParentTranscriptInTransaction(
   }
   const planSource =
     params.planSource ??
-    (() => planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom));
+    (() =>
+      (params.contextOnly
+        ? readThreadContextSource(database, params.parentEntry.sessionId, params.forkFrom)
+        : null) ??
+      planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom));
   const source = params.source === undefined ? planSource() : params.source;
   if (!source) {
     return { status: "failed" };

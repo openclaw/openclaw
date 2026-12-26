@@ -23,6 +23,8 @@ import {
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { SharedTranscriptSyncAccessError } from "./shared-transcript-error.js";
 
+type StorageDatabase = Pick<DB, "session_transcript_cold_archives"> &
+  Pick<TranscriptV2Database, "transcript_v2_heads">;
 type TranscriptStorageFacts = { cold: boolean; shared: boolean };
 type RetainedStorageFacts = TranscriptStorageFacts & {
   revision: SqliteReadScopeRevision;
@@ -30,7 +32,7 @@ type RetainedStorageFacts = TranscriptStorageFacts & {
 };
 
 function createStorageQueries(db: EngineConnection, includeShared: boolean) {
-  const kysely = getNodeSqliteKysely<DB & TranscriptV2Database>(db);
+  const kysely = getNodeSqliteKysely<StorageDatabase>(db);
   return {
     facts: new Map<string, RetainedStorageFacts>(),
     marker: prepareSqliteQuerySync<string, { shared: number }>(db, (parameter) => {

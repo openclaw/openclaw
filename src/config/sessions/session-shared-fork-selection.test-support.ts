@@ -108,6 +108,13 @@ function history(sessionId: string, seed: number): TranscriptEvent[] {
     } else if (seed % 5 === 0 && extra < 0.25) {
       rewind();
     }
+    if (seed % 5 === 0 && next() < 0.3) {
+      push({
+        type: "label",
+        targetId: ids[Math.floor(next() * Math.min(ids.length, 4))]!,
+        ...(next() < 0.4 ? {} : { label: "saved " + String(turn) }),
+      });
+    }
   }
   return events;
 }
@@ -145,6 +152,8 @@ export async function compareSharedForkSelection(
     runtimeContext: 0,
     rewound: 0,
     own: 0,
+    bookmarks: 0,
+    removedBookmarks: 0,
   };
   await withTranscriptDatabase("root", async ({ database, scope }) => {
     for (let seed = 1; seed <= seeds; seed++) {
@@ -179,6 +188,11 @@ export async function compareSharedForkSelection(
         expect(ownEvents(shared.events.slice(1), stored), label).toEqual(ownEvents(own, stored));
         accepted.rewound += runs.length > 1 ? 1 : 0;
         accepted.own += own.length ? 1 : 0;
+        for (const event of own as { type?: string; label?: string }[]) {
+          if (event.type === "label") {
+            accepted[event.label ? "bookmarks" : "removedBookmarks"]++;
+          }
+        }
         expect(shared.events[0]).toMatchObject({
           inheritedThrough: (complete[0] as { inheritedThrough?: string[] }).inheritedThrough,
         });
@@ -195,4 +209,6 @@ export async function compareSharedForkSelection(
   expect(accepted.runtimeContext).toBeGreaterThan(Math.floor((40 * seeds) / FULL_SEEDS));
   expect(accepted.rewound).toBeGreaterThan(Math.floor((5 * seeds) / FULL_SEEDS));
   expect(accepted.own).toBeGreaterThan(Math.floor((5 * seeds) / FULL_SEEDS));
+  expect(accepted.bookmarks).toBeGreaterThan(0);
+  expect(accepted.removedBookmarks).toBeGreaterThan(0);
 }

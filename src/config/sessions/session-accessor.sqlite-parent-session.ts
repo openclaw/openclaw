@@ -54,7 +54,6 @@ const PROJECTION_RECOVERY_TIMEOUT_MS = 30_000;
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & {
     sessionActor?: SessionActorStorageBinding;
-    contextOnly?: boolean;
   },
 ): Promise<
   | { status: "missing-parent" }

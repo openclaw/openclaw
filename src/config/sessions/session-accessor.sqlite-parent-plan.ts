@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   extractToolCallsFromAssistant,
   isSyntheticMissingToolResult,
@@ -8,6 +8,7 @@ import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-bud
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { createSessionTranscriptActiveContextReader } from "./session-accessor.sqlite-active-context-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { iterateForkLabels } from "./session-accessor.sqlite-parent-fork-read.js";
 import {
   resolveParentForkContextSource,
   resolveParentForkSourceTranscript,
@@ -22,6 +23,7 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
 const MAX_CONTEXT_FORK_BYTES = 16 * 1024 * 1024;
+const MAX_THREAD_FORK_BYTES = 32 * 1024 * 1024;
 const sourceSeq = Symbol("parent-fork-source-seq");
 type PlannedRecord = Record<string, unknown> & { [sourceSeq]?: number };
 
@@ -152,22 +154,36 @@ export function planSqliteParentForkSource(
 export function readSqliteParentForkContextSource(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptReadScope,
+  options: {
+    forkFrom?: "last-completed";
+    carryCustomEntries?: boolean;
+    skipLabels?: boolean;
+  } = {},
 ) {
   try {
-    const snapshot = readCurrentProjectionSnapshot(
-      database,
-      scope,
-      createSessionTranscriptActiveContextReader(
-        {
-          compaction: true,
-          forkFrom: "current",
-          ignoreReadFence: true,
-          maxMaterializedBytes: MAX_CONTEXT_FORK_BYTES,
-        },
-        true,
+    const positions = new Map<unknown, number>();
+    const readContext = createSessionTranscriptActiveContextReader(
+      {
+        compaction: true,
+        carryCustomEntries: options.carryCustomEntries,
+        forkFrom: options.forkFrom ?? "current",
+        ignoreReadFence: true,
+        maxMaterializedBytes: options.carryCustomEntries
+          ? MAX_THREAD_FORK_BYTES
+          : MAX_CONTEXT_FORK_BYTES,
+        onEntry: (event, { rawSeq }) => void positions.set(asOptionalRecord(event)?.id, rawSeq),
+      },
+      true,
+    );
+    const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
+      resolveParentForkContextSource(
+        readContext(projection),
+        options.carryCustomEntries && !options.skipLabels
+          ? iterateForkLabels(projection, positions)
+          : undefined,
       ),
     );
-    return snapshot.kind === "value" ? resolveParentForkContextSource(snapshot.value) : null;
+    return snapshot.kind === "value" ? snapshot.value : null;
   } catch (error) {
     if (error instanceof SqliteJsonlReadBudgetExceededError) {
       return null;
