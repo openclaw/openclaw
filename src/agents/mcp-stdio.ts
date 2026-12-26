@@ -1,10 +1,14 @@
+import fs from "node:fs";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { redactSensitiveArgv } from "../config/redact-argv.js";
+import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
+import { resolveWindowsExecutablePath } from "../plugin-sdk/windows-spawn.js";
 import { toMcpEnvRecord } from "./mcp-config-shared.js";
+import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 
 export type StdioMcpServerLaunchConfig = {
   command: string;
@@ -50,14 +54,59 @@ export function resolveStdioMcpServerLaunchConfig(
   };
 }
 
-export function mcpStdioTraceTarget(name: string, server: unknown): string | undefined {
+function normalizedStdioLaunch(server: unknown) {
   const launch = resolveStdioMcpServerLaunchConfig(server);
   if (!launch.ok) {
     return undefined;
   }
-  const { command, args = [], env = {} } = launch.config;
-  const cwd = path.resolve(launch.config.cwd ?? ".");
-  return "stdio:" + sha256Hex(stableStringify([name, { command, args, env, cwd }]));
+  const { command, args = [], env = {}, cwd } = launch.config;
+  return { command, args, env, cwd };
+}
+
+export function sameMcpStdioLaunch(before: unknown, after: unknown): boolean {
+  const prior = normalizedStdioLaunch(before);
+  const next = normalizedStdioLaunch(after);
+  return (
+    prior !== undefined && next !== undefined && stableStringify(prior) === stableStringify(next)
+  );
+}
+
+export function mcpStdioTraceTarget(
+  name: string,
+  server: unknown,
+  launchEnv?: NodeJS.ProcessEnv,
+): string | undefined {
+  const launch = normalizedStdioLaunch(server);
+  if (!launch || parseMcpDockerCommand(launch.command, launch.args).kind !== "other") {
+    return undefined;
+  }
+  try {
+    const directory = launch.cwd ?? ".";
+    const cwd = fs.realpathSync.native(
+      path.isAbsolute(directory) ? directory : process.cwd() + path.sep + directory,
+    );
+    const { command } = launch;
+    const env = launchEnv ?? { PATH: process.env.PATH, ...launch.env };
+    let executable: string | undefined;
+    if (process.platform === "win32") {
+      executable = resolveWindowsExecutablePath(command, env);
+      if (!path.isAbsolute(executable) || !/\.(exe|com)$/iu.test(executable)) {
+        return undefined;
+      }
+    } else if (command.includes("/")) {
+      executable = path.isAbsolute(command) ? command : cwd + "/" + command;
+    } else if (env.PATH !== undefined) {
+      executable = resolveExecutableFromPathEnv(command, env.PATH, env, { cwd, useCache: false });
+    }
+    if (!executable || !isExecutableFile(executable) || !fs.statSync(cwd).isDirectory()) {
+      return undefined;
+    }
+    return (
+      "stdio:" + sha256Hex(stableStringify([name, launch, cwd, fs.realpathSync.native(executable)]))
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function describeStdioMcpServerLaunchConfig(config: StdioMcpServerLaunchConfig): string {

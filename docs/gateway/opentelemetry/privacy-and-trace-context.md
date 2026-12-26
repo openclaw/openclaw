@@ -33,7 +33,7 @@ With tracing on, OpenClaw also sends its own `traceparent` header on outbound mo
 
 ## MCP tool calls
 
-With trace export enabled, each MCP request made by the built-in agent during a tool call appears as a client span under the tool span. The span shows the method, server, transport, outcome and, for tool calls, the tool name. It does not record arguments or results.
+With trace export enabled, each MCP request made by the built-in agent during a tool call appears as a client span under the tool span. The span shows the method, the server’s tool catalog alias, transport, outcome and, for tool calls, the tool name. It does not record arguments or results.
 
 Sharing trace context with servers and their proxies is off by default. Enable trace export through `diagnostics-otel` and choose one setting per trusted server in the Gateway config:
 
@@ -49,7 +49,7 @@ Sharing trace context with servers and their proxies is off by default. Enable t
 The name must match a current `mcp.servers` entry. A server record alone, bundle manifest or node-host setting cannot grant permission. If both settings name a server, `traceContextTargets` takes precedence. Only opt in servers you trust with vendor trace state.
 
 - **Streamable HTTP and SSE:** Use the exact origin without a path or credentials. OpenClaw adds headers only to resource POSTs to that origin. It checks each redirect and skips GET streams, OAuth requests and other origins. The server needs HTTP instrumentation that reads W3C headers. A server that only reads MCP `_meta` starts a separate trace.
-- **Stdio:** Review the configured launch. Run `openclaw mcp show local --trace-target` in the same environment as the Gateway and copy the printed `stdio:` fingerprint into `mcp.traceContextTargets.local`. Replace `local` with your server name. Only a matching server name, command, arguments, working directory and configured environment receive trace fields in `params._meta`. A different resolved launch needs a new fingerprint, even after a restart. This checks the launch settings, not the contents of the executable.
+- **Stdio:** Review the configured launch. Run `openclaw mcp show local --trace-target` in the same working directory and environment as the Gateway and copy the printed `stdio:` fingerprint into `mcp.traceContextTargets.local`. Replace `local` with your server name. OpenClaw sends trace fields in `params._meta` only when the server name, command, arguments, configured environment, resolved executable and physical working directory match. If a `PATH` or symlink change selects a different executable or directory, review it and generate a new fingerprint. This does not check file contents. Docker launches, Windows command wrappers and unresolved launches run without automatic trace sharing.
 
 Automatic forwarding for connection handshakes and detached task polling also requires the full-context opt-in. Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
 

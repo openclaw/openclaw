@@ -115,9 +115,6 @@ function createServerMcpRuntime(
     !params.connectionOverrides?.has(serverName) &&
     resolveStdioMcpServerLaunchConfig(loaded.mcpServers[serverName]).ok;
   const safeServerName = params.safeServerNamesByServer?.get(serverName) ?? serverName;
-  const traceServerName = /^[\p{L}\p{N} _.-]{1,128}$/u.test(serverName)
-    ? serverName
-    : safeServerName;
   const projectFailure = projectServerCatalogFailure.bind(undefined, serverName, safeServerName);
   const catalogIdentity = stableStringify([
     params.agentDir,
@@ -441,7 +438,7 @@ function createServerMcpRuntime(
                 }),
           },
         );
-        client.traceTarget = { serverName: traceServerName, transport: transport.transportType };
+        client.traceTarget = { serverName: safeServerName, transport: transport.transportType };
         const createdSession: BundleMcpSession = {
           serverName,
           client,
@@ -530,7 +527,7 @@ function createServerMcpRuntime(
           const connect = (connectingSession: BundleMcpSession) =>
             traceMcpHandshake(
               {
-                serverName: traceServerName,
+                serverName: safeServerName,
                 transportType: connectingSession.transportType,
                 transport: connectingSession.transport,
               },

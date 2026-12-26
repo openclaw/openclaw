@@ -15,6 +15,7 @@ export async function openMcpTraceProbe(
   transport: "sse" | "streamable-http",
   options?: {
     serverName?: string;
+    siblingName?: string;
     headers?: Record<string, string>;
     command?: string;
     resolver?: "same-origin" | "other-origin";
@@ -130,7 +131,9 @@ export async function openMcpTraceProbe(
     cfg: {
       plugins: bundle ? { entries: { "trace-bundle": { enabled: true } } } : { enabled: false },
       mcp: {
-        servers: bundle ? {} : { [name]: probe },
+        servers: bundle
+          ? {}
+          : { [name]: probe, ...(options?.siblingName ? { [options.siblingName]: probe } : {}) },
         traceContextTargets: options?.fullContext
           ? { [name]: new URL(declaredUrl).origin }
           : undefined,
@@ -162,7 +165,7 @@ export async function openMcpTraceProbe(
     states,
     methods,
     list: () => runtime.listTools!(name),
-    call: () => runtime.callTool(name, "ping", {}),
+    call: (serverName = name) => runtime.callTool(serverName, "ping", {}),
     fail: () => runtime.callTool(name, "fail", {}),
   };
 }

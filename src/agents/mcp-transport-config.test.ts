@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { logWarn } from "../logger.js";
 import { mcpStdioTraceTarget } from "./mcp-stdio.js";
@@ -7,6 +10,7 @@ import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transpor
 
 vi.mock("../logger.js", () => ({ logWarn: vi.fn() }));
 
+const dirs = useAutoCleanupTempDirTracker(afterEach);
 const defaults = {
   connectionTimeoutMs: 30_000,
   requestTimeoutMs: 60_000,
@@ -55,11 +59,47 @@ describe("resolveMcpTransportConfig", () => {
     expect(afterRestart("replacement.mjs")).toBeUndefined();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "does not transfer stdio consent after a PATH or cwd symlink change",
+    () => {
+      const dir = dirs.make("mcp-recipient-");
+      const first = path.join(dir, "one");
+      const second = path.join(dir, "two");
+      const cwd = path.join(dir, "current");
+      for (const bin of [first, second]) {
+        fs.mkdirSync(bin);
+        fs.writeFileSync(path.join(bin, "probe"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      }
+      fs.symlinkSync(first, cwd);
+      const probe = { command: "probe", cwd };
+      try {
+        vi.stubEnv("PATH", first);
+        const grant = mcpStdioTraceTarget("probe", probe);
+        if (!grant) {
+          throw new Error("Expected an executable launch");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+        expect(resolveMcpTraceTarget(mcp, "probe", probe)?.target).toBe("stdio");
+        vi.stubEnv("PATH", second);
+        expect.soft(resolveMcpTraceTarget(mcp, "probe", probe)).toBeUndefined();
+        vi.stubEnv("PATH", first);
+        fs.unlinkSync(cwd);
+        fs.symlinkSync(second, cwd);
+        expect.soft(resolveMcpTraceTarget(mcp, "probe", probe)).toBeUndefined();
+        fs.unlinkSync(cwd);
+        expect.soft(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each([undefined, "scripts"])(
     "binds a relative stdio launch to its resolved directory (%s)",
     (cwd) => {
       const probe = { command: "node", args: ["server.mjs"], cwd };
       const target = mcpStdioTraceTarget("probe", probe)!;
+      expect(target).toMatch(/^stdio:/);
       const current = process.cwd();
       const getCwd = vi.spyOn(process, "cwd").mockReturnValue(current + "/replacement");
       try {

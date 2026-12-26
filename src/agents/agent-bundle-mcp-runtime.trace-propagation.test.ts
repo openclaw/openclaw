@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Client, InMemoryTransport, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
-import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { openMcpTraceProbe as openProbe } from "../../test/helpers/mcp-trace-probe.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
@@ -8,6 +11,7 @@ import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { traceMcpHandshake } from "./mcp-tool-call.js";
 
+const dirs = useAutoCleanupTempDirTracker(afterEach);
 const first = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
 const second = { traceId: "3".repeat(32), spanId: "4".repeat(16) };
 const configured = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
@@ -102,7 +106,15 @@ it.each([{ source: "bundle" }, { resolver: "other-origin" }] as const)(
 );
 
 it.each([true, false])("only injects stdio context with operator consent (%s)", async (allow) => {
+  const dir = dirs.make("mcp-stdio-launch-");
+  const physical = path.join(dir, "releases");
+  fs.mkdirSync(path.join(physical, "r1"), { recursive: true });
+  const link = path.join(dir, "current");
+  if (process.platform !== "win32") {
+    fs.symlinkSync(path.join(physical, "r1"), link);
+  }
   const server = {
+    cwd: process.platform === "win32" ? physical : link + "/..",
     command: process.execPath,
     args: [
       "-e",
@@ -114,7 +126,7 @@ it.each([true, false])("only injects stdio context with operator consent (%s)", 
           ? { protocolVersion: "2025-06-18", serverInfo: { name: "probe", version: "1" }, capabilities: { tools: {} } }
           : method === "tools/list"
             ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
-            : { content: [{ type: "text", text: JSON.stringify(params._meta) }] };
+            : { content: [{ type: "text", text: JSON.stringify({cwd:process.cwd(), ...params._meta}) }] };
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
       });
     `,
@@ -138,6 +150,7 @@ it.each([true, false])("only injects stdio context with operator consent (%s)", 
   const result = await call({ marker: "preserved" });
   const item = result.content[0];
   expect(item?.type === "text" && JSON.parse(item.text)).toEqual({
+    cwd: physical,
     marker: "preserved",
     ...(allow
       ? {
@@ -148,7 +161,10 @@ it.each([true, false])("only injects stdio context with operator consent (%s)", 
   });
   const explicit = await call({ traceparent: configured });
   const content = explicit.content[0];
-  expect(content?.type === "text" && JSON.parse(content.text)).toEqual({ traceparent: configured });
+  expect(content?.type === "text" && JSON.parse(content.text)).toEqual({
+    cwd: physical,
+    traceparent: configured,
+  });
 });
 
 it.each(["cancelled", "timeout"] as const)(

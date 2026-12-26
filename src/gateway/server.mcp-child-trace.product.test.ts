@@ -46,7 +46,7 @@ vi.mock("../agents/embedded-agent.js", async (importOriginal) => {
 
 it("continues the parent trace in loopback sessions_spawn and Workboard worker runs", async () => {
   const trace = createDiagnosticTraceContext();
-  const childIds = createDeferred<string[]>();
+  const childrenStarted = createDeferred<{ ids: string[]; childSessionKey: string }>();
   const events: DiagnosticEventPayload[] = [];
   let sequence = 0;
   const model = await startOpenAiResponsesModelServer({
@@ -137,6 +137,7 @@ it("continues the parent trace in loopback sessions_spawn and Workboard worker r
               task: "Return a short answer",
               context: "isolated",
               cleanup: "keep",
+              expectsCompletionMessage: false,
             }),
             grant,
           ),
@@ -155,12 +156,15 @@ it("continues the parent trace in loopback sessions_spawn and Workboard worker r
             }),
           ),
         );
-        childIds.resolve([receipt!.runId, worker.runId]);
+        childrenStarted.resolve({
+          ids: [receipt!.runId, worker.runId],
+          childSessionKey: receipt!.childSessionKey,
+        });
       } finally {
         revokeMcpLoopbackClientGrant(grant.token);
       }
     } catch (error) {
-      childIds.reject(error);
+      childrenStarted.reject(error);
     }
     return completedEmbeddedRun;
   });
@@ -175,7 +179,7 @@ it("continues the parent trace in loopback sessions_spawn and Workboard worker r
       idempotencyKey: "mcp-trace-parent",
       deliver: false,
     });
-    const ids = await childIds.promise;
+    const { ids, childSessionKey } = await childrenStarted.promise;
     for (const runId of ids) {
       const result = await gateway.client.request("agent.wait", { runId, timeoutMs: 30000 });
       expect(result).toMatchObject({ status: "ok" });
@@ -187,7 +191,23 @@ it("continues the parent trace in loopback sessions_spawn and Workboard worker r
       durationMs: 100,
     });
     await waitForDiagnosticEventsDrained();
+    const followUp = await gateway.client.request<{ runId: string }>("chat.send", {
+      sessionKey: childSessionKey,
+      message: "One more question",
+      idempotencyKey: "mcp-child-user-follow-up",
+      deliver: false,
+    });
+    expect(followUp.runId).toBe("mcp-child-user-follow-up");
+    expect(
+      await gateway.client.request("agent.wait", { runId: followUp.runId, timeoutMs: 30000 }),
+    ).toMatchObject({ status: "ok" });
+    await waitForDiagnosticEventsDrained();
     await service.stop?.(ctx);
+    const followUpEvents = events.filter((e) => "runId" in e && e.runId === followUp.runId);
+    expect(followUpEvents).toMatchObject([
+      { type: "harness.run.started", trigger: "user", sessionKey: childSessionKey },
+      { type: "run.started", trigger: "user", sessionKey: childSessionKey },
+    ]);
     const spans = receiver.capturedSpans;
     const parentSpan = expectDefined(
       spans.find(

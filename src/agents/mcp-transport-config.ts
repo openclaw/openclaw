@@ -15,6 +15,7 @@ import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 import {
   describeStdioMcpServerLaunchConfig,
   mcpStdioTraceTarget,
+  sameMcpStdioLaunch,
   resolveStdioMcpServerLaunchConfig,
   type StdioMcpServerLaunchConfig,
 } from "./mcp-stdio.js";
@@ -81,6 +82,7 @@ export function resolveMcpTraceTarget(
   mcp: McpConfig | undefined,
   name: string,
   effectiveServer: unknown,
+  launchEnv?: NodeJS.ProcessEnv,
 ): { target: string; full: boolean } | undefined {
   const servers = mcp?.servers;
   if (!servers || !Object.hasOwn(servers, name)) {
@@ -89,8 +91,8 @@ export function resolveMcpTraceTarget(
   const full = mcp.traceContextTargets;
   const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
   if (typeof target === "string" && target.startsWith("stdio:")) {
-    return mcpStdioTraceTarget(name, servers[name]) === target &&
-      mcpStdioTraceTarget(name, effectiveServer) === target
+    return sameMcpStdioLaunch(servers[name], effectiveServer) &&
+      mcpStdioTraceTarget(name, effectiveServer, launchEnv) === target
       ? { target: "stdio", full: true }
       : undefined;
   }

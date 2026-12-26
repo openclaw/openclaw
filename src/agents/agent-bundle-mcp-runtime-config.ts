@@ -83,6 +83,10 @@ export function loadSessionMcpConfig(params: {
   const traceTargets =
     (mcp?.traceparentOrigins || mcp?.traceContextTargets) &&
     Object.entries(mcpServers).flatMap(([name, server]) => {
+      const target = mcp.traceContextTargets?.[name];
+      if (typeof target === "string" && target.startsWith("stdio:")) {
+        return [[name, target]];
+      }
       const consent = resolveMcpTraceTarget(mcp, name, server);
       return consent ? [[name, consent]] : [];
     });

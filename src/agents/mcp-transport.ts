@@ -1,4 +1,3 @@
-import path from "node:path";
 import type {
   ClientCapabilities,
   SSEClientTransportOptions,
@@ -98,15 +97,16 @@ export function resolveMcpTransport(
     supportsParallelToolCalls: resolved.supportsParallelToolCalls,
   };
   if (resolved.kind === "stdio") {
-    const cwd = path.resolve(resolved.cwd ?? ".");
-    const consent = resolveMcpTraceTarget(options?.cfg?.mcp, serverName, { ...resolved, cwd });
+    const mcp = options?.cfg?.mcp;
     const transport = new OpenClawStdioClientTransport({
       command: resolved.command,
       args: resolved.args,
       env: resolved.env,
-      cwd,
+      cwd: resolved.cwd,
       prepareDataDir: options?.prepareDataDir,
-      propagateTraceContext: consent?.target === "stdio",
+      allowsTraceContext: mcp?.traceContextTargets
+        ? (env) => resolveMcpTraceTarget(mcp, serverName, resolved, env)?.target === "stdio"
+        : undefined,
     });
     return {
       transport,

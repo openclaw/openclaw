@@ -383,6 +383,42 @@ test("does not auto-enable rejected traces when metrics start the real SDK", asy
   );
 }, 30_000);
 
+test("distinguishes two MCP servers with colliding names in one catalog", async () => {
+  releasePreloadedOtelGlobals();
+  const probe = await openMcpTraceProbe("streamable-http", {
+    serverName: "docs:search",
+    siblingName: "docs-search",
+  });
+  const receiver = await startOtlpReceiver();
+  onTestFinished(() => receiver.close());
+  const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
+  onTestFinished(() => exported.mockRestore());
+  const { service, ctx } = await startOtelService({ endpoint: receiver.endpoint, traces: true });
+  const tool = {
+    toolName: "probe__ping",
+    toolSource: "mcp" as const,
+    trace: createDiagnosticTraceContext(),
+  };
+  try {
+    emit({ type: "tool.execution.started", ...tool });
+    await runWithDiagnosticTraceContext(tool.trace, async () => {
+      await probe.call();
+      await probe.call("docs-search");
+    });
+    emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    await service.stop?.(ctx);
+  }
+  const calls = exported.mock.calls
+    .flatMap(([batch]) => batch)
+    .filter((span) => span.name === "tools/call");
+  expect(calls.map((span) => span.attributes["openclaw.mcp.server"])).toEqual([
+    "docs-search",
+    "docs-search-2",
+  ]);
+});
+
 test.each(["streamable-http", "sse"] as const)(
   "parents the %s server's trace to the exported MCP request, not the tool",
   async (transport) => {
@@ -451,7 +487,7 @@ test.each(["streamable-http", "sse"] as const)(
       "mcp.method.name": "tools/call",
       "gen_ai.operation.name": "execute_tool",
       "gen_ai.tool.name": "ping",
-      "openclaw.mcp.server": cold ? "docs-search" : "Ticket Search",
+      "openclaw.mcp.server": cold ? "docs-search" : "Ticket-Search",
       "openclaw.mcp.transport": transport,
       "openclaw.outcome": "success",
     });

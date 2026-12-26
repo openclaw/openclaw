@@ -1,5 +1,5 @@
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
-import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
+import { sameMcpStdioLaunch } from "../agents/mcp-stdio.js";
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
@@ -89,8 +89,7 @@ export function prepareProjectedConfigWriteValues(
     ) {
       return [];
     }
-    return mcpStdioTraceTarget(name, previous?.servers?.[name]) ===
-      mcpStdioTraceTarget(name, candidate.mcp.servers?.[name])
+    return sameMcpStdioLaunch(previous?.servers?.[name], candidate.mcp.servers?.[name])
       ? []
       : [name];
   });
