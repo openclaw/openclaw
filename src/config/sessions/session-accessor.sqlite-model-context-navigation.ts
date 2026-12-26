@@ -136,7 +136,22 @@ export function readSecondNewestMarkerSeq(
       .where("created_at", "<=", marker.recordedBy)
       .where("seq", "<=", lastSeq),
   );
-  return Array.from(rows, (row) => row.seq).toSorted((left, right) => right - left)[1];
+  const startSeq = Array.from(rows, (row) => row.seq).toSorted((left, right) => right - left)[1];
+  if (startSeq === undefined) {
+    return undefined;
+  }
+  const boundary = executeSqliteQueryTakeFirstSync(
+    database.db,
+    getSessionKysely(database.db)
+      .selectFrom("transcript_event_identities")
+      .select("seq")
+      .where("session_id", "=", sessionId)
+      .where("event_type", "in", ["compaction", "reset"])
+      .where("seq", ">", startSeq)
+      .where("seq", "<=", lastSeq)
+      .limit(1),
+  );
+  return boundary ? undefined : startSeq;
 }
 
 export function readCompactedModelContextNavigation(

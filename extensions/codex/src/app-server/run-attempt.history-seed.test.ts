@@ -555,16 +555,22 @@ it("delivers turns another model answered to a reused host-seeded thread", async
 });
 
 it.each([
-  { setup: "default", hostSeed: false },
-  { setup: "host-seeded", hostSeed: true },
-])("skips compacted rows until a $setup thread is replaced", async ({ hostSeed }) => {
+  { setup: "default", hostSeed: false, why: "for new tools" },
+  { setup: "host-seeded", hostSeed: true, why: "for new tools" },
+  { setup: "host-seeded", hostSeed: true, why: "when full" },
+])("skips compacted rows until a $setup thread is replaced $why", async ({ hostSeed, why }) => {
   const { params, previous } = hostSeedParams();
   params.contextTokenBudget = 200_000;
   if (!hostSeed) {
     params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed: undefined };
   }
   await attachSqliteSessionTarget(params, path.join(tempDir, "compacted.sqlite"), params.sessionId);
-  const beforePromptBuild = vi.fn(async (_event: unknown) => undefined);
+  let replacing = false;
+  const beforePromptBuild = vi.fn(async (event: unknown) =>
+    replacing && JSON.stringify(event).includes("ORIGINAL_GOAL")
+      ? { appendSystemContext: "HOOK_SAW_GOAL" }
+      : undefined,
+  );
   initializeGlobalHookRunner(
     createMockPluginRegistry([{ hookName: "before_prompt_build", handler: beforePromptBuild }]),
   );
@@ -603,15 +609,35 @@ it.each([
   const muchLater = later + 120_000;
   await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));
   await appendSqliteHistoryMessage(params, previous("LATER_ANSWER", muchLater + 1));
-  const binding = await readCodexAppServerBinding(params.sessionFile);
-  await writeCodexAppServerBinding(params.sessionFile, {
-    ...binding!,
-    dynamicToolsFingerprint: JSON.stringify([{ name: "retired-tool" }]),
-  });
+  if (why === "when full") {
+    const rollout = path.join(
+      params.agentDir!,
+      "codex-home",
+      "sessions",
+      "rollout-thread-selected-1.jsonl",
+    );
+    await fs.mkdir(path.dirname(rollout), { recursive: true });
+    const usage = { total_token_usage: { total_tokens: 500_000 }, model_context_window: 500_000 };
+    await fs.writeFile(
+      rollout,
+      JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: usage } }),
+    );
+  } else {
+    const binding = await readCodexAppServerBinding(params.sessionFile);
+    await writeCodexAppServerBinding(params.sessionFile, {
+      ...binding!,
+      dynamicToolsFingerprint: JSON.stringify([{ name: "retired-tool" }]),
+    });
+  }
+  replacing = true;
   const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
-  expect(replaced.some(({ method }) => method === "thread/start")).toBe(true);
+  const threadStart = replaced.find(({ method }) => method === "thread/start");
+  expect(threadStart).toBeDefined();
   expect(JSON.stringify(replaced)).toContain("ORIGINAL_GOAL");
   expect(JSON.stringify(replaced)).toContain("LATER_ANSWER");
+  if (why === "when full") {
+    expect(JSON.stringify(threadStart)).toContain("HOOK_SAW_GOAL");
+  }
 });
 
 it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {

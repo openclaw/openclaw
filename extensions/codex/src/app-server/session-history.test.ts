@@ -876,6 +876,13 @@ it("starts at the second-newest Codex compaction only when that covers every row
   const manager = await SessionManager.openAsync(sessionTarget);
   await manager.appendCustomEntryAsync("synthetic-note", {});
   expect(await read()).toEqual(complete.slice(2));
+  const kept = manager
+    .getEntries()
+    .find(
+      (entry) => entry.type === "message" && JSON.stringify(entry.message).includes("third window"),
+    );
+  await manager.appendCompactionAsync("summary", kept!.id, 0);
+  expect(await read()).toEqual(await read(1));
   await manager.branchAsync(manager.getEntries()[0]!.id);
   await manager.appendMessageAsync({ role: "user", content: "rewound", timestamp: 6 });
   expect(await read()).toEqual(["sqlite prompt", "rewound"]);
