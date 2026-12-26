@@ -320,14 +320,15 @@ Upgrades retain rules. PortableGit, portable PowerShell or rules missing empty, 
 or trailing arguments can interrupt automation. Older Windows rules can still match shorter commands.
 If safe, approve once or reapprove the exact executable, script, directory and all arguments.
 
-Older POSIX approvals for `team\app` may match `team/app`.
-Reapprove custom shells for either spelling and nested directories like
-`/srv/jobs`, even without backslashes.
+Older POSIX rules for `team\app` may match `team/app`.
+Reapprove custom shells for either spelling and nested directories like `/srv/jobs`, even without backslashes.
 
-Pause affected jobs. In [Devices](#control-ui-editing), remove the old generated rule
-for the enforcing host and agent, then save. Retries can fail without prompts.
-Rerun in the original directory with `ask: "on-miss"` and `allowAlways: true`.
-Select **Always allow here** and verify before resuming.
+Pause affected jobs. If the Gateway account can modify or replace the shell, **Always allow here** is unavailable.
+In [Devices](#control-ui-editing), remove the old generated rule for the enforcing host and agent, then save.
+Retries can fail without prompts. Rerun in the original directory with `ask: "on-miss"` and `allowAlways: true`.
+
+If offered, choose **Always allow here** and verify the saved rule before resuming.
+With only **Allow once** and **Deny**, keep jobs paused.
 
 Generated absolute POSIX paths match `*` and `?` literally. Manual globs still work.
 
@@ -544,22 +545,23 @@ This assumes that you trust the Gateway and the node equally. For strict control
 
 ## Control UI editing
 
-**Control UI → Devices → Command approvals** edits defaults, per-agent overrides, and allowlists. Choose **Gateway** or a
-**Node** at the top. If a node does not support remote editing, use `openclaw approvals` on that host. The Windows companion's
-rules are read-only here; edit them in the companion or with `openclaw approvals set --node <id|name|ip>`.
+In **Control UI → Devices → Command approvals**, choose **Gateway** or a **Node**
+to edit defaults, per-agent overrides, and allowlists.
+For nodes without remote editing, run `openclaw approvals` on that host.
+Windows companion rules are read-only here. Edit them in the companion
+or with `openclaw approvals set --node <id|name|ip>`.
 
-A **Full** setting on the host does not allow what the Gateway config denies.
+**Full** on the host cannot override Gateway restrictions.
 
 ## Approval flow
 
 1. The Gateway sends `exec.approval.requested` to connected operators.
-2. You choose **Allow once**, **Deny**, or, if offered, an always option.
-3. OpenClaw checks the policy again just before the command starts. A change or revocation in the meantime denies it.
-4. The agent gets the result, or the denial, in the same turn.
+2. Choose **Allow once**, **Deny**, or an always option if offered.
+3. OpenClaw rechecks policy just before launch. Changes or revocations block the command.
+4. The agent receives the result or denial in the same turn.
 
-Approvals expire after 30 minutes by default. If the turn ends first, a late approval does not start the command.
-`SYSTEM_RUN_DENIED` means the node refused, and the command did not run. **Request details** shows only the names of environment
-variables.
+Approvals expire after 30 minutes by default. They can't start commands after the turn ends.
+`SYSTEM_RUN_DENIED` means the node refused to run the command. **Request details** shows environment variable names only.
 
 In the macOS panel, **Allow Once** or **Command-Return** approves, and **Escape** denies or closes. Check the host in the summary:
 it can be another machine.
