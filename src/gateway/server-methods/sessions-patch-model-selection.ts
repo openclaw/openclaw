@@ -419,7 +419,12 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         },
       });
       if (choice.status === "rejected") {
-        return invalid(choice.message);
+        return choice.retryable
+          ? {
+              ok: false,
+              error: errorShape(ErrorCodes.UNAVAILABLE, choice.message, { retryable: true }),
+            }
+          : invalid(choice.message);
       }
       selectedHarness = choice.harness;
       const policyError = resolveAgentHarnessOperatorPolicyError(
