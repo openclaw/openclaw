@@ -120,6 +120,15 @@ it.each([
   expect(config.tools?.web?.search?.cacheTtlMinutes).toBe(15);
 });
 
+it.each([1, 5_000_000])(
+  "bounds a configured %s-second provider test budget",
+  async (timeoutSeconds) => {
+    config.tools = { web: { search: { provider: "example", timeoutSeconds } } };
+    await expectProbe({ provider: "example", status: "ok", results: expect.any(Array) });
+    expect(mocks.search).toHaveBeenCalledOnce();
+  },
+);
+
 it("probes only the configured service beside an external harness", async () => {
   runtimeMocks.runtime.mockReturnValue({ id: "custom-harness" });
   await expectFailure(probe(), "INVALID_REQUEST");

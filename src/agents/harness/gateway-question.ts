@@ -44,6 +44,7 @@ import {
 } from "./host-private-capabilities.js";
 import {
   buildAgentHarnessUserInputAnswers,
+  buildAskUserAnswers,
   deliverAgentHarnessQuestionPrompt,
   deliverAgentHarnessUserInputPrompt,
   parseAgentHarnessUserInput,
@@ -70,6 +71,7 @@ type PendingAgentGatewayQuestion = {
   answerSettlement?: { resolutionId: string; ready: Promise<void> };
   cancelRequested: boolean;
   onCancel?: (resolvedBy: string) => void;
+  isAskUser?: boolean;
   resolving: boolean;
 };
 
@@ -163,6 +165,7 @@ export function registerPendingAgentQuestion(params: {
   gatewayCall?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher;
   answer?: Promise<QuestionWaitAnswerResult>;
   onCancel?: (resolvedBy: string) => void;
+  isAskUser?: boolean;
 }): {
   attachRegistration: (promise: Promise<unknown>) => void;
   setAnswer: (answer: Promise<QuestionWaitAnswerResult>) => Promise<QuestionWaitAnswerResult>;
@@ -457,7 +460,8 @@ async function claimQuestionAnswer(
       return consumed;
     }
     state.answerAuthority?.admitTranscriptAnswer?.(sourceRecorder);
-    const parsed = parseAgentHarnessUserInput(state.questions, params.text);
+    const parseAnswers = state.isAskUser ? buildAskUserAnswers : parseAgentHarnessUserInput;
+    const parsed = parseAnswers(state.questions, params.text);
     const answers = buildAgentQuestionAnswers(parsed);
     const resolutionId = randomBytes(16).toString("hex");
     const markRunId = parsed.usedWholeText ? state.runId : undefined;

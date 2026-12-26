@@ -73,7 +73,7 @@ Ask the agent to look the detail up in this session. It needs the `sessions_sear
 
 OpenClaw tries to repair or shorten the summary request first. If that fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
 
-Fix that error, such as an insufficient balance, and try again in the same chat. Resetting the session does not fix a provider error.
+If the chat says OpenClaw couldn't summarize its older messages, send `/compact`, then try again. For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
 
 A failed summary request still counts toward session usage and cost.
 

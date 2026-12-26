@@ -115,6 +115,9 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 ## Message behavior
 
 - Text is chunked at 5000 characters. Markdown is stripped; code blocks and tables become Flex cards when possible.
+- A push combines up to five message objects per request. A card, caption, and image passed to LINE together count as one monthly message per recipient, not three. Parts the Gateway hands off separately count separately. [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- If an attachment cannot be prepared, OpenClaw sends the usable parts. If LINE definitively rejects rich content with HTTP 400, OpenClaw tries the remaining text and quick replies without the rich content, then stops. It reports partial delivery if anything was sent. It does not resend accepted batches or start a text fallback when delivery is uncertain.
+- If a reply-token request may already have reached LINE, OpenClaw does not push the same batch. It can still send text and quick replies that were never attempted; if those arrive, it reports partial delivery.
 - The loading animation shows only in one-to-one chats.
 - `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200. `0` disables the extra context.
 - `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.
@@ -137,13 +140,13 @@ for `"auto"` and template values.
 
 `"batched"` and `replyToModeByChatType` are rejected on LINE.
 
-A reply is sent unquoted when:
+The quote appears once on the answer, not on an attachment link or a location displayed as text. A reply is sent unquoted when:
 
 - The quoted message is not text, image, video, or sticker.
 - The reply contains only Flex cards, media, or location pins.
 - It answers one of the bot's own messages, a skipped group-history message, or a button tap.
 - The quoted message is older than the last Gateway restart or the 500 most recent per account, or the send comes from a separate process such as `openclaw message send`.
-- LINE rejects the quote with HTTP 400.
+- LINE definitively rejects a quoted send with HTTP 400. If LINE rejects only the quote token, OpenClaw retries the same message without the quote, including any attachment. For other rejected rich pushes, it recovers the text and quick replies without resending the rich content. Text outside the rejected batch keeps its quote.
 
 ## Block streaming
 
