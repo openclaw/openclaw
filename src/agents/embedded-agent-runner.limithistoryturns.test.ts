@@ -54,6 +54,18 @@ describe("limitHistoryTurns", () => {
     ]);
   });
 
+  it("counts messages sent into a running turn as part of that turn", () => {
+    const steered = ["first", "second", "third"].map((content) => ({
+      role: "user" as const,
+      content,
+      timestamp: 3,
+      __openclaw: { steerTargetRunId: "run-1" },
+    }));
+    const messages = [...makeTurns(2), ...steered];
+    expect(limitHistoryTurns(messages, 1)).toBe(messages);
+    expect(limitHistoryTurns([...makeTurns(1), ...messages], 1)).toEqual(messages.slice(2));
+  });
+
   it("keeps summary-only history", () => {
     const messages = [
       castAgentMessage({

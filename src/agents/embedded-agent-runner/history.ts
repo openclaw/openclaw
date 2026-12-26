@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { resolveLinkedDirectPeerId } from "../../routing/session-key.js";
+import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 
 const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+(\.\d+)?)$/i;
@@ -73,7 +74,8 @@ export function limitHistoryTurns<T extends { role?: string }>(
       continue;
     }
     if (
-      messages[i]?.role === "user" &&
+      message?.role === "user" &&
+      !isSteeredTurnInput(message) &&
       (!options.groupConsecutiveUserTurns || previousRole !== "user")
     ) {
       userTurnIndexes.push(noticeStart ?? i);
