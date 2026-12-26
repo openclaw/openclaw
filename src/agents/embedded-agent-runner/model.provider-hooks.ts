@@ -177,9 +177,16 @@ export function normalizeResolvedModel(params: {
       transportNormalized = { ...pluginModel, api, baseUrl };
     }
   }
-  const normalizedModel = withVendorModelFacts(
+  let normalizedModel = withVendorModelFacts(
     normalizeModelCompat(transportNormalized ?? pluginModel) as Model & ProviderRuntimeModel,
   );
+  if (
+    normalizedModel.maxTokensDefaulted === true &&
+    normalizedModel.maxTokens !== normalizedInputModel.maxTokens
+  ) {
+    const { maxTokensDefaulted: _defaultedMaxTokens, ...declaredModel } = normalizedModel;
+    normalizedModel = declaredModel;
+  }
   const modelWithProviderTimeout =
     normalizedModel.requestTimeoutMs === undefined &&
     normalizedInputModel.requestTimeoutMs !== undefined

@@ -3,6 +3,7 @@ import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/trans
 import { applyModelDefaults } from "../../config/defaults.js";
 import {
   materializeConfiguredProviderModelRows,
+  mergeProviderModelRows,
   recordModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
 import { captureRuntimeConfigWithSource } from "../../config/runtime-config-capture-state.js";
@@ -62,12 +63,13 @@ function outputModel(limit: number | undefined) {
   return row;
 }
 
-it.each<[number | undefined, "direct" | "alias" | "projected", number, number]>([
+it.each<[number | undefined, "direct" | "alias" | "projected" | "merged", number, number]>([
   [undefined, "direct", 32_000, 32_768],
   [undefined, "alias", 32_000, 32_768],
   [undefined, "projected", 32_000, 32_768],
   [32_768, "direct", 32_768, 32_768],
   [65_536, "direct", 65_536, 65_536],
+  [65_536, "merged", 65_536, 65_536],
 ])("preserves output budget %s through %s rows", (limit, variant, off, max) => {
   const row = outputModel(limit);
   const source: OpenClawConfig = {
@@ -99,6 +101,11 @@ it.each<[number | undefined, "direct" | "alias" | "projected", number, number]>(
     recordModelThinkingDefaults({}, model, "custom", provider);
     provider.baseUrl = "https://other.example.test";
     provider.models = materializeConfiguredProviderModelRows(provider, (id) => id, "custom").models;
+  } else if (variant === "merged") {
+    const model = provider.models[0]!;
+    provider.models = [
+      mergeProviderModelRows(model, { ...model, maxTokens: 32_768, maxTokensDefaulted: true }),
+    ];
   }
   const cfg = captureRuntimeConfigWithSource(runtime, source);
   const resolved = applyConfiguredProviderOverrides({
@@ -117,20 +124,40 @@ it.each<[number | undefined, "direct" | "alias" | "projected", number, number]>(
   expect(resolveAnthropicTransportOptions(model, { reasoning: "max" }).maxTokens).toBe(max);
 });
 
-it.each([undefined, 65_536])("preserves omitted inline output limits (%s)", (limit) => {
-  const row = outputModel(limit);
-  const model = completeInlineProviderModel(
-    { ...row, provider: "custom", api: "anthropic-messages" },
-    { api: "anthropic-messages", baseUrl: "https://provider.example.test", models: [row] },
-  );
-  const anthropic = { ...model, api: "anthropic-messages" as const };
-  expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
-    limit ?? 32_000,
-  );
-  expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
-    limit ?? 48_384,
-  );
-});
+it.each([undefined, 65_536])(
+  "preserves inline output limits through an API override (%s)",
+  (limit) => {
+    const row = outputModel(limit);
+    const model = completeInlineProviderModel(
+      { ...row, provider: "custom", api: "openai-completions" },
+      { api: "openai-completions", baseUrl: "https://provider.example.test", models: [row] },
+    );
+    const resolved = applyConfiguredProviderOverrides({
+      provider: "custom",
+      modelId: row.id,
+      discoveredModel: model,
+      providerConfig: {
+        api: "anthropic-messages",
+        baseUrl: "https://provider.example.test",
+        models: [],
+      },
+      manifestAlias: { provider: "custom" },
+      providerMetadataOwners,
+      runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+    });
+    if (!resolved) {
+      throw new Error("Expected an overridden inline model");
+    }
+    expect(resolved.api).toBe("anthropic-messages");
+    const anthropic = { ...resolved, api: "anthropic-messages" as const };
+    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
+      limit ?? 32_000,
+    );
+    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
+      limit ?? 48_384,
+    );
+  },
+);
 
 describe("configured model proxy routing", () => {
   it.each([

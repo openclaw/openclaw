@@ -306,9 +306,6 @@ export function applyConfiguredProviderOverrides(params: {
       )
     : undefined;
   const manifestAliasTransport = params.manifestAlias.transport;
-  const usesConfiguredSizing =
-    discoveredModel?.maxTokensSource === "configured" ||
-    discoveredModel?.maxTokensSource === "configured-default";
   const requestTimeoutMs = finiteSecondsToTimerSafeMilliseconds(providerConfig?.timeoutSeconds, {
     floorSeconds: true,
   });
@@ -419,7 +416,7 @@ export function applyConfiguredProviderOverrides(params: {
   }
   const selectedCatalogModel = params.inlineRegistryModel ?? params.staticCatalogModel;
   const configuredStaticCatalogModel =
-    configuredModel || !discoveredModel || usesConfiguredSizing
+    configuredModel || !discoveredModel || discoveredModel.maxTokensSource === "configured"
       ? (selectedCatalogModel ?? params.getStaticCatalogModel?.())
       : undefined;
   const metadataOverrideModel =
@@ -549,6 +546,7 @@ export function applyConfiguredProviderOverrides(params: {
   const {
     contextWindowSource,
     thinkingLevelMap: _discoveredMap,
+    maxTokensDefaulted: _defaultedMaxTokens,
     ...discoveredSizing
   } = discoveredModel ?? {};
   const matchingDiscovery =
@@ -556,6 +554,11 @@ export function applyConfiguredProviderOverrides(params: {
       ? discoveredModel
       : undefined;
   const configuredMaxTokens = metadataOverrideModel?.maxTokens ?? providerConfig.maxTokens;
+  const maxTokensDefaulted =
+    configuredMaxTokens !== undefined
+      ? hasDefaultedMaxTokens(metadataOverrideModel) ||
+        metadataOverrideModel?.maxTokensDefaulted === true
+      : (discoveredModel ?? configuredStaticCatalogModel)?.maxTokensDefaulted === true;
   const resolvedMaxTokens =
     configuredMaxTokens ??
     discoveredModel?.maxTokens ??
@@ -566,10 +569,12 @@ export function applyConfiguredProviderOverrides(params: {
   );
   let catalogModel =
     selectedCatalogModel ??
-    (usesConfiguredSizing ? configuredStaticCatalogModel : discoveredModel) ??
+    (discoveredModel?.maxTokensSource === "configured"
+      ? configuredStaticCatalogModel
+      : discoveredModel) ??
     configuredStaticCatalogModel;
   let hasCatalogOwnedModel = discoveredModel
-    ? configuredStaticCatalogModel !== undefined || !usesConfiguredSizing
+    ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
   if (discoveredModel && !selectedCatalogModel && !matchingDiscovery) {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
@@ -733,12 +738,10 @@ export function applyConfiguredProviderOverrides(params: {
             ? {
                 maxTokens: normalizedResolvedMaxTokens,
                 maxTokensSource:
-                  requestConfig.api === "anthropic-messages" &&
-                  hasDefaultedMaxTokens(metadataOverrideModel)
-                    ? "configured-default"
-                    : configuredMaxTokens !== undefined
-                      ? "configured"
-                      : (discoveredModel?.maxTokensSource ?? "discovered"),
+                  configuredMaxTokens !== undefined
+                    ? "configured"
+                    : (discoveredModel?.maxTokensSource ?? "discovered"),
+                ...(maxTokensDefaulted ? { maxTokensDefaulted: true } : {}),
               }
             : {}),
           ...(resolvedParams ? { params: resolvedParams } : {}),

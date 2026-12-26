@@ -4,6 +4,8 @@ import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/trans
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
+import { createProviderRuntimeTestMock } from "./model.provider-runtime.test-support.js";
 import {
   createBundledStaticCatalogModelResolver,
   createBundledProviderStaticCatalogContextResolver,
@@ -115,14 +117,19 @@ beforeEach(() => {
 });
 
 describe("resolveBundledStaticCatalogModel", () => {
-  it.each([undefined, 65_536])("preserves omitted catalog output limits (%s)", (limit) => {
+  it.each([
+    [undefined, "anthropic-messages"],
+    [undefined, "openai-completions"],
+    [65_536, "anthropic-messages"],
+    [65_536, "openai-completions"],
+  ] as const)("preserves catalog output limit %s through an %s fallback", (limit, api) => {
     setManifestPlugins(manifestMocks, [
       createManifestRecord("custom", {
         providers: ["custom"],
         modelCatalog: {
           providers: {
             custom: {
-              api: "anthropic-messages",
+              api,
               baseUrl: "https://provider.example.test",
               models: [
                 {
@@ -147,7 +154,20 @@ describe("resolveBundledStaticCatalogModel", () => {
     if (!model) {
       throw new Error("Expected a catalog model");
     }
-    const anthropic = { ...model, api: "anthropic-messages" as const };
+    const resolved = applyConfiguredProviderOverrides({
+      provider: "custom",
+      modelId: "model",
+      providerConfig: { api: "anthropic-messages", baseUrl: model.baseUrl, models: [] },
+      staticCatalogModel: model,
+      manifestAlias: { provider: "custom" },
+      runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+    });
+    if (!resolved) {
+      throw new Error("Expected a configured catalog fallback");
+    }
+    expect(resolved.api).toBe("anthropic-messages");
+    expect(resolved.maxTokensSource).toBe("discovered");
+    const anthropic = { ...resolved, api: "anthropic-messages" as const };
     expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
       limit ?? 32_000,
     );

@@ -83,6 +83,7 @@ export function modelForConfigWrite(
       "inference" in model ||
       "family" in model ||
       "parameterCount" in model ||
+      "maxTokensDefaulted" in model ||
       "catalogReasoningEfforts" in model
     )
   ) {
@@ -92,6 +93,7 @@ export function modelForConfigWrite(
     inference: _inference,
     family: _family,
     parameterCount: _parameterCount,
+    maxTokensDefaulted: _maxTokensDefaulted,
     catalogReasoningEfforts: _catalogReasoningEfforts,
     ...configured
   } = model;

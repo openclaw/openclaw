@@ -95,14 +95,19 @@ it("writes catalog model rows to config without their catalog family", () => {
   expect(validateConfigObjectRaw({ models }).ok).toBe(false);
 });
 
-it("keeps live catalog facts out of replace mode config", () => {
+it.each([false, true])("keeps live catalog facts out of replace mode config (all=%s)", (all) => {
   const authored = buildCatalogModel("small");
   const row = Object.freeze({
     ...authored,
-    parameterCount: 8_000_000_000,
-    family: "local",
-    inference: { chat: true },
-    catalogReasoningEfforts: true,
+    maxTokensDefaulted: true,
+    ...(all
+      ? {
+          parameterCount: 8_000_000_000,
+          family: "local",
+          inference: { chat: true },
+          catalogReasoningEfforts: true,
+        }
+      : {}),
   });
   const config = applyProviderConnectionConfig(
     { models: { mode: "replace" } },
@@ -122,7 +127,10 @@ it("keeps live catalog facts out of replace mode config", () => {
       },
     }).ok,
   ).toBe(false);
-  expect(row.parameterCount).toBe(8_000_000_000);
+  if (all) {
+    expect(row.parameterCount).toBe(8_000_000_000);
+  }
+  expect(row.maxTokensDefaulted).toBe(true);
 });
 
 it.each([{ chat: false }, { chat: true, chatEvidence: "unlikely" }] as const)(

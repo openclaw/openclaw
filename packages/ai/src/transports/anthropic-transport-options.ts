@@ -71,11 +71,7 @@ export function resolveAnthropicTransportOptions(
     useModelDefault:
       usesClaude5RequestContract(model) ||
       (!resolveClaudeModelIdentity(model).startsWith("claude-") &&
-        !(
-          "maxTokensSource" in model &&
-          (model.maxTokensSource === "configured-default" ||
-            model.maxTokensSource === "discovered-default")
-        )),
+        !("maxTokensDefaulted" in model && model.maxTokensDefaulted === true)),
   });
   if (baseMaxTokens === undefined) {
     throw new Error(

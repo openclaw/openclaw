@@ -73,7 +73,7 @@ export type ProviderModelCatalog = {
     Omit<Partial<ModelDefinitionConfig>, "id" | "api"> & {
       id: string;
       api?: string;
-      maxTokensSource?: "configured" | "discovered" | "configured-default" | "discovered-default";
+      maxTokensSource?: "configured" | "discovered";
       contextWindows?: ModelCatalogContextWindowOption[];
       contextWindowDefault?: string;
     }
@@ -248,6 +248,9 @@ export function mergeProviderModels(
     const maxTokensSource = useListedLimit
       ? implicitModel.maxTokensSource
       : explicitModel.maxTokensSource;
+    const maxTokensDefaulted = useListedLimit
+      ? implicitModel.maxTokensDefaulted
+      : explicitModel.maxTokensDefaulted;
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
@@ -263,6 +266,7 @@ export function mergeProviderModels(
       baseUrl: _baseUrl,
       headers: _headers,
       maxTokensSource: _maxTokensSource,
+      maxTokensDefaulted: _maxTokensDefaulted,
       parameterCount: _parameterCount,
       family: _family,
       inference: _inference,
@@ -270,6 +274,7 @@ export function mergeProviderModels(
       catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
+    const { maxTokensDefaulted: _explicitMaxTokensDefaulted, ...explicitMetadata } = explicitModel;
     const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(configured);
     const { thinkingLevelMap, compat } =
       catalogRouteMatches && explicitModel.metadataSource !== "models-add"
@@ -295,7 +300,7 @@ export function mergeProviderModels(
       ...(implicitCatalogReasoningEfforts && catalogRouteMatches && !configDeclaresEfforts
         ? [{ catalogReasoningEfforts: true }]
         : []),
-      explicitModel,
+      explicitMetadata,
       thinkingLevelMap === undefined && explicitModel.thinkingLevelMap === undefined
         ? {}
         : { thinkingLevelMap },
@@ -315,6 +320,7 @@ export function mergeProviderModels(
       family === undefined ? {} : { family },
       maxTokens === undefined ? {} : { maxTokens },
       maxTokensSource === undefined ? {} : { maxTokensSource },
+      maxTokensDefaulted === undefined ? {} : { maxTokensDefaulted },
       { compat },
       {
         inference:

@@ -348,7 +348,6 @@ function normalizeAnthropicResolvedModel(
   }
   if (
     model.maxTokensSource !== "configured" &&
-    model.maxTokensSource !== "configured-default" &&
     isAnthropic128kOutputModel(contractModelId) &&
     !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
   ) {
