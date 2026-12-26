@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import type { SandboxWorkspacePreparation } from "../../../src/shared/sandbox-workspace-preparation.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -57,6 +58,60 @@ async function saveFrame(
 }
 
 suite.define(() => {
+  it.each([400, 820, 1280])(
+    "keeps Updates controls in place during preparation at %i px",
+    async (width) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: 900 } },
+        async ({ page }) => {
+          await page.clock.install();
+          const statusParams = { includeChannelSummary: false };
+          const gateway = await installMockGateway(page, {
+            featureMethods: updateMethods,
+            operatorScopes: ["operator.read", "operator.admin"],
+            deferredRequests: [{ method: "status", match: statusParams }],
+            methodResponses: { "update.status": updateStatus, "update.runs.list": { runs: [] } },
+          });
+          await page.goto(`${suite.server.baseUrl}settings/updates`);
+          const timeline = page.locator(".updates-timeline");
+          const facts = page.locator(".updates-facts");
+          await timeline.getByText("Up to date", { exact: true }).waitFor();
+          await facts.waitFor();
+          await gateway.waitForRequest("status", { match: statusParams });
+          await page.evaluate(() => document.fonts.ready);
+          await page.screenshot();
+          const bounds = () => Promise.all([timeline.boundingBox(), facts.boundingBox()]);
+          const initial = await bounds();
+          const shifts = await observeLayoutShifts(page);
+          const heading = page.getByRole("heading", { name: "Sandbox workspaces", exact: true });
+          for (const [index, status] of states.entries()) {
+            const response = { sandboxWorkspacePreparation: status };
+            if (index === 0) {
+              await gateway.resolveDeferred("status", response, { match: statusParams });
+            } else {
+              await gateway.setMethodResponse("status", response);
+              await page.clock.fastForward(status.state === "completed" ? 60_001 : 5_001);
+            }
+            if (status.state === "completed") {
+              await expect.poll(() => heading.count()).toBe(0);
+              await timeline.getByText("Up to date", { exact: true }).waitFor();
+            } else {
+              await page
+                .getByText(`${status.completed} ready, ${status.remaining} remaining`, {
+                  exact: false,
+                })
+                .waitFor();
+            }
+            await page.screenshot();
+            expect(await bounds()).toEqual(initial);
+          }
+          expect(await shifts.evaluate((probe) => probe.read())).toMatchObject({ value: 0 });
+          await shifts.evaluate((probe) => probe.stop());
+        },
+      );
+    },
+  );
+
   it("keeps the Updates page quiet when no preparation is recorded", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },

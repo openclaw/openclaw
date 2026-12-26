@@ -1075,7 +1075,6 @@ export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?
   return (
     <div id="config-section-update">
       <SettingsPage wide>
-        <SandboxWorkspacePreparationStatus status={props.sandboxWorkspacePreparation} />
         <Show when={!props.full && props.nativeDeviceSettings} keyed>
           {(capability) => (
             <DeviceUpdates
@@ -1093,6 +1092,7 @@ export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?
             />
           )}
         </Show>
+        <SandboxWorkspacePreparationStatus status={props.sandboxWorkspacePreparation} />
       </SettingsPage>
     </div>
   );
