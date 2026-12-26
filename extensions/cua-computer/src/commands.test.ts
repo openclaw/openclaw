@@ -836,6 +836,51 @@ describe("cua-computer desktop frames", () => {
       expect(click).not.toHaveBeenCalled();
     },
   );
+
+  it("scrolls at the current frame center without coordinates", async () => {
+    const { computer, screen, scroll, click } = await desktopExecution();
+    await computer.send("scroll", { scrollDirection: "down", refWidth: screen.width });
+    expect(scroll).toHaveBeenCalledExactlyOnceWith(
+      { x: 50, y: 25, direction: ScrollDirection.Down, amount: 3n },
+      undefined,
+    );
+    await computer.send("left_click", { ...frameTarget(screen), x: 10, y: 20 });
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("still rejects a coordinate scroll against a stale frame", async () => {
+    const { computer, screen, scroll } = await desktopExecution();
+    await expect(
+      computer.send("scroll", {
+        scrollDirection: "down",
+        x: 10,
+        y: 20,
+        displayFrameId: "stale-frame",
+        refWidth: screen.width,
+      }),
+    ).rejects.toThrow("COMPUTER_STALE_FRAME");
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it("rejects a coordinate-less scroll when the display geometry changed", async () => {
+    const { computer, getScreenSize, scroll } = await desktopExecution();
+    getScreenSize.mockResolvedValue(result({ width: 101, height: 50, scale_factor: 1 }));
+    await expect(
+      computer.send("scroll", { scrollDirection: "down", refWidth: 100 }),
+    ).rejects.toThrow("COMPUTER_STALE_FRAME: the primary display geometry changed");
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it("names the missing screenshot for a coordinate-less scroll before any capture", async () => {
+    const { session, scroll } = driver();
+    const computer = await execution(session);
+    await expect(
+      computer.send("scroll", { scrollDirection: "down", refWidth: 100 }),
+    ).rejects.toThrow(
+      "COMPUTER_INVALID_REQUEST: scroll without coordinates requires a current screenshot",
+    );
+    expect(scroll).not.toHaveBeenCalled();
+  });
 });
 
 async function observedWindowTarget(computer: ComputerExecution) {

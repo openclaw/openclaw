@@ -31,6 +31,7 @@ import { createLazyCuaExecutionResources } from "./execution-resources.js";
 import type { CuaExecutionState } from "./execution-state.js";
 import {
   adoptGeneration,
+  frameCenterPoint,
   issueFrame,
   verifyFrame,
   type CuaDesktopGeometry,
@@ -208,17 +209,26 @@ function clickArgs(
   };
 }
 
+async function liveScreenSize(
+  driver: CuaDriverSession,
+  frameState: CuaFrameState,
+  signal?: AbortSignal,
+): Promise<CuaScreenSize> {
+  const current = screenSize(await driver.getScreenSize(signal));
+  if (driver.generation !== frameState.generation) {
+    frameState.lastFrame = undefined;
+    throw new Error("COMPUTER_STALE_FRAME: the computer driver reconnected; take a new screenshot");
+  }
+  return current;
+}
+
 async function currentFrame(
   driver: CuaDriverSession,
   frameState: CuaFrameState,
   params: CuaComputerActParams,
   signal?: AbortSignal,
 ): Promise<CuaLastFrame> {
-  const current = screenSize(await driver.getScreenSize(signal));
-  if (driver.generation !== frameState.generation) {
-    frameState.lastFrame = undefined;
-    throw new Error("COMPUTER_STALE_FRAME: the computer driver reconnected; take a new screenshot");
-  }
+  const current = await liveScreenSize(driver, frameState, signal);
   return verifyFrame(frameState, params.displayFrameId, current, params.refWidth);
 }
 
@@ -269,8 +279,15 @@ async function handleDesktopAct(
           "COMPUTER_UNSUPPORTED_ACTION: modifier-held scroll is unsupported by cua-driver",
         );
       }
-      const frame = await currentFrame(driver, frameState, desktopParams, signal);
-      const point = scalePoint(frame, desktopParams.x, desktopParams.y, desktopParams.action);
+      const point =
+        desktopParams.x === undefined && desktopParams.y === undefined
+          ? frameCenterPoint(frameState, await liveScreenSize(driver, frameState, signal))
+          : scalePoint(
+              await currentFrame(driver, frameState, desktopParams, signal),
+              desktopParams.x,
+              desktopParams.y,
+              desktopParams.action,
+            );
       const direction = {
         up: ScrollDirection.Up,
         down: ScrollDirection.Down,
