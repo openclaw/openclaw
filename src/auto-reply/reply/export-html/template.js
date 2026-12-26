@@ -27,20 +27,6 @@
   const urlTargetId = urlParams.get("targetId");
   const leafId = urlLeafId || defaultLeafId;
 
-  const toolCallMap = new Map();
-  for (const entry of entries) {
-    if (entry.type === "message" && entry.message.role === "assistant") {
-      const content = entry.message.content;
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          if (block.type === "toolCall") {
-            toolCallMap.set(block.id, { name: block.name, arguments: block.arguments });
-          }
-        }
-      }
-    }
-  }
-
   const labelMap = new Map();
   for (const entry of entries) {
     if (entry.type === "label" && entry.targetId && entry.label) {
@@ -92,6 +78,39 @@
   }
 
   const { roots: tree, nodeMap: treeNodeMap } = buildTree();
+
+  const callByResult = new Map();
+  const stack = tree.map((node) => [node, new Map()]);
+  while (stack.length) {
+    const [node, pending] = stack.pop();
+    const msg = node.entry.type === "message" ? node.entry.message : null;
+    if (msg?.role === "assistant") {
+      for (const block of renderableContentBlocks(msg.content)) {
+        if (block.type === "toolCall" && block.id) {
+          let queue = pending.get(block.id);
+          if (queue?.owner !== msg) {
+            queue = { owner: msg, calls: [], next: 0 };
+            pending.set(block.id, queue);
+          }
+          queue.calls.push(block);
+        }
+      }
+    } else if (msg?.role === "toolResult") {
+      const queue = pending.get(msg.toolCallId);
+      if (queue) {
+        callByResult.set(msg, queue.calls[queue.next]);
+        const next = queue.next + 1;
+        if (next === queue.calls.length) {
+          pending.delete(msg.toolCallId);
+        } else {
+          pending.set(msg.toolCallId, { ...queue, next });
+        }
+      }
+    }
+    for (const child of node.children) {
+      stack.push([child, child === node.children[0] ? pending : new Map(pending)]);
+    }
+  }
 
   function findNewestLeaf(nodeId) {
     const node = treeNodeMap.get(nodeId);
@@ -538,7 +557,7 @@
           );
         }
         if (msg.role === "toolResult") {
-          const toolCall = msg.toolCallId ? toolCallMap.get(msg.toolCallId) : null;
+          const toolCall = callByResult.get(msg);
           if (toolCall) {
             return (
               labelHtml +
@@ -747,17 +766,6 @@
     return extToLang[ext];
   }
 
-  function findToolResult(toolCallId) {
-    return (
-      entries.find(
-        (entry) =>
-          entry.type === "message" &&
-          entry.message.role === "toolResult" &&
-          entry.message.toolCallId === toolCallId,
-      )?.message ?? null
-    );
-  }
-
   function highlightCode(code, lang) {
     try {
       return lang ? hljs.highlight(code, { language: lang }).value : hljs.highlightAuto(code).value;
@@ -796,8 +804,7 @@
       : "";
   }
 
-  function renderToolCall(call) {
-    const result = findToolResult(call.id);
+  function renderToolCall(call, result) {
     const isError = result?.isError || false;
     const statusClass = result ? (isError ? "error" : "success") : "pending";
 
@@ -995,7 +1002,7 @@
         </button>`;
   }
 
-  function renderEntry(entry) {
+  function renderEntry(entry, results) {
     if (isHiddenEntry(entry)) {
       return "";
     }
@@ -1037,7 +1044,7 @@
 
         for (const block of contentBlocks) {
           if (block.type === "toolCall") {
-            html += renderToolCall(block);
+            html += renderToolCall(block, results.get(block));
           }
         }
 
@@ -1271,12 +1278,12 @@
 
   const entryCache = new Map();
 
-  function renderEntryToNode(entry) {
+  function renderEntryToNode(entry, results) {
     if (entryCache.has(entry.id)) {
       return entryCache.get(entry.id).cloneNode(true);
     }
 
-    const html = renderEntry(entry);
+    const html = renderEntry(entry, results);
     if (!html) {
       return null;
     }
@@ -1285,7 +1292,7 @@
     template.innerHTML = html;
     const node = template.content.firstElementChild;
 
-    if (node) {
+    if (node && !node.querySelector(".tool-execution")) {
       entryCache.set(entry.id, node.cloneNode(true));
     }
     return node;
@@ -1303,8 +1310,15 @@
     const messagesEl = document.getElementById("messages");
     const fragment = document.createDocumentFragment();
 
+    const results = new Map();
     for (const entry of path) {
-      const node = renderEntryToNode(entry);
+      const call = callByResult.get(entry.message);
+      if (call) {
+        results.set(call, entry.message);
+      }
+    }
+    for (const entry of path) {
+      const node = renderEntryToNode(entry, results);
       if (node) {
         fragment.appendChild(node);
       }
