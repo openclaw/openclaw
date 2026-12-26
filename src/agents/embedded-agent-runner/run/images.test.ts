@@ -891,6 +891,22 @@ describe("persisted image replay", () => {
   beforeEach(() => {
     workspaceDir = tempDirs.make("openclaw-replay-");
   });
+  it("keeps the original HEIC on replay even when conversion becomes available", async () => {
+    const data = await fs.readFile(
+      new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      "base64",
+    );
+    const block = { ...image(data), mimeType: "image/heic" };
+    const message = persistedMessage([block], [{ kind: "image" }]);
+    const session = { ...options(), imageSessionKey: workspaceDir };
+    const first = await hydratePromptMediaMessages([structuredClone(message)], session);
+    expect(contentOf(first[0])).toContainEqual(block);
+    const next = await hydratePromptMediaMessages([structuredClone(message)], {
+      ...session,
+      model: { ...session.model, api: "openai-chatgpt-responses" },
+    });
+    expect(contentOf(next[0])).toContainEqual(block);
+  });
   it("keeps omitted images omitted and resized inline images included on later requests", async () => {
     const imagePath = path.join(workspaceDir, "late.png");
     const inline = image(createSolidPngBuffer(40, 100, { r: 255, g: 0, b: 0 }).toString("base64"));

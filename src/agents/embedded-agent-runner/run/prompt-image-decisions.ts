@@ -42,7 +42,11 @@ export async function resolvePromptImageDecisions(params: {
   messageIndex: number;
   media: readonly MediaFact[];
   existingImages: ImageContent[];
-  load: (media: readonly MediaFact[], existingImages: ImageContent[]) => Promise<ImageResolution>;
+  load: (
+    media: readonly MediaFact[],
+    existingImages: ImageContent[],
+    previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
+  ) => Promise<ImageResolution>;
 }): Promise<ImageResolution> {
   const key = JSON.stringify([
     Reflect.get(params.message, "idempotencyKey") ?? [
@@ -73,6 +77,9 @@ export async function resolvePromptImageDecisions(params: {
         )
       : params.media,
     params.existingImages,
+    previous
+      ? (image, part) => previous.hashes.get(part)?.has(imageHash(image)) === true
+      : undefined,
   );
   if (!previous) {
     const hashes = new Map<number | null, Set<string>>();

@@ -310,6 +310,7 @@ export async function detectAndLoadPromptImages(
     userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
     media?: readonly MediaFact[];
     existingImages?: ImageContent[];
+    previouslyIncluded?: (image: ImageContent, part: number | null) => boolean;
     existingImageFactIndexes?: readonly ImageFactIndex[];
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
@@ -464,7 +465,9 @@ export async function detectAndLoadPromptImages(
     counts.loadedCount++;
     return image;
   };
-  const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}`;
+  const convertHeic =
+    params.model.api === "openai-chatgpt-responses" || params.model.api === "openai-responses";
+  const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}${convertHeic ? "-responses" : ""}`;
   const promptImages: PromptImageEntry[] = [];
   const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
@@ -477,13 +480,17 @@ export async function detectAndLoadPromptImages(
       : undefined;
     const existing = takeExisting(slot.factIndex, slot.kind === "inline");
     if (derivative && ref) {
-      promptImages.push({
-        image: { type: "image", data: derivative.toString("base64"), mimeType: "image/jpeg" },
-        factIndex: ref.factIndex,
-        derivative: true,
-      });
-      counts.loadedCount++;
-      continue;
+      const image: ImageContent = {
+        type: "image",
+        data: derivative.toString("base64"),
+        mimeType: "image/jpeg",
+      };
+      // Another session may have cached a conversion after this one sent the original.
+      if (!params.previouslyIncluded || params.previouslyIncluded(image, ref.factIndex)) {
+        promptImages.push({ image, factIndex: ref.factIndex, derivative: true });
+        counts.loadedCount++;
+        continue;
+      }
     }
     if (existing) {
       promptImages.push(existing);
@@ -522,11 +529,10 @@ export async function detectAndLoadPromptImages(
       sanitized.push({ image: entry.image, factIndex: entry.factIndex });
       continue;
     }
-    const result = await sanitizeImageBlocks(
-      [entry.image],
-      "prompt:images",
-      entry.factIndex === null ? imageSanitization : structuredImageSanitization,
-    );
+    const result = await sanitizeImageBlocks([entry.image], "prompt:images", {
+      ...(entry.factIndex === null ? imageSanitization : structuredImageSanitization),
+      convertHeic: convertHeic && !params.previouslyIncluded?.(entry.image, entry.factIndex),
+    });
     const image = result.images[0];
     if (image) {
       sanitized.push({
@@ -571,7 +577,7 @@ export function formatPromptImageHydrationError(
 type PromptMediaOptions = {
   workspaceDir: string;
   agentWorkspaceDir?: string;
-  model: { input?: string[] };
+  model: { input?: string[]; api?: string };
   maxBytes?: number;
   maxDimensionPx?: number;
   workspaceOnly?: boolean;
@@ -738,12 +744,17 @@ async function materializePromptMediaMessages(
       ? message.content
       : [{ type: "text" as const, text: message.content }];
     const existingImages = content.filter((block): block is ImageContent => block.type === "image");
-    const load = (media: readonly MediaFact[], inlineImages: ImageContent[]) =>
+    const load = (
+      media: readonly MediaFact[],
+      inlineImages: ImageContent[],
+      previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
+    ) =>
       detectAndLoadPromptImages({
         ...options,
         prompt: "",
         media,
         existingImages: inlineImages,
+        previouslyIncluded,
         existingImageFactIndexes: readPersistedImageBlockFactIndexes(message),
         mediaImageLayout,
       });
@@ -876,11 +887,12 @@ export async function hydratePromptMediaMessages(
 export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
+    modelApi?: string;
   },
 ): Promise<ProviderContext> {
   const messages = await materializePromptMediaMessages(params.context.messages as AgentMessage[], {
     ...params,
-    model: { input: ["text", "image"] },
+    model: { input: ["text", "image"], api: params.modelApi },
     provider: true,
   });
   params.signal?.throwIfAborted();

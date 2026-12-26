@@ -25,6 +25,7 @@ export type ImageOmissionReason =
 
 type ToolImageSanitizationOptions = ImageSanitizationLimits & {
   verifyDecodability?: boolean;
+  convertHeic?: boolean;
   onOmission?: (reason: ImageOmissionReason) => void;
 };
 
@@ -212,7 +213,8 @@ export async function sanitizeContentBlocksImages(
       const mimeType = inferredMimeType ?? block.mimeType;
       const fileName = inferImageFileName({ block, label });
       const verifyDecodability = opts.verifyDecodability;
-      const requiresJpeg = /^image\/hei[cf](?:-sequence)?(?:\s*;|$)/i.test(mimeType);
+      const requiresJpeg =
+        opts.convertHeic === true && /^image\/hei[cf](?:-sequence)?(?:\s*;|$)/i.test(mimeType);
       const resized = await (async (): Promise<{ base64: string; mimeType: string }> => {
         const cacheKey = verifyDecodability
           ? `${(prepared.digest ??= createHash("sha256").update(canonicalData).digest("base64url"))}:${maxDimensionPx}:${maxBytes}:${requiresJpeg}`
@@ -282,6 +284,13 @@ export async function sanitizeContentBlocksImages(
                 return { base64: canonicalData, mimeType };
               }
               throw err;
+            }
+            // Some decoders return a single tile from a HEIF grid as a valid JPEG.
+            if (requiresJpeg && meta && side >= maxDim) {
+              const decoded = readImageMetadataFromHeader(candidateBuffer);
+              if (decoded?.width !== meta.width || decoded.height !== meta.height) {
+                throw new Error("Incomplete HEIC conversion");
+              }
             }
             if (smallestSize === undefined || candidateBuffer.byteLength < smallestSize) {
               smallestSize = candidateBuffer.byteLength;
