@@ -34,7 +34,7 @@ suite.define(() => {
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, selectedSessionKey));
         if (width === 390) {
-          await navigationDrawerToggle(page).click();
+          await navigationDrawerToggle(page).press("Enter");
         }
         const link = page.locator(
           `.sidebar-recent-session[data-session-key="${sessionKey}"] .sidebar-recent-session__link`,
@@ -56,9 +56,10 @@ suite.define(() => {
         }
         const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
         await page.mouse.move(point.x, point.y);
+        await card.waitFor({ state: "visible" });
         await page.mouse.down();
         try {
-          await card.waitFor({ state: "visible" });
+          await card.waitFor({ state: "detached" });
           expect(
             await link.evaluate((element, coordinates) => {
               const hit = document.elementFromPoint(coordinates.x, coordinates.y);

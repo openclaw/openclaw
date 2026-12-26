@@ -48,6 +48,7 @@ const documentPayload: ControlUiBootstrapConfig = {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  window.localStorage.clear();
   document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
 });
 
@@ -219,3 +220,38 @@ it.each(["cookie", "retired", "replacement", "newer", "aborted"] as const)(
     }
   },
 );
+
+it("keeps disabled unseeded favicon layouts stable and reserves slots synchronously when seeded or cached enabled", async () => {
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ basePath: "", automaticallyFetchFavicons: false }))
+    .mockResolvedValueOnce(Response.json({ basePath: "", automaticallyFetchFavicons: true }));
+
+  const unseededDisabled = setup();
+  const observedSlots: boolean[] = [unseededDisabled.current.linkFaviconSlots];
+  unseededDisabled.subscribe((next) => observedSlots.push(next.linkFaviconSlots));
+  expect(unseededDisabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(unseededDisabled.current.linkFaviconSlots).toBe(false);
+
+  await unseededDisabled.refresh();
+  expect(unseededDisabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(unseededDisabled.current.linkFaviconSlots).toBe(false);
+  expect(observedSlots).toEqual([false, false]);
+
+  const afterDisabled = setup();
+  expect(afterDisabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(afterDisabled.current.linkFaviconSlots).toBe(false);
+
+  await afterDisabled.refresh();
+  expect(afterDisabled.current.automaticallyFetchFavicons).toBe(true);
+  expect(afterDisabled.current.linkFaviconSlots).toBe(true);
+
+  const cachedEnabled = setup();
+  expect(cachedEnabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(cachedEnabled.current.linkFaviconSlots).toBe(true);
+
+  window.localStorage.clear();
+  documentConfig({ ...documentPayload, automaticallyFetchFavicons: true });
+  const seededEnabled = setup();
+  expect(seededEnabled.current.automaticallyFetchFavicons).toBe(true);
+  expect(seededEnabled.current.linkFaviconSlots).toBe(true);
+});

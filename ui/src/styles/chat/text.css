@@ -739,19 +739,14 @@
 
 .chat-text :where(.markdown-link-favicon) {
   display: inline-block;
-  visibility: hidden;
   width: 1em;
   height: 1em;
   margin-inline-end: 0.3em;
   vertical-align: -0.12em;
 }
 
-.chat-text :where(.markdown-link-favicon.is-loaded) {
-  visibility: visible;
-}
-
-.chat-text :where(.markdown-link-favicon[data-link-favicon-state="failed"]) {
-  display: none;
+.chat-text :where(.markdown-link-favicon:not(.is-loaded)) {
+  background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M2 12h20M12 2a4 10 0 0 0 0 20 4 10 0 0 0 0-20 10 10 0 0 0 0 20 10 10 0 0 0 0-20' fill='none' stroke='%23888' stroke-width='2'/></svg>");
 }
 
 .chat-text :where(a:has(> .markdown-link-favicon.is-loaded)) {
@@ -845,8 +840,13 @@
 :is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
   a.markdown-session-link {
   position: relative;
-  display: inline;
-  padding: 0.1em 0.2em;
+  display: inline-block;
+  max-width: min(28em, 100%);
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+  padding: 0.08em 0.45em;
   padding-inline-start: 1.5em;
   border: 0;
   border-radius: var(--radius-sm);
@@ -856,8 +856,6 @@
   font-family: var(--mono);
   font-size: 0.9em;
   text-decoration: none;
-  overflow-wrap: anywhere;
-  word-break: break-word;
 
   &::before {
     content: "";
@@ -881,15 +879,9 @@
   }
 
   &:where(.markdown-session-link--titled) {
-    display: inline-block;
-    max-width: min(28em, 100%);
-    padding: 0.08em 0.45em;
-    padding-inline-start: 1.5em;
     background: var(--accent-subtle);
     font-family: var(--font-body);
     font-weight: 600;
-    line-height: 1.25;
-    white-space: nowrap;
   }
 }
 
@@ -902,15 +894,7 @@
   height: 100%;
 }
 
-:is(
-    .chat-composer-editor,
-    .chat-text,
-    .sidebar-markdown,
-    .chat-reply-attribution,
-    .chat-question-panel__source
-  )
-  .markdown-session-link--titled
-  > .session-label {
+.markdown-session-link--titled > .session-label {
   display: inline-block;
   max-width: 100%;
   overflow-x: clip;
@@ -1002,7 +986,7 @@
   display: inline-grid;
 }
 
-.chat-reply-attribution--forwarded .session-label {
+.chat-reply-attribution--forwarded :where(.session-label) {
   display: block;
 
   &::first-letter {

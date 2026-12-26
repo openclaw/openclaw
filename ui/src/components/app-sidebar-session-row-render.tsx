@@ -216,6 +216,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     ),
   );
   const [rename, setRename] = createSignal<SidebarRecentSession | null>(null);
+  const href = createMemo(() => host().sidebarSessionHref(session()));
+  const opening = createMemo(() => host().pendingSessionHref === href());
   const Link = dynamic(() => (rename() ? "div" : "a"));
   const cancelRename = () => setRename(null);
   let rowElement: HTMLDivElement;
@@ -242,7 +244,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--single-line":
             team() || (!subtitle() && !session().channelPresentation),
           "sidebar-session--archived": session().archived,
-          "sidebar-recent-session--active": highlighted(),
+          "sidebar-recent-session--active": highlighted() || opening(),
           "sidebar-recent-session--selected": host().selectedSessionKeys.has(session().key),
           "session-row-host--pinned": personallyPinned(),
           "session-row-host--running": running(),
@@ -289,7 +291,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     >
       <Link
         ref={(element: HTMLElement) => (controls.link = element)}
-        href={rename() ? undefined : host().sidebarSessionHref(session())}
+        href={rename() ? undefined : href()}
         class="sidebar-recent-session__link"
         draggable="false"
         aria-current={highlighted() ? "page" : undefined}

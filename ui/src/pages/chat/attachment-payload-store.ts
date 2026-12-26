@@ -40,6 +40,22 @@ export function getChatAttachmentDataUrl(attachment: ChatAttachment): string | n
   return attachment.dataUrl ?? payloads.get(attachment.id)?.dataUrl ?? null;
 }
 
+export function recordAttachmentImageSize(attachment: ChatAttachment, image: HTMLImageElement) {
+  const payload = payloads.get(attachment.id);
+  if (
+    payload &&
+    image.getAttribute("src") === (attachment.previewUrl ?? payload.previewUrl) &&
+    image.naturalWidth &&
+    image.naturalHeight
+  ) {
+    payload.imageSize = { width: image.naturalWidth, height: image.naturalHeight };
+  }
+}
+
+export function getAttachmentImageSize(attachment: ChatAttachment) {
+  return payloads.get(attachment.id)?.imageSize;
+}
+
 export function getChatAttachmentVideoPosterUrl(
   attachment: ChatAttachment,
 ): Promise<string | null> | null {
@@ -171,7 +187,7 @@ export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachme
     }
     releaseVideoPoster(payload);
     if (payload.previewUrl) {
-      payloads.set(id, { previewUrl: payload.previewUrl });
+      payloads.set(id, { previewUrl: payload.previewUrl, imageSize: payload.imageSize });
     } else {
       payloads.delete(id);
     }

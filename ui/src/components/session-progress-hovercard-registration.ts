@@ -1,3 +1,4 @@
+import { listen } from "../lib/reactive/listener.ts";
 import {
   hovercardBootstrapIntentActive,
   LazyHovercardBootstrap,
@@ -48,9 +49,22 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
   if (!target || !bootstrap.providerFor(target)) {
     return;
   }
-  await bootstrap.define();
   const eventTarget = event.target;
+  const sidebar = target.matches(".sidebar-recent-session");
   if (
+    sidebar &&
+    trigger === "focus" &&
+    !(eventTarget instanceof HTMLElement && eventTarget.matches(":focus-visible"))
+  ) {
+    return;
+  }
+  let pressed = false;
+  if (sidebar) {
+    listen(target, "pointerdown", () => (pressed = true), { capture: true, once: true });
+  }
+  await bootstrap.define();
+  if (
+    pressed ||
     !(eventTarget instanceof EventTarget) ||
     !target.isConnected ||
     !hovercardBootstrapIntentActive(target, trigger, true)

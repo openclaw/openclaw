@@ -118,7 +118,9 @@ export function MessageMarkdown(props: MessageMarkdownProps) {
             onOpenImage={props.onOpenImage}
             direction={detectTextDirection(props.media?.text ?? presentation().source)}
             elementRef={elementRef}
-            fetchLinkFavicon={props.options.fetchLinkFavicon}
+            fetchLinkFavicon={
+              props.options.isStreaming ? undefined : props.options.fetchLinkFavicon
+            }
           />
         )}
       </TextDisclosure>
