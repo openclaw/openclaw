@@ -75,6 +75,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -2025,22 +2026,23 @@ class MainViewModel internal constructor(
       try {
         var unsupportedCount = 0
         var metadataReadFailed = false
-        val loaded =
-          uris.take(CHAT_COMPOSER_MAX_ATTACHMENTS).mapNotNull { uri ->
-            try {
-              load(uri)
-            } catch (err: CancellationException) {
-              throw err
-            } catch (_: AttachmentMetadataReadException) {
-              metadataReadFailed = true
-              null
-            } catch (_: UnsupportedSharedAttachmentException) {
-              unsupportedCount += 1
-              null
-            } catch (_: Exception) {
-              null
-            }
+        val loaded = mutableListOf<PendingAttachment>()
+        for (uri in uris) {
+          if (loaded.size == CHAT_COMPOSER_MAX_ATTACHMENTS) break
+          ensureActive()
+          try {
+            loaded += load(uri)
+          } catch (err: CancellationException) {
+            throw err
+          } catch (_: AttachmentMetadataReadException) {
+            metadataReadFailed = true
+          } catch (_: UnsupportedSharedAttachmentException) {
+            unsupportedCount += 1
+          } catch (_: Exception) {
+            continue
           }
+        }
+        ensureActive()
         chatComposerState.completeMediaImport(
           importId = importId,
           candidates = loaded,

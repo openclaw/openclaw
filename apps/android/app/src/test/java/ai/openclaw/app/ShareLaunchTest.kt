@@ -48,6 +48,11 @@ class ShareLaunchTest {
       }
 
     assertSame(cancelled, error)
+    val typeError =
+      assertThrows(CancellationException::class.java) {
+        parseShareLaunchIntent(intent.setType("application/pdf")) { throw cancelled }
+      }
+    assertSame(cancelled, typeError)
   }
 
   @Test
@@ -237,16 +242,16 @@ class ShareLaunchTest {
   @Test
   fun acceptsCuratedDocumentShare() {
     val document = Uri.parse("content://docs/shared/report")
-    val parsed =
-      parseShare(
-        Intent(Intent.ACTION_SEND)
-          .setType("application/pdf")
-          .putExtra(Intent.EXTRA_STREAM, document),
-      )
-
-    requireNotNull(parsed)
-    assertEquals(listOf(SharedAttachmentKind.Document), parsed.attachments.map(SharedAttachment::kind))
-    assertEquals("application/pdf", parsed.attachments.single().mimeType)
+    val intent = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, document)
+    val resolvers = listOf<(Uri) -> String?>({ null }, { throw SecurityException("MIME lookup unavailable") })
+    for (resolveMimeType in resolvers) {
+      val parsed =
+        requireNotNull(
+          parseShareLaunchIntent(intent, resolveMimeType) { throw AssertionError("Concrete PDF should not require a name") },
+        )
+      assertEquals(listOf(SharedAttachment(document, SharedAttachmentKind.Document, "application/pdf")), parsed.attachments)
+      assertEquals(0, parsed.droppedAttachmentCount)
+    }
   }
 
   @Test

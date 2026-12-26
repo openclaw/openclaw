@@ -104,6 +104,17 @@ class ChatAttachmentImportTest {
       val owner = ChatComposerOwner("gateway-a", "main", "main")
       val document = registerDocument(ReadCase("omitted", 144L * 1024 * 1024, 144L * 1024 * 1024))
       val text = registerDocument(ReadCase("unsupported", 8, 8), name = "note.txt", mimeType = "text/plain")
+
+      suspend fun importBatch(uris: List<Uri>) {
+        model.chatComposerState.clearAttachmentOmission(owner)
+        val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
+        requireNotNull(
+          model.importChatComposerAttachments(owner, authorization, "main", uris) { uri ->
+            loadPickedMediaOrDocumentAttachment(app.contentResolver, uri)
+          },
+        ).join()
+      }
+
       try {
         model.chatComposerState.textDrafts[owner] = "Keep this draft"
         val batches =
@@ -112,13 +123,7 @@ class ChatAttachmentImportTest {
             listOf(text.uri, document.uri) to ChatComposerAttachmentNotice.MixedOmissions,
           )
         for ((uris, expected) in batches) {
-          model.chatComposerState.clearAttachmentOmission(owner)
-          val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
-          requireNotNull(
-            model.importChatComposerAttachments(owner, authorization, "main", uris) { uri ->
-              loadPickedMediaOrDocumentAttachment(app.contentResolver, uri)
-            },
-          ).join()
+          importBatch(uris)
 
           assertEquals(0L, document.stream.bytesRead)
           assertFalse(model.chatComposerState.hasPendingImport(owner))
@@ -130,6 +135,17 @@ class ChatAttachmentImportTest {
           assertEquals("Keep this draft", model.chatComposerState.textDrafts[owner])
           assertEquals(0L, text.stream.bytesRead)
         }
+
+        val allowed = (1..9).map { registerDocument(ReadCase("allowed-$it", it.toLong(), it.toLong()), name = "$it.pdf") }
+        importBatch(listOf(text.uri) + allowed.map { it.uri })
+        val staged = requireNotNull(model.chatComposerState.attachments.value[owner])
+        assertEquals((1..8).map { "$it.pdf" }, staged.map { it.fileName })
+        assertEquals((1L..8L).toList() + 0L, allowed.map { it.stream.bytesRead })
+        assertEquals(0L, allowed.last().stream.readCalls)
+        assertEquals(0L, text.stream.bytesRead)
+        assertEquals(ChatComposerAttachmentNotice.MixedOmissions, model.chatComposerState.attachmentNotices.value[owner])
+        assertFalse(model.chatComposerState.hasPendingImport(owner))
+        assertEquals("Keep this draft", model.chatComposerState.textDrafts[owner])
       } finally {
         models.clear()
       }

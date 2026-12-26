@@ -146,15 +146,19 @@ internal fun parseShareLaunchIntent(
   var metadataReadFailed = false
   for (uri in validUris) {
     if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) break
-    val mimeType =
+    val providerMimeType =
       try {
-        sharedAttachmentMimeTypeForAdmission(resolveMimeType(uri), intent.type) { resolveDisplayName(uri) }
+        resolveMimeType(uri)
       } catch (error: CancellationException) {
         throw error
+      } catch (_: Exception) {
+        null
+      }
+    val mimeType =
+      try {
+        sharedAttachmentMimeTypeForAdmission(providerMimeType, intent.type) { resolveDisplayName(uri) }
       } catch (_: AttachmentMetadataReadException) {
         metadataReadFailed = true
-        continue
-      } catch (_: Exception) {
         continue
       }
     val kind = sharedAttachmentKindForMimeType(mimeType)
