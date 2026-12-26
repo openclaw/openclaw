@@ -7,9 +7,8 @@ import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import {
-  recordAttachmentImageSize,
-  getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
+  recordAttachmentImageSize,
 } from "../attachment-payload-store.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -24,10 +23,6 @@ registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-function imageSource(attachment: ChatAttachment) {
-  return getChatAttachmentDataUrl(attachment) || getChatAttachmentPreviewUrl(attachment);
-}
-
 function AttachmentImage(props: {
   attachment: ChatAttachment;
   alt: string;
@@ -35,7 +30,7 @@ function AttachmentImage(props: {
   controls: ChatAttachmentControlsProps;
   buttonRef?: (element: HTMLButtonElement) => void;
 }) {
-  const src = () => imageSource(props.attachment);
+  const src = () => getChatAttachmentPreviewUrl(props.attachment);
   const loaded = (event: Event & { currentTarget: HTMLImageElement }) =>
     recordAttachmentImageSize(props.attachment, event.currentTarget);
   return (
@@ -214,7 +209,7 @@ function AttachmentTile(props: {
                   }
                 />
               ) : reading() ? undefined : att().mimeType.startsWith("image/") &&
-                imageSource(att()) ? (
+                getChatAttachmentPreviewUrl(att()) ? (
                 <AttachmentImage
                   attachment={att()}
                   alt={att().fileName?.trim() || t("chat.composer.attachmentPreview")}

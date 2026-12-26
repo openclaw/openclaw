@@ -43,8 +43,8 @@ export function getChatAttachmentDataUrl(attachment: ChatAttachment): string | n
 export function recordAttachmentImageSize(attachment: ChatAttachment, image: HTMLImageElement) {
   const payload = payloads.get(attachment.id);
   if (
-    payload?.dataUrl &&
-    image.getAttribute("src") === payload.dataUrl &&
+    payload &&
+    image.getAttribute("src") === (attachment.previewUrl ?? payload.previewUrl) &&
     image.naturalWidth &&
     image.naturalHeight
   ) {
@@ -53,10 +53,7 @@ export function recordAttachmentImageSize(attachment: ChatAttachment, image: HTM
 }
 
 export function getAttachmentImageSize(attachment: ChatAttachment) {
-  const payload = payloads.get(attachment.id);
-  return payload && payload.dataUrl === getChatAttachmentDataUrl(attachment)
-    ? payload.imageSize
-    : undefined;
+  return payloads.get(attachment.id)?.imageSize;
 }
 
 export function getChatAttachmentVideoPosterUrl(
@@ -190,7 +187,7 @@ export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachme
     }
     releaseVideoPoster(payload);
     if (payload.previewUrl) {
-      payloads.set(id, { previewUrl: payload.previewUrl });
+      payloads.set(id, { previewUrl: payload.previewUrl, imageSize: payload.imageSize });
     } else {
       payloads.delete(id);
     }

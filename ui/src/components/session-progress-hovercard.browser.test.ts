@@ -98,7 +98,7 @@ it("sweeps across sibling sidebar rows, dismisses on click without reopening, an
   ]);
 
   const h = createHovercard({ sessionKey: "agent:research:alpha", card: null, browser: true });
-  h.provider.lookupSidebarRow = (key) => rowsByKey.get(key) ?? null;
+  h.provider.lookupSidebarRow = (key) => rowsByKey.get(key);
 
   const makeRow = (key: string, label: string, top: number) => {
     const row = document.createElement("div");

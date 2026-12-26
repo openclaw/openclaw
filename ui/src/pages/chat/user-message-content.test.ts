@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
@@ -17,30 +17,37 @@ function buildAttachmentContent(
 }
 
 describe("buildUserChatMessageContentBlocks", () => {
-  it("uses the decoded paste size only for the matching image", () => {
-    const attachment = { id: "pasted-portrait", mimeType: "image/png", fileName: "scene.png" };
-    const register = (dataUrl: string) =>
-      registerChatAttachmentPayload({
-        attachment,
-        dataUrl,
-        file: new File([], attachment.fileName),
-      });
-    const image = document.createElement("img");
-    image.src = "data:image/png;base64,QQ==";
-    Object.defineProperties(image, {
-      naturalWidth: { value: 720 },
-      naturalHeight: { value: 1280 },
+  it.each(["pasted", "restored"])("sends the decoded size of a %s image", (origin) => {
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:portrait");
+    vi.spyOn(URL, "revokeObjectURL").mockReturnValue(undefined);
+    onTestFinished(() => {
+      vi.restoreAllMocks();
     });
+    const dataUrl = "data:image/png;base64,QQ==";
+    const metadata = { id: `${origin}-portrait`, mimeType: "image/png", fileName: "scene.png" };
+    const register = () =>
+      registerChatAttachmentPayload({ attachment: metadata, dataUrl, file: new File([], "") });
+    const attachment = origin === "pasted" ? register() : { ...metadata, dataUrl };
+    const preview = (src: string) => {
+      const image = document.createElement("img");
+      image.src = src;
+      Object.defineProperties(image, {
+        naturalWidth: { value: 720 },
+        naturalHeight: { value: 1280 },
+      });
+      return image;
+    };
     try {
-      register(image.src);
-      recordAttachmentImageSize(attachment, image);
+      const url = getChatAttachmentPreviewUrl(attachment);
+      recordAttachmentImageSize(attachment, preview("blob:another-image"));
+      expect(buildAttachmentContent([attachment])?.[0]).not.toHaveProperty("width");
+      recordAttachmentImageSize(attachment, preview(url!));
       expect(buildAttachmentContent([attachment])?.[0]).toMatchObject({
         type: "image",
         width: 720,
         height: 1280,
       });
-      register("data:image/png;base64,Qg==");
-      recordAttachmentImageSize(attachment, image);
+      register();
       expect(buildAttachmentContent([attachment])?.[0]).not.toHaveProperty("width");
     } finally {
       releaseChatAttachmentPayloads([attachment]);
