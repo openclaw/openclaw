@@ -1997,6 +1997,12 @@ it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () =
 });
 
 const historyCuts = [
+  ["Rewind to here", "tool only", "Chat"],
+  ["Fork from here", "tool only", "Chat"],
+  ["Rewind to here", "mixed reply", "Chat"],
+  ["Fork from here", "mixed reply", "Chat"],
+  ["Rewind to here", "mixed reply", "Find"],
+  ["Fork from here", "mixed reply", "Find"],
   ["Rewind to here", "links", "Chat"],
   ["Fork from here", "links", "Chat"],
   ["Rewind to here", "earlier", "Chat"],
@@ -2006,13 +2012,19 @@ const historyCuts = [
 ];
 it.each(historyCuts)(
   "checks the saved history cut for %s at %s in %s after a late save",
-  async (action, entryId, view) => {
+  async (action, scenario, view) => {
     await page.viewport(390, 820);
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:820px;width:100%";
     document.body.append(fixture);
-    const paneId = `talk-cut-${action}-${entryId}-${view}`;
+    const paneId = `talk-cut-${action}-${scenario}-${view}`;
     const requests: string[] = [];
+    const mixed = scenario === "mixed reply";
+    const toolOnly = scenario === "tool only";
+    const voiceCut = mixed || toolOnly;
+    const entryId = voiceCut ? "voice:call:1" : scenario;
+    const progress = "Checking the latest headlines.";
+    const question = "Focus on Europe.";
     const props = createChatProps({
       paneId,
       transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
@@ -2033,14 +2045,24 @@ it.each(historyCuts)(
           content: "Hidden activity",
           __openclaw: { id: "quiet", silentTurnActivity: true },
         },
-        { role: "user", content: "Add links.", __openclaw: { id: "links" } },
-        { role: "user", content: "Focus on Europe.", __openclaw: { id: "voice:call:1" } },
+        voiceCut
+          ? {
+              role: "assistant",
+              stopReason: "toolUse",
+              content: [
+                ...(mixed ? [{ type: "text", text: progress }] : []),
+                { type: "toolCall", id: "news-search", name: "web_search", arguments: {} },
+              ],
+              __openclaw: { id: "checking" },
+            }
+          : { role: "user", content: "Add links.", __openclaw: { id: "links" } },
+        { role: "user", content: question, __openclaw: { id: "voice:call:1" } },
       ],
       readRealtimeTalkConversation: () => [
         {
           id: "rt-1",
           role: "user",
-          text: "Focus on Europe.",
+          text: question,
           isStreaming: false,
           transcriptId: "voice:call:1",
           afterMessageId: "quiet",
@@ -2051,16 +2073,22 @@ it.each(historyCuts)(
     const texts = () => [...fixture!.querySelectorAll(".chat-text")];
     await expect
       .poll(() => texts().map((e) => e.textContent?.trim()))
-      .toEqual(["Earlier question.", "Earlier news.", "Focus on Europe.", "Add links."]);
+      .toEqual([
+        "Earlier question.",
+        "Earlier news.",
+        question,
+        ...(toolOnly ? [] : [mixed ? progress : "Add links."]),
+      ]);
+    const query = voiceCut ? question : scenario === "earlier" ? "Earlier question." : "Add links.";
     if (view === "Find") {
       const search = getTranscriptState(paneId).search;
       search.toggle();
-      search.setQuery(compileTranscriptSearch("Add links."));
+      search.setQuery(compileTranscriptSearch(query));
       renderChatPropsInto(fixture, props);
-      await expect.poll(() => texts().map((e) => e.textContent?.trim())).toEqual(["Add links."]);
+      await expect.poll(() => texts().map((e) => e.textContent?.trim())).toEqual([query]);
     }
     const target = texts()
-      .at(entryId === "earlier" ? 0 : -1)!
+      .find((e) => e.textContent?.trim() === query)!
       .closest<HTMLElement>(".chat-bubble")!;
     target.dispatchEvent(
       new MouseEvent("contextmenu", {
@@ -2077,30 +2105,32 @@ it.each(historyCuts)(
       );
     await expect.poll(menuAction).toBeTruthy();
     menuAction()!.click();
-    if (entryId === "earlier") {
-      // A filtered heartbeat before this cut does not move any visible turn across it.
+    if (entryId === "earlier" || toolOnly) {
+      // Neither a filtered heartbeat nor a standalone tool is a visible conversation turn.
       if (action.startsWith("Fork")) {
-        expect(requests).toEqual(["fork:earlier"]);
+        expect(requests).toEqual(["fork:" + entryId]);
       } else {
         expect(document.querySelector(".chat-confirm-popover input")).not.toBeNull();
         document.querySelector<HTMLButtonElement>(".chat-confirm-popover__yes")!.click();
-        expect(requests).toEqual(["rewind:earlier"]);
+        expect(requests).toEqual(["rewind:" + entryId]);
       }
       return;
     }
     expect(requests).toEqual([]);
     const dialog = document.querySelector<HTMLElement>(".chat-confirm-popover")!;
     expect(dialog.textContent).not.toContain("Hidden activity");
-    expect(dialog.textContent).toContain("Earlier news.");
+    expect(dialog.textContent).toContain(mixed ? progress : "Earlier news.");
     expect(dialog.querySelector<HTMLElement>('[role="region"]')?.tabIndex).toBe(0);
-    expect(dialog.textContent).toContain("Focus on Europe.");
-    expect(dialog.textContent).toContain("Add links.");
+    expect(dialog.textContent).toContain(question);
+    if (!mixed) {
+      expect(dialog.textContent).toContain("Add links.");
+    }
     expect(dialog.querySelector("input")).toBeNull();
     dialog.querySelector<HTMLButtonElement>(".chat-confirm-popover__cancel")!.click();
     expect(requests).toEqual([]);
     menuAction()!.click();
     document.querySelector<HTMLButtonElement>(".chat-confirm-popover__yes")!.click();
-    expect(requests).toEqual([action.startsWith("Fork") ? "fork:links" : "rewind:links"]);
+    expect(requests).toEqual([(action.startsWith("Fork") ? "fork:" : "rewind:") + entryId]);
   },
 );
 

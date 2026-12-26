@@ -626,8 +626,8 @@ export function projectChatTranscript(
     : {
         saved: props.messages,
         displayed: talkHistory.messages,
-        get visible() {
-          return getFullTranscript().index.messageRowKeysById;
+        get groups() {
+          return getFullTranscript().chain.transcriptItems.flatMap(chatItemGroups);
         },
       };
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
