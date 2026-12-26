@@ -4,7 +4,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
 // @vitest-environment jsdom
-import { createRealtimeTalkConversationState } from "./conversation-state.ts";
+import { createRealtimeTalkConversationState, visibleTalkCaptions } from "./conversation-state.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
 import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { RealtimeTalkSession } from "./session.ts";
@@ -57,15 +57,22 @@ function createCall(
     return method === "talk.client.create"
       ? {
           provider: "openai",
+          model: "gpt-live-1",
           transport: "webrtc",
           voiceSessionId: `voice-${++nextVoiceSession}`,
           clientSecret: "test-secret",
         }
       : { ok: true };
   });
+  type Listener = (frame: { event: string; payload: unknown }) => void;
+  const listeners = new Set<Listener>();
+  const addEventListener = (listener: Listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
   const onStatus = vi.fn();
   const session = new RealtimeTalkSession(
-    { request } as unknown as GatewayBrowserClient,
+    { request, addEventListener } as unknown as GatewayBrowserClient,
     "agent:main:main",
     {
       onStatus,
@@ -87,9 +94,35 @@ function createCall(
     request,
     requests,
     onStatus,
+    listeners,
+    gatewaySpeech: (
+      role: "user" | "assistant",
+      text: string,
+      isFinal: boolean,
+      voiceSessionId = "voice-1",
+    ) => {
+      for (const listener of listeners) {
+        listener({
+          event: "talk.event",
+          payload: {
+            voiceSessionId,
+            talkEvent: {
+              sessionId: voiceSessionId,
+              type: `${role === "user" ? "transcript" : "output.text"}.${isFinal ? "done" : "delta"}`,
+              final: isFinal,
+              payload: {
+                ...(role === "user" ? { role } : {}),
+                text,
+                transcriptId: `voice:${voiceSessionId}:gateway-${role}`,
+              },
+            },
+          },
+        });
+      }
+    },
     entries: () => conversation.entries.map(({ role, text }) => ({ role, text })),
     entryStates: () => conversation.entries,
-    texts: () => conversation.entries.map(({ text }) => text),
+    texts: () => visibleTalkCaptions(conversation.entries).map(({ text }) => text),
     saved: () =>
       requests
         .filter(({ method }) => method === "talk.client.transcript")
@@ -120,6 +153,42 @@ describe("browser Talk provider item ordering", () => {
 
   it.each([
     {
+      name: "public Live turns",
+      speak: (peer: Peer) => {
+        emit(peer, { type: "turn.done", turn: { id: "t-1", role: "user", transcript: "Hi Tars" } });
+        emit(peer, {
+          type: "turn.done",
+          turn: { id: "t-2", role: "assistant", transcript: "Hi there." },
+        });
+      },
+    },
+    {
+      name: "provider items",
+      speak: (peer: Peer) => {
+        item(peer, "u-1", "user", null);
+        item(peer, "a-1", "assistant", "u-1");
+        final(peer, "u-1", "user", "Hi Tars");
+        final(peer, "a-1", "assistant", "Hi there.");
+      },
+    },
+  ])("tags $name captions with the id of their persisted message", async ({ speak }) => {
+    const { peer, entryStates, writes } = await start();
+    speak(peer);
+    await waitForFast(() => expect(writes()).toHaveLength(2));
+    const persistedIds = new Map(
+      writes().map(({ params }) => [
+        params.text,
+        `voice:${String(params.voiceSessionId)}:${String(params.entryId)}`,
+      ]),
+    );
+    expect(entryStates().map(({ text, transcriptId }) => ({ text, transcriptId }))).toEqual([
+      { text: "Hi Tars", transcriptId: persistedIds.get("Hi Tars") },
+      { text: "Hi there.", transcriptId: persistedIds.get("Hi there.") },
+    ]);
+  });
+
+  it.each([
+    {
       name: "repeated fragments",
       user: ["ha", "ha"],
       assistant: ["no", "no"],
@@ -139,27 +208,32 @@ describe("browser Talk provider item ordering", () => {
       await call.session.start();
       const peer = requirePeer();
       for (let index = 0; index < user.length; index += 1) {
-        emit(peer, {
-          type: "session.input_transcript.delta",
-          delta: user[index],
-          start_ms: index * 100,
-          end_ms: index * 100 + 100,
-        });
-        emit(peer, {
-          type: "session.output_transcript.delta",
-          delta: assistant[index],
-          start_ms: index * 100,
-          end_ms: index * 100 + 100,
-        });
+        emit(peer, { type: "session.input_transcript.delta", delta: user[index] });
+        call.gatewaySpeech("user", user[index]!, false);
+        call.gatewaySpeech("assistant", assistant[index]!, false);
       }
       expect(call.entries()).toEqual([
         { role: "user", text: expected[0] },
         { role: "assistant", text: expected[1] },
       ]);
-      expect(call.entryStates().every((entry) => entry.isStreaming)).toBe(true);
+      expect(call.entryStates().every((entry) => entry.isStreaming && entry.transcriptId)).toBe(
+        true,
+      );
       expect(transcripts.every((entry) => !entry.final && entry.itemId === undefined)).toBe(true);
+      call.gatewaySpeech("user", "Other call", true, "voice-2");
+      expect(call.texts()).toEqual(expected);
+      call.gatewaySpeech("assistant", expected[1]!, true);
+      call.gatewaySpeech("user", expected[0]!, true);
+      // The media channel can trail the saved final or lead its first fragment.
+      emit(peer, { type: "session.output_transcript.delta", delta: assistant[0] });
+      call.gatewaySpeech("assistant", expected[1]!, true);
+      expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
+        [expected[0], "voice:voice-1:gateway-user"],
+        [expected[1], "voice:voice-1:gateway-assistant"],
+      ]);
       expect(call.writes()).toEqual([]);
       void call.session.stop();
+      expect(call.listeners.size).toBe(0);
       await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
       expect(call.writes()).toEqual([]);
     },
@@ -197,6 +271,15 @@ describe("browser Talk provider item ordering", () => {
       );
     },
   );
+
+  it("ends interrupted speech on an empty provider snapshot", async () => {
+    const call = await start();
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Sure." } });
+    emit(call.peer, { type: "turn.done", turn: { role: "assistant", transcript: "" } });
+    emit(call.peer, { type: "input_transcript.added", item: { text: "Include links." } });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Here." } });
+    expect(call.texts()).toEqual(["Sure.", "Include links.", "Here."]);
+  });
 
   it("keeps interleaved Codex speaker captions open until their own final snapshot", async () => {
     const call = await start();
@@ -357,21 +440,39 @@ describe("browser Talk provider item ordering", () => {
       ];
       await waitForFast(() => expect(call.saved()).toEqual(expected));
       expect(call.texts()).toEqual(expected);
+      const persistedIds = new Map(
+        call
+          .writes()
+          .map(({ params }) => [
+            params.text,
+            `voice:${String(params.voiceSessionId)}:${String(params.entryId)}`,
+          ]),
+      );
+      expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual(
+        expected.map((text) => [text, persistedIds.get(text)]),
+      );
       expect(call.close).not.toHaveBeenCalled();
     },
   );
 
   it("drains a known successor when its predecessor never arrives before stop", async () => {
     const call = await start();
-    item(call.peer, "a2", "assistant", "a1");
+    item(call.peer, "a2", "assistant", "tool");
     final(call.peer, "a2", "assistant", "next answer");
     item(call.peer, "a1", "assistant", "missing-user");
     final(call.peer, "a1", "assistant", "known answer");
+    added(call.peer, "a1", { id: "tool", type: "function_call_output" });
     expect(call.close).not.toHaveBeenCalled();
     expect(call.writes()).toEqual([]);
+    expect(call.texts()).toEqual(["next answer"]);
     void call.session.stop();
     await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
     expect(call.saved()).toEqual(["known answer", "next answer"]);
+    // Drain in provider order, including the intervening tool item.
+    expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
+      ["known answer", "voice:voice-1:1"],
+      ["next answer", "voice:voice-1:2"],
+    ]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("unfinished transcript"));
     item(call.peer, "missing-user", "user", null);
     final(call.peer, "missing-user", "user", "too late");

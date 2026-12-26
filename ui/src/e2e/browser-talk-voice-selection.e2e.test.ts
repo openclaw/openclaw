@@ -120,8 +120,12 @@ suite.define(() => {
         outcome: "ready",
       });
       await transcript("The new voice is ready.");
-      await expect.poll(() => captions.textContent()).toContain("The new voice is ready.");
-      expect(await captions.textContent()).toContain(originalTranscript);
+      await expect
+        .poll(() => captions.allTextContents())
+        .toEqual([
+          expect.stringContaining(originalTranscript),
+          expect.stringContaining("The new voice is ready."),
+        ]);
       expect(await stopRun.isVisible()).toBe(true);
       await stopVoice.click();
       await expect.poll(() => stopVoice.count()).toBe(0);

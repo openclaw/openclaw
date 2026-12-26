@@ -1785,6 +1785,21 @@ button.chat-reply-attribution__target:disabled {
   color: var(--text);
 }
 
+.chat-confirm-popover__preview {
+  max-width: 32ch;
+  margin-bottom: 12px;
+  max-height: 42dvh;
+  overflow: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.chat-confirm-popover__preview strong {
+  display: block;
+  margin: 8px 0 2px;
+}
+
 .chat-confirm-popover__remember {
   display: flex;
   align-items: center;
@@ -2015,7 +2030,9 @@ button.chat-reply-attribution__target:disabled {
   .chat-group.assistant:not(.chat-group--forwarded)
   .chat-bubble:not(.chat-bubble--tool-shell) {
   padding: 14px 18px;
-  border: 1px solid transparent;
+  &:not(.chat-spoken-response) {
+    border: 1px solid transparent;
+  }
   border-radius: var(--chat-bubble-top-left, 18px) var(--chat-bubble-top-right, 18px) 18px 18px;
   background: var(--chat-assistant-bubble-bg);
   box-shadow: none;
@@ -2207,4 +2224,17 @@ button.chat-reply-attribution__target:disabled {
   & .chat-divider {
     margin: 0;
   }
+}
+
+.chat-group.assistant .chat-bubble.chat-spoken-response {
+  width: 100%;
+  border: 1px dashed var(--danger);
+  padding: 9px 13px;
+}
+
+.chat-spoken-response__label {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }

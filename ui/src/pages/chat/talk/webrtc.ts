@@ -1,6 +1,8 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
+import { t } from "../../../i18n/index.ts";
+import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
@@ -12,6 +14,7 @@ import {
   steerRealtimeTalkActiveConsult,
   shouldAutoControlRealtimeVoiceAgentText,
   shouldInterruptRealtimeTalkControlResponse,
+  subscribeTalkGatewayEvent,
   submitRealtimeTalkAgentControl,
   submitRealtimeTalkConsult,
   type RealtimeTalkTranscript,
@@ -31,6 +34,8 @@ import {
   type RealtimeTalkCompletedToolCall,
 } from "./webrtc-support.ts";
 
+registerChatTalkRelayEnglish();
+
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 const utf8Encoder = new TextEncoder();
@@ -39,6 +44,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private peer: RTCPeerConnection | null = null;
   private channel: RTCDataChannel | null = null;
   private readonly input = this.ctx.input;
+  private unsubscribeCaptions?: () => void;
   private audio: HTMLAudioElement | null = null;
   private inputMeter: RealtimeTalkMediaStreamMeter | null = null;
   private closed = false;
@@ -77,6 +83,12 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.startupError = null;
     const peer = new RTCPeerConnection();
     this.peer = peer;
+    if (
+      this.session.provider === "openai" &&
+      this.session.model?.toLowerCase().startsWith("gpt-live-")
+    ) {
+      this.watchPublicCaptions();
+    }
     this.audio = document.createElement("audio");
     this.audio.autoplay = true;
     this.audio.muted = false;
@@ -210,6 +222,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
     } finally {
       this.starting = false;
+      this.unsubscribeCaptions?.();
+      this.unsubscribeCaptions = undefined;
       this.controlAbortController.abort();
       this.input.stop();
       this.offerExchange.abort();
@@ -278,11 +292,13 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
     switch (event.type) {
       case "session.input_transcript.delta":
-        this.emitTranscript("user", event.delta, false, undefined, "verbatim");
+      case "session.output_transcript.delta": {
+        const role = event.type === "session.input_transcript.delta" ? "user" : "assistant";
+        if (!this.unsubscribeCaptions) {
+          this.emitTranscript(role, event.delta, false, undefined, "verbatim");
+        }
         return;
-      case "session.output_transcript.delta":
-        this.emitTranscript("assistant", event.delta, false, undefined, "verbatim");
-        return;
+      }
       case "session.closed":
         if (event.reason === "content" || event.reason === "connection_lost") {
           this.failConnection("Realtime connection closed");
@@ -426,6 +442,52 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
+  // Public Live media fragments have no item ID. Consume deltas and saved
+  // finals on one ordered connection so late media cannot reopen a caption.
+  private watchPublicCaptions(): void {
+    const { client, voiceSessionId, callbacks } = this.ctx;
+    if (!voiceSessionId) {
+      return;
+    }
+    let updateNotified = false;
+    this.unsubscribeCaptions = subscribeTalkGatewayEvent(client, "talk.event", (payload) => {
+      const call = asOptionalRecord(payload);
+      const frame = asOptionalRecord(call?.talkEvent);
+      if (call?.voiceSessionId !== voiceSessionId || frame?.sessionId !== voiceSessionId) {
+        return;
+      }
+      const { text, transcriptId } = asOptionalRecord(frame.payload) ?? {};
+      if (typeof text !== "string" || !text) {
+        return;
+      }
+      const final = frame.final === true;
+      const role =
+        frame.type === (final ? "transcript.done" : "transcript.delta")
+          ? "user"
+          : frame.type === (final ? "output.text.done" : "output.text.delta")
+            ? "assistant"
+            : undefined;
+      if (!role) {
+        return;
+      }
+      // Earlier Gateways save the speech but cannot identify its live row.
+      if (typeof transcriptId !== "string" || !transcriptId) {
+        if (!updateNotified) {
+          updateNotified = true;
+          callbacks.onInputNotice?.(t("chat.composer.realtimeTalkUpdateForCaptions"));
+        }
+        return;
+      }
+      callbacks.onTranscript?.({
+        role,
+        text,
+        transcriptId,
+        final,
+        textMode: final ? "snapshot" : "verbatim",
+      });
+    });
+  }
+
   private emitTranscript(
     role: "user" | "assistant",
     text: string | undefined,
@@ -435,10 +497,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   ): boolean {
     let entry: RealtimeTalkTranscript;
     if (textMode) {
-      if (!text) {
+      if (!text && !(final && role === "assistant" && textMode === "snapshot")) {
         return false;
       }
-      entry = { role, text, final, textMode };
+      entry = { role, text: text ?? "", final, textMode };
     } else {
       if (typeof text !== "string") {
         return false;

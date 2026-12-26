@@ -4,24 +4,53 @@ import { loadSettings, patchSettings } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import { talkProgressRunId } from "../chat-assistant-reply.ts";
+import { shouldRenderQueuedSendInThread } from "../chat-progress.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { displayChatHistory } from "../chat-thread-facts.ts";
+import { talkPlacementId } from "../chat-thread-item-identity.ts";
+import { queuedSendThreadMessage } from "../chat-thread-items.ts";
+import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
-import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
+import { carryTalkPlacements } from "./conversation-state.ts";
+import {
+  bindEndedTalkPlacement,
+  orderRealtimeTalkConversation,
+  updateRealtimeTalkConversation,
+} from "./conversation.ts";
 import { discoverRealtimeTalkCameras } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
-function latestSavedMessageId(messages: readonly unknown[]): string | null | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const id = persistedMessageEntryId(messages[index]);
+const captionHistory = createTranscriptMemo<readonly unknown[]>();
+
+function talkCaptionAnchor(
+  state: ChatRealtimeState,
+  activeRunId: string | null,
+): string | null | undefined {
+  const pending = state.chatQueue?.findLast(shouldRenderQueuedSendInThread);
+  if (pending) {
+    return talkPlacementId(queuedSendThreadMessage(pending)) ?? undefined;
+  }
+  const history = state.chatMessages;
+  // Late activity can save last but display above an existing reply.
+  const messages = captionHistory(history, [], () => displayChatHistory({ messages: history }));
+  let end = messages.length;
+  const progress = talkProgressRunId(messages.at(-1));
+  if (progress && progress === activeRunId) {
+    do {
+      end--;
+    } while (end > 0 && talkProgressRunId(messages[end - 1]) === progress);
+  }
+  for (let index = end - 1; index >= 0; index -= 1) {
+    const id = talkPlacementId(messages[index]);
     if (id) {
       return id;
     }
   }
-  return messages.length ? undefined : null;
+  return end ? undefined : null;
 }
 
 const talkStatusIsError = (state: ChatRealtimeState) =>
@@ -221,10 +250,9 @@ export async function startChatRealtimeSession(
     voiceController = controller;
     state.realtimeTalk.update({ realtimeTalkVoiceController: controller });
   }
+  const pendingCall = Symbol("Talk caption owner");
   let autoEnableCameraAttempted = false;
-  let completedConversation:
-    | typeof state.realtimeTalk.snapshot.realtimeTalkConversationState
-    | undefined;
+  let completedConversation: symbol | undefined;
   const forCurrentSession =
     <Args extends unknown[]>(callback: (...args: Args) => void) =>
     (...args: Args) => {
@@ -236,7 +264,16 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
-      onConsultRun: (run) => state.adoptTalkConsultRun?.(run),
+      onConsultRun: (run) => {
+        // End Talk detaches speech, but accepted work remains stoppable in Chat.
+        if (
+          state.realtimeTalk.snapshot.realtimeTalkSession === session &&
+          state.sessionKey === run.sessionKey
+        ) {
+          state.realtimeTalk.update({ realtimeTalkConsultRunId: run.runId });
+        }
+        state.adoptTalkConsultRun?.(run);
+      },
       onStatus: (status, detail) => {
         const snapshot = state.realtimeTalk.snapshot;
         if (snapshot.realtimeTalkSession !== session) {
@@ -244,7 +281,7 @@ export async function startChatRealtimeSession(
             status === "error" &&
             detail &&
             completedConversation &&
-            snapshot.realtimeTalkConversationState === completedConversation &&
+            snapshot.realtimeTalkConversationState.identity === completedConversation &&
             !snapshot.realtimeTalkSession &&
             state.client === client &&
             state.sessionKey === sessionKey &&
@@ -296,31 +333,77 @@ export async function startChatRealtimeSession(
       onInputLevel: forCurrentSession((level) => {
         state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(level);
       }),
-      onTranscript: forCurrentSession((entry) => {
+      onTranscript: (entry) => {
+        const { realtimeTalkSession: current, realtimeTalkConversationState: conversation } =
+          state.realtimeTalk.snapshot;
+        const itemId = entry.itemId === undefined ? undefined : `${itemPrefix}${entry.itemId}`;
+        let order = entry.order === undefined ? undefined : orderOffset + entry.order;
+        if (current !== session) {
+          // Duplex can finalize an interim after stop. Only complete this call's retained
+          // caption, in the position assigned when it stopped.
+          if (
+            !state.connected ||
+            !entry.final ||
+            itemId === undefined ||
+            state.client !== client ||
+            state.sessionKey !== sessionKey
+          ) {
+            return;
+          }
+          if (entry.transcriptId && entry.text.trim()) {
+            const ended = bindEndedTalkPlacement(
+              conversation,
+              sessionKey,
+              pendingCall,
+              itemId,
+              entry.transcriptId,
+            );
+            if (ended) {
+              state.realtimeTalk.update({ realtimeTalkConversationState: ended });
+              return;
+            }
+          }
+          if (current) {
+            return;
+          }
+          const retained = conversation.entries.find(
+            (candidate) =>
+              candidate.id === `item-${itemId}` && candidate.pendingCall === pendingCall,
+          );
+          if (!retained) {
+            return;
+          }
+          order = retained.order;
+        }
         state.realtimeTalk.update({
-          realtimeTalkConversationState: updateRealtimeTalkConversation(
-            state.realtimeTalk.snapshot.realtimeTalkConversationState,
-            {
+          realtimeTalkConversationState: carryTalkPlacements(
+            conversation,
+            updateRealtimeTalkConversation(conversation, {
               ...entry,
-              ...(entry.itemId === undefined
-                ? {}
-                : {
-                    itemId: `${itemPrefix}${entry.itemId}`,
-                    order: entry.order === undefined ? undefined : orderOffset + entry.order,
-                  }),
-              afterMessageId: latestSavedMessageId(state.chatMessages),
-            },
+              itemId,
+              order,
+              pendingCall,
+              afterMessageId: talkCaptionAnchor(
+                state,
+                state.realtimeTalk.snapshot.realtimeTalkConsultRunId,
+              ),
+            }),
           ),
         });
-      }),
+      },
       onTranscriptOrder: forCurrentSession((orders) => {
+        const conversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
         state.realtimeTalk.update({
-          realtimeTalkConversationState: orderRealtimeTalkConversation(
-            state.realtimeTalk.snapshot.realtimeTalkConversationState,
-            orders.map(({ itemId, order }) => ({
-              itemId: `${itemPrefix}${itemId}`,
-              order: orderOffset + order,
-            })),
+          realtimeTalkConversationState: carryTalkPlacements(
+            conversation,
+            orderRealtimeTalkConversation(
+              conversation,
+              orders.map(({ itemId, order, ...update }) => ({
+                ...update,
+                itemId: `${itemPrefix}${itemId}`,
+                order: orderOffset + order,
+              })),
+            ),
           ),
         });
       }),
@@ -359,7 +442,8 @@ export async function startChatRealtimeSession(
             state.realtimeTalk.snapshot.realtimeTalkSession === session
           ) {
             stopRealtimeTalk(state, { preserveConversation: true });
-            completedConversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
+            completedConversation =
+              state.realtimeTalk.snapshot.realtimeTalkConversationState.identity;
             state.realtimeTalk.update({ realtimeTalkDetail: t("chat.voice.remoteEnded") });
           }
         }
@@ -388,7 +472,7 @@ export async function startChatRealtimeSession(
       throw error;
     }
     const detail = formatUiError(error);
-    stopRealtimeTalk(state);
+    stopRealtimeTalk(state, { preservePlacements: true });
     state.realtimeTalk.update({
       realtimeTalkStatus: "error",
       realtimeTalkDetail: detail,

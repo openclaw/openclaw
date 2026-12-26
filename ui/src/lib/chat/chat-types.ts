@@ -245,6 +245,7 @@ export type ChatCompaction = {
   kind: "compaction";
   key: string;
   compactionId?: string;
+  entryId?: string;
   phase: "active" | "complete";
   label: string;
   tokensBefore?: number;
@@ -265,6 +266,7 @@ export type ChatItem =
   | {
       kind: "notice";
       key: string;
+      entryId?: string;
       text: string;
       timestamp: number;
       icon?: IconName;
@@ -285,6 +287,7 @@ export type ChatItem =
       showTimestamp?: true;
       handoffBoundary?: true;
       activityBoundary?: true;
+      captionBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {
         pluginId: string;
@@ -305,6 +308,7 @@ export type ChatItem =
   | {
       kind: "divider";
       key: string;
+      entryId?: string;
       fallback?: { phase: "active" | "restored"; source: unknown };
       systemEvent?: "info";
       label: string;

@@ -314,6 +314,9 @@ export function createChatViewFrame(
       return threadMessages();
     },
     asyncQuestions,
+    get realtimeTalkConsultRunId() {
+      return props.realtimeTalkActive ? props.realtimeTalkConsultRunId : null;
+    },
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,

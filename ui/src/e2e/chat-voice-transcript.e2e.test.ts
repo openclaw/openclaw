@@ -39,25 +39,22 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}chat`);
         const transcript = page.locator(".chat-thread-inner");
         await transcript.getByText(backend, { exact: true }).first().waitFor();
-        const disclosure = transcript.locator("details", {
-          has: page.getByText("Voice transcript", { exact: true }),
-        });
-        await expect.poll(() => disclosure.count()).toBe(1);
-        expect(await transcript.locator("details").count()).toBe(1);
-        expect(await disclosure.getAttribute("open")).toBeNull();
-        expect(await transcript.getByText(speech, { exact: true }).isVisible()).toBe(false);
+        const spokenReply = transcript.locator(".chat-spoken-response", { hasText: speech });
+        await expect.poll(() => spokenReply.count()).toBe(1);
+        expect(await spokenReply.isVisible()).toBe(true);
+        expect(await spokenReply.evaluate((node) => getComputedStyle(node).borderStyle)).toBe(
+          "dashed",
+        );
         expect(await transcript.getByText(backend, { exact: true }).count()).toBe(2);
-        await disclosure.locator("summary").click();
-        await transcript.getByText(speech, { exact: true }).waitFor();
         await page.reload();
         await transcript.getByText(backend, { exact: true }).first().waitFor();
-        expect(await disclosure.getAttribute("open")).toBeNull();
+        await spokenReply.waitFor();
         await page.locator(".agent-chat__composer-combobox textarea").focus();
         await page.keyboard.press("ControlOrMeta+f");
         const search = page.getByRole("textbox", { name: "Search loaded messages", exact: true });
         await search.fill("code zero");
         await transcript.getByText(speech, { exact: true }).waitFor();
-        expect(await disclosure.getAttribute("open")).not.toBeNull();
+        expect(await spokenReply.isVisible()).toBe(true);
         await search.press("Escape");
 
         const casualText = "Happy to help with your next question.";
@@ -76,9 +73,8 @@ suite.define(() => {
           });
         };
         await publish([...history, casualMessage], "casual", 6);
-        const casual = transcript.locator("details", { hasText: casualText });
+        const casual = transcript.locator(".chat-spoken-response", { hasText: casualText });
         await expect.poll(() => casual.count()).toBe(1);
-        await casual.locator("summary").click();
         await transcript.getByText(casualText, { exact: true }).waitFor();
       },
     ));

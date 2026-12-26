@@ -170,15 +170,28 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const observeDesktop = () =>
     desktop() && !props.deferDiscovery && isPresented() && (wantsPanel() || !knownContent());
   const visible = createDocumentVisibility();
-  const opened = () =>
-    available() &&
+  // A session ID can arrive in the same update as the first tool results.
+  // Decide before rendering so that even this first frame keeps the same width.
+  const [opened] = createSignal<boolean>(
+    (wasOpen) =>
+      available() &&
+      isPresented() &&
+      (props.mobileHost
+        ? (props.mobileHost.open || props.mobileHost.exiting) &&
+          !props.mobileHost.suspended &&
+          props.mobileHost.destination.area === "details" &&
+          (!props.mobileHost.destination.page || Boolean(props.mobileHost.destination.page.details))
+        : wantsPanel() &&
+          (intent() === "open" || !props.chat?.realtimeTalkActive || wasOpen === true)),
+  );
+  const deferredByTalk = () =>
+    props.chat?.realtimeTalkActive &&
+    !props.mobileHost &&
     isPresented() &&
-    (props.mobileHost
-      ? (props.mobileHost.open || props.mobileHost.exiting) &&
-        !props.mobileHost.suspended &&
-        props.mobileHost.destination.area === "details" &&
-        (!props.mobileHost.destination.page || Boolean(props.mobileHost.destination.page.details))
-      : wantsPanel());
+    intent() === "auto" &&
+    canDock() &&
+    available() &&
+    !opened();
   const cachedReady = () =>
     props.chat?.cachedDetails?.subagents !== undefined &&
     props.chat.cachedDetails.automations !== undefined;
@@ -262,6 +275,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       sessionOpened(),
       isDesktopWaitingForDetails(),
       available(),
+      deferredByTalk(),
     ] as const;
   const mountSurface = (layout: ReturnType<typeof readLayout>) => {
     const mobile = layout[3];
@@ -478,7 +492,14 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       elements,
       ,
       contentOpened,
+      waiting,
+      ,
+      deferred,
     ] = layout;
+    // A panel deferred during Talk should not resize the thread on hang-up.
+    if (deferred) {
+      setIntent("closed");
+    }
     const frame = elements?.frame;
     const manual =
       manualChange &&
@@ -489,7 +510,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     manualChange = false;
     const samePane = previous && identity === previous[0] && presented && previous[9];
     const liveArrival = samePane && open && previous[13];
-    const liveRemoval = samePane && previous[1] && layout[13];
+    const liveRemoval = samePane && previous[1] && waiting;
     const arriving = open && (liveArrival || (entrancePending && !props.chat?.cachedDetails));
     if (open && contentOpened) {
       entrancePending = false;

@@ -6,9 +6,12 @@ import {
 } from "../../../../src/shared/chat-message-content.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import { resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
+import { isTalkTranscriptMessage } from "./chat-thread-item-identity.ts";
 import {
   isKeyedAssistantStreamFallbackMessage,
+  isTalkConsultRun,
   transcriptRunId,
 } from "./chat-thread-run-identity.ts";
 import { assistantGroupIsIndependentBoundary } from "./chat-turn-boundary.ts";
@@ -20,6 +23,15 @@ export function isProviderVoiceTranscript(message: unknown): boolean {
   return (
     record?.role === "assistant" &&
     asRecord(record["__openclaw"])?.voiceTranscript === "provider-owned"
+  );
+}
+
+// Recognize saved Talk speech by its source, even if it repeats the written answer.
+export function isTalkSpeech(message: unknown): boolean {
+  const record = asRecord(message);
+  return (
+    record?.role === "assistant" &&
+    (isTalkTranscriptMessage(message) || isProviderVoiceTranscript(message))
   );
 }
 
@@ -82,6 +94,30 @@ export function assistantMessageCanOwnTurnActions(message: unknown, explicitOnly
   return !explicitOnly || phase === "final_answer" || stopReason === "stop";
 }
 
+export function talkAnswerRunId(message: unknown): string | undefined {
+  const runId = transcriptRunId(message);
+  return isTalkConsultRun(runId) &&
+    resolveMessageRole(message) === "assistant" &&
+    assistantMessageCanOwnTurnActions(message, true)
+    ? runId
+    : undefined;
+}
+
+// A Talk progress row groups later tool updates. A caption anchored to that
+// row would move past each new update, both live and when saved.
+export function talkProgressRunId(message: unknown): string | undefined {
+  const runId = transcriptRunId(message);
+  if (!runId || !isTalkConsultRun(runId)) {
+    return undefined;
+  }
+  const role = resolveMessageRole(message);
+  return role === "user" ||
+    (role === "assistant" &&
+      (hasTerminalRunOutcome(message, runId) || assistantMessageCanOwnTurnActions(message)))
+    ? undefined
+    : runId;
+}
+
 export function hasTerminalRunOutcome(message: unknown, runId: string): boolean {
   const record = asRecord(message);
   const metadata = asRecord(record?.["__openclaw"]);
@@ -118,6 +154,9 @@ export function assistantMessageKind(
 ) {
   if (isProviderVoiceTranscript(message)) {
     return "voice-transcript";
+  }
+  if (isTalkSpeech(message)) {
+    return "talk-speech";
   }
   return (
     resolveAssistantReplyPhase(message) ??

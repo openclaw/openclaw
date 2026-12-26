@@ -89,6 +89,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     revokeToolGrantDisabledReason?: string;
     onRevokeToolGrant?: (identityId: string, tool: string) => void;
     onClearToolGrants?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
+    realtimeTalkActive?: boolean;
     cachedDetails?: ChatDetailsSnapshot;
     sessionFactsReady?: boolean;
     onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;

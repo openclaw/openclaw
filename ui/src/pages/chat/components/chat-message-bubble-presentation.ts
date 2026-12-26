@@ -20,7 +20,7 @@ import {
   extractToolCardsCached,
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
-import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
+import { isTalkSpeech } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
@@ -318,7 +318,7 @@ export function prepareGroupedMessage(
   const normalizedRole = normalizeRoleForGrouping(normalizedMessage.role);
   const workspaceConflict = workspaceResultConflictFromTranscript(message);
 
-  const voiceTranscript = isProviderVoiceTranscript(message);
+  const voiceTranscript = isTalkSpeech(message);
   const isToolShell = normalizedRole === "tool";
   const standaloneToolSource = isStandaloneToolMessageForDisplay(message);
 
@@ -403,7 +403,7 @@ export function prepareGroupedMessage(
         (item) => isSentCommentAttachment(item) || isSentPastedTextAttachment(item),
       ));
   const bubbleClasses = [
-    voiceTranscript ? "chat-voice-transcript" : "chat-bubble",
+    voiceTranscript ? "chat-bubble chat-spoken-response" : "chat-bubble",
     opts.firstBubbleKey === messageKey ? "chat-bubble--first" : "",
     transparentShell ? "chat-bubble--with-images" : "",
     onlyPreviewChips ? "chat-bubble--preview-chips-only" : "",

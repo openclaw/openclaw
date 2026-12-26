@@ -61,12 +61,14 @@ export type TranscriptMessageTarget =
 
 export type ChatTranscriptSession = {
   readonly layout: Pick<TranscriptLayoutOwner, "viewportResizePending" | "configureRows" | "ready">;
+  readonly savedTalkCaptions: Map<string, number>;
   readonly entryAnimations: ChatMessageEntryAnimations;
   readonly messageElements: TranscriptMessageElements;
   readonly contentElement: HTMLDivElement | null;
   readonly expandedAssistantMessages: Map<string, AssistantMessageExpansionState>;
   readonly liveAnnouncement: TranscriptAnnouncementState["current"];
   readonly canFollowEnd: boolean;
+  readonly syncTalkRows: () => void;
   readonly scrollElementRef: (element?: Element) => void;
   render<T>(
     rows: readonly TranscriptRow<T>[],

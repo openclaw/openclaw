@@ -4,7 +4,7 @@ import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { ActivityGroup, MessageGroup } from "./chat-message-group-view.tsx";
 import { StreamGroup, UnplacedSubagentWait } from "./chat-message-stream-view.tsx";
 import { ChatNotice } from "./chat-notice-view.tsx";
-import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
+import { RealtimeTalkConversation } from "./chat-realtime-row.ts";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import { ChatTranscriptStatus } from "./chat-working-indicator.tsx";
 

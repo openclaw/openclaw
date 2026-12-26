@@ -6,9 +6,14 @@ import { getOrCreateWeakOwnerMap } from "../../../../../src/shared/weak-owner-ma
 import {
   normalizeVoiceTranscriptText,
   VOICE_TRANSCRIPT_QUEUE_POLICY,
+  voiceTranscriptEventId,
 } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { RealtimeTalkTranscript, RealtimeTalkTranscriptItem } from "./shared.ts";
+import type {
+  RealtimeTalkTranscript,
+  RealtimeTalkTranscriptItem,
+  RealtimeTalkTranscriptOrder,
+} from "./shared.ts";
 
 type ReservedTranscript = {
   previousItemId: string | null | undefined;
@@ -31,6 +36,7 @@ export class ClientVoiceTranscriptQueue {
 
   constructor(
     readonly queue: BoundedSerialQueue,
+    private readonly voiceSessionId: string,
     private readonly write: (
       entryId: string,
       role: "user" | "assistant",
@@ -39,7 +45,7 @@ export class ClientVoiceTranscriptQueue {
     private readonly onFailure: (error: unknown) => void,
   ) {}
 
-  observe(item: RealtimeTalkTranscriptItem): Array<{ itemId: string; order: number }> {
+  observe(item: RealtimeTalkTranscriptItem): RealtimeTalkTranscriptOrder[] {
     if (item.type === "settled") {
       this.settle(this.requireItem(item.itemId));
       return [];
@@ -71,6 +77,9 @@ export class ClientVoiceTranscriptQueue {
   }
 
   publish(entry: RealtimeTalkTranscript): RealtimeTalkTranscript | undefined {
+    if (entry.final && entry.transcriptId) {
+      return entry;
+    }
     if (entry.itemId !== undefined) {
       const reservation = this.requireItem(entry.itemId);
       if (reservation.role !== entry.role) {
@@ -82,19 +91,27 @@ export class ClientVoiceTranscriptQueue {
       if (entry.final) {
         this.settle(reservation, normalizeVoiceTranscriptText(entry.text) || undefined);
       }
-      return { ...entry, order: reservation.order };
+      return {
+        ...entry,
+        // Missing predecessors sort after the known prefix until assignOrders connects them.
+        order: reservation.order ?? Infinity,
+        ...(entry.final && reservation.order !== undefined
+          ? { transcriptId: voiceTranscriptEventId(this.voiceSessionId, String(reservation.order)) }
+          : {}),
+      };
     }
     if (entry.final) {
       const text = normalizeVoiceTranscriptText(entry.text);
       if (text) {
         const entryId = String(++this.sequence);
         this.enqueue(() => this.write(entryId, entry.role, text), text.length);
+        return { ...entry, transcriptId: voiceTranscriptEventId(this.voiceSessionId, entryId) };
       }
     }
     return entry;
   }
 
-  close(): string[] {
+  close() {
     const missing = new Set<string>();
     for (const [itemId, reservation] of this.items) {
       if (reservation.order === undefined) {
@@ -108,12 +125,11 @@ export class ClientVoiceTranscriptQueue {
         missing.add(reservation.previousItemId);
       }
     }
-    this.assignOrders(true);
-    return [...missing];
+    return { missingCount: missing.size, orders: this.assignOrders(true) };
   }
 
-  private assignOrders(closing = false): Array<{ itemId: string; order: number }> {
-    const orders: Array<{ itemId: string; order: number }> = [];
+  private assignOrders(closing = false): RealtimeTalkTranscriptOrder[] {
+    const orders: RealtimeTalkTranscriptOrder[] = [];
     while (true) {
       const pending = [...this.items].filter(([, item]) => item.order === undefined);
       const next =
@@ -137,7 +153,15 @@ export class ClientVoiceTranscriptQueue {
       item.order = item.role === null ? this.sequence : ++this.sequence;
       this.lastItemId = itemId;
       if (item.role !== null) {
-        orders.push({ itemId, order: item.order });
+        // A final that arrived before its order is saved under that order, so its
+        // caption learns the saved message ID here.
+        orders.push({
+          itemId,
+          order: item.order,
+          ...(item.text !== undefined
+            ? { transcriptId: voiceTranscriptEventId(this.voiceSessionId, String(item.order)) }
+            : {}),
+        });
       }
     }
     this.notify();

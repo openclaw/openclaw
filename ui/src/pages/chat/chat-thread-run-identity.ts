@@ -12,6 +12,10 @@ import { knownStreamCausalInterval, persistedSteerTargetRunId } from "./stream-c
 import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 
+export function isTalkConsultRun(runId: string | null | undefined): boolean {
+  return runId?.startsWith("talk-realtime-consult-") === true;
+}
+
 export function transcriptRunId(message: unknown): string | undefined {
   const identity = readSessionMessageIdentity(message);
   if (identity?.runId) {

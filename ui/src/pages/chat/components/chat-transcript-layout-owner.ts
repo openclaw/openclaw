@@ -2,6 +2,8 @@ import type { Virtualizer } from "@tanstack/virtual-core";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { CONTROL_UI_BUILD_INFO } from "../../../build-info.ts";
 import { i18n } from "../../../i18n/index.ts";
+import { hasTerminalRunOutcome } from "../chat-assistant-reply.ts";
+import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import { getExpandedToolCards, getExpandedUserMessages } from "../chat-thread.ts";
 import type { ChatWidgetLayout } from "../session-message-cache.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
@@ -42,6 +44,8 @@ export class TranscriptLayoutOwner {
   private initialSubmission = false;
   private restoring = false;
   rowShift = 0;
+  talkConsultActive = false;
+  private showingTalkProgress = false;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
   rowLayout?: ChatWidgetLayout;
   private rowPresentation = "";
@@ -66,8 +70,28 @@ export class TranscriptLayoutOwner {
     return !this.initialSubmission && !this.restoring && this.rows.length > 1;
   }
 
-  configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
+  configureRows(
+    props: ChatThreadProps,
+    avatarPlacement: string,
+    transient: boolean,
+    messages = props.messages,
+    consultId = props.realtimeTalkConsultRunId,
+  ): void {
     this.ready = !props.loading;
+    // Saved history can replace the live row key after the consult ends. Measure
+    // the new row before paint while Talk is still following that answer.
+    const tail = props.realtimeTalkActive || consultId ? messages.at(-1) : undefined;
+    const tailRunId = transcriptRunId(tail);
+    this.talkConsultActive = Boolean(
+      consultId || (props.realtimeTalkActive && isTalkConsultRun(tailRunId)),
+    );
+    // A progress segment and its tool result can arrive together or separately.
+    // Release the gap on the final answer, before the readback takes over.
+    this.showingTalkProgress =
+      tailRunId !== undefined &&
+      !transient &&
+      tailRunId === consultId &&
+      !hasTerminalRunOutcome(tail, tailRunId);
     this.initialSubmission = props.initialSubmission === true;
     this.restoring = props.restoring === true;
     this.rowLayout = transient ? undefined : props.widgetLayout;
@@ -390,6 +414,18 @@ export class TranscriptLayoutOwner {
     const before = shrinking ? this.viewport?.scrollTop : undefined;
     const staysInRange =
       before !== undefined && before >= 0 && height - this.viewport!.clientHeight > before + 1;
+    // Folding a streamed tool preamble into Progress must not pull the entire
+    // conversation backwards. Let the next update fill this small gap. Larger
+    // changes (navigation or history replacement) still release the old range.
+    if (
+      this.showingTalkProgress &&
+      before &&
+      !staysInRange &&
+      previous !== undefined &&
+      previous - height <= this.viewport!.clientHeight / 2
+    ) {
+      return false;
+    }
     this.rangeHeights.set(element, height);
     element.style.height = `${height}px`;
     if (before !== undefined && !staysInRange) {
