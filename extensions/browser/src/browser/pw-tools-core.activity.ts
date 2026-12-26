@@ -106,12 +106,14 @@ export async function getPageTextViaPlaywright(
               if (timedOut && !opts.signal?.aborted) {
                 throw deadlineError();
               }
+              const detail =
+                error instanceof Error ? (error.message.split("\n", 1)[0]?.trim() ?? "") : "";
               if (
                 opts.selector &&
-                error instanceof Error &&
-                /\bwhile parsing (?:css )?selector\b/i.test(error.message)
+                /\b(?:unsupported|unexpected) token\b.*\bwhile parsing (?:css )?selector\b/i.test(
+                  detail,
+                )
               ) {
-                const detail = error.message.split("\n", 1)[0]?.trim() ?? "";
                 const separator = /[.!?]$/.test(detail) ? " " : ". ";
                 throw new BrowserActionError(
                   `Invalid selector ${JSON.stringify(opts.selector)}: ${detail}${separator}` +

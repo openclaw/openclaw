@@ -134,6 +134,26 @@ it("returns a selector syntax error as a coded input error", async () => {
   });
 });
 
+it("does not reclassify a crashed tab whose call log echoes the selector", async () => {
+  const crashError = new Error(
+    'locator.innerText: Target crashed\nCall log:\n  - waiting for p[title="while parsing selector"] >> nth=0',
+  );
+  installTextPage(
+    {},
+    {
+      innerText: async () => {
+        throw crashError;
+      },
+    },
+  );
+  const error = await readText({
+    ...target,
+    selector: 'p[title="while parsing selector"]',
+  }).catch((caught: unknown) => caught);
+  expect(error).toBe(crashError);
+  expect(error).not.toBeInstanceOf(BrowserActionError);
+});
+
 it("blames a stalled Playwright attach on the browser, not the selector", async () => {
   vi.useFakeTimers();
   const attach = heldAction<never>();
