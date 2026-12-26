@@ -417,6 +417,26 @@ describe("authenticated WebSocket request trace dispatch", () => {
     },
   );
 
+  it.each([
+    { params: {}, scheduled: "health" },
+    { params: { probe: true }, scheduled: undefined },
+    { params: { includeSessionMaintenanceWarnings: true }, scheduled: undefined },
+  ])("only schedules plain health responses: $params", async ({ params, scheduled }) => {
+    const { dispatcher, send } = createDispatchTestHarness({
+      extraHandlers: { health: ({ respond }) => respond(true, { ok: true }) },
+    });
+    await dispatcher.dispatch(
+      requestFrame("diagnostic", "health", params),
+      createOperatorWsClient(),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: "diagnostic", ok: true, payload: { ok: true } }),
+      undefined,
+      scheduled,
+      false,
+    );
+  });
+
   it("reports a handler error after accepting an opted-in long request", async () => {
     const client = createOperatorWsClient({ socket: new EventEmitter(), clientInfo: CLIENTS.ui });
     client.connect.caps = ["long-operation-receipts-v1"];

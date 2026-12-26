@@ -371,6 +371,39 @@ it.each(["arrival", "takeover", "silence", "waiting reader"] as const)(
   },
 );
 
+it("reveals a compact saved answer while its older message boundary is pending", async () => {
+  const { pane, state, thread, request } = setup();
+  const answer = { ...nativeHistoryMessage(4), __openclaw: { id: "answer", seq: 4 } };
+  const boundary = Promise.withResolvers<ChatHistoryResult>();
+  state.currentSessionId = null;
+  state.chatMessages = [];
+  request
+    .mockResolvedValueOnce({ messages: [answer], sessionId: "current", hasMore: true })
+    .mockReturnValueOnce(boundary.promise);
+  await loadChatHistory(state, { startup: true, deferBranches: true });
+  vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+  vi.spyOn(pane.transcript, "isPositionSettled", "get").mockReturnValue(false);
+  expect(thread.scrollHeight).toBeLessThanOrEqual(thread.clientHeight);
+  try {
+    expect(pane.evaluateHistoryEdge(true)).toBe(false);
+    expect(request.mock.calls[1]?.[1]).toMatchObject({
+      messageId: "answer",
+      sessionId: "current",
+      limit: 1,
+    });
+    expect(state.chatMessages).toEqual([answer]);
+  } finally {
+    boundary.resolve({
+      messages: [answer],
+      sessionId: "current",
+      hasMore: true,
+      olderCursor: "older-1",
+    });
+    await pane.loadOlderMessages(false);
+  }
+  expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older-1" });
+});
+
 it("reopens a trimmed cache boundary before its single automatic fill", async () => {
   const { pane, state, request, evaluate } = setup();
   state.currentSessionId = "current";

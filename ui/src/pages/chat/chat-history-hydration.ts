@@ -849,8 +849,9 @@ export async function hydrateChatHistory(
       ? res.olderCursor
       : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
+    const start = res.observation.visibleMessageStart;
     const nextPagination = resolveChatHistoryPagination(res);
-    const visibleMessages = visibleChatHistoryMessages(messages);
+    const visibleMessages = visibleChatHistoryMessages(start ? messages.slice(start) : messages);
     const previousTerminalMessages = reconcileAuthoritativeTerminalHistory({
       host: state,
       previousMessages,

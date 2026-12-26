@@ -727,14 +727,18 @@ it("submits a routine held settings reply without arming a close deadline", asyn
   socket.emit("close", 1000, Buffer.alloc(0));
 });
 
-it("drops best-effort presence at frame capacity and keeps the socket usable", async () => {
+it("keeps direct approvals, presence and chat at capacity but drops an eligible tick", async () => {
   const handler = await connectWs();
   const client = registerClient(handler, socket, {
-    connect: { ...readableOperator, caps: [...readableOperator.caps, "presence-deltas"] },
+    connect: {
+      ...readableOperator,
+      scopes: ["operator.admin"],
+      caps: [...readableOperator.caps, "presence-deltas"],
+    },
   });
   socket.send.mockClear();
   const lost = vi.fn();
-  const { broadcast } = createBroadcaster({
+  const { broadcast, broadcastToConnIds } = createBroadcaster({
     clients,
     onSessionDeliveryLost: lost,
     preparePresenceProjection: (presence) => () => presence,
@@ -751,18 +755,33 @@ it("drops best-effort presence at frame capacity and keeps the socket usable", a
   for (let i = 0; i < 2048; i++) {
     handler.send(responseFrame, undefined, "health");
   }
+  const direct = { dropIfSlow: true };
+  broadcastToConnIds(
+    "exec.approval.resolved",
+    { id: "approval" },
+    new Set([client.connId]),
+    direct,
+  );
+  broadcast("chat", { state: "delta" }, direct);
   presence(2);
+  expect(lost).not.toHaveBeenCalled();
+  expect(client.presenceSnapshot?.version).toBe(2);
+  expect(socket.send).toHaveBeenCalledTimes(4);
+  broadcast("tick", { ts: 1 }, direct);
   expect(socket.close).not.toHaveBeenCalled();
   expect(socket.terminate).not.toHaveBeenCalled();
   expect(lost).toHaveBeenCalledExactlyOnceWith(client);
   expect(client.presenceSnapshot).toBeUndefined();
-  expect(socket.send).toHaveBeenCalledOnce();
+  expect(socket.send).toHaveBeenCalledTimes(4);
   handler.send({ ...responseFrame, id: "stop" }, undefined, "chat.abort");
   broadcast("chat", { state: "final" });
   expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)))).toMatchObject([
     { event: "presence", seq: 1 },
-    { id: "stop" },
+    { event: "exec.approval.resolved", seq: 2 },
     { event: "chat", seq: 3 },
+    { event: "presence", seq: 4 },
+    { id: "stop" },
+    { event: "chat", seq: 6 },
   ]);
   socket.emit("close", 1000, Buffer.alloc(0));
 });
@@ -787,7 +806,43 @@ it("records a sequence gap without closing when a queued tick would exceed the b
   socket.emit("close", 1000, Buffer.alloc(0));
 });
 
-it("writes only owned interactive replies and live chat before queued traffic", async () => {
+it("hands scoped and unknown responses to the socket during their original publication", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  socket.bufferedAmount = 128 * 1024;
+  handler.send(responseFrame, undefined, "health");
+  const pendingBytes = client.socket.background!.bytes;
+  expect(pendingBytes).toBeGreaterThan(0);
+  const received: string[] = [];
+  let readable = true;
+  socket.send.mockImplementation((data) => {
+    const frame = JSON.parse(String(data));
+    received.push(readable ? frame.id : "late");
+  });
+  const methods = [
+    "chat.message.get",
+    "sessions.list",
+    "chat.startup",
+    "sessions.messages.unsubscribe",
+    "example.unknown",
+    "health.extra",
+  ];
+  for (const method of methods) {
+    handler.send(
+      { ...responseFrame, id: method, payload: { message: "Synthetic answer" } },
+      undefined,
+      method,
+    );
+  }
+  handler.send({ ...responseFrame, id: "unspecified" });
+  readable = false;
+  expect(received).toEqual([...methods, "unspecified"]);
+  expect(client.socket.background!.bytes).toBe(pendingBytes);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("only defers plain health replies and unscoped notices behind direct traffic", async () => {
   const handler = await connectWs();
   const client = registerClient(handler, socket, { connect: readableOperator });
   socketCleanups.push(async () => {
@@ -807,34 +862,29 @@ it("writes only owned interactive replies and live chat before queued traffic", 
       undefined,
       method,
     );
-  const interactive = [
+  const direct = [
     "connect",
     "chat.send",
     "chat.abort",
     "sessions.messages.subscribe",
     "chat.history",
     "health.ping",
-  ];
-  const background = [
-    "health",
     "chat.startup",
     "chat.send.more",
     "sessions.messages.unsubscribe",
     "health.ping.extra",
   ];
   broadcast("tick", {});
-  for (const method of background) {
-    reply(method);
-  }
-  reply("sessions.list", "chat.abort");
-  for (const method of interactive) {
+  reply("health");
+  reply("health", "chat.abort");
+  for (const method of direct) {
     reply(method);
   }
   broadcast("chat", { runId: "reply", state: "final" });
-  expect(sent()).toEqual([...interactive, ["chat", 1]]);
+  expect(sent()).toEqual([...direct, ["chat", 1]]);
   expect(client.socket.bufferedAmount).toBeGreaterThan(0);
   await yieldImmediate();
-  expect(sent()).toEqual([...interactive, ["chat", 1], ["tick", 2], ...background, "chat.abort"]);
+  expect(sent()).toEqual([...direct, ["chat", 1], ["tick", 2], "health", "chat.abort"]);
   expect(client.socket.bufferedAmount).toBe(0);
 });
 
@@ -948,7 +998,7 @@ it("uses one close deadline at capacity without taking a payload slot", async ()
   for (let i = 0; i < 2048; i++) {
     handler.send(responseFrame, () => settled, "health");
   }
-  expect(queue.full).toBe(true);
+  expect(queue.enqueue({ bytes: 1, write: vi.fn() })).toBe(false);
   expect(queue.drainForClose("refusal", finish)).toBe(true);
   vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS - 1);
   expect(socket.terminate).not.toHaveBeenCalled();
@@ -971,7 +1021,7 @@ it("retires queued data on invalidation but finishes the held writer before clos
   const client = registerClient(handler, socket, { connect: readableOperator });
   socket.send.mockClear();
   const failed = vi.fn();
-  handler.send(responseFrame, () => failed, "sessions.list");
+  handler.send(responseFrame, () => failed, "health");
   handler.send({ ...responseFrame, id: "held" }, undefined, "config.patch", true);
   client.invalidated = true;
   handler.send({ type: "event", event: "models.snapshot" });
@@ -1004,7 +1054,7 @@ it("pauses background traffic under socket pressure and settles it on disconnect
   expect(done).toHaveBeenCalledOnce();
   expect(client.socket.bufferedAmount).toBe(0);
   socket.bufferedAmount = 128 * 1024;
-  handler.send(responseFrame, () => done, "sessions.list");
+  handler.send(responseFrame, () => done, "health");
   handler.close();
   vi.advanceTimersByTime(32);
   expect(socket.send).toHaveBeenCalledTimes(2);
@@ -1043,7 +1093,7 @@ it("paces background batches without starving them behind live replies", async (
   const reply = (id: string, method: string) =>
     handler.send({ ...responseFrame, id }, () => () => seen.push(id), method);
   for (let i = 0; i < 33; i++) {
-    reply(String(i), "sessions.list");
+    reply(String(i), "health");
   }
   for (const [i, count] of [16, 32, 33].entries()) {
     reply("live-" + i, "chat.send");
@@ -1096,7 +1146,7 @@ it.each([false, true])(
     const { broadcast } = createBroadcaster({ clients: liveClients });
     broadcast("tick", { value: 1 });
     broadcast("tick", { value: 2 });
-    handler.send({ type: "res", id: "between", ok: true });
+    handler.send({ type: "res", id: "between", ok: true }, undefined, "health");
     broadcast("tick", { value: 3 });
     expect([...liveClients][0]!.socket.bufferedAmount).toBeGreaterThan(0);
     await complete.promise;

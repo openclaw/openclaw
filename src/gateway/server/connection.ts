@@ -39,7 +39,6 @@ import type {
   GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "./connection-transport.js";
-import { isInteractiveReply } from "./operator-write-queue.js";
 import { sanitizeWsLogValue, stringMetaValue } from "./ws-connection-diagnostics.js";
 import { HandshakeAuthLogLimiter } from "./ws-connection/handshake-auth-log-limiter.js";
 import { attachGatewayWsMessageHandlerOnDemand } from "./ws-connection/message-handler-loader.js";
@@ -342,8 +341,8 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       if (
         !socket.background ||
         heldPolicyResponse ||
-        event !== undefined ||
-        isInteractiveReply(method)
+        frame?.type !== "res" ||
+        method !== "health"
       ) {
         write();
       } else if (!socket.background.enqueue({ bytes, write, failed: onWritten })) {

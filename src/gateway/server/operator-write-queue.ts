@@ -1,18 +1,5 @@
 import { MAX_BUFFERED_BYTES, WEBSOCKET_CLOSE_GRACE_MS } from "../server-constants.js";
 
-const interactiveMethods = new Set([
-  "connect",
-  "chat.send",
-  "chat.abort",
-  "sessions.messages.subscribe",
-  "chat.history",
-  "health.ping",
-]);
-
-export function isInteractiveReply(method: string | undefined) {
-  return method !== undefined && interactiveMethods.has(method);
-}
-
 type Write = {
   bytes: number;
   write: () => void;
@@ -72,9 +59,6 @@ export function createOperatorWriteQueue(buffered: () => number, terminate: () =
     }
   };
   return {
-    get full() {
-      return pending.size >= MAX_QUEUE_FRAMES;
-    },
     get bytes() {
       return bytes;
     },

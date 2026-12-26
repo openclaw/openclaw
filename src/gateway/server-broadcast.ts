@@ -462,11 +462,8 @@ export function createGatewayBroadcaster(params: {
       }
       const nextSeq = (state.lastEventSeq ?? 0) + 1;
       const bufferedAmount = delivery.bufferedBytes(state);
-      if (
-        bufferedAmount > MAX_BUFFERED_BYTES ||
-        (opts?.dropIfSlow && state.socket.background?.full)
-      ) {
-        if (bufferedAmount > MAX_BUFFERED_BYTES && !reportedSlowPayloadClients.has(c)) {
+      if (bufferedAmount > MAX_BUFFERED_BYTES) {
+        if (!reportedSlowPayloadClients.has(c)) {
           reportedSlowPayloadClients.add(c);
           logRejectedLargePayload({
             surface: "gateway.ws.outbound_buffer",

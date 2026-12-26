@@ -159,7 +159,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       return;
     }
     const req = parsed;
-    const method = req.method;
+    const method =
+      req.method === "health" && req.params != null && Object.keys(req.params).length > 0
+        ? undefined
+        : req.method;
     const reply = (
       frame: ResponseFrame,
       observer?: GatewayFrameWriteObserver,

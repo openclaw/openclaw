@@ -214,7 +214,7 @@ export function requestSharedHistory(
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }
-      const opening: ChatHistoryResponse | undefined = initial?.result.ok
+      let opening: ChatHistoryResponse | undefined = initial?.result.ok
         ? asOptionalRecord(initial.result.payload)
         : undefined;
       const page = opening && !isHistoryCursor(opening) ? opening : undefined;
@@ -224,13 +224,31 @@ export function requestSharedHistory(
           (message) =>
             asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.reason === "oversized",
         ) ?? -1;
-      const recover = rows && oversized >= 0 ? Math.max(1, rows.length - oversized - 1) : undefined;
+      const start = oversized + 1;
+      const recover = start > 0 && start === rows?.length;
+      let visibleMessageStart: number | undefined;
+      if (
+        start > 0 &&
+        page &&
+        rows &&
+        nativeHistoryMessageSourceId(rows[start]) &&
+        historySessionId(page)
+      ) {
+        visibleMessageStart = start;
+        opening = {
+          ...page,
+          hasMore: true,
+          olderCursor: undefined,
+          nextOffset: undefined,
+          completeSnapshot: false,
+        };
+      }
       const response = attachHistoryActivity(
         opening && !recover
           ? opening
           : await client.request<ChatHistoryResponse>(
               recover ? "chat.history" : method,
-              recover ? { ...params, limit: recover } : params,
+              recover ? { ...params, limit: 1 } : params,
               {
                 signal: retain ? controller.signal : signal,
                 timeoutMs: retain
@@ -256,8 +274,11 @@ export function requestSharedHistory(
       }
       return {
         ...response,
-        observation:
-          recover && observation ? { ...observation, oversizedRecovery: true } : observation,
+        observation: observation && {
+          ...observation,
+          oversizedRecovery: recover,
+          visibleMessageStart,
+        },
       };
     };
     const promise = retryChatHistoryRead({

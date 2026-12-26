@@ -50,7 +50,7 @@ import {
   setChatRunOwner,
   getChatRunOwner,
 } from "./history-merge.ts";
-import { handleAbortChat, replayPendingChatAbort } from "./run-lifecycle.ts";
+import { adoptStartedChatRun, handleAbortChat, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import {
   applyChatCacheSnapshot,
@@ -744,6 +744,209 @@ describe("chat pane connection lifecycle", () => {
       expect(requestCalls(request, "chat.history")).toHaveLength(1);
       expect(requestCalls(request, "chat.startup")).toHaveLength(0);
       expect(requestCalls(request, "chat.metadata")).toHaveLength(reads);
+    },
+  );
+
+  it("publishes a readable saved answer before recovering an older oversized row", async () => {
+    const sessionId = "saved-session";
+    const answer = {
+      ...nativeHistoryMessage(2, "Saved answer"),
+      __openclaw: { id: "answer", seq: 2 },
+    };
+    const older = {
+      ...nativeHistoryMessage(1, "Full older message"),
+      __openclaw: { id: "older", seq: 1 },
+    };
+    const boundary = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = reconnectPane(
+      {},
+      {
+        "chat.metadata": { commands: [] },
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: {
+              sessionId,
+              messages: [
+                {
+                  role: "user",
+                  content: "Preview",
+                  __openclaw: { id: "older", seq: 1, truncated: true, reason: "oversized" },
+                },
+                answer,
+              ],
+              totalMessages: 2,
+              completeSnapshot: true,
+            },
+          },
+        }),
+        "chat.history": ({ cursor }: { cursor?: string }) =>
+          cursor === "before-answer"
+            ? { sessionId, messages: [older], hasMore: false }
+            : boundary.promise,
+      },
+    );
+    await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    const loaded = refreshPageChat(state, {
+      startup: true,
+      awaitHistory: true,
+      scheduleScroll: false,
+    });
+    try {
+      await waitForSolid(() => expect(state.chatMessages).toEqual([answer]));
+      expect(state.chatLoading).toBe(false);
+      expect(requestCalls(request, "chat.history")).toHaveLength(0);
+      expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+      expect(state.chatHistoryPagination.hasMore).toBe(true);
+      const read = pane.loadOlderMessages(true);
+      await waitForSolid(() =>
+        expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({
+          sessionId,
+          messageId: "answer",
+          limit: 1,
+        }),
+      );
+      expect(state.chatMessages).toEqual([answer]);
+      boundary.resolve({
+        sessionId,
+        messages: [answer],
+        olderCursor: "before-answer",
+        hasMore: true,
+      });
+      await read;
+      expect(state.chatMessages).toEqual([older, answer]);
+      expect(state.chatHistoryPagination.hasMore).toBe(false);
+    } finally {
+      boundary.resolve({ sessionId, messages: [answer] });
+      await loaded;
+    }
+  });
+
+  it.each(["scalar", "array", "zero", "newer-run"] as const)(
+    "preserves original subscription indexes for a %s live prefix across older recovery",
+    async (kind) => {
+      const sessionId = "indexed-session";
+      const runId = "indexed-run";
+      const row = (id: string, seq: number, text: string, role = "assistant") => ({
+        role,
+        content: [{ type: "text", text }],
+        __openclaw: { id, seq },
+      });
+      const first = row("first", 1, "First persisted prefix");
+      const older = row("older", 2, "Full older question", "user");
+      const placeholder = {
+        ...older,
+        content: [{ type: "text", text: "Older preview" }],
+        __openclaw: { ...older["__openclaw"], truncated: true, reason: "oversized" },
+      };
+      const answer = row("answer", 3, "Readable saved answer");
+      const later = row("later", 4, "Unrelated later question", "user");
+      const scalar = kind === "scalar" || kind === "newer-run";
+      const messages = scalar ? [placeholder, answer, later] : [first, placeholder, answer, later];
+      const textFromMessage = scalar ? 1 : kind === "array" ? [0, 2] : 0;
+      const persisted = scalar
+        ? "Readable saved answer"
+        : kind === "array"
+          ? "First persisted prefix\n\nReadable saved answer"
+          : "First persisted prefix";
+      const boundary = createDeferred<ChatHistoryResult>();
+      const { pane, state, request } = reconnectPane(
+        {},
+        {
+          "chat.metadata": { commands: [] },
+          "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+            key,
+            initialHistory: {
+              ok: true,
+              payload: {
+                sessionId,
+                messages,
+                totalMessages: messages.length,
+                completeSnapshot: true,
+                sessionInfo: {
+                  key,
+                  kind: "direct",
+                  sessionId,
+                  updatedAt: 1000,
+                  hasActiveRun: true,
+                  activeRunIds: [runId],
+                  status: "running",
+                },
+                inFlightRun: {
+                  runId,
+                  text: " Live continuation",
+                  textFromMessage,
+                  startedAt: 1000,
+                  events: [],
+                },
+              },
+            },
+          }),
+          "chat.history": ({ cursor }: { cursor?: string }) =>
+            cursor === "before-answer"
+              ? {
+                  sessionId,
+                  messages: scalar ? [older] : [first, older],
+                  hasMore: false,
+                }
+              : boundary.promise,
+        },
+      );
+      await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+      const loaded = refreshPageChat(state, {
+        startup: true,
+        awaitHistory: true,
+        scheduleScroll: false,
+      });
+      const expectPrefix = () => {
+        expect(state.chatRunId).toBe(runId);
+        expect(state.chatStream).toBe(persisted + " Live continuation");
+        expect(state.chatStreamSegments).toEqual([
+          expect.objectContaining({ text: persisted, runId, persisted: true }),
+        ]);
+      };
+      try {
+        await waitForSolid(() => expect(state.chatMessages).toEqual([answer, later]));
+        expect(state.chatLoading).toBe(false);
+        expect(requestCalls(request, "chat.history")).toHaveLength(0);
+        expectPrefix();
+        const read = pane.loadOlderMessages(true);
+        await waitForSolid(() =>
+          expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({
+            sessionId,
+            messageId: "answer",
+            limit: 1,
+          }),
+        );
+        expect(state.chatMessages).toEqual([answer, later]);
+        expectPrefix();
+        if (kind === "newer-run") {
+          adoptStartedChatRun(state, "newer-run", 2000);
+          state.chatStream = "Newer live answer";
+        }
+        boundary.resolve({
+          sessionId,
+          messages: [answer],
+          olderCursor: "before-answer",
+          hasMore: true,
+        });
+        await read;
+        expect(state.chatMessages).toEqual(
+          scalar ? [older, answer, later] : [first, older, answer, later],
+        );
+        expect(state.chatHistoryPagination.hasMore).toBe(false);
+        if (kind === "newer-run") {
+          expect(state.chatRunId).toBe("newer-run");
+          expect(state.chatStream).toBe("Newer live answer");
+        } else {
+          expectPrefix();
+        }
+        expect(messages).toHaveLength(scalar ? 3 : 4);
+      } finally {
+        boundary.resolve({ sessionId, messages: [answer] });
+        await loaded;
+      }
     },
   );
 

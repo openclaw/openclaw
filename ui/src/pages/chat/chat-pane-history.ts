@@ -264,7 +264,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !readerIntent &&
       opening.compactOpeningSessionKey === state.sessionKey &&
       transcript.hasMessageRows;
-    const background = compact && (opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS;
+    const background =
+      compact &&
+      ((opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS ||
+        (state.chatHistoryPagination.hasMore && !state.chatHistoryPagination.olderCursor));
     if (beforeInitialReveal && (!compact || this.#historyViewportFillAttempted)) {
       return compact && !background && history.loadingOlder;
     }

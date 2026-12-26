@@ -78,6 +78,7 @@ export type ChatHistoryResponse =
 
 export type ChatHistoryObservation = {
   oversizedRecovery?: boolean;
+  visibleMessageStart?: number;
   owner: ChatHistorySessions;
   reconcile: ReturnType<ChatHistorySessions["captureReconcile"]>;
   pendingInputRevision?: number;

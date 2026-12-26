@@ -118,6 +118,15 @@ read `chat.metadata` instead. Set `initialHistory.maxBytes` to bound the
 message page. Use [history cursors](/gateway/protocol/rpc-session-control#chat-history)
 for older rows and `chat.message.get` to read an oversized row in full.
 
+For browser Control UI operators, `chat-subscription-tail-v1` also enables
+connection-wide scheduling, even without an `initialHistory` request. Only
+plain `health` replies (no parameters or an empty object) and untargeted,
+unscoped `tick`, `gateway.suspension` and ordinary `shutdown` notices can wait
+in the background queue. All other replies, including `chat.send`, `chat.abort`,
+`chat.message.get`, `health.ping` and parameterized `health`, can pass that queue.
+Match replies by request ID. This does not change permissions or interrupt
+writes already handed to the socket.
+
 Connect capabilities that narrow event delivery (they change delivery, not permissions):
 
 | Capability                     | Effect                                                                                                                                                                                                                            |
