@@ -284,6 +284,13 @@ export class StorageJournal extends StorageBase {
       );
       if (result.state === "published") {
         const records = plan.records ?? [plan.record];
+        if (records.some((record) => record.lifecycle === "withdrawn")) {
+          const binding = this.retrievalBinding(access);
+          const { count } = db
+            .prepare("SELECT count(*) AS count FROM keyword_withdrawals_v1 WHERE binding=?")
+            .get(binding)!;
+          this.reportWithdrawalCount(binding, Number(count));
+        }
         if (plan.originals) {
           cachePublishedRecords(scanCache, records, verified, plan.descriptors ?? {});
         }

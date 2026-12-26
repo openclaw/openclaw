@@ -429,6 +429,8 @@ type SessionEntryCore = SessionEntryProvenance &
     contextTokensSource?: "runtime" | "runtime-configured" | "resolved" | "resolved-v1";
     contextBudgetStatus?: SessionContextBudgetStatus;
     compactionCount?: number;
+    /** Revision of the last successful manual transcript trim, separate from model compaction. */
+    transcriptTrimRevision?: string;
     compactionQualityDegraded?: true;
     memoryFlush?: MemoryFlushState;
     promptCacheKeepWarm?: {

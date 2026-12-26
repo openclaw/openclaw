@@ -633,17 +633,18 @@ async function prepareCliRunContextWithinReadFence(
   });
   params = { ...params, modelHasVision: params.modelHasVision ?? modelHasVision };
   let openClawHistoryMessages: unknown[] | undefined;
-  const { turnAudience, promptBuildHookContext } = await prepareCliTurnHookContext(
-    { ...params, config: runConfig },
-    {
-      agentId: sessionAgentId,
-      workspaceDir,
-      modelId,
-      contextTokenBudget: contextWindowInfo.tokens,
-      skip: skipsTurnPreparation,
-      resources: callerToolAuthorityResources,
-    },
-  );
+  const { turnAudience, promptBuildHookContext, promptCacheEpoch } =
+    await prepareCliTurnHookContext(
+      { ...params, config: runConfig },
+      {
+        agentId: sessionAgentId,
+        workspaceDir,
+        modelId,
+        contextTokenBudget: contextWindowInfo.tokens,
+        skip: skipsTurnPreparation,
+        resources: callerToolAuthorityResources,
+      },
+    );
   const promptBuildHookRunner = skipsTurnPreparation ? undefined : getGlobalHookRunner();
   const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
@@ -666,6 +667,7 @@ async function prepareCliRunContextWithinReadFence(
         prompt: params.prompt,
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
+        promptCacheEpoch,
         hookRunner: promptBuildHookRunner,
         beforePromptHooks: params.beforePrompt ? beforePromptHooks : undefined,
         projectMemoryBudget,

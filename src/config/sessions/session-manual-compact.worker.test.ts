@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { hasAlreadyFlushedForCurrentCompaction } from "../../auto-reply/reply/memory-flush.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -187,9 +188,32 @@ it("trims compressed history into a ready next-turn projection and clears accoun
     expect(entry?.inputTokens).toBeUndefined();
     expect(entry?.totalTokens).toBeUndefined();
     expect(entry?.cliSessionIds).toBeUndefined();
+    const trimRevision = entry?.transcriptTrimRevision;
+    expect(trimRevision).toBeDefined();
+    await expect(f.compact()).resolves.toEqual({ compacted: false, kept: 3 });
+    expect(f.read()?.transcriptTrimRevision).toBe(trimRevision);
     const current = readSessionTranscriptWatermark(f.scope);
     expect(current.generation).not.toBe(prior.generation);
     expect(entry?.priorWorkspace?.through).toEqual({ generation: current.generation, maxSeq: 1 });
+  }));
+
+it("keeps an embedded session flushed for its current compaction after a maxLines trim", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture();
+    const entry = {
+      ...f.before,
+      cliSessionIds: undefined,
+      compactionCount: 2,
+      memoryFlush: { kind: "succeeded" as const, compactionCount: 2 },
+    };
+    replaceSessionEntrySync(f.scope, entry);
+    expect(hasAlreadyFlushedForCurrentCompaction(entry)).toBe(true);
+
+    await expect(f.compact()).resolves.toEqual({ compacted: true, kept: 3 });
+
+    const trimmed = f.read();
+    assert(trimmed);
+    expect(hasAlreadyFlushedForCurrentCompaction(trimmed)).toBe(true);
   }));
 
 it("rolls back transcript and accounting when host authority closes at commit", () =>
