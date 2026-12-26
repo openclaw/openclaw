@@ -570,7 +570,11 @@ function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): 
 
 export function createInlineMediaExtractor(
   scan: (text: string) => InlineMediaMatch[],
-  options: { markdownImageAllowlist?: readonly string[]; preserveTrailingWhitespace?: boolean },
+  options: {
+    markdownImageAllowlist?: readonly string[];
+    preserveTrailingWhitespace?: boolean;
+    mayContainCandidate?: (trimmedRaw: string) => boolean;
+  },
 ) {
   const { preserveTrailingWhitespace } = options;
   const markdownImageAllowlist =
@@ -585,6 +589,7 @@ export function createInlineMediaExtractor(
   const filenameTicks = new Set<number>();
   return {
     filenameTicks,
+    mayContainCandidate: options.mayContainCandidate,
     scan(trimmedRaw: string, lines: string[], regions: ReturnType<typeof findCodeRegions>) {
       let regionIndex = 0;
       const markdown = !filenameTicks.size
@@ -750,11 +755,18 @@ export function splitMediaOutput(
   const extractInlineMedia = inlineExtraction !== undefined;
   const extractMediaDirectives = options.extractMediaDirectives ?? true;
   const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
-  const mayContainInlineMedia =
+  const rawHadInlineTrigger =
     extractInlineMedia && (trimmedRaw.includes("![") || /file:|sandbox:\//i.test(trimmedRaw));
+  const mayContainInlineMedia =
+    rawHadInlineTrigger &&
+    (mayContainMediaToken || !inlineExtraction.mayContainCandidate
+      ? true
+      : inlineExtraction.mayContainCandidate(trimmedRaw));
   const mayContainAudioTag = trimmedRaw.includes("[[");
   if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
-    return { text: trimmedRaw };
+    return rawHadInlineTrigger
+      ? { text: trimmedRaw, segments: [{ type: "text", text: trimmedRaw }] }
+      : { text: trimmedRaw };
   }
 
   const media: string[] = [];

@@ -1,6 +1,8 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as linkSpans from "../../packages/markdown-core/src/link-spans.js";
+import * as codeRanges from "../shared/text/code-ranges.js";
 import { splitMediaFromOutput } from "./parse.js";
 
 type SplitMediaFromOutputOptions = NonNullable<Parameters<typeof splitMediaFromOutput>[1]>;
@@ -1392,4 +1394,49 @@ it("lets a Markdown file link own its nested image without overlapping extractio
   );
   expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
   expect(parsed.text).toBe("");
+});
+
+it("skips both Markdown AST parses for inline citation-only replies", () => {
+  const codeSpy = vi.spyOn(codeRanges, "findCodeRegions");
+  const linkSpy = vi.spyOn(linkSpans, "findMarkdownFileLinkSpans");
+  const tableReply = [
+    "| File | Link | Notes |",
+    "| --- | --- | --- |",
+    "| `src/a.ts` | [`a.ts#L10-L20`](file:///workspace/src/a.ts#L10-L20) | Checked `foo` |",
+    "- See [b.ts](sandbox:/workspace/src/b.ts#L5) in prose",
+    "**Note:** [c.ts](file:///workspace/src/c.ts#L1) stays inline",
+  ].join("\n");
+
+  try {
+    expect(splitMediaFromOutput(tableReply)).toEqual({
+      text: tableReply,
+      segments: [{ type: "text", text: tableReply }],
+    });
+    expect(codeSpy).not.toHaveBeenCalled();
+    expect(linkSpy).not.toHaveBeenCalled();
+  } finally {
+    codeSpy.mockRestore();
+    linkSpy.mockRestore();
+  }
+});
+
+it("attaches standalone file links preceded by non-ASCII whitespace", () => {
+  expect(splitMediaFromOutput("\u3000[r](file:///w/r.pdf)")).toMatchObject({
+    text: "",
+    mediaUrls: ["file:///w/r.pdf"],
+  });
+});
+
+it("keeps images inside inline file links protected when extractMarkdownImages is enabled", () => {
+  const text = "See [![a](https://x.co/a.png)](file:///w/r.pdf) here";
+  const parsed = splitMediaFromOutput(text, { extractMarkdownImages: true });
+  expect(parsed.text).toBe(text);
+  expect(parsed.mediaUrls).toBeUndefined();
+});
+
+it("does not extract a MEDIA: line inside a multiline inline file link label", () => {
+  const text = "see [a\nMEDIA:/w/a.png\nb](file:///w/r.ts) x";
+  const parsed = splitMediaFromOutput(text);
+  expect(parsed.text).toBe(text);
+  expect(parsed.mediaUrls).toBeUndefined();
 });
