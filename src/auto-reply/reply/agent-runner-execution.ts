@@ -169,9 +169,14 @@ async function executeAgentTurnInternalLoop(
   const compactionNotices = { enabled: shouldNotifyUserAboutCompaction(runtimeConfig) };
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(runId);
   if (params.sessionKey) {
+    const sessionEventDelivery = resolveReplySessionEventDelivery(
+      params.opts,
+      params.followupRun.run,
+    );
     registerAgentRunContext(runId, {
       sessionKey: params.sessionKey,
-      ...(params.replyDeliveryDenied ? {} : readRunReplyOrigin(params.sessionCtx)),
+      ...readRunReplyOrigin(params.sessionCtx),
+      replyShowsQuestions: params.replyShowsQuestions && sessionEventDelivery !== false,
       ...(params.followupRun.run.sessionId ? { sessionId: params.followupRun.run.sessionId } : {}),
       agentId: params.followupRun.run.agentId,
       lifecycleGeneration,
@@ -190,7 +195,7 @@ async function executeAgentTurnInternalLoop(
       params.opts.sourceReplyDeliveryMode !== "message_tool_only"
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
-      sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      sessionEventDelivery,
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
       sessionEventRequesterOrigin: params.followupRun.run.internalEventExecution?.requesterOrigin,
       sessionEventRequesterSteerEligible:

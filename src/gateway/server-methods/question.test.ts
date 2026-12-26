@@ -246,12 +246,7 @@ it.each([
       expect(broadcast).toHaveBeenCalledWith(
         "question.requested",
         expect.objectContaining({ id, sessionKey: requestParams.sessionKey }),
-        {
-          ...sessionScope,
-          ...requestPublicationOptions,
-          ordinaryQuestionNotice: true,
-          notificationRun: { automation: false },
-        },
+        { ...sessionScope, ...requestPublicationOptions, ordinaryQuestionNotice: true },
       );
 
       const guestOptions = { cfg, client: guestClient.client };
@@ -333,10 +328,9 @@ it.each([
   expect(broadcast).not.toHaveBeenCalled();
 });
 
-it("does not name a reply conversation for a run that keeps its replies private", async () => {
+it("does not name a reply conversation that is not known to show the question", async () => {
   registerAgentRunContext(requestParams.runId, {
     replyOrigin: { channel: "telegram", to: "telegram:42" },
-    sessionEventDelivery: false,
   });
   expect((await call("question.request", requestParams))[0]).toBe(true);
   const [event, payload, options] = broadcast.mock.lastCall ?? [];
@@ -353,7 +347,7 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
   expect((duplicate[2] as { message: string }).message).toContain("duplicate question id");
 
   const replyOrigin = { channel: "telegram", accountId: "default", to: "telegram:-1001" };
-  registerAgentRunContext(requestParams.runId, { replyOrigin });
+  registerAgentRunContext(requestParams.runId, { replyOrigin, replyShowsQuestions: true });
   const oneOption = await call("question.request", {
     ...requestParams,
     id: "rich-question",

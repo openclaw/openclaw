@@ -142,6 +142,7 @@ export function registerAgentRunContext(
   existing.completionSource ??= context.completionSource;
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.replyOrigin ??= context.replyOrigin;
+  existing.replyShowsQuestions ??= context.replyShowsQuestions;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {

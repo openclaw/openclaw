@@ -39,6 +39,7 @@ export type AgentRunContext = {
   sessionKey?: string;
   agentId?: string;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
+  replyShowsQuestions?: boolean;
   sessionId?: string;
   lifecycleGeneration?: string;
   lifecycleStartedAt?: number;

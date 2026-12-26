@@ -331,7 +331,7 @@ export function createQuestionHandlers(
             const notificationRun =
               observation?.ordinary &&
               expectedRecord?.runId &&
-              getAgentRunContext(expectedRecord.runId)?.sessionEventDelivery !== false
+              getAgentRunContext(expectedRecord.runId)?.replyShowsQuestions
                 ? captureNotificationRunFacts(expectedRecord.runId)
                 : undefined;
             try {

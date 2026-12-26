@@ -129,7 +129,7 @@ export type AgentTurnParams = ReplyAgentTurnContext & {
   recoveryMemoryFlushAttempted?: boolean;
   implicitChildSettlement?: "turn-end";
   completionSource?: "reply-dispatch";
-  replyDeliveryDenied?: boolean;
+  replyShowsQuestions?: boolean;
   replyThreading?: TemplateContext["ReplyThreading"];
   resolveVisibleReplyDelivery?: () => Promise<boolean>;
   typingSignals: TypingSignaler;

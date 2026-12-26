@@ -473,31 +473,6 @@ describe("executeFollowupTurn", () => {
     },
   );
 
-  it.each([
-    ["sends its reply", {}, false],
-    ["may not send", { sendPolicy: "deny" as const }, true],
-    ["is a room event", { currentInboundEventKind: "room_event" as const }, true],
-  ])("tells the run when a queued turn %s", async (_name, overrides, denied) => {
-    const { sendPolicy = "allow", ...queued } = { sendPolicy: undefined, ...overrides };
-    const turn = createTurn({ sendPolicy });
-    Object.assign(turn.queued, queued);
-    const delivered = vi.fn(async () => {});
-    let told: boolean | undefined;
-    mockExecution(async (params) => {
-      told = params.replyDeliveryDenied;
-      await params.opts?.onToolResult?.({
-        text: "Which one?",
-        channelData: { askUser: { questionId: "ask_1" } },
-      });
-    });
-
-    const result = await executeTestTurn({ turn, onToolResult: delivered });
-    await result.progress.drain();
-
-    expect(delivered).toHaveBeenCalledTimes(denied ? 0 : 1);
-    expect(told).toBe(denied);
-  });
-
   it("keeps room-event progress, tool summaries, and typing silent", async () => {
     const turn = createTurn({
       queued: { ...createTurn().queued, currentInboundEventKind: "room_event" },
