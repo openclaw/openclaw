@@ -117,11 +117,6 @@ export function handleMessageEnd(
     return;
   }
 
-  if (ctx.state.unsubscribed) {
-    ctx.noteLastAssistant(msg);
-    ctx.state.keptAnswer = undefined;
-    return;
-  }
   ctx.state.commentaryTextProjection = undefined;
   ctx.state.commentaryDelta = undefined;
   ctx.state.commentaryStreams = undefined;
@@ -129,7 +124,7 @@ export function handleMessageEnd(
   ctx.state.assistantTurnCount += 1;
   const assistantMessage = msg;
   const assistantPhase = resolveAssistantMessagePhase(assistantMessage);
-  const aborted = ctx.state.approvalDeliveryClosed === "abort";
+  const recordOnly = ctx.state.presentationClosed;
   const suppressVisibleAssistantOutput = assistantPhase === "commentary";
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx, assistantMessage);
@@ -150,13 +145,13 @@ export function handleMessageEnd(
       }),
       ctx.params.sessionKey,
     );
-  if (!aborted && !suppressSourceReplyOutput) {
+  if (!recordOnly && !suppressSourceReplyOutput) {
     emitReasoningEnd(ctx);
   }
   ctx.noteLastAssistant(assistantMessage);
   ctx.state.keptAnswer = undefined;
   if (suppressVisibleAssistantOutput) {
-    if (aborted) {
+    if (recordOnly) {
       return;
     }
     appendRawMessage(() => extractEmbeddedAssistantText(assistantMessage));
@@ -175,8 +170,8 @@ export function handleMessageEnd(
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
   const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
   const rawVisibleText = snapshot.text;
-  appendRawMessage(getRawText);
-  {
+  if (!ctx.state.unsubscribed) {
+    appendRawMessage(getRawText);
     const structuredToolInvocation = assistantMessage.content.some((block) =>
       isToolCallBlockType(block.type),
     );
@@ -251,16 +246,54 @@ export function handleMessageEnd(
   const parsedText = parseReplyDirectives(text);
   const cleanedText = parsedText.text;
   const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
-  if (aborted) {
-    ctx.finalizeAssistantTexts({
-      text: finalAssistantText,
-      addedDuringMessage: ctx.state.assistantTexts.length > ctx.state.assistantTextBaseline,
-      chunkerHasBuffered: false,
-    });
+  const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });
+  const recordInputAnswer = () => {
+    const answersInput =
+      !ctx.params.silentExpected &&
+      assistantMessage.stopReason === "stop" &&
+      assistantMessage.endTurn !== false &&
+      preparedReply.terminalReply.disposition === "visible" &&
+      Boolean(cleanedText.trim() || mediaUrls.length > 0);
+    const addsNothing =
+      assistantMessage.stopReason === "stop" &&
+      (preparedReply.terminalReply.disposition !== "visible" || !cleanedText.trim()) &&
+      mediaUrls.length === 0 &&
+      !parsedText.audioAsVoice &&
+      !assistantMessage.openclawDelivery?.audioAsVoice &&
+      !assistantMessage.openclawDelivery?.tts?.text?.trim();
+    ctx.state.keptAnswer = addsNothing ? ctx.state.inputAnswer : undefined;
+    if (
+      !addsNothing &&
+      assistantMessage.stopReason !== "toolUse" &&
+      assistantMessage.endTurn !== false
+    ) {
+      ctx.state.inputAnswer = undefined;
+    }
+    if (answersInput) {
+      ctx.state.inputAnswer = {
+        assistant: applyAssistantDeliveryDirectives(
+          snapshotAssistantMessage(assistantMessage, assistantReasoning).snapshot,
+        ),
+        messageIndex: ctx.state.lastAssistantTextMessageIndex,
+      };
+      const sourceReceipt = readAgentAssistantSource(assistantMessage);
+      if (sourceReceipt) {
+        bindAgentAssistantSource(ctx.state.inputAnswer.assistant, sourceReceipt);
+      }
+    }
+  };
+  if (recordOnly) {
+    if (!ctx.state.unsubscribed) {
+      ctx.finalizeAssistantTexts({
+        text: finalAssistantText,
+        addedDuringMessage: ctx.state.assistantTexts.length > ctx.state.assistantTextBaseline,
+        chunkerHasBuffered: false,
+      });
+    }
+    recordInputAnswer();
     return;
   }
   recordPendingAssistantReplyDirectives(ctx.state, parsedText);
-  const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });
   const managedMediaUrls = resolveManagedStreamMediaUrls(ctx.state, mediaUrls);
 
   const sourceMessage = { ...assistantMessage, content: sourceContent };
@@ -355,28 +388,6 @@ export function handleMessageEnd(
     addedDuringMessage,
     chunkerHasBuffered,
   });
-  const answersInput =
-    !ctx.params.silentExpected &&
-    assistantMessage.stopReason === "stop" &&
-    assistantMessage.endTurn !== false &&
-    preparedReply.terminalReply.disposition === "visible" &&
-    Boolean(cleanedText.trim() || mediaUrls.length > 0);
-  const addsNothing =
-    assistantMessage.stopReason === "stop" &&
-    (preparedReply.terminalReply.disposition !== "visible" || !cleanedText.trim()) &&
-    mediaUrls.length === 0 &&
-    !parsedText.audioAsVoice &&
-    !assistantMessage.openclawDelivery?.audioAsVoice &&
-    !assistantMessage.openclawDelivery?.tts?.text?.trim();
-  ctx.state.keptAnswer = addsNothing ? ctx.state.inputAnswer : undefined;
-  if (
-    !addsNothing &&
-    assistantMessage.stopReason !== "toolUse" &&
-    assistantMessage.endTurn !== false
-  ) {
-    ctx.state.inputAnswer = undefined;
-  }
-
   const onBlockReply = ctx.params.onBlockReply;
   emitPersistentReasoning(ctx, rawThinking);
 
@@ -392,18 +403,7 @@ export function handleMessageEnd(
       });
     }
   }
-  if (answersInput) {
-    ctx.state.inputAnswer = {
-      assistant: applyAssistantDeliveryDirectives(
-        snapshotAssistantMessage(assistantMessage, assistantReasoning).snapshot,
-      ),
-      messageIndex: ctx.state.lastAssistantTextMessageIndex,
-    };
-    const sourceReceipt = readAgentAssistantSource(assistantMessage);
-    if (sourceReceipt) {
-      bindAgentAssistantSource(ctx.state.inputAnswer.assistant, sourceReceipt);
-    }
-  }
+  recordInputAnswer();
 
   if (!ctx.params.silentExpected && rawThinking) {
     ctx.emitReasoningStream(rawThinking);

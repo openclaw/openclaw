@@ -1050,6 +1050,9 @@ describe("tool result ordering", () => {
         }
         boundary.release();
         await h.subscription.waitForPendingEvents();
+        expect(h.onAgentEvent.mock.calls.filter(([event]) => event.stream === "approval")).toEqual(
+          [],
+        );
         if (receipt) {
           expect(h.subscription.getSourceReplyDelivered()).toBe(true);
           expect(onAgentToolResult).toHaveBeenCalledTimes(2);

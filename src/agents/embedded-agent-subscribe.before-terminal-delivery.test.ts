@@ -284,34 +284,47 @@ it("restores ordinary deferred media when unsubscribe interrupts the terminal de
   expectMediaState(h, generatedMedia, 0);
 });
 
-it("keeps a queued completed answer before persisted input at unsubscribe", async () => {
-  const notice = createEnteredGate();
-  const h = setup({ deferred: true, onToolResult: notice.hold });
-  h.message(assistantMessage([readCall()], "toolUse"), false);
-  h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
-  await notice.entered;
-  const completed = answer("First input complete.");
-  h.message(completed, false);
-  h.rawMessage(user("Next question"));
-  h.end();
-  h.subscription.unsubscribe();
-  notice.release();
-  await h.drain();
-  const replies = buildEmbeddedRunPayloads({
-    sessionKey: "steered-answers",
-    assistantTexts: h.subscription.assistantTexts,
-    answerSegments: h.subscription.answerSegments,
-    lastAssistant: undefined,
-    lastToolError: h.subscription.getLastToolError(),
-  });
-  expect(replies.map((reply) => reply.text)).toEqual([
-    "First input complete.",
-    "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
-  ]);
-  expect(replies.every((reply) => getReplyPayloadMetadata(reply)?.precedingInputAnswer)).toBe(true);
-  expectNoReplies(h);
-  expect(h.lifecycleEnded()).toBe(false);
-});
+it.each(["answer", "silent final", "answer and silent final"])(
+  "keeps a queued completed answer before persisted input at unsubscribe (%s)",
+  async (queued) => {
+    const notice = createEnteredGate();
+    const h = setup({ deferred: true, onToolResult: notice.hold });
+    const completed = answer("First input complete.");
+    h.message(
+      queued === "silent final" ? completed : assistantMessage([readCall()], "toolUse"),
+      false,
+    );
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    if (queued !== "silent final") {
+      h.message(completed, false);
+    }
+    if (queued !== "answer") {
+      h.message(answer("NO_REPLY"), false);
+    }
+    h.rawMessage(user("Next question"));
+    h.end();
+    h.subscription.unsubscribe();
+    notice.release();
+    await h.drain();
+    const replies = buildEmbeddedRunPayloads({
+      sessionKey: "steered-answers",
+      assistantTexts: h.subscription.assistantTexts,
+      answerSegments: h.subscription.answerSegments,
+      lastAssistant: undefined,
+      lastToolError: h.subscription.getLastToolError(),
+    });
+    expect(replies.map((reply) => reply.text)).toEqual([
+      "First input complete.",
+      "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
+    ]);
+    expect(replies.every((reply) => getReplyPayloadMetadata(reply)?.precedingInputAnswer)).toBe(
+      true,
+    );
+    expectNoReplies(h);
+    expect(h.lifecycleEnded()).toBe(false);
+  },
+);
 
 it.each(["abort", "cutoff"] as const)(
   "settles queued tool output without starting delivery on abort (%s)",

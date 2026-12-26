@@ -447,6 +447,14 @@ function readExecApprovalUnavailableDetails(
   };
 }
 
+export function canStartApprovalDelivery(ctx: ToolHandlerContext) {
+  return (
+    !ctx.state.approvalDeliveryClosed &&
+    ctx.state.terminalApprovalWait !== "expired" &&
+    !ctx.params.runAbortSignal?.aborted
+  );
+}
+
 export async function emitToolResultOutput(params: {
   ctx: ToolHandlerContext;
   nested: boolean;
@@ -470,11 +478,7 @@ export async function emitToolResultOutput(params: {
     }
     const approvalPending = "approvalId" in approval;
     const canStartDelivery = () => {
-      if (
-        !state.approvalDeliveryClosed &&
-        state.terminalApprovalWait !== "expired" &&
-        !ctx.params.runAbortSignal?.aborted
-      ) {
+      if (canStartApprovalDelivery(ctx)) {
         return true;
       }
       if (approvalPending && !state.unsubscribed) {

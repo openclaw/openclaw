@@ -49,6 +49,7 @@ import {
   applyToolSendReceiptForExtraction,
   buildPatchSummaryText,
   buildProcessTerminalDiagnostic,
+  canStartApprovalDelivery,
   didShellCronAddSucceed,
   emitToolResultOutput,
   extractExecOutput,
@@ -534,7 +535,7 @@ export async function prepareToolExecutionEnd(
     ctx.state.toolActivityPresentation.complete(terminalMeta);
     finalizeToolActivity(ctx);
 
-    if (isExecToolName(toolName)) {
+    if (isExecToolName(toolName) && (!approvalNotice || canStartApprovalDelivery(ctx))) {
       const commandItemId = buildCommandItemId(toolCallId);
       if (approvalNotice) {
         const approvalStatus =

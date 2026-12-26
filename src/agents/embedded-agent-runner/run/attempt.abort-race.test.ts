@@ -299,8 +299,12 @@ it.each(approvalCases)(
       });
     }
     const lifecycle: Record<string, unknown>[] = [];
+    const requests = vi.fn();
     onTestFinished(
       onAgentEventForRun(runId, ({ stream, data }) => {
+        if (stream === "approval" && data.phase === "requested") {
+          requests();
+        }
         if (stream === "lifecycle" && data.phase !== "model") {
           lifecycle.push(data);
         }
@@ -355,11 +359,16 @@ it.each(approvalCases)(
         const result = await attempt;
         expect(result.terminal.kind).toBe("timeout");
         expect(onApproval).not.toHaveBeenCalled();
+        expect(requests).not.toHaveBeenCalled();
+        expect(result.toolMetas).toContainEqual(
+          expect.objectContaining({ toolCallId: "approval-1" }),
+        );
         expect(result.didSendDeterministicApprovalPrompt).toBe(false);
         expect(result.lastToolError).toBeUndefined();
         return;
       }
       expect(onApproval).toHaveBeenCalledOnce();
+      expect(requests).toHaveBeenCalledOnce();
       if (timed) {
         await vi.advanceTimersByTimeAsync(
           (budgetExpires ? budget : 0) + RUN_LIVENESS_JOIN_TIMEOUT_MS - 1,
