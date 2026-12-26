@@ -17,16 +17,10 @@
 .chat-thinking--preview {
   display: -webkit-box;
   grid-area: 1 / 2;
-  block-size: 1lh;
-  margin-block: 0;
-  align-self: center;
+  margin-top: -1em;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
-
-  > :first-child {
-    margin-block-start: 0;
-  }
 }
 
 .chat-message-disclosure {
