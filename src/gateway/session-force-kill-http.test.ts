@@ -57,8 +57,9 @@ beforeEach(() => {
   forceKillMock.mockReset().mockReturnValue({
     found: true,
     sessionKey: "agent:main:stuck",
-    subagentsStopped: 0,
+    subagentsSignalled: 0,
     turnsAborted: 1,
+    turnsFinishing: 0,
     queuedCancelled: 0,
     resultsHeld: 0,
     failures: [],

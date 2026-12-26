@@ -1,5 +1,5 @@
 import { isSystemEventStoreCurrent } from "../../../infra/system-event-ownership.js";
-import { parseAgentSessionKey } from "../../../routing/session-key.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../../../routing/session-key.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import {
@@ -42,13 +42,21 @@ export type SubagentStopMark = {
 
 const marks = new Set<SubagentStopMark>();
 
+function ownedByRootAgent(entry: TreeMember, root: { key: string; agentId?: string }): boolean {
+  if (!root.agentId) {
+    return true;
+  }
+  const owner = parseAgentSessionKey(root.key)?.agentId ?? entry.requesterAgentId;
+  return owner !== undefined && normalizeAgentId(owner) === root.agentId;
+}
+
 export function markSubagentsStopping(
   roots: Iterable<SubagentRunRecord>,
   options: {
     exactRunSelection?: boolean;
     includeInteractive?: "root" | "all";
     ownsRoot?: (entry: SubagentRunRecord) => boolean;
-    rootSessionKey?: string;
+    rootSession?: { key: string; agentId?: string };
   },
 ): SubagentStopMark {
   const taskId = (entry: Pick<SubagentRunIdentity, "runId" | "taskRunId">) =>
@@ -107,8 +115,9 @@ export function markSubagentsStopping(
       while (current && !visited.has(current.runId)) {
         if (
           isRoot(current) ||
-          (options.rootSessionKey !== undefined &&
-            resolveControllerSessionKey(current) === options.rootSessionKey &&
+          (options.rootSession !== undefined &&
+            resolveControllerSessionKey(current) === options.rootSession.key &&
+            ownedByRootAgent(current, options.rootSession) &&
             !keepsRunning(current))
         ) {
           return true;
