@@ -1,7 +1,9 @@
 import type { SpawnSyncOptions } from "node:child_process";
 import nodeProcess from "node:process";
 import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalArgs = nodeProcess.argv;
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ spawnSync: spawn }));
@@ -221,5 +223,24 @@ it("preserves the QR command's plain auth diagnostic without its stdout", async 
   await expect(pair.run()).rejects.toThrow("pair failed");
   expect(pair.error).toHaveBeenCalledWith(
     'ios:sim:pair: node openclaw.mjs --profile failed at setup code: Pairing setup requires gateway.auth.mode "token" or "password"; current mode is "none".',
+  );
+});
+
+it("sets up the behavior profile without looking up a daemon directory", async () => {
+  const dir = tempDirs.make(`ios-behavior-${"a".repeat(70)}-`);
+  vi.stubEnv("TMPDIR", dir);
+  vi.stubEnv("TEMP", dir);
+  vi.stubEnv("MOBILEBUILDMCP_SOCKET", undefined);
+  nodeProcess.argv = ["node", "behavior", "--setup"];
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(process, "exit").mockImplementation((code) => {
+    throw new Error(`exit ${code}`);
+  });
+  spawn.mockReset().mockReturnValue({ status: 0, stdout: "" });
+  await expect(import("../../scripts/ios-behavior.mts")).rejects.toThrow("exit 0");
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(
+    "node",
+    ["openclaw.mjs", "--profile", "ios-ux", "config", "set", "--batch-file", expect.any(String)],
+    expect.anything(),
   );
 });

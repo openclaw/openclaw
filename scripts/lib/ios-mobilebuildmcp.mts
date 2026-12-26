@@ -7,7 +7,7 @@ function socketFits(dir: string): boolean {
   return Buffer.byteLength(socket) < 104;
 }
 
-function resolveMobileBuildEnv() {
+export function resolveMobileBuildEnv() {
   if (process.env.MOBILEBUILDMCP_SOCKET || socketFits(tmpdir())) {
     return process.env;
   }
@@ -20,5 +20,3 @@ function resolveMobileBuildEnv() {
   }
   return { ...process.env, TMPDIR: dir };
 }
-
-export const mobileBuildEnv = resolveMobileBuildEnv();

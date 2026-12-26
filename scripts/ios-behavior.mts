@@ -32,7 +32,7 @@ import {
   transcriptText,
   window,
 } from "./lib/ios-behavior-grade.mts";
-import { mobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
+import { resolveMobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
@@ -179,6 +179,7 @@ if (values.setup) {
   process.exit(0);
 }
 
+const mobileBuildEnv = resolveMobileBuildEnv();
 if (!existsSync(values.app)) {
   fail(`no app at ${values.app}. Build it first (mobilebuildmcp simulator build) or pass --app.`);
 }

@@ -5,7 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { mobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
+import { resolveMobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
@@ -21,6 +21,7 @@ const { values } = parseArgs({
     },
   },
 });
+const mobileBuildEnv = resolveMobileBuildEnv();
 const profile = values.profile;
 const app = path.resolve(values.app);
 let createdUdid: string | undefined;
