@@ -147,6 +147,16 @@ function resolveExportedTraceContext(
   }
 }
 
+export function runWithExportedDiagnosticTraceContext<T>(
+  trace: DiagnosticTraceContext | undefined,
+  run: () => T,
+): T {
+  const bridge = tracePropagationState.activeBridge;
+  return trace?.spanId && bridge && resolveExportedTraceContext(bridge, trace)?.spanId
+    ? runWithDiagnosticTraceContext(trace, run)
+    : run();
+}
+
 export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
   const bridge = tracePropagationState.activeBridge;
   const active = getActiveDiagnosticTraceContext();

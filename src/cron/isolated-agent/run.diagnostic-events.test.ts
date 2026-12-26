@@ -1,9 +1,10 @@
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as diagnostics from "../../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
 import * as trace from "../../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { inferCronJobName } from "../service/normalize.js";
@@ -41,7 +42,7 @@ async function runWithEvents(params: Parameters<typeof runCron>[0] = makeParams(
 
 describe("runCronIsolatedAgentTurn diagnostic events", () => {
   setupRunCronIsolatedAgentTurnSuite();
-  beforeEach(({ onTestFinished }) => {
+  beforeEach(() => {
     resetDiagnosticStateForTest();
     diagnostics.resetDiagnosticEventsForTest();
     sessionStorePath = path.join(sessionDirs.make(), "sessions.json");
@@ -124,23 +125,34 @@ describe("runCronIsolatedAgentTurn diagnostic events", () => {
     ]);
   });
 
-  it("re-enters the completed harness trace for announcement delivery", async () => {
-    const completed = trace.createDiagnosticTraceContext();
-    harness.runWithModelFallbackMock.mockResolvedValueOnce(fallback({}, completed));
-    harness.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, mode: "announce" });
-    let deliveryTrace: TraceContext | undefined;
-    harness.dispatchCronDeliveryMock.mockImplementationOnce(async () => {
-      deliveryTrace = trace.getActiveDiagnosticTraceContext();
-      return { delivered: true, deliveryAttempted: true };
-    });
-    const result = await runWithEvents({
-      ...makeParams(),
-      job: makeIsolatedAgentJobFixture({ delivery: { mode: "announce" } }),
-    });
-    expect(result.status).toBe("ok");
-    expect(deliveryTrace).toEqual(completed);
-    expect(trace.getActiveDiagnosticTraceContext()).toBeUndefined();
-  });
+  it.each([true, false])(
+    "preserves an exported announcement parent (harness exported: %s)",
+    async (exported) => {
+      const completed = trace.createDiagnosticTraceContext();
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          resolveTraceContext: (candidate) =>
+            candidate.spanId === completed.spanId && !exported ? undefined : candidate,
+        }),
+      );
+      harness.runWithModelFallbackMock.mockResolvedValueOnce(fallback({}, completed));
+      harness.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, mode: "announce" });
+      let deliveryTrace: TraceContext | undefined;
+      harness.dispatchCronDeliveryMock.mockImplementationOnce(async () => {
+        deliveryTrace = trace.getActiveDiagnosticTraceContext();
+        return { delivered: true, deliveryAttempted: true };
+      });
+      const result = await runWithEvents({
+        ...makeParams(),
+        job: makeIsolatedAgentJobFixture({ delivery: { mode: "announce" } }),
+      });
+      expect(result.status).toBe("ok");
+      const message = events.find((event) => event.type === "message.dispatch.started")?.trace;
+      expect(message?.spanId).toBeTruthy();
+      expect(deliveryTrace).toEqual(exported ? completed : message);
+      expect(trace.getActiveDiagnosticTraceContext()).toBeUndefined();
+    },
+  );
 
   it.each([
     {

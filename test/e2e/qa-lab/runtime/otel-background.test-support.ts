@@ -12,6 +12,7 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../../../src/infra/diagnostic-trace-context.js";
+import { runWithExportedDiagnosticTraceContext } from "../../../../src/infra/diagnostic-trace-propagation.js";
 import { deliverOutboundPayloadsCore } from "../../../../src/infra/outbound/deliver-core.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../../../../src/infra/outbound/prepared-batch.js";
 import {
@@ -100,6 +101,7 @@ export function sendOtelCronAnnouncement() {
         });
         await waitForDiagnosticEventsDrained();
         const result = await deliverAnnouncement(harness.trace);
+        await deliverAnnouncement(createDiagnosticTraceContext());
         await waitForDiagnosticEventsDrained();
         emitInternalDiagnosticEvent({
           type: "message.processed",
@@ -120,7 +122,7 @@ async function deliverAnnouncement(trace: DiagnosticTraceContext) {
   const payloads = [{ text: "Synthetic report" }];
   try {
     setActivePluginRegistry(createTestRegistry([{ pluginId: id, source: "test", plugin }]));
-    return await runWithDiagnosticTraceContext(trace, () =>
+    return await runWithExportedDiagnosticTraceContext(trace, () =>
       deliverOutboundPayloadsCore({
         cfg: {},
         channel: id,

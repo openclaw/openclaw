@@ -563,10 +563,14 @@ test("exports independent observer roots and a cron announcement under its ended
     });
   }
   expect(ran).toMatchObject({ traceId: processed?.traceId, parentSpanId: processed?.spanId });
-  expect(find("openclaw.message.delivery")).toMatchObject({
-    traceId: ran?.traceId,
-    parentSpanId: ran?.spanId,
-  });
+  const deliveries = spans.filter((span) => span.name === "openclaw.message.delivery");
+  expect(deliveries).toHaveLength(2);
+  expect(deliveries).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ traceId: ran?.traceId, parentSpanId: ran?.spanId }),
+      expect.objectContaining({ traceId: processed?.traceId, parentSpanId: processed?.spanId }),
+    ]),
+  );
 });
 
 test("exports cache-write TTL facts without duplicate generic usage", async () => {

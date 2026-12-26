@@ -16,7 +16,7 @@ import {
 } from "../../config/sessions/context-token-provenance.js";
 import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
-import { runWithDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { runWithExportedDiagnosticTraceContext } from "../../infra/diagnostic-trace-propagation.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
@@ -506,10 +506,10 @@ export async function finalizeCronRun(params: {
     isAborted: params.isAborted,
     abortReason: params.abortReason,
   };
-  const dispatch = () => dispatchCronDelivery(deliveryParams);
-  const deliveryResult = await (finalRunResult.diagnosticTrace?.spanId
-    ? runWithDiagnosticTraceContext(finalRunResult.diagnosticTrace, dispatch)
-    : dispatch());
+  const deliveryResult = await runWithExportedDiagnosticTraceContext(
+    finalRunResult.diagnosticTrace,
+    () => dispatchCronDelivery(deliveryParams),
+  );
   const deliveryTrace = buildCronDeliveryTrace({
     deliveryPlan: prepared.deliveryPlan,
     resolvedDelivery: prepared.resolvedDelivery,
