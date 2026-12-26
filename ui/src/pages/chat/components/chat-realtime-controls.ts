@@ -37,6 +37,8 @@ function savedCaptionPosition(
   positions: ReadonlyMap<string, number>,
   id: string,
 ) {
+  const capturedLater = (previous: string | null | undefined) =>
+    previous && (positions.get(previous) ?? -1) > positions.get(id)!;
   let to = from;
   while (to > 0) {
     const row = result[to - 1];
@@ -45,19 +47,15 @@ function savedCaptionPosition(
       return to;
     }
     // A second call can finish saving while the first call is draining.
-    const position = previous ? positions.get(previous) : undefined;
-    if (position !== undefined && position > positions.get(id)!) {
+    if (capturedLater(previous)) {
       to--;
       continue;
     }
-    if (previous && (previous.startsWith("voice:") || position !== undefined)) {
+    if (previous && (previous.startsWith("voice:") || positions.has(previous))) {
       return from;
     }
     if (isTalkConsultRun(transcriptRunId(row))) {
-      // A typed exchange can land between a fast answer and the save of
-      // its spoken introduction. Only that introduction can cross the answer.
-      const answerRun =
-        previous && isStandaloneTalkSpeech(result[from]) ? talkAnswerRunId(row) : undefined;
+      const answerRun = previous ? talkAnswerRunId(row) : undefined;
       const runId = answerRun ?? talkProgressRunId(row);
       if (!runId) {
         return from;
@@ -75,13 +73,19 @@ function savedCaptionPosition(
       }
       // An anchor inside existing activity follows its whole row.
       if (to > 0 && talkProgressRunId(result[to - 1]) === runId) {
-        return anchor ? progressEnd : from;
+        return anchor && (!answerRun || isStandaloneTalkSpeech(result[from])) ? progressEnd : from;
       }
+      // Keep the group intact. A later question can already have its own
+      // tools and written reply by the time an earlier call finishes saving.
       const before = to ? persistedMessageEntryId(result[to - 1]) : null;
-      if (answerRun && before !== anchor && !(before && anchors.get(before) === anchor)) {
-        return from;
+      if (!answerRun || capturedLater(before)) {
+        continue;
       }
-      return to;
+      // Only a spoken introduction can precede its own fast answer.
+      return isStandaloneTalkSpeech(result[from]) &&
+        (before === anchor || (before && anchors.get(before) === anchor))
+        ? to
+        : from;
     }
     if (!previous) {
       return from;

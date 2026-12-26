@@ -1102,6 +1102,8 @@ it.each([
   "End Talk",
   "Talk restart",
   "second call saves first",
+  "second call progress",
+  "second call answer",
 ] as const)(
   "keeps a recorded tool at its dispatch position when a voice caption saves after %s",
   async (later) => {
@@ -1126,7 +1128,10 @@ it.each([
           },
         },
       });
-    const restart = later === "Talk restart" || later === "second call saves first";
+    const answered = later === "second call answer";
+    const progress = later === "second call progress" || answered;
+    const secondCall = later === "second call saves first" || progress;
+    const restart = later === "Talk restart" || secondCall;
     const ends = later === "End Talk" || restart;
     const repeated = later === "repeated fallback";
     const hasLinks = later === "typed" || later === "heartbeat" || later === "activity";
@@ -1213,7 +1218,7 @@ it.each([
         props.realtimeTalkActive = state.realtimeTalk.snapshot.realtimeTalkActive;
         renderChatPropsInto(fixture, props);
         expect(props.realtimeTalkActive).toBe(true);
-        if (later === "second call saves first") {
+        if (secondCall) {
           const second = { ...caption, transcriptId: "voice:next:1", text: "Read the links." };
           state.realtimeTalk.snapshot.realtimeTalkSession!["callbacks"].onTranscript?.({
             ...second,
@@ -1228,6 +1233,36 @@ it.each([
             .poll(order)
             .toEqual([...expected.slice(0, -1), "Summarize it.", second.text]);
           live.push(second.text);
+          if (progress) {
+            const runId = "talk-realtime-consult-next";
+            props.messages = [
+              ...props.messages,
+              toolResult("read", "web_fetch", "Links", 7, {
+                __openclaw: { ...meta(7, "read"), runId },
+              }),
+            ];
+            renderChatPropsInto(fixture, props);
+            live.push("Search");
+            await expect
+              .poll(order)
+              .toEqual([...expected.slice(0, -1), "Summarize it.", second.text, "Search"]);
+            if (answered) {
+              const text = "Two sources.";
+              props.messages = [
+                ...props.messages,
+                nativeMessage(
+                  "assistant",
+                  text,
+                  8,
+                  { ...meta(8, "reply"), runId, runTerminal: true },
+                  { stopReason: "stop" },
+                ),
+              ];
+              renderChatPropsInto(fixture, props);
+              live.push(text);
+              await expect.poll(() => order().at(-1)).toBe(text);
+            }
+          }
         }
       }
     } else {
@@ -1237,7 +1272,7 @@ it.each([
     }
     props.messages = [
       ...props.messages,
-      nativeMessage("user", "Which story?", 7, meta(7, "voice:call:1")),
+      nativeMessage("user", "Which story?", 9, meta(9, "voice:call:1")),
     ];
     renderChatPropsInto(fixture, props);
     await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
