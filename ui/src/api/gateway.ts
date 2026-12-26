@@ -816,12 +816,14 @@ export class GatewayBrowserClient {
           : timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
+        if (presenceReport) {
+          this.#silentSendAt ??= watchTime();
+          options?.onSent?.(requestId);
+          return;
+        }
         const now = watchTime();
         this.#silentSendAt ??= now;
-        if (
-          !presenceReport &&
-          ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
-        ) {
+        if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
           this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();
