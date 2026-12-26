@@ -56,6 +56,9 @@ const mocks = await vi.hoisted(async () => ({
     throw new Error("no auth profile");
   }),
   resolveAgentDir: vi.fn((_cfg: unknown, agentId: string) => `/tmp/agent-${agentId}`),
+  resolveAgentConfig: vi.fn<typeof import("../agents/agent-scope.js").resolveAgentConfig>(
+    () => ({}),
+  ),
 
   resolveMemorySearchConfig: vi.fn<
     typeof import("../agents/memory-search.js").resolveMemorySearchConfig
@@ -156,6 +159,9 @@ const mocks = await vi.hoisted(async () => ({
   listMemoryEmbeddingProviders: vi.fn(() => [
     { id: "openai", defaultModel: "text-embedding-3-small", transport: "remote" },
   ]),
+  getMemoryEmbeddingProvider: vi.fn<
+    typeof import("../plugins/memory-embedding-provider-runtime.js").getMemoryEmbeddingProvider
+  >(() => undefined),
   listEmbeddingProviders: vi.fn(() => []),
   buildMediaUnderstandingRegistry: vi.fn(() => new Map()),
   inspectLocalAudioSelection: vi.fn<() => Promise<LocalAudioSelection>>(async () => ({
@@ -235,7 +241,7 @@ vi.mock("./capability-cli/local-account-secrets.js", () => ({
 vi.mock("../agents/agent-scope.js", () => ({
   resolveDefaultAgentId: () => "main",
   resolveAgentDir: mocks.resolveAgentDir,
-  resolveAgentConfig: () => ({}),
+  resolveAgentConfig: mocks.resolveAgentConfig,
   resolveAgentEffectiveModelPrimary: (
     cfg: {
       agents?: {
@@ -281,6 +287,21 @@ vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
 
 vi.mock("../agents/memory-search.js", () => ({
   resolveMemorySearchConfig: mocks.resolveMemorySearchConfig,
+  resolveMemorySearchProviderId: (provider?: string) => {
+    const normalized = provider?.trim().toLowerCase();
+    if (normalized === "none") {
+      return "none";
+    }
+    return normalized && normalized !== "auto" ? normalized : "openai";
+  },
+  isSameMemorySearchProvider: (left?: string, right?: string) => {
+    const canonical = (provider?: string) => {
+      const normalized = provider?.trim().toLowerCase();
+      const resolved = normalized && normalized !== "auto" ? normalized : "openai";
+      return resolved === "google" ? "gemini" : resolved;
+    };
+    return canonical(left) === canonical(right);
+  },
 }));
 
 vi.mock("../commands/models/auth.js", () => ({
@@ -324,6 +345,7 @@ vi.mock("../media/media-services.js", async (importOriginal) => {
 });
 
 vi.mock("../plugins/memory-embedding-provider-runtime.js", () => ({
+  getMemoryEmbeddingProvider: mocks.getMemoryEmbeddingProvider,
   listRegisteredMemoryEmbeddingProviderAdapters: mocks.listMemoryEmbeddingProviders,
 }));
 
@@ -1898,6 +1920,80 @@ describe("capability cli", () => {
     });
     expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
     expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the selected agent's memory embedding model when a custom provider has no default", async () => {
+    mocks.resolveAgentConfig.mockReturnValue({ memory: { search: { provider: "embedding" } } });
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 1024,
+    });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "embedding",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 1024,
+    });
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["ollama", "gemini"])(
+    "keeps the standalone Ollama route when the memory provider is %s",
+    async (memoryProvider) => {
+      mocks.resolveAgentConfig.mockReturnValue({
+        memory: { search: { provider: memoryProvider } },
+      });
+      mocks.getMemoryEmbeddingProvider.mockReturnValue({
+        id: "ollama",
+        defaultModel: "nomic-embed-text",
+        create: async () => {
+          throw new Error("not used");
+        },
+      });
+      vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValue({
+        provider: memoryProvider,
+        model: "nomic-embed-text:proof",
+        remote: { baseUrl: "http://memory.invalid/v1" },
+        outputDimensionality: 512,
+      });
+      await runCapability(
+        "embedding",
+        "create",
+        "--provider",
+        "ollama",
+        "--text",
+        "hello",
+        "--json",
+      );
+      expect(firstEmbeddingProviderCall()).toMatchObject({ provider: "ollama", model: "" });
+      expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+      expect(firstEmbeddingProviderCall()).not.toHaveProperty("remote");
+      expect(mocks.resolveMemorySearchConfig).not.toHaveBeenCalled();
+    },
+  );
+
+  it("skips memory validation for an unrelated custom provider", async () => {
+    mocks.resolveAgentConfig.mockReturnValue({ memory: { search: { provider: "gemini" } } });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "embedding",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({ provider: "embedding", model: "" });
+    expect(mocks.resolveMemorySearchConfig).not.toHaveBeenCalled();
   });
 
   registerEmbeddingCapabilityCliTests({
