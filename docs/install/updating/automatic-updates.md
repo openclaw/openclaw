@@ -114,7 +114,7 @@ the launcher uses them to recover the previously selected runtime after an
 interrupted activation.
 
 When updating a node by hand, use the same profile, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as the node.
-Reinstalling keeps the service’s `NODE_EXTRA_CA_CERTS` path. To change it, set `NODE_EXTRA_CA_CERTS` when you reinstall.
+Reinstalling keeps the service’s `NODE_EXTRA_CA_CERTS` path and `NODE_USE_SYSTEM_CA` setting. To change either, set that variable when you reinstall.
 
 On Linux, the node keeps a proxy you set in the shell with `OPENCLAW_PROXY_URL`. If an older installation uses a different proxy from the one in `.env` or `gateway.env`, set the one you want in the shell on the first reinstall. On macOS and Windows, the service uses the current environment each time you reinstall.
 

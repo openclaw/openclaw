@@ -116,10 +116,6 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   json?: boolean;
 };
 
-type NodeDaemonOutputOptions = {
-  json?: boolean;
-};
-
 function renderNodeServiceStartHints(): string[] {
   return buildPlatformServiceStartHints({
     installHint: formatCliCommand("openclaw node install"),
@@ -467,6 +463,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
+      NODE_USE_SYSTEM_CA:
+        resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
+        resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"),
       ...(wrapperPath ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
@@ -510,8 +509,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installed: existingManagedCommand,
     });
   }
-  const installedCaSource =
-    existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
+  const installedCaSources = (["NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const).flatMap(
+    (key) => {
+      const source = existingManagedCommand?.environmentValueSources?.[key] ?? "inline";
+      return source !== "inline" &&
+        environment[key]?.trim() &&
+        environment[key] === existingManagedCommand?.environment?.[key]
+        ? [[key, source] as const]
+        : [];
+    },
+  );
   const installedConfigSource =
     existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline";
   const updateSelectors =
@@ -572,11 +579,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
-              ...(installedCaSource !== "inline" &&
-              environment.NODE_EXTRA_CA_CERTS ===
-                existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
-                ? { NODE_EXTRA_CA_CERTS: installedCaSource }
-                : {}),
+              ...Object.fromEntries(installedCaSources),
               ...((explicitProxy || proxyFromDotEnv) && !keepProxyFile
                 ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }
                 : {}),
@@ -601,7 +604,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
 
 export async function runNodeDaemonLifecycle(
   action: "uninstall" | "start" | "restart" | "stop",
-  opts: NodeDaemonOutputOptions = {},
+  opts: { json?: boolean } = {},
 ) {
   const params = {
     serviceNoun: "Node",
@@ -625,7 +628,7 @@ export async function runNodeDaemonLifecycle(
   await run({ ...params, renderStartHints: renderNodeServiceStartHints });
 }
 
-export async function runNodeDaemonStatus(opts: NodeDaemonOutputOptions = {}) {
+export async function runNodeDaemonStatus(opts: { json?: boolean } = {}) {
   const json = Boolean(opts.json);
   const service = resolveNodeService();
   let loaded: boolean;

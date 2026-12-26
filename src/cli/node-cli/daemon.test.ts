@@ -598,6 +598,35 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
+    { name: "keeps the installed system CA setting", expected: "1" },
+    { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
+    {
+      name: "keeps the installed system CA setting in its environment file",
+      source: "file" as const,
+      expected: "1",
+      expectedSource: "file" as const,
+    },
+    {
+      name: "leaves an empty system CA setting in its environment file alone",
+      installed: "",
+      source: "file" as const,
+      expected: "",
+    },
+  ])("on reinstall $name", async ({ shell, installed = "1", source, expected, expectedSource }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_USE_SYSTEM_CA: installed },
+      ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
+    });
+
+    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell }, () => runNodeDaemonInstall({ force: true }));
+
+    expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
+  });
+
+  it.each([
     ["rotates inline URL", "inline", undefined, "http://gateway.local", undefined, false],
     ["rotates file URL", "file", undefined, "http://gateway.local", undefined, false],
     ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline", true],
