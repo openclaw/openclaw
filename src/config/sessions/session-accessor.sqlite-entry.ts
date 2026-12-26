@@ -424,7 +424,7 @@ async function patchSqliteSessionEntrySnapshot(
     typeof params.update !== "function" &&
     params.update.kind === "lifecycle" &&
     typeof captured?.databaseIdentity === "string" &&
-    getGatewayShutdownCleanupSignal().aborted
+    (params.update.lifecycle.gatewayShutdown || getGatewayShutdownCleanupSignal().aborted)
       ? captureOpenClawAgentDatabaseExecutionAsync(
           databaseOptions,
           toAgentExecutionConstraints(targetIdentity),

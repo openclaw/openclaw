@@ -407,7 +407,9 @@ it.each(["success", "abort", "replace", "cron"] as const)(
     const entered = createDeferredCore();
     const release = createDeferredCore();
     markGatewayRestartDraining();
-    beginGatewayShutdownCleanup();
+    if (mode !== "success") {
+      beginGatewayShutdownCleanup();
+    }
     const held = runExclusiveSqliteSessionWrite(
       { ...scope, path },
       async () => {
@@ -439,7 +441,9 @@ it.each(["success", "abort", "replace", "cron"] as const)(
     );
     try {
       expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(true);
-      if (mode === "abort") {
+      if (mode === "success") {
+        beginGatewayShutdownCleanup();
+      } else if (mode === "abort") {
         controller.abort(new Error("cancel queued lifecycle"));
       } else if (mode === "replace") {
         fs.renameSync(path, `${path}.original`);
