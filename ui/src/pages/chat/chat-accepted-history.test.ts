@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
+import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -16,6 +17,56 @@ import { readChatRequiredWorkerInferenceProfileId, refreshPageChat } from "./cha
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
+
+it.each(["missing", "required", "unrestricted"] as const)(
+  "keeps worker policy independent of command refresh after %s startup metadata",
+  async (policy) => {
+    const hello = gatewayHelloForMethods(["chat.startup", "chat.metadata", "commands.list"]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const required = { swarmEnabled: false, requiredWorkerInferenceProfileId: "worker" };
+    const metadata = policy === "unrestricted" ? { swarmEnabled: false } : required;
+    const startup = vi
+      .fn()
+      .mockResolvedValueOnce({
+        messages: [],
+        ...(policy === "missing" ? {} : { metadata }),
+      })
+      .mockResolvedValue({ messages: [], metadata: required });
+    const commands = vi.fn().mockResolvedValue({ commands: [], revision: "commands" });
+    const host = makeChatPageHost({
+      sessionKey: "agent:main:active",
+      hello,
+      requestHandlers: { "chat.startup": startup, "chat.metadata": commands },
+    });
+    const client = host.client!;
+    const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    onTestFinished(() => currentHello.mockRestore());
+    const release = holdReconnectReply(client);
+    await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
+    expect(startup).toHaveBeenCalledTimes(1);
+    expect(commands).not.toHaveBeenCalled();
+    release();
+    await waitForFast(() => expect(requestCalls(host.request, "models.list")).toHaveLength(1));
+    if (policy === "missing") {
+      await waitForFast(() => expect(readChatSessionCommands(host)).toBeDefined());
+      expect(commands).toHaveBeenCalledTimes(1);
+      expect(requestCalls(host.request, "chat.metadata")[0]?.[1]).toMatchObject({
+        includeModels: false,
+      });
+    }
+    const profile = policy === "unrestricted" ? undefined : "worker";
+    expect(readChatRequiredWorkerInferenceProfileId(host)).toBe(profile);
+    const scope = { agentId: "main", sessionKey: host.sessionKey };
+    commands.mockRejectedValueOnce(new Error("Commands unavailable"));
+    await expect(revalidateChatMetadata(client, scope)).rejects.toThrow("Commands unavailable");
+    expect(readChatRequiredWorkerInferenceProfileId(host)).toBe(profile);
+    await revalidateChatMetadata(client, scope);
+    expect(readChatRequiredWorkerInferenceProfileId(host)).toBe(profile);
+    expect(startup).toHaveBeenCalledTimes(policy === "missing" ? 2 : 1);
+    expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
+    expect(requestCalls(host.request, "models.list")).toHaveLength(1);
+  },
+);
 
 it.each([true, false])(
   "keeps full reconnect commands on demand only with startup metadata (present: %s)",

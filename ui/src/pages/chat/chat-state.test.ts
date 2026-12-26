@@ -38,7 +38,10 @@ import {
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
-import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import {
+  gatewayHelloForMethods,
+  sessionMutationGatewayHello,
+} from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -47,6 +50,7 @@ import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-supp
 import { removeQueuedMessage, keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { requestChatSend } from "./chat-send-request.ts";
+import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import { startupAdmissionResponse } from "./chat-startup-response.test-support.ts";
 import { createChatPageStateContext } from "./chat-state-context.test-support.ts";
 import { createChatState } from "./chat-state-controller.ts";
@@ -2059,6 +2063,304 @@ describe("refreshChatMetadata", () => {
       state.sessions.dispose();
     }
   });
+
+  it.each(
+    (["served", "fallback", "pending"] as const).flatMap((commands) =>
+      (["policy-first", "commands-first", "retired"] as const).map((order) => ({
+        commands,
+        order,
+      })),
+    ),
+  )(
+    "refreshes worker policy after $commands slash commands with $order settlement",
+    async ({ commands, order }) => {
+      vi.useFakeTimers();
+      const commandRead = createDeferred<{ commands: [] }>();
+      const metadataRead = createDeferred<{ commands: []; revision: string }>();
+      const policyRead = createDeferred<{
+        metadata: { requiredWorkerInferenceProfileId?: string };
+      }>();
+      const signals: AbortSignal[] = [];
+      const request = createGatewayRequestMock(async (method, _params, options) => {
+        if (method === "models.list") {
+          return { models: [] };
+        }
+        if (method === "commands.list") {
+          if (commands === "fallback") {
+            throw new Error("Commands unavailable");
+          }
+          return commands === "pending" ? commandRead.promise : { commands: [] };
+        }
+        if (method === "chat.metadata") {
+          return metadataRead.promise;
+        }
+        if (method === "chat.startup") {
+          expect.assert(options?.signal);
+          signals.push(options.signal);
+          return policyRead.promise;
+        }
+        return {};
+      });
+      const state = createMetadataState(request);
+      const client = state.client!;
+      const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "chat.startup"]);
+      hello.features!.capabilities = ["chat-startup-commands-on-demand"];
+      Object.assign(client, { hello });
+      const scope = { agentId: "work", sessionKey: state.sessionKey };
+      try {
+        await refreshChatMetadata(state, { startup: true });
+        beginChatMetadataPublication(client, scope).publishWorkerProfile("previous");
+        const slash = refreshChatCommands(state);
+        if (commands !== "pending") {
+          await slash;
+          expect(readChatSessionCommands(state)).toBeDefined();
+        }
+        expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+        invalidateChatMetadataStore(client);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(signals).toHaveLength(1);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBeUndefined();
+        const refresh = refreshChatMetadata(state);
+        const metadata =
+          commands === "pending"
+            ? revalidateChatMetadata(client, scope).catch(() => undefined)
+            : undefined;
+        expect(signals).toHaveLength(1);
+        if (order === "retired") {
+          retireChatMetadataRequests(state);
+          expect(signals[0]?.aborted).toBe(true);
+        }
+        if (order === "commands-first") {
+          commandRead.resolve({ commands: [] });
+          metadataRead.resolve({ commands: [], revision: "commands" });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        policyRead.resolve({
+          metadata: order === "policy-first" ? {} : { requiredWorkerInferenceProfileId: "updated" },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        commandRead.resolve({ commands: [] });
+        metadataRead.resolve({ commands: [], revision: "commands" });
+        await slash;
+        await refresh;
+        await metadata;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe(
+          order === "commands-first" ? "updated" : undefined,
+        );
+        expect(requestCalls(request, "chat.startup")).toHaveLength(1);
+        expect(requestCalls(request, "commands.list")).toHaveLength(1);
+      } finally {
+        commandRead.resolve({ commands: [] });
+        metadataRead.resolve({ commands: [], revision: "commands" });
+        policyRead.resolve({ metadata: {} });
+        retireChatMetadataRequests(state);
+        state.sessions.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("retires an older policy read when startup takes ownership", async () => {
+    vi.useFakeTimers();
+    const policyRead = createDeferred<{ metadata: { requiredWorkerInferenceProfileId: string } }>();
+    let signal: AbortSignal | undefined;
+    const request = createGatewayRequestMock(async (method, _params, options) => {
+      if (method === "models.list") {
+        return { models: [] };
+      }
+      if (method === "chat.startup") {
+        signal = options?.signal;
+        return policyRead.promise;
+      }
+      return { commands: [] };
+    });
+    const state = createMetadataState(request);
+    const client = state.client!;
+    const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "chat.startup"]);
+    hello.features!.capabilities = ["chat-startup-commands-on-demand"];
+    Object.assign(client, { hello });
+    const scope = { agentId: "work", sessionKey: state.sessionKey };
+    try {
+      await refreshChatMetadata(state, { startup: true });
+      beginChatMetadataPublication(client, scope).publishWorkerProfile("previous");
+      invalidateChatMetadataStore(client);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signal).toBeDefined();
+      const startup = beginChatMetadataPublication(client, scope);
+      expect(signal?.aborted).toBe(true);
+      void refreshChatMetadata(state);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requestCalls(request, "chat.startup")).toHaveLength(1);
+      policyRead.resolve({ metadata: { requiredWorkerInferenceProfileId: "stale" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBeUndefined();
+      startup.publishWorkerProfile("fresh");
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("fresh");
+    } finally {
+      policyRead.resolve({ metadata: { requiredWorkerInferenceProfileId: "stale" } });
+      retireChatMetadataRequests(state);
+      state.sessions.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps startup worker ownership when command metadata settles", async () => {
+    const request = createGatewayRequestMock(async (method) =>
+      method === "models.list" ? { models: [] } : { commands: [] },
+    );
+    const state = createMetadataState(request);
+    const client = state.client!;
+    const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "chat.startup"]);
+    hello.features!.capabilities = ["chat-startup-commands-on-demand"];
+    Object.assign(client, { hello });
+    const scope = { agentId: "work", sessionKey: state.sessionKey };
+    try {
+      await refreshChatMetadata(state, { startup: true });
+      const startup = beginChatMetadataPublication(client, scope);
+      await revalidateChatMetadata(client, scope);
+      expect(startup.isCurrent()).toBe(false);
+      startup.publishWorkerProfile("fresh");
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("fresh");
+    } finally {
+      retireChatMetadataRequests(state);
+      state.sessions.dispose();
+    }
+  });
+
+  it("keeps only the latest startup worker policy across command settlements", async () => {
+    const request = createGatewayRequestMock(async (method) =>
+      method === "models.list" ? { models: [] } : { commands: [] },
+    );
+    const state = createMetadataState(request);
+    const client = state.client!;
+    const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "chat.startup"]);
+    hello.features!.capabilities = ["chat-startup-commands-on-demand"];
+    Object.assign(client, { hello });
+    const scope = { agentId: "work", sessionKey: state.sessionKey };
+    try {
+      await refreshChatMetadata(state, { startup: true });
+      const older = beginChatMetadataPublication(client, scope);
+      await revalidateChatMetadata(client, scope);
+      const newer = beginChatMetadataPublication(client, scope);
+      await revalidateChatMetadata(client, scope);
+      older.publishWorkerProfile("obsolete");
+      older.failWorkerProfile();
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBeUndefined();
+      newer.publishWorkerProfile("current");
+      newer.publishWorkerProfile("duplicate");
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("current");
+    } finally {
+      retireChatMetadataRequests(state);
+      state.sessions.dispose();
+    }
+  });
+
+  it("retries invalidated worker policy when startup fails", async () => {
+    vi.useFakeTimers();
+    const oldRead = createDeferred<{ metadata: { requiredWorkerInferenceProfileId: string } }>();
+    const newRead = createDeferred<{ metadata: { requiredWorkerInferenceProfileId: string } }>();
+    const signals: AbortSignal[] = [];
+    const request = createGatewayRequestMock(async (method, _params, options) => {
+      if (method === "models.list") {
+        return { models: [] };
+      }
+      if (method === "chat.startup") {
+        expect.assert(options?.signal);
+        signals.push(options.signal);
+        return signals.length === 1 ? oldRead.promise : newRead.promise;
+      }
+      return { commands: [] };
+    });
+    const state = createMetadataState(request);
+    const client = state.client!;
+    const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "chat.startup"]);
+    hello.features!.capabilities = ["chat-startup-commands-on-demand"];
+    Object.assign(client, { hello });
+    const scope = { agentId: "work", sessionKey: state.sessionKey };
+    try {
+      await refreshChatMetadata(state, { startup: true });
+      beginChatMetadataPublication(client, scope).publishWorkerProfile("previous");
+      invalidateChatMetadataStore(client);
+      await vi.advanceTimersByTimeAsync(0);
+      const startup = beginChatMetadataPublication(client, scope);
+      expect(signals[0]?.aborted).toBe(true);
+      startup.failWorkerProfile();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals).toHaveLength(2);
+      newRead.resolve({ metadata: { requiredWorkerInferenceProfileId: "fresh" } });
+      await vi.advanceTimersByTimeAsync(0);
+      oldRead.resolve({ metadata: { requiredWorkerInferenceProfileId: "stale" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("fresh");
+      expect(signals).toHaveLength(2);
+    } finally {
+      oldRead.resolve({ metadata: { requiredWorkerInferenceProfileId: "stale" } });
+      newRead.resolve({ metadata: { requiredWorkerInferenceProfileId: "fresh" } });
+      retireChatMetadataRequests(state);
+      state.sessions.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["policy-first", "commands-first"] as const)(
+    "does not restore an obsolete policy from unchanged commands (%s)",
+    async (order) => {
+      vi.useFakeTimers();
+      const metadataRead = createDeferred<{ unchanged: true; revision: string }>();
+      const policyRead = createDeferred<{ metadata: Record<string, never> }>();
+      const request = createGatewayRequestMock(async (method) => {
+        if (method === "models.list") {
+          return { models: [] };
+        }
+        if (method === "chat.metadata") {
+          return metadataRead.promise;
+        }
+        if (method === "chat.startup") {
+          return policyRead.promise;
+        }
+        return {};
+      });
+      const state = createMetadataState(request);
+      const client = state.client!;
+      const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "chat.startup"]);
+      hello.features!.capabilities = ["chat-startup-commands-on-demand"];
+      Object.assign(client, { hello });
+      const scope = { agentId: "work", sessionKey: state.sessionKey };
+      try {
+        await refreshChatMetadata(state, { startup: true });
+        const startup = beginChatMetadataPublication(client, scope);
+        startup.publishWorkerProfile("obsolete");
+        startup.publish({
+          commands: [],
+          revision: "retained",
+          requiredWorkerInferenceProfileId: "obsolete",
+        });
+        await refreshChatCommands(state);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("obsolete");
+        invalidateChatMetadataStore(client);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestCalls(request, "chat.startup")).toHaveLength(1);
+        expect(requestCalls(request, "chat.metadata")).toHaveLength(1);
+        if (order === "commands-first") {
+          metadataRead.resolve({ unchanged: true, revision: "retained" });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        policyRead.resolve({ metadata: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        metadataRead.resolve({ unchanged: true, revision: "retained" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBeUndefined();
+        expect(requestCalls(request, "commands.list")).toHaveLength(0);
+      } finally {
+        metadataRead.resolve({ unchanged: true, revision: "retained" });
+        policyRead.resolve({ metadata: {} });
+        retireChatMetadataRequests(state);
+        state.sessions.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(
     (["held", "retry"] as const).flatMap((read) =>

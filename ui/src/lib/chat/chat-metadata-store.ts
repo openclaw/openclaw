@@ -343,20 +343,40 @@ export function revalidateChatMetadata(
   return beginChatMetadataRequest(client, metadataEntryFor(client, scope), true);
 }
 
+export function publishChatWorkerProfile(
+  client: GatewayBrowserClient,
+  scope: ChatMetadataParams,
+  profileId: string | undefined,
+): void {
+  notifyChatMetadataListeners(metadataEntryFor(client, scope), {
+    type: "worker-profile",
+    profileId,
+  });
+}
+
 export function beginChatMetadataPublication(
   client: GatewayBrowserClient,
   scope: ChatMetadataParams,
 ) {
   const entry = metadataEntryFor(client, scope);
   const { isCurrent, publish } = preparePublication(entry);
+  const revision = ++entry.refreshRevision;
+  let pending = true;
   notifyChatMetadataListeners(entry, { type: "loading", startup: true });
+  const finishWorkerProfile = (update: ChatMetadataUpdate) => {
+    if (pending && entry.refreshRevision === revision) {
+      pending = false;
+      notifyChatMetadataListeners(entry, update);
+    }
+  };
   return {
     isCurrent,
     publish,
     publishWorkerProfile(profileId: string | undefined) {
-      if (isCurrent()) {
-        notifyChatMetadataListeners(entry, { type: "worker-profile", profileId });
-      }
+      finishWorkerProfile({ type: "worker-profile", profileId });
+    },
+    failWorkerProfile() {
+      finishWorkerProfile({ type: "worker-profile-failed" });
     },
   };
 }

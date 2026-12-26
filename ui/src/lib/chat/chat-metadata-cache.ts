@@ -31,6 +31,7 @@ export type ChatMetadataUpdate =
     }
   | { type: "loading"; startup?: true }
   | { type: "worker-profile"; profileId: string | undefined }
+  | { type: "worker-profile-failed" }
   | { type: "result"; result: ChatMetadataResult }
   | { type: "error"; error: unknown };
 export type ChatMetadataPublication = {

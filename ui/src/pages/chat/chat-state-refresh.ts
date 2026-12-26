@@ -12,6 +12,7 @@ import type {
 import {
   peekChatMetadata,
   beginChatMetadataPublication,
+  publishChatWorkerProfile,
   subscribeChatMetadata,
   loadChatMetadataRefresh,
   retireChatMetadataRefresh,
@@ -75,6 +76,7 @@ type ChatMetadataBinding = {
   sessions: ChatPageHost["sessions"];
   scope: { agentId?: string; sessionKey: string };
   version: number;
+  commandsOnDemand: () => boolean | null;
   sessionFactsInvalidated: boolean;
   catalogResult?: ModelCatalogResult;
   requiredWorkerInferenceProfileId?: string;
@@ -227,6 +229,8 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
     sessions: host.sessions,
     scope,
     version: 0,
+    commandsOnDemand: () =>
+      isGatewayCapabilityAdvertised(client, "chat-startup-commands-on-demand"),
     sessionFactsInvalidated: false,
     requiredWorkerInferenceProfileId: undefined,
     isCurrent: () =>
@@ -249,30 +253,32 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           binding.requiredWorkerInferenceProfileId = update.profileId;
           return;
         }
-        if (update.type === "result") {
-          binding.requiredWorkerInferenceProfileId =
-            update.result.requiredWorkerInferenceProfileId ??
-            binding.requiredWorkerInferenceProfileId;
-        } else if (update.type !== "loading" || update.startup) {
-          if (update.type === "invalidated") {
+        if (update.type === "worker-profile-failed") {
+          if (binding.commandsOnDemand()) {
+            binding.workerProfileInvalidated = true;
+            void refreshChatMetadata(host, { startup: true });
+          }
+          return;
+        }
+        const invalidated = update.type === "invalidated";
+        if (invalidated || update.type === "loading") {
+          if (invalidated || update.startup) {
             binding.workerProfileRequest?.controller.abort();
             binding.workerProfileRequest = undefined;
-            binding.workerProfileInvalidated = true;
+            binding.workerProfileInvalidated = invalidated;
+            binding.requiredWorkerInferenceProfileId = undefined;
           }
-          binding.requiredWorkerInferenceProfileId = undefined;
-        }
-        if (update.type === "invalidated" || update.type === "loading") {
-          binding.sessionRefreshPending =
-            update.type === "invalidated" && update.scope === "session";
-          if (update.type === "loading" || update.refreshSessionFacts) {
+          binding.sessionRefreshPending = invalidated && update.scope === "session";
+          if (!invalidated || update.refreshSessionFacts) {
             binding.version += 1;
             if (binding.sessionFactsRequest) {
               binding.sessionFactsInvalidated = true;
               binding.sessionFactsRetryPending = true;
             }
           }
-        }
-        if (update.type === "invalidated") {
+          if (!invalidated) {
+            return;
+          }
           if (update.scope === "full") {
             binding.catalogRequest?.controller.abort();
             binding.catalogRequest = undefined;
@@ -288,15 +294,20 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           void refreshChatMetadata(host);
           return;
         }
-        if (update.type !== "loading") {
-          if (update.type === "result") {
-            applyChatMetadataCommands(host, update.result);
-            retainHistoryCommands(host, update.result);
-          }
-          if (binding.sessionFactsRetryPending) {
-            binding.sessionFactsRetryPending = false;
-            applyChatModelCatalogSnapshot(host);
-          }
+        if (!binding.commandsOnDemand()) {
+          binding.requiredWorkerInferenceProfileId =
+            update.type === "result"
+              ? (update.result.requiredWorkerInferenceProfileId ??
+                binding.requiredWorkerInferenceProfileId)
+              : undefined;
+        }
+        if (update.type === "result") {
+          applyChatMetadataCommands(host, update.result);
+          retainHistoryCommands(host, update.result);
+        }
+        if (binding.sessionFactsRetryPending) {
+          binding.sessionFactsRetryPending = false;
+          applyChatModelCatalogSnapshot(host);
         }
       },
       () => binding.isCurrent() && host.chatMetadataIsPresented?.() !== false,
@@ -330,12 +341,11 @@ export async function refreshChatMetadata(
   ) {
     return;
   }
-  const commandsDeferred =
-    isGatewayCapabilityAdvertised(binding.client, "chat-startup-commands-on-demand") &&
-    !readChatSessionCommands(host);
+  const commandsOnDemand = binding.commandsOnDemand();
+  const commandsDeferred = commandsOnDemand && !readChatSessionCommands(host);
   await Promise.allSettled([
     refreshChatCatalog(host, binding, options?.startup || commandsDeferred === true),
-    commandsDeferred && binding.workerProfileInvalidated && refreshWorkerProfile(binding),
+    commandsOnDemand && binding.workerProfileInvalidated && refreshWorkerProfile(binding),
   ]);
 }
 
@@ -400,14 +410,8 @@ function refreshWorkerProfile(binding: ChatMetadataBinding) {
     return binding.workerProfileRequest.promise;
   }
   const controller = new AbortController();
-  const publication = beginChatMetadataPublication(binding.client, binding.scope);
-  const version = binding.version;
   const isCurrent = () =>
-    !controller.signal.aborted &&
-    binding.isCurrent() &&
-    binding.version === version &&
-    binding.workerProfileInvalidated === true &&
-    publication.isCurrent();
+    !controller.signal.aborted && binding.isCurrent() && binding.workerProfileInvalidated === true;
   const promise = retryChatHistoryRead({
     method: "chat.startup",
     controller,
@@ -428,7 +432,11 @@ function refreshWorkerProfile(binding: ChatMetadataBinding) {
   })
     .then(({ metadata }) => {
       if (metadata && isCurrent()) {
-        publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+        publishChatWorkerProfile(
+          binding.client,
+          binding.scope,
+          metadata.requiredWorkerInferenceProfileId,
+        );
       }
     })
     .finally(() => {
@@ -686,15 +694,20 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   }
   const refreshOptions = { ...opts };
   const revalidateCommands =
-    binding &&
-    pendingReconnectReply(binding.client) &&
-    !isGatewayCapabilityAdvertised(binding.client, "chat-startup-commands-on-demand");
+    binding && pendingReconnectReply(binding.client) && !binding.commandsOnDemand();
   const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
-    if (!binding || !publication?.isCurrent()) {
+    if (!binding?.isCurrent() || !publication) {
       return;
     }
     if (metadata) {
       publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+    } else {
+      publication.failWorkerProfile();
+    }
+    if (!publication.isCurrent()) {
+      return;
+    }
+    if (metadata) {
       if (metadata.commands !== undefined) {
         publication.publish(metadata);
         return;
