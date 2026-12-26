@@ -664,16 +664,45 @@ export async function completeOAuthCallback(
       if (readMcpOAuthAuthorizationState(store.lastAuthorizationUrl) !== input.state) {
         return "expired";
       }
-      const result = await completeMcpOAuthAuthorizationUnderLease(
-        identity,
-        config,
-        input,
-        lease,
-        context,
-        login,
-      );
-      login?.assertCurrent();
-      return result;
+      try {
+        const result = await completeMcpOAuthAuthorizationUnderLease(
+          identity,
+          config,
+          input,
+          lease,
+          context,
+          login,
+        );
+        login?.assertCurrent();
+        return result;
+      } catch (error) {
+        if (login?.signal.aborted) {
+          throw error;
+        }
+        try {
+          const current = await readMcpOAuthStore(identity.storeKey, context);
+          login?.assertCurrent();
+          await lease.assertOwned();
+          login?.assertCurrent();
+          if (readMcpOAuthAuthorizationState(current.lastAuthorizationUrl) === input.state) {
+            await mutateMcpOAuthStore(
+              { storeKey: identity.storeKey, lease, context },
+              { kind: "completeAuthorization" },
+              login ? { assertCurrent: login.assertCurrent } : undefined,
+            );
+            login?.assertCurrent();
+          }
+        } catch (cleanupError) {
+          if (cleanupError !== error) {
+            throw new AggregateError(
+              [error, cleanupError],
+              "MCP OAuth callback failure cleanup failed",
+              { cause: cleanupError },
+            );
+          }
+        }
+        throw error;
+      }
     },
     login?.signal,
     context,

@@ -28,6 +28,7 @@ import {
 } from "./mcp-oauth-store.js";
 import {
   cancelMcpOAuthAuthorization,
+  completeOAuthCallback,
   completeMcpOAuthAuthorization,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
@@ -842,6 +843,94 @@ describe("MCP OAuth provider", () => {
       codeVerifier: expect.anything(),
       redirectUrl: expect.anything(),
     });
+  });
+
+  itWithHome(
+    "clears a consumed callback attempt after an ordinary completion failure",
+    async () => {
+      const state = "consumed-state";
+      const failure = new Error("synthetic dependency failure");
+      seedMcpOAuthStoreForTest(
+        REMOTE_IDENTITY.storeKey,
+        {
+          codeVerifier: "fixture-verifier",
+          lastAuthorizationUrl: `https://auth.example.com/authorize?state=${state}`,
+          redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+        },
+        state,
+      );
+      authMock.mockRejectedValueOnce(failure);
+
+      await expect(
+        completeOAuthCallback(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
+          code: "fixture-code",
+          state,
+        }),
+      ).rejects.toBe(failure);
+
+      expect(await readPending(state)).toBeUndefined();
+      expect(await readStore()).toEqual({});
+      await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY)).resolves.toEqual({
+        state: "unauthenticated",
+      });
+    },
+  );
+
+  itWithHome("retains a saved grant while clearing a failed callback attempt", async () => {
+    const state = "consumed-state-with-grant";
+    const tokens = makeTokens("saved-access", "saved-refresh");
+    seedMcpOAuthStoreForTest(
+      REMOTE_IDENTITY.storeKey,
+      {
+        authorizationId: "saved-authorization",
+        tokens,
+        tokenExpiresAt: Date.now() + 3_600_000,
+        codeVerifier: "fixture-verifier",
+        lastAuthorizationUrl: `https://auth.example.com/authorize?state=${state}`,
+        redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+      },
+      state,
+    );
+    authMock.mockRejectedValueOnce(new Error("synthetic dependency failure"));
+
+    await expect(
+      completeOAuthCallback(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
+        code: "fixture-code",
+        state,
+      }),
+    ).rejects.toThrow("synthetic dependency failure");
+
+    expect(await readStore()).toMatchObject({
+      authorizationId: "saved-authorization",
+      tokens,
+    });
+    expect(await readStore()).not.toMatchObject({
+      codeVerifier: expect.anything(),
+      lastAuthorizationUrl: expect.anything(),
+      redirectUrl: expect.anything(),
+    });
+  });
+
+  itWithHome("does not clear a distinct attempt selected by a stale callback state", async () => {
+    const consumedState = "consumed-state";
+    const currentState = "current-state";
+    const current = {
+      codeVerifier: "current-verifier",
+      lastAuthorizationUrl: `https://auth.example.com/authorize?state=${currentState}`,
+      redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+    };
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, current, consumedState);
+
+    await expect(
+      completeOAuthCallback(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
+        code: "fixture-code",
+        state: consumedState,
+      }),
+    ).resolves.toBe("expired");
+
+    expect(await readPending(consumedState)).toBeUndefined();
+    expect(await readStore()).toEqual(current);
+    expect(authMock).not.toHaveBeenCalled();
   });
 
   itWithHome(
