@@ -2030,7 +2030,9 @@ button.chat-reply-attribution__target:disabled {
   .chat-group.assistant:not(.chat-group--forwarded)
   .chat-bubble:not(.chat-bubble--tool-shell) {
   padding: 14px 18px;
-  border: var(--chat-assistant-border, 1px solid transparent);
+  &:not(.chat-spoken-response) {
+    border: 1px solid transparent;
+  }
   border-radius: var(--chat-bubble-top-left, 18px) var(--chat-bubble-top-right, 18px) 18px 18px;
   background: var(--chat-assistant-bubble-bg);
   box-shadow: none;
@@ -2225,9 +2227,8 @@ button.chat-reply-attribution__target:disabled {
 }
 
 .chat-group.assistant .chat-bubble.chat-spoken-response {
-  --chat-assistant-border: 1px dashed var(--danger);
   width: 100%;
-  border: var(--chat-assistant-border);
+  border: 1px dashed var(--danger);
   padding: 9px 13px;
 }
 

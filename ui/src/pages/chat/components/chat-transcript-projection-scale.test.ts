@@ -367,15 +367,19 @@ describe("transcript projection", () => {
     const [captions, setCaptions] = createSignal<RealtimeTalkConversationEntry[]>([]);
     let projection!: ReturnType<typeof projectRealtimeTalkConversation>;
     const view = mountSolid(() => {
-      projection = projectRealtimeTalkConversation({
-        assistantName: "Assistant",
-        userName: null,
-        messages: [untimedMessage("user", "Saved question.", { id: "voice:question" })],
-        readRealtimeTalkConversation: captions,
-        get transcriptVisible() {
-          return visible();
+      projection = projectRealtimeTalkConversation(
+        {
+          sessionKey: "main",
+          assistantName: "Assistant",
+          userName: null,
+          messages: [untimedMessage("user", "Saved question.", { id: "voice:question" })],
+          readRealtimeTalkConversation: captions,
+          get transcriptVisible() {
+            return visible();
+          },
         },
-      });
+        getTranscriptState("hidden-captions"),
+      );
       return null;
     });
     onTestFinished(view.unmount);

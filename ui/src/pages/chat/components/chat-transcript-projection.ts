@@ -1,4 +1,4 @@
-import { createMemo, merge } from "solid-js";
+import { merge } from "solid-js";
 import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
@@ -33,7 +33,7 @@ import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
-import { placeTalkCaptions, projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
+import { projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import {
   getTranscriptState,
@@ -101,23 +101,17 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
-  const talkHistory = createMemo(
-    () => placeTalkCaptions(props, state, transcript.savedTalkCaptions),
-    {
-      equals: (left, right) =>
-        left.messages === right.messages && left.displayedTails === right.displayedTails,
-    },
-  )();
   const realtimeConversation = projectRealtimeTalkConversation(
     props,
+    state,
     () => ({
       assistant: assistantIdentity,
       mediaReadAllowed: props.mediaReadAllowed,
       show: avatarPlacement === "gutter",
     }),
-    talkHistory,
     transcript.savedTalkCaptions,
   );
+  const talkHistory = realtimeConversation.history;
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);

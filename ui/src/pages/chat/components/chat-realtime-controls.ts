@@ -1,11 +1,12 @@
 import { createMemo } from "solid-js";
+import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import { isTalkSpeech, talkAnswerRunId, talkProgressRunId } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { resolveTalkRowAnchor, savedMessageIndex } from "../chat-talk-anchors.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { isPendingSendMessage, persistedMessageEntryId } from "../chat-thread-item-identity.ts";
 import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import {
   endedTalkPlacements,
@@ -64,6 +65,14 @@ function savedCaptionPosition(
     }
     if (previous?.startsWith("voice:")) {
       return from;
+    }
+    if (!previous) {
+      // The typed bubble can still be waiting for its own history receipt.
+      const input = readChatThreadMessageIdentity(row);
+      if (input?.role === "user" && (input.id || isPendingSendMessage(row))) {
+        to--;
+        continue;
+      }
     }
     if (isTalkConsultRun(transcriptRunId(row))) {
       const answerRun = previous ? talkAnswerRunId(row) : undefined;
@@ -130,36 +139,28 @@ function visibleTalkAnchor(
 function resolveTalkTurns(
   entries: readonly RealtimeTalkConversationEntry[],
   messages: readonly unknown[],
-  savedCaptions?: ReadonlyMap<string, number>,
+  savedCaptions?: Map<string, number>,
 ) {
   const replaced = new Set<string>();
-
-  const turns = visibleTalkCaptions(entries)
-    .filter(hasCaptionText)
-    .map((entry) => {
-      const id = entry.transcriptId;
-      const history = id ? savedMessageIndex(messages) : undefined;
-      const replacement = id && history?.anchors.has(id) ? id : undefined;
-      if (replacement) {
-        replaced.add(replacement);
+  const turns = visibleTalkCaptions(entries).filter(hasCaptionText);
+  // Keep receipts only for the active captions. A saved message can leave the
+  // loaded history window while the call is still on screen.
+  const previous = savedCaptions?.size ? new Map(savedCaptions) : undefined;
+  savedCaptions?.clear();
+  for (const { transcriptId: id } of turns) {
+    if (!id) {
+      continue;
+    }
+    const { anchors, sequences, firstSeq } = savedMessageIndex(messages);
+    const seq = anchors.has(id) ? sequences.get(id) : previous?.get(id);
+    if (anchors.has(id) || (seq !== undefined && firstSeq !== null && seq < firstSeq)) {
+      replaced.add(id);
+      if (seq !== undefined) {
+        savedCaptions?.set(id, seq);
       }
-
-      const savedSeq =
-        replacement && !entry.isStreaming ? history?.sequences.get(replacement) : undefined;
-      const previous = id && !entry.isStreaming ? savedCaptions?.get(id) : undefined;
-      // A missing row inside the current window may still need its live fallback.
-      const retired =
-        previous !== undefined &&
-        history &&
-        history.firstSeq !== null &&
-        previous < history.firstSeq;
-      return {
-        entry,
-        savedSeq: savedSeq ?? (retired ? previous : undefined),
-        replacement: replacement ?? (retired ? id : undefined),
-      };
-    });
-  return { turns, replaced };
+    }
+  }
+  return { entries, turns, replaced };
 }
 
 // A spoken question or acknowledgement can finish saving in the middle of tool activity. Keep
@@ -171,9 +172,14 @@ export function placeTalkCaptions(
   >,
   state: ChatThreadState,
   savedCaptions?: Map<string, number>,
+  snapshot = resolveTalkTurns(
+    props.readRealtimeTalkConversation?.() ?? [],
+    props.messages,
+    savedCaptions,
+  ),
 ) {
   const { messages } = props;
-  const captions = props.readRealtimeTalkConversation?.() ?? [];
+  const { entries: captions, turns } = snapshot;
   const ended = endedTalkPlacements(captions, props.sessionKey);
   // Refresh insertion order from the call owner, independent of write order.
   const remember = (id: string, after: string | null) => {
@@ -194,20 +200,13 @@ export function placeTalkCaptions(
       }
     }
   }
-  // A history refresh can drop the oldest saved rows while the call still
-  // holds their captions. Remember only confirmed saves still in this call.
-  const turns = captions.length ? resolveTalkTurns(captions, messages, savedCaptions).turns : [];
-  savedCaptions?.clear();
-  for (const { entry, savedSeq } of turns) {
-    if (entry.transcriptId && savedSeq !== undefined) {
-      savedCaptions?.set(entry.transcriptId, savedSeq);
-    }
-    if (entry.transcriptId && entry.afterMessageId !== undefined) {
-      remember(entry.transcriptId, entry.afterMessageId);
+  for (const { transcriptId, afterMessageId } of turns) {
+    if (transcriptId && afterMessageId !== undefined) {
+      remember(transcriptId, afterMessageId);
     }
   }
   const savedAnchors = state.talkCaptionAnchors;
-  if (!savedAnchors?.size && !captions?.length) {
+  if (!savedAnchors?.size && !captions.length) {
     return { messages };
   }
   return orderedTalkHistory(messages, savedAnchors ? [...savedAnchors].flat() : [], () => {
@@ -276,6 +275,7 @@ function hasCaptionText(entry: RealtimeTalkConversationEntry) {
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,
+    | "sessionKey"
     | "assistantName"
     | "userName"
     | "messages"
@@ -283,15 +283,14 @@ export function projectRealtimeTalkConversation(
     | "readRealtimeTalkConversation"
     | "transcriptVisible"
   >,
+  state: ChatThreadState,
   readAvatar?: () => {
     assistant: ChatAvatarProps["assistant"];
     mediaReadAllowed?: boolean;
     show: boolean;
   },
-  history?: ReturnType<typeof placeTalkCaptions>,
-  savedCaptions?: ReadonlyMap<string, number>,
+  savedCaptions?: Map<string, number>,
 ) {
-  const displayedTails = history?.displayedTails;
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
   const captions = createParkedProjection(
@@ -299,17 +298,26 @@ export function projectRealtimeTalkConversation(
       resolveTalkTurns(props.readRealtimeTalkConversation?.() ?? [], props.messages, savedCaptions),
     presented,
   );
-  const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
+  // Placement and keyed rows must use the same snapshot while the pane is hidden.
+  const history = createMemo(() => placeTalkCaptions(props, state, savedCaptions, captions()), {
+    equals: (left, right) =>
+      left.messages === right.messages && left.displayedTails === right.displayedTails,
+  })();
+  const { displayedTails } = history;
+  const isSaved = (entry: RealtimeTalkConversationEntry) =>
+    entry.transcriptId && captions().replaced.has(entry.transcriptId);
+  const hasEntries = createMemo(() => captions().turns.some((entry) => !isSaved(entry)));
   return {
+    history,
     hasEntries,
     presented,
     // Live content is placed between whole rows. Keep later messages from
     // joining the row above a pending caption until history contains it.
     pendingAnchors: createMemo(
       () =>
-        captions().turns.flatMap(({ entry, replacement }) => {
+        captions().turns.flatMap((entry) => {
           const anchor =
-            !replacement &&
+            !isSaved(entry) &&
             entry.afterMessageId &&
             visibleTalkAnchor(props, entry.afterMessageId, displayedTails);
           return anchor ? [anchor] : [];
@@ -346,9 +354,9 @@ export function projectRealtimeTalkConversation(
         });
       const entries = createMemo(() => {
         const saved = new Set<string>();
-        return captions().turns.flatMap(({ entry, replacement }) => {
-          if (replacement) {
-            saved.add(replacement);
+        return captions().turns.flatMap((entry) => {
+          if (entry.transcriptId && isSaved(entry)) {
+            saved.add(entry.transcriptId);
             return [];
           }
           // Advance only across earlier captions. A late save must never pull
@@ -357,11 +365,7 @@ export function projectRealtimeTalkConversation(
           if (anchor) {
             anchor = visibleTalkAnchor(props, anchor, displayedTails);
             if (anchor) {
-              anchor = resolveTalkRowAnchor(
-                history?.messages ?? props.messages,
-                anchor,
-                messageRowKeysById,
-              );
+              anchor = resolveTalkRowAnchor(history.messages, anchor, messageRowKeysById);
             }
           }
           if (anchor !== undefined && saved.size) {
