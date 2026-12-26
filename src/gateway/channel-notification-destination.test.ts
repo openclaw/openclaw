@@ -1013,4 +1013,82 @@ describe("channel notification destination", () => {
       expect(mocks.send).not.toHaveBeenCalled();
     });
   });
+
+  it("delivers scheduled-task-finished to opted-in chat apps while matching confirmed DM threads", async () => {
+    link("alice", SLACK, TELEGRAM);
+    enable("alice", [
+      [
+        SLACK,
+        { enabled: true, categories: { scheduledTaskFinished: true }, detailLevel: "identified" },
+      ],
+      [TELEGRAM, { enabled: true, categories: { scheduledTaskFinished: true } }],
+    ]);
+    mocks.sessions.set("agent:research:main", {
+      target: {
+        entry: {
+          delivery: {
+            kind: "external",
+            context: { channel: "slack", accountId: "work", to: "user:U1" },
+          },
+        },
+      },
+      membership: new Set(),
+    });
+    const intent: NotificationIntent = {
+      category: "scheduled-task-finished",
+      title: "Automation finished",
+      body: "Check Automations in OpenClaw.",
+      identifiedBody: "Daily Briefing finished. Check Automations in OpenClaw.",
+      tag: "openclaw-cron-finished-daily-run-1",
+      path: "automations?job=daily&run=run-1",
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      requiredScopes: ["operator.read"],
+      urgency: "normal",
+      canReceive: () => true,
+      replyOrigins: [{ channel: "telegram", accountId: "default", to: "user:42" }],
+    };
+
+    await deliver(intent);
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
+    expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
+      "research\nDaily Briefing finished. Check Automations in OpenClaw.\nhttps://claw.example/automations?job=daily&run=run-1",
+    );
+
+    mocks.send.mockClear();
+    await deliver({
+      ...intent,
+      replyOrigins: [
+        { channel: "telegram", accountId: "default", to: "user:42", threadId: "topic-7" },
+      ],
+    });
+    expect(
+      mocks.send.mock.calls
+        .map(([call]) => call.channel)
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["slack", "telegram"]);
+
+    mocks.send.mockClear();
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) =>
+      senderId === "42"
+        ? { kind: "direct", to: "user:42", threadId: "topic-7" }
+        : { kind: "direct", to: `user:${senderId}` },
+    );
+    await deliver({
+      ...intent,
+      replyOrigins: [
+        { channel: "telegram", accountId: "default", to: "user:42", threadId: "topic-7" },
+      ],
+    });
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
+
+    mocks.send.mockClear();
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
+      kind: "direct",
+      to: `user:${senderId}`,
+    }));
+    enable("alice", [[SLACK, { enabled: true }]]);
+    await deliver({ ...intent, replyOrigins: undefined });
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
 });

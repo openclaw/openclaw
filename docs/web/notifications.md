@@ -45,7 +45,7 @@ You need `operator.write` access. **Unsubscribe** stops notifications in this br
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Approvals        | On by default.                                                                                                                                                                                    |
 | Account security | On by default. See [OpenClaw ID owner alerts](#openclaw-id-owner-alerts).                                                                                                                         |
-| Other categories | Off by default: **Agent finished**, agent questions, **Someone mentions me**, and **Scheduled task failures**.                                                                                    |
+| Other categories | Off by default: **Agent finished**, agent questions, **Someone mentions me**, **Scheduled task finished**, and **Scheduled task failed**.                                                         |
 | Quiet hours      | Notifications in this period are dropped, not sent later.                                                                                                                                         |
 | **Agents**       | **All agents** includes agents you add later. **Specific agents** does not. **Use account default** on a device follows later account changes.                                                    |
 | **Sessions**     | **Sessions involving me** (default) covers sessions you own, prompted, or were mentioned in. **All sessions** covers every session you can see. Applies to **Agent finished** and questions only. |
@@ -53,17 +53,17 @@ You need `operator.write` access. **Unsubscribe** stops notifications in this br
 
 Without a signed-in profile, these settings apply only to this browser.
 
-**Agent finished** is sent when an agent replies and its child agents are done. The device that shows the conversation does not get it. Automations never send it; turn on **Scheduled task failures** for those.
+**Agent finished** is sent when an agent replies and its child agents are done. The device that shows the conversation does not get it. Automations do not send **Agent finished**; turn on **Scheduled task finished** for completed runs that deliver a reply or summary (silent runs and `HEARTBEAT_OK` do not notify), or **Scheduled task failed** for errors.
 
 Selecting a notification opens its approval, question, conversation, or automation run. You always approve or answer in the Control UI.
 
 ### Message detail
 
-| Level          | What a notification shows                                                                                                                                  |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Private**    | Generic text only, such as "Agent finished".                                                                                                               |
-| **Names only** | The session's label, or the agent's name. May also name the person, device, task, or automation.                                                           |
-| **Detailed**   | Adds a short description: a one- or two-sentence summary of the reply, the question, an excerpt of the message that mentions you, or the approval command. |
+| Level          | What a notification shows                                                                                                                                                                                                                                                                          |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Private**    | Generic text only, such as "Agent finished".                                                                                                                                                                                                                                                       |
+| **Names only** | The session's label, or the agent's name. May also name the person, device, task, or automation.                                                                                                                                                                                                   |
+| **Detailed**   | Adds a short description: a one- or two-sentence summary of the reply, the question, an excerpt of the message that mentions you, or the approval command. **Scheduled task finished** and **Scheduled task failed** stay at **Names only** and never send background output to the utility model. |
 
 OpenClaw redacts secrets from detailed text. Summaries come from your [utility model](/gateway/config-agents/models). If it does not answer within 4 seconds, you get the **Names only** text. At **Detailed**, approval commands can appear on your lock screen.
 

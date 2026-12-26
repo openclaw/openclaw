@@ -95,6 +95,17 @@ function routeMatches(route: ChannelRoute | undefined, identity: UserChannelIden
   return !route.accountId || route.accountId === identity.accountId;
 }
 
+function normalizeThreadId(value: string | number | undefined): string | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : undefined;
+  }
+  return normalizeOptionalString(value);
+}
+
+function replyOriginsForIntent(intent: NotificationIntent) {
+  return [...(intent.replyOrigins ?? []), ...(intent.replyOrigin ? [intent.replyOrigin] : [])];
+}
+
 function sessionOrigin(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
@@ -283,7 +294,9 @@ export function createChannelNotificationDestination(params: {
             return undefined;
           }
           const origin =
-            intent.category === "agent-finished" ? undefined : sessionOrigin(intent, snapshot);
+            intent.category === "agent-finished" || intent.category === "scheduled-task-finished"
+              ? undefined
+              : sessionOrigin(intent, snapshot);
           const viewedSessionKey =
             intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
           let sessionLabel: { value: string | undefined } | undefined;
@@ -304,12 +317,16 @@ export function createChannelNotificationDestination(params: {
             if (routeMatches(origin, candidate.identity)) {
               continue;
             }
-            const replied = intent.replyOrigin;
+            const repliedOrigins = replyOriginsForIntent(intent);
             if (
-              replied &&
-              routeMatches(replied, candidate.identity) &&
-              (!replied.to ||
-                forwardTargetMatches(replied.to, candidate.target, candidate.identity))
+              repliedOrigins.some(
+                (replied) =>
+                  routeMatches(replied, candidate.identity) &&
+                  (!replied.to ||
+                    forwardTargetMatches(replied.to, candidate.target, candidate.identity)) &&
+                  normalizeThreadId(replied.threadId) ===
+                    normalizeThreadId(candidate.target.threadId),
+              )
             ) {
               continue;
             }

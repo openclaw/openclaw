@@ -26,6 +26,7 @@ export const CHAT_APP_CATEGORIES = [
   "agentQuestion",
   "humanMentioned",
   "agentFinished",
+  "scheduledTaskFinished",
   "scheduledTaskFailed",
   "accountSecurity",
 ] as const;

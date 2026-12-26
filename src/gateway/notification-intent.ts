@@ -7,20 +7,42 @@ import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
+import {
+  holdsRetainedCronRun,
+  retainedCronRunBaseKey,
+} from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import {
+  authorizeCurrentOperatorRoleScopes,
+  resolveGatewayOperatorRoleActor,
+  resolveOperatorRoleAgents,
+} from "./operator-role-policy.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
-import type { NotificationRunFacts } from "./server-methods/shared-types.js";
+import type {
+  NotificationReplyOrigin,
+  NotificationRunFacts,
+} from "./server-methods/shared-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import {
+  isGatewayAdmin,
+  isSessionSharingOwnerEquivalent,
+  sharingIdentity,
+} from "./session-sharing-policy.js";
 import type { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 import { canReceiveSessionEvent } from "./session-sharing.js";
@@ -63,6 +85,7 @@ export type NotificationIntent = {
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
+  replyOrigins?: readonly NotificationReplyOrigin[];
   iosCompletion?: NotificationRunFacts["iosCompletion"];
   detail?: string;
   summarySource?: NotificationSummarySource;
@@ -113,6 +136,88 @@ function readChatMessageText(message: unknown): string | undefined {
     : text || undefined;
 }
 
+export function normalizeCronCompletionText(value: unknown): string | undefined {
+  const text = normalizeOptionalString(value);
+  if (!text) {
+    return undefined;
+  }
+  const plain = flattenMarkdownToPlainText(text).trim();
+  if (!plain || isSilentReplyText(text) || isSilentReplyText(plain)) {
+    return undefined;
+  }
+  const plainStripped = stripHeartbeatToken(plain, { mode: "message" });
+  if (plainStripped.shouldSkip) {
+    return undefined;
+  }
+  const stripped = stripHeartbeatToken(text, { mode: "message" });
+  if (stripped.shouldSkip) {
+    return undefined;
+  }
+  return (
+    (stripped.didStrip ? stripped.text : plainStripped.didStrip ? plainStripped.text : text) ||
+    undefined
+  );
+}
+
+function buildCronAutomationIntentBase(params: {
+  event: string;
+  payload: unknown;
+  value: Record<string, unknown>;
+  outcome: "failed" | "finished";
+  agentId: string | undefined;
+  sessionKeys: readonly string[];
+  jobDeleted?: boolean;
+}) {
+  const { event, payload, value, outcome, sessionKeys, jobDeleted } = params;
+  const job = isRecord(value.job) ? value.job : null;
+  const jobId = normalizeOptionalString(value.jobId);
+  const jobTag = normalizeWebPushDisplayLabel(jobId) ?? outcome;
+  const jobName = normalizeWebPushDisplayLabel(job?.name);
+  const agentId = params.agentId ?? normalizeOptionalString(job?.agentId);
+  const query = new URLSearchParams();
+  let runId: string | undefined;
+  if (jobId) {
+    runId =
+      normalizeOptionalString(value.runId) ??
+      (typeof value.runAtMs === "number" &&
+      Number.isSafeInteger(value.runAtMs) &&
+      value.runAtMs >= 0
+        ? createCronExecutionId(jobId, value.runAtMs)
+        : undefined);
+    if (!jobDeleted) {
+      query.set("job", jobId);
+      if (runId) {
+        query.set("run", runId);
+      }
+    }
+  }
+  const body = "Check Automations in OpenClaw.";
+  const path = jobDeleted ? "automations?activity" : `automations${query.size ? `?${query}` : ""}`;
+  return {
+    jobId,
+    agentId,
+    jobTag,
+    jobName,
+    runId,
+    base: {
+      title: outcome === "failed" ? "Automation failed" : "Automation finished",
+      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
+      body,
+      identifiedBody:
+        agentId && jobName
+          ? `${jobName} ${outcome}. ${body}`
+          : agentId || jobName
+            ? `An automation run ${outcome}. ${body}`
+            : body,
+      path,
+      requiredScopes: [READ_SCOPE],
+      ...(agentId ? { agentId } : {}),
+      sessionKeys,
+      canReceive: sessionEventVisibility({ event, payload, agentId, sessionKeys }),
+    },
+  };
+}
+
 function sessionEventVisibility(params: {
   event: string;
   payload?: unknown;
@@ -136,6 +241,108 @@ function sessionEventVisibility(params: {
       return false;
     }
     return !(isNamedOperatorRoleEnforcementEnabled(cfg) && sessionKeys.length === 0);
+  };
+}
+
+function cronRunCompletionVisibility(params: {
+  event: string;
+  payload?: unknown;
+  jobAgentId?: string;
+  jobSessionKeys: readonly string[];
+  runSessionKey?: string;
+  runAgentId?: string;
+  jobId?: string;
+  runSessionId?: string;
+  retainedBaseSessionKey?: string;
+}): NotificationIntent["canReceive"] {
+  const {
+    event,
+    payload,
+    jobAgentId,
+    jobSessionKeys,
+    runSessionKey,
+    runAgentId,
+    jobId,
+    runSessionId,
+    retainedBaseSessionKey,
+  } = params;
+  const owningSessionKeys = runSessionKey
+    ? jobSessionKeys.filter((key) => key !== runSessionKey)
+    : jobSessionKeys;
+  return ({ cfg, client, sessionAccess }) => {
+    if (owningSessionKeys.length === 0 && !runSessionKey) {
+      if (!isNamedOperatorRoleEnforcementEnabled(cfg)) {
+        return true;
+      }
+      const operatorActor = resolveGatewayOperatorRoleActor(client);
+      if (operatorActor?.kind === "operator" && authorizeCurrentOperatorRoleScopes(client, cfg)) {
+        return false;
+      }
+      if (
+        isGatewayAdmin(client) ||
+        client.internal?.openclawIdPrincipal?.kind === "owner" ||
+        client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID
+      ) {
+        return true;
+      }
+      const identity = sharingIdentity(client, operatorActor);
+      if (!identity) {
+        return isSessionSharingOwnerEquivalent(client, operatorActor);
+      }
+      const sharing = sessionAccess().sharing;
+      if (
+        sharing.sessionCap !== "view" &&
+        sharing.sessionCap !== "suggest" &&
+        sharing.sessionCap !== "write"
+      ) {
+        return false;
+      }
+      const allowedAgents = resolveOperatorRoleAgents(client, cfg);
+      if (!allowedAgents) {
+        return true;
+      }
+      const effectiveJobAgentId =
+        normalizeOptionalString(jobAgentId) ?? tryResolveAmbientOwnerAgentId(cfg);
+      return Boolean(effectiveJobAgentId && allowedAgents.includes(effectiveJobAgentId));
+    }
+    const prepared = sessionAccess();
+    if (
+      owningSessionKeys.length > 0 &&
+      !canReceiveSessionEvent({
+        cfg,
+        client,
+        prepared,
+        sessionKeys: owningSessionKeys,
+        ...(jobAgentId ? { agentId: jobAgentId } : {}),
+        event,
+        payload,
+      })
+    ) {
+      return false;
+    }
+    if (runSessionKey) {
+      let effectiveRunKey = runSessionKey;
+      if (!prepared.target(runSessionKey) && retainedBaseSessionKey && jobId && runSessionId) {
+        const base = prepared.target(retainedBaseSessionKey);
+        if (holdsRetainedCronRun(base?.entry, { jobId, sessionId: runSessionId })) {
+          effectiveRunKey = retainedBaseSessionKey;
+        }
+      }
+      if (
+        !canReceiveSessionEvent({
+          cfg,
+          client,
+          prepared,
+          sessionKeys: [effectiveRunKey],
+          ...(runAgentId ? { agentId: runAgentId } : {}),
+          event,
+          payload,
+        })
+      ) {
+        return false;
+      }
+    }
+    return true;
   };
 }
 
@@ -233,41 +440,97 @@ export function resolveEventNotificationIntent(
     };
   }
   if (event === "cron" && value.action === "finished" && value.status === "error") {
-    const job = isRecord(value.job) ? value.job : null;
-    const jobId = normalizeOptionalString(value.jobId);
-    const jobTag = normalizeWebPushDisplayLabel(jobId) ?? "failed";
-    const jobName = normalizeWebPushDisplayLabel(job?.name);
-    const query = new URLSearchParams();
-    if (jobId) {
-      query.set("job", jobId);
-      const runId =
-        normalizeOptionalString(value.runId) ??
-        (typeof value.runAtMs === "number" &&
-        Number.isSafeInteger(value.runAtMs) &&
-        value.runAtMs >= 0
-          ? createCronExecutionId(jobId, value.runAtMs)
-          : undefined);
-      if (runId) {
-        query.set("run", runId);
-      }
-    }
-    const body = "Check Automations in OpenClaw.";
+    const meta = buildCronAutomationIntentBase({
+      event,
+      payload,
+      value,
+      outcome: "failed",
+      agentId,
+      sessionKeys,
+      jobDeleted: opts?.cronNotification?.jobDeleted === true,
+    });
     return {
       category: "scheduled-task-failed",
-      title: "Automation failed",
-      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
-      body,
-      identifiedBody:
-        agentId && jobName
-          ? `${jobName} failed. ${body}`
-          : agentId || jobName
-            ? `An automation run failed. ${body}`
-            : body,
-      tag: `openclaw-cron-failed-${jobTag}`,
-      path: `automations${query.size ? `?${query}` : ""}`,
-      requiredScopes: [READ_SCOPE],
+      tag: `openclaw-cron-failed-${meta.jobTag}`,
       urgency: "high",
-      ...routing,
+      ...meta.base,
+    };
+  }
+  if (event === "cron" && value.action === "finished" && value.status === "ok") {
+    if (
+      opts?.cronNotification?.runNotStarted === true ||
+      opts?.cronNotification?.suppressed === true ||
+      value.triggerFired === false ||
+      value.completionStatus === "failed" ||
+      value.completionStatus === "unknown" ||
+      value.deliveryStatus === "not-delivered" ||
+      value.deliveryStatus === "unknown" ||
+      value.deliverySuppressionReason !== undefined
+    ) {
+      return null;
+    }
+    const result = isRecord(value.result) ? value.result : null;
+    if (result?.outcome === "no_change") {
+      return null;
+    }
+    const hasDeliveredOutput =
+      value.delivered === true ||
+      value.deliveryStatus === "delivered" ||
+      opts?.cronNotification?.hasOutput === true ||
+      normalizeCronCompletionText(result?.summary) !== undefined ||
+      normalizeCronCompletionText(value.summary) !== undefined;
+    if (!hasDeliveredOutput) {
+      return null;
+    }
+    const meta = buildCronAutomationIntentBase({
+      event,
+      payload,
+      value,
+      outcome: "finished",
+      agentId,
+      sessionKeys,
+      jobDeleted: opts?.cronNotification?.jobDeleted === true,
+    });
+    const runTag = normalizeWebPushDisplayLabel(meta.runId);
+    const runSessionKey = normalizeOptionalString(value.sessionKey);
+    const runSessionId = normalizeOptionalString(value.sessionId);
+    const runAgentId =
+      (runSessionKey ? parseAgentSessionKey(runSessionKey)?.agentId : undefined) ?? meta.agentId;
+    const retainedBaseSessionKey =
+      runSessionKey && meta.jobId && runSessionId && runAgentId
+        ? retainedCronRunBaseKey(runSessionKey, runAgentId, {
+            jobId: meta.jobId,
+            sessionId: runSessionId,
+          })
+        : undefined;
+    const preparedSessionKeys = [
+      ...new Set(
+        [...sessionKeys, runSessionKey, retainedBaseSessionKey].filter((key): key is string =>
+          Boolean(key),
+        ),
+      ),
+    ];
+    const replyOrigins = opts?.cronNotification?.replyOrigins;
+    return {
+      category: "scheduled-task-finished",
+      tag: runTag
+        ? `openclaw-cron-finished-${meta.jobTag}-${runTag}`
+        : `openclaw-cron-finished-${meta.jobTag}`,
+      urgency: "normal",
+      ...meta.base,
+      sessionKeys: preparedSessionKeys,
+      canReceive: cronRunCompletionVisibility({
+        event,
+        payload,
+        jobAgentId: meta.agentId,
+        jobSessionKeys: sessionKeys,
+        runSessionKey,
+        runAgentId,
+        jobId: meta.jobId,
+        runSessionId,
+        retainedBaseSessionKey,
+      }),
+      ...(replyOrigins?.length ? { replyOrigins } : {}),
     };
   }
   return null;

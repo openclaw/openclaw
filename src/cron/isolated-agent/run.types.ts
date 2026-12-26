@@ -3,6 +3,7 @@ import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/
 import type { NormalizeReplySkipReason } from "../../auto-reply/reply/normalize-reply-skip-reason.js";
 import type {
   CronDeliveryTrace,
+  CronDeliveryTraceMessageTarget,
   CronResolvedDeliveryState,
   CronNextCheckProposal,
   CronRunOutcome,
@@ -25,6 +26,7 @@ export type RunCronAgentTurnResult = {
   deliveryError?: string;
   deliverySuppressionReason?: NormalizeReplySkipReason;
   delivery?: CronDeliveryTrace;
+  finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
   nextCheck?: CronNextCheckProposal;
 } & CronRunOutcome &
   CronRunTelemetry;

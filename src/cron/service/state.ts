@@ -1,4 +1,5 @@
 import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
+import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
 import type { ExecutionIdentityAdmissionFacts } from "../../audit/execution-identity-admission.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
@@ -25,6 +26,7 @@ import { cronStoreKey } from "../store/key.js";
 import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/paths.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
 import type {
+  CronDeliveryTraceMessageTarget,
   CronWebhookDeliveryOutcome,
   CronTriggerEvaluationResult,
   CronAgentExecutionPhaseUpdate,
@@ -57,9 +59,16 @@ export type { CronAddOptions } from "./job-options.types.js";
 
 type CronEventContext = {
   runNotStarted?: boolean;
+  jobDeleted?: true;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
+  completionNotification?: {
+    summary?: string;
+    replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
+    finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+    finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
+  };
 };
 
 export function cronFailureNotificationEventContext(

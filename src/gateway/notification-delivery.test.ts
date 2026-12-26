@@ -3,6 +3,7 @@ import { createMockReplyOperation } from "../auto-reply/reply/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { markReplyOperationUserReplyAccepted } from "../sessions/reply-operation-accepted-reply.js";
+import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import {
   canNotificationRecipientReceive,
   resolveNotificationPath,
@@ -127,6 +128,457 @@ describe("notification intents", () => {
       title: "Nightly",
       body: "An automation run failed. Check Automations in OpenClaw.",
     });
+  });
+
+  it("emits scheduled-task-finished with per-run tags, names-only copy, and deleted one-shot links", () => {
+    const first = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        completionStatus: "succeeded",
+        delivered: true,
+        deliveryStatus: "delivered",
+        jobId: "briefing",
+        runId: "run-1",
+        sessionId: "sess-1",
+        sessionKey: "agent:ops:cron:briefing:run:sess-1",
+        job: { name: "Morning Briefing", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:main"],
+        cronNotification: {
+          hasOutput: true,
+          replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+        },
+      },
+    )!;
+    const second = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "briefing",
+        runAtMs: 1_700_000_000_000,
+        job: { name: "Morning Briefing" },
+      },
+      {
+        cronNotification: { hasOutput: true, jobDeleted: true },
+      },
+    )!;
+    const deletedFailure = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "error",
+        jobId: "oneshot-fail",
+        runId: "run-fail",
+        job: { name: "One-Shot Check", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        cronNotification: { jobDeleted: true },
+      },
+    )!;
+    const structured = resolveEventNotificationIntent("cron", {
+      action: "finished",
+      status: "ok",
+      deliveryStatus: "not-requested",
+      jobId: "digest",
+      job: { name: "Daily Digest" },
+      result: { outcome: "done", summary: "Published 3 items." },
+    })!;
+    const commandOutput = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "backup",
+        runId: "run-3",
+        job: { name: "Nightly Backup", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:main"],
+        cronNotification: { hasOutput: true },
+      },
+    )!;
+
+    expect(first).toMatchObject({
+      category: "scheduled-task-finished",
+      tag: "openclaw-cron-finished-briefing-run-1",
+      path: "automations?job=briefing&run=run-1",
+      agentId: "ops",
+      urgency: "normal",
+      requiredScopes: ["operator.read"],
+      sessionKeys: [
+        "agent:ops:main",
+        "agent:ops:cron:briefing:run:sess-1",
+        "agent:ops:cron:briefing",
+      ],
+      replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+    });
+    expect(first.summarySource).toBeUndefined();
+    expect(first.detail).toBeUndefined();
+    expect(first.sessionScoped).toBeUndefined();
+    expect(commandOutput.summarySource).toBeUndefined();
+    expect(commandOutput.detail).toBeUndefined();
+    expect(renderNotificationCopy(commandOutput, "detailed", { agentName: "Ops" })).toEqual({
+      title: "Ops",
+      body: "Nightly Backup finished. Check Automations in OpenClaw.",
+    });
+    expect(second.tag).toBe("openclaw-cron-finished-briefing-cron:briefing:1700000000000");
+    expect(second.tag).not.toBe(first.tag);
+    expect(second.path).toBe("automations?activity");
+    expect(deletedFailure.path).toBe("automations?activity");
+
+    expect(renderNotificationCopy(first, "private")).toEqual({
+      title: "Automation finished",
+      body: "Check Automations in OpenClaw.",
+    });
+    expect(renderNotificationCopy(first, "identified", { agentName: "Ops" })).toEqual({
+      title: "Ops",
+      body: "Morning Briefing finished. Check Automations in OpenClaw.",
+    });
+    expect(renderNotificationCopy(first, "detailed", { agentName: "Ops" })).toEqual({
+      title: "Ops",
+      body: "Morning Briefing finished. Check Automations in OpenClaw.",
+    });
+    expect(renderNotificationCopy(second, "identified")).toEqual({
+      title: "Morning Briefing",
+      body: "An automation run finished. Check Automations in OpenClaw.",
+    });
+    expect(structured.summarySource).toBeUndefined();
+    expect(structured.detail).toBeUndefined();
+    expect(renderNotificationCopy(structured, "detailed")).toEqual({
+      title: "Daily Digest",
+      body: "An automation run finished. Check Automations in OpenClaw.",
+    });
+  });
+
+  it("authorizes both owning and recorded run sessions and handles retained isolated runs", () => {
+    const runKey = "agent:ops:cron:briefing:run:sess-1";
+    const baseKey = "agent:ops:cron:briefing";
+    const intent = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "briefing",
+        runId: "run-1",
+        sessionId: "sess-1",
+        sessionKey: runKey,
+        job: { name: "Morning Briefing", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:owner-thread"],
+        cronNotification: { hasOutput: true },
+      },
+    )!;
+
+    const makeAccess = (targets: Record<string, { entry: { sessionId?: string } } | null>) => ({
+      cfg: namedRoles,
+      client,
+      sessionAccess: () => ({
+        sharing: {} as never,
+        target: (key: string) => (targets[key] ?? null) as never,
+      }),
+    });
+
+    mocks.canReceive.mockImplementation(
+      ({ sessionKeys }: { sessionKeys: readonly string[] }) => !sessionKeys.includes(runKey),
+    );
+    expect(
+      intent.canReceive(
+        makeAccess({
+          "agent:ops:owner-thread": { entry: { sessionId: "owner-1" } },
+          [runKey]: { entry: { sessionId: "sess-1" } },
+        }),
+      ),
+    ).toBe(false);
+    expect(mocks.canReceive).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionKeys: ["agent:ops:owner-thread"] }),
+    );
+    expect(mocks.canReceive).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionKeys: [runKey] }),
+    );
+
+    mocks.canReceive.mockReset();
+    mocks.canReceive.mockImplementation(({ sessionKeys }: { sessionKeys: readonly string[] }) =>
+      sessionKeys.every((key) => key === "agent:ops:owner-thread" || key === baseKey),
+    );
+    expect(
+      intent.canReceive(
+        makeAccess({
+          "agent:ops:owner-thread": { entry: { sessionId: "owner-1" } },
+          [baseKey]: { entry: { sessionId: "sess-1" } },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      intent.canReceive(
+        makeAccess({
+          "agent:ops:owner-thread": { entry: { sessionId: "owner-1" } },
+          [baseKey]: { entry: { sessionId: "different-session" } },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("matches cron.runs keyless-job visibility under named roles for sessionless commands", () => {
+    const roleCfg = {
+      agents: {
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, ops: {}, research: {} },
+      },
+      gateway: {
+        roles: {
+          default: "viewer",
+          definitions: {
+            administrator: {
+              agents: "*",
+              sessions: { others: "write" },
+              scopes: ["operator.admin"],
+            },
+            reader: {
+              agents: "*",
+              sessions: { others: "view" },
+              scopes: ["operator.read"],
+            },
+            suggester: {
+              agents: "*",
+              sessions: { others: "suggest" },
+              scopes: ["operator.read"],
+            },
+            mainOnly: {
+              agents: ["main"],
+              sessions: { others: "view" },
+              scopes: ["operator.read"],
+            },
+            researchOnly: {
+              agents: ["research"],
+              sessions: { others: "view" },
+              scopes: ["operator.read"],
+            },
+            viewer: {
+              agents: "*",
+              sessions: { others: "invited" },
+              scopes: ["operator.read"],
+            },
+            restricted: {
+              agents: "*",
+              sessions: { others: "none" },
+              scopes: ["operator.read"],
+            },
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const ambiguousCfg = {
+      ...roleCfg,
+      agents: { entries: { main: {}, research: {} } },
+    } as OpenClawConfig;
+    const intent = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "cli-backup",
+        runId: "run-cli",
+        job: { name: "CLI Backup", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: [],
+        cronNotification: { hasOutput: true },
+      },
+    )!;
+    const defaultAgentIntent = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "cli-default",
+        runId: "run-cli-default",
+        job: { name: "CLI Default" },
+      },
+      {
+        sessionKeys: [],
+        cronNotification: { hasOutput: true },
+      },
+    )!;
+
+    const makeRoleClient = (
+      profileId: string,
+      role: string,
+      scopes: string[] = ["operator.read"],
+    ) =>
+      ({
+        connect: { scopes },
+        authenticatedUserProfile: { profileId, displayName: null, hasAvatar: false, updatedAt: 0 },
+        preparedSessionProfile: { profileId, role, aliases: new Set([profileId]) },
+      }) as unknown as GatewayClient;
+
+    const check = (
+      candidate: GatewayClient,
+      sessionCap?: "write" | "suggest" | "view" | "invited" | "none",
+      targetIntent = intent,
+      cfg = roleCfg,
+    ) =>
+      targetIntent.canReceive({
+        cfg,
+        client: candidate,
+        sessionAccess: () => ({
+          sharing: { sessionCap } as never,
+          target: () => null,
+        }),
+      });
+
+    expect(check(makeRoleClient("admin-1", "administrator"), "write")).toBe(true);
+    expect(check(makeRoleClient("reader-1", "reader"), "view")).toBe(true);
+    expect(check(makeRoleClient("suggester-1", "suggester"), "suggest")).toBe(true);
+    expect(check(makeRoleClient("res-1", "researchOnly"), "view")).toBe(false);
+    expect(check(makeRoleClient("viewer-1", "viewer"), "invited")).toBe(false);
+    expect(check(makeRoleClient("none-1", "restricted"), "none")).toBe(false);
+    expect(check(client, undefined)).toBe(false);
+    expect(
+      check({ connect: { scopes: ["operator.admin"] } } as unknown as GatewayClient, undefined),
+    ).toBe(true);
+    expect(
+      check(makeRoleClient("res-1", "researchOnly"), "view", defaultAgentIntent, roleCfg),
+    ).toBe(false);
+    expect(check(makeRoleClient("main-1", "mainOnly"), "view", defaultAgentIntent, roleCfg)).toBe(
+      true,
+    );
+    expect(
+      check(makeRoleClient("main-1", "mainOnly"), "view", defaultAgentIntent, ambiguousCfg),
+    ).toBe(false);
+    expect(
+      check(makeRoleClient("reader-1", "reader"), "view", defaultAgentIntent, ambiguousCfg),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["skipped run", { action: "finished", status: "skipped", jobId: "j1" }, undefined],
+    [
+      "quiet trigger",
+      { action: "finished", status: "ok", jobId: "j1", triggerFired: false, delivered: true },
+      undefined,
+    ],
+    [
+      "run not started (empty scratch)",
+      { action: "finished", status: "ok", deliveryStatus: "not-requested", jobId: "j1" },
+      {
+        cronNotification: {
+          runNotStarted: true as const,
+          hasOutput: true as const,
+        },
+      },
+    ],
+    [
+      "delivery-only failure",
+      {
+        action: "finished",
+        status: "ok",
+        completionStatus: "failed",
+        deliveryStatus: "not-delivered",
+        jobId: "j1",
+      },
+      { cronNotification: { hasOutput: true as const } },
+    ],
+    [
+      "unknown delivery outcome",
+      {
+        action: "finished",
+        status: "ok",
+        completionStatus: "unknown",
+        deliveryStatus: "unknown",
+        jobId: "j1",
+      },
+      { cronNotification: { hasOutput: true as const } },
+    ],
+    [
+      "heartbeat suppression reason",
+      { action: "finished", status: "ok", deliverySuppressionReason: "heartbeat", jobId: "j1" },
+      { cronNotification: { hasOutput: true as const } },
+    ],
+    [
+      "silent suppression reason",
+      { action: "finished", status: "ok", deliverySuppressionReason: "silent", jobId: "j1" },
+      undefined,
+    ],
+    [
+      "empty suppression reason",
+      { action: "finished", status: "ok", deliverySuppressionReason: "empty", jobId: "j1" },
+      undefined,
+    ],
+    [
+      "channel transform suppression reason",
+      {
+        action: "finished",
+        status: "ok",
+        deliverySuppressionReason: "channel_transform",
+        jobId: "j1",
+      },
+      undefined,
+    ],
+    [
+      "structured no_change result",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "j1",
+        result: { outcome: "no_change" },
+      },
+      { cronNotification: { hasOutput: true as const } },
+    ],
+    [
+      "HEARTBEAT_OK summary without delivery",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "j1",
+        summary: "**HEARTBEAT_OK**",
+      },
+      undefined,
+    ],
+    [
+      "NO_REPLY summary without delivery",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "j1",
+        summary: "NO_REPLY",
+      },
+      undefined,
+    ],
+    [
+      "suppressed cronNotification",
+      { action: "finished", status: "ok", delivered: true, jobId: "j1" },
+      { cronNotification: { suppressed: true as const, hasOutput: true as const } },
+    ],
+    [
+      "bare ok event without delivered output or summary",
+      { action: "finished", status: "ok", jobId: "j1" },
+      undefined,
+    ],
+    [
+      "deleted ok event without delivered output",
+      { action: "finished", status: "ok", jobId: "j1" },
+      { cronNotification: { jobDeleted: true as const } },
+    ],
+  ] as const)("suppresses scheduled-task-finished for %s", (_label, payload, opts) => {
+    expect(resolveEventNotificationIntent("cron", payload, opts)).toBeNull();
   });
 
   it("targets mentions at their recipient with admin visibility", () => {
@@ -449,6 +901,73 @@ describe("detailed notification content", () => {
     );
     await first.intents[1]!.readSummary?.();
     expect(summarize).toHaveBeenCalledTimes(2);
+  });
+
+  it("detaches async delivery and summarization from a closing caller work scope", async () => {
+    const scope = new AsyncWorkScope();
+    let releaseDelivery!: () => void;
+    const scopeClosed = new Promise<void>((resolve) => {
+      releaseDelivery = resolve;
+    });
+    let deliveredSummary: string | undefined;
+    let deliveredCronTag: string | undefined;
+    const delivered = new Promise<void>((resolve, reject) => {
+      let seen = 0;
+      const destination: NotificationDestination = {
+        deliver: async (intent) => {
+          try {
+            await scopeClosed;
+            if (intent.category === "agent-finished") {
+              deliveredSummary = await intent.readSummary?.();
+            } else if (intent.category === "scheduled-task-finished") {
+              deliveredCronTag = await trackAsyncWork(async () => intent.tag);
+            }
+            seen += 1;
+            if (seen === 2) {
+              resolve();
+            }
+            return true;
+          } catch (error) {
+            reject(error);
+            return false;
+          }
+        },
+      };
+      const delivery = createNotificationDelivery([destination], async () => {
+        await Promise.resolve();
+        return await trackAsyncWork(async () => "Reply summarized outside closed scope.");
+      });
+      registered("run-scope");
+      void scope.track(async () => {
+        delivery.handleEvent(
+          "chat",
+          { ...finished, runId: "run-scope" },
+          { agentId: "research", ...run("run-scope") },
+        );
+        delivery.handleEvent(
+          "cron",
+          {
+            action: "finished",
+            status: "ok",
+            deliveryStatus: "not-requested",
+            jobId: "briefing",
+            runId: "run-scope",
+            sessionKey: "agent:ops:cron:briefing:run:sess-scope",
+            job: { name: "Morning Briefing", agentId: "ops" },
+          },
+          {
+            agentId: "ops",
+            sessionKeys: ["agent:ops:main"],
+            cronNotification: { hasOutput: true },
+          },
+        );
+      });
+    });
+    await scope.drain();
+    releaseDelivery();
+    await delivered;
+    expect(deliveredSummary).toBe("Reply summarized outside closed scope.");
+    expect(deliveredCronTag).toBe("openclaw-cron-finished-briefing-run-scope");
   });
 
   it("leaves intents without conversation content unsummarized", () => {

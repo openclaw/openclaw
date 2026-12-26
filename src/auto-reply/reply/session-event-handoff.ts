@@ -587,6 +587,9 @@ export function enqueueSessionEventForHost(
               (operation?.result?.kind === "aborted" &&
                 operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
+        ...(delivery.deliveredRoutes.length > 0
+          ? { deliveredRoutes: [...delivery.deliveredRoutes] }
+          : {}),
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,

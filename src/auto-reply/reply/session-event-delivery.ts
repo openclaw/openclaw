@@ -73,6 +73,7 @@ export function createSessionEventReplyDelivery(params: {
   let labeled = false;
   const state: {
     delivered: boolean;
+    deliveredRoutes: DeliveryContext[];
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
@@ -81,6 +82,7 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
+    deliveredRoutes: [],
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
@@ -179,6 +181,12 @@ export function createSessionEventReplyDelivery(params: {
       });
       state.delivered ||= result.delivered;
       if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
+        state.deliveredRoutes.push({
+          channel: route.channel,
+          ...(route.to ? { to: route.to } : {}),
+          ...(route.accountId ? { accountId: route.accountId } : {}),
+          ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),
+        });
         params.onDelivered?.();
       }
       state.deliveryAmbiguous ||= result.ambiguous === true;

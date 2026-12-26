@@ -56,7 +56,7 @@ import { registerGatewayCronSystemJobTests } from "./server-cron.system-jobs.tes
 
 type RunCronIsolatedAgentTurnMock = (params: {
   abortSignal?: AbortSignal;
-}) => Promise<{ status: "ok"; summary: string }>;
+}) => Promise<import("../cron/isolated-agent/run.types.js").RunCronAgentTurnResult>;
 
 const mocks = vi.hoisted(() => {
   const changed = vi.fn(async (_event: unknown, _context?: unknown) => {});
@@ -2446,5 +2446,392 @@ describe("buildGatewayCronService", () => {
       state.cron.stop();
       vi.useRealTimers();
     }
+  });
+
+  it("forwards confirmed cronNotification facts without restart bookkeeping or raw output", async () => {
+    const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
+    const cfg = createCronConfig("server-cron-notification-facts");
+    await withCronService(
+      cfg,
+      async (state) => {
+        await state.cron.start();
+        const deliveredJob = await addAgentTurnJob(state, "daily-briefing", "briefing", {
+          agentId: "main",
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Daily briefing ready.",
+          delivered: true,
+          delivery: {
+            resolved: {
+              channel: "telegram",
+              accountId: "default",
+              to: "42",
+              threadId: 77,
+              source: "explicit",
+              ok: true,
+            },
+            receipts: [
+              {
+                channel: "telegram",
+                accountId: "default",
+                to: "42",
+                threadId: 77,
+                messageId: "msg-1",
+              },
+            ],
+          },
+        });
+        await state.cron.run(deliveredJob.id, "force");
+
+        const unconfirmedResolved = await addAgentTurnJob(state, "unconfirmed-route", "briefing", {
+          agentId: "main",
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Internal-only digest.",
+          delivered: false,
+          delivery: {
+            resolved: {
+              channel: "telegram",
+              accountId: "default",
+              to: "42",
+              source: "explicit",
+              ok: true,
+            },
+          },
+        });
+        await state.cron.run(unconfirmedResolved.id, "force");
+
+        const commandJob = await addCommandJob(
+          state,
+          "secret-command",
+          'console.log("API_KEY=sk-proj-secretcommandoutput1234567890")',
+          {
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(commandJob.id, "force");
+
+        const heartbeatCommandJob = await addCommandJob(
+          state,
+          "heartbeat-command",
+          'console.log("HEARTBEAT_OK")',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(heartbeatCommandJob.id, "force");
+
+        const silentCommandJob = await addCommandJob(
+          state,
+          "silent-command",
+          'console.log("NO_REPLY")',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(silentCommandJob.id, "force");
+
+        const scratchSkipped = await addAgentTurnJob(state, "empty-scratch", "check", {
+          agentId: "main",
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Automation scratch is explicitly empty",
+          executionStarted: false,
+          delivered: false,
+          deliveryAttempted: false,
+          deliverySuppressionReason: "empty",
+        });
+        await state.cron.run(scratchSkipped.id, "force");
+
+        const oneShotJob = await addAgentTurnJob(state, "one-shot-reminder", "remind", {
+          agentId: "main",
+          deleteAfterRun: true,
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Reminder delivered.",
+          delivered: false,
+        });
+        await state.cron.run(oneShotJob.id, "force");
+
+        const systemEventJob = await addSystemEventJob(state, "main-system-event", "ping", {
+          sessionTarget: "main",
+          deleteAfterRun: false,
+        });
+        mocks.runSession.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Main session reply delivered to DM.",
+          executionStarted: true,
+          delivered: true,
+          finalDeliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42" }],
+        });
+        await state.cron.run(systemEventJob.id, "force");
+      },
+      {
+        broadcast: (event, payload, opts) => {
+          broadcasts.push({ event, payload, opts });
+        },
+      },
+    );
+
+    const finished = broadcasts.filter(
+      (entry) =>
+        entry.event === "cron" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { action?: string }).action === "finished",
+    );
+    expect(finished).toHaveLength(8);
+    expect(finished[0]?.payload).not.toHaveProperty("summary");
+    expect(finished[0]?.opts).toMatchObject({
+      agentId: "main",
+      cronNotification: {
+        hasOutput: true,
+        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42", threadId: "77" }],
+      },
+    });
+    expect(
+      (finished[0]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("summary");
+    expect(finished[1]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+      },
+    });
+    expect(
+      (finished[1]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("replyOrigins");
+    expect(finished[2]?.opts).toMatchObject({
+      agentId: "main",
+      cronNotification: { hasOutput: true },
+    });
+    expect(
+      (finished[2]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("summary");
+    expect((finished[3]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
+    expect(finished[4]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(finished[5]?.opts).toMatchObject({
+      cronNotification: { runNotStarted: true },
+    });
+    expect(finished[6]?.opts).toMatchObject({
+      cronNotification: { hasOutput: true, jobDeleted: true },
+    });
+    expect(finished[7]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+      },
+    });
+  });
+
+  it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-08-13T18:15:00.000Z");
+    vi.setSystemTime(now);
+    const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
+    const cfg = createCronConfig("server-cron-quiet-restart-resume");
+    const firstClock = createGatewaySchedulerClock(now);
+    const first = loadCronService(cfg, {
+      scheduler: createTestGatewayScheduler(firstClock.clock),
+    });
+    let jobId = "";
+    try {
+      await first.cron.start();
+      const job = await addAgentTurnJob(first, "quiet-resumed", "check", {
+        agentId: "main",
+        delivery: { mode: "none" },
+        schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
+      });
+      jobId = job.id;
+      vi.setSystemTime(now + 60_000);
+      firstClock.setTime(Date.now());
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "error",
+        error: "agent run aborted for restart | OPENCLAW_RESTART_ABORT",
+        interruptedByRestart: true,
+        sessionId: "sess-resume",
+        delivered: false,
+        deliveryAttempted: false,
+      });
+      await onCronTimer(getCronState(first));
+    } finally {
+      await first.cron.stopAndDrain?.();
+    }
+
+    const resumedClock = createGatewaySchedulerClock(Date.now());
+    const resumed = loadCronService(cfg, {
+      scheduler: createTestGatewayScheduler(resumedClock.clock),
+      broadcast: (event, payload, opts) => {
+        broadcasts.push({ event, payload, opts });
+      },
+    });
+    try {
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "ok",
+        sessionId: "sess-resume",
+        delivered: false,
+        deliveryAttempted: false,
+        replyDisposition: "empty",
+      });
+      await resumed.cron.start();
+      await onCronTimer(getCronState(resumed));
+    } finally {
+      await resumed.cron.stopAndDrain?.();
+      vi.useRealTimers();
+    }
+
+    expect(finishedEvent(jobId)?.summary).toBe("Resumed after restart.");
+    const finished = broadcasts.filter(
+      (entry) =>
+        entry.event === "cron" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { action?: string }).action === "finished",
+    );
+    expect(finished).toHaveLength(1);
+    expect((finished[0]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
+  });
+
+  it("keeps progress-only message-tool sends out of cronNotification.replyOrigins", async () => {
+    const { progressSendMark } =
+      await import("../agents/embedded-agent-helpers/messaging-dedupe.js");
+    const { collectFinalCronMessageToolTargets } =
+      await import("../cron/isolated-agent/run-delivery-trace.js");
+    const finalTargets = collectFinalCronMessageToolTargets({
+      resolvedDelivery: {
+        ok: true,
+        mode: "explicit",
+        channel: "slack",
+        to: "U1",
+        accountId: "work",
+      },
+      sourceDeliveryOutcome: {
+        visibleDeliveries: [
+          {
+            via: "message_tool",
+            verifiedTarget: false,
+            target: {
+              tool: "message",
+              provider: "telegram",
+              accountId: "default",
+              to: "42",
+              ...progressSendMark("message", { final: false }),
+            },
+          },
+          {
+            via: "message_tool",
+            verifiedTarget: true,
+            target: {
+              tool: "message",
+              provider: "slack",
+              accountId: "work",
+              to: "U1",
+            },
+          },
+        ],
+        verifiedMessageToolDelivery: true,
+        satisfiesSourceDelivery: true,
+        unverifiedMessageToolDelivery: false,
+      },
+    });
+    expect(finalTargets).toEqual([{ channel: "slack", accountId: "work", to: "U1" }]);
+
+    const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
+    const cfg = createCronConfig("server-cron-progress-vs-final");
+    const service = loadCronService(cfg, {
+      broadcast: (event, payload, opts) => {
+        broadcasts.push({ event, payload, opts });
+      },
+    });
+    try {
+      await service.cron.start();
+      const job = await addAgentTurnJob(service, "progress-then-slack", "briefing", {
+        agentId: "main",
+        delivery: { mode: "announce", channel: "slack", accountId: "work", to: "U1" },
+      });
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "ok",
+        summary: "Final briefing delivered to Slack.",
+        delivered: true,
+        deliveryAttempted: true,
+        delivery: {
+          intended: { channel: "slack", accountId: "work", to: "U1", source: "explicit" },
+          resolved: {
+            ok: true,
+            channel: "slack",
+            accountId: "work",
+            to: "U1",
+            source: "explicit",
+          },
+          messageToolSentTo: [{ channel: "telegram", accountId: "default", to: "42" }],
+          receipts: [{ channel: "slack", accountId: "work", to: "U1", messageId: "sl-final-1" }],
+          fallbackUsed: true,
+          delivered: true,
+        },
+        finalMessageToolSentTo: [],
+      });
+      await service.cron.run(job.id, "force");
+
+      const progressOnlyJob = await addAgentTurnJob(service, "progress-only-none", "check", {
+        agentId: "main",
+        delivery: { mode: "none" },
+      });
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "ok",
+        summary: "Final summary ready in Automations.",
+        delivered: false,
+        deliveryAttempted: false,
+        delivery: {
+          intended: { channel: "last", to: null, source: "last" },
+          messageToolSentTo: [{ channel: "telegram", accountId: "default", to: "42" }],
+          fallbackUsed: false,
+          delivered: false,
+        },
+        finalMessageToolSentTo: [],
+      });
+      await service.cron.run(progressOnlyJob.id, "force");
+    } finally {
+      await service.cron.stopAndDrain?.();
+    }
+
+    const finished = broadcasts.filter(
+      (entry) =>
+        entry.event === "cron" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { action?: string }).action === "finished",
+    );
+    expect(finished).toHaveLength(2);
+    expect(finished[0]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+        replyOrigins: [{ channel: "slack", accountId: "work", to: "U1" }],
+      },
+    });
+    expect(finished[1]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+      },
+    });
+    expect(
+      (finished[1]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("replyOrigins");
   });
 });

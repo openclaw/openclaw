@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isProgressSend } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
@@ -135,6 +136,16 @@ function buildResolvedCronTraceTarget(
     }),
     ...(!resolvedDelivery.ok ? { error: resolvedDelivery.error.message } : {}),
   };
+}
+
+export function collectFinalCronMessageToolTargets(params: {
+  sourceDeliveryOutcome: SourceDeliveryOutcome;
+  resolvedDelivery: ResolvedCronDeliveryTarget;
+}): CronDeliveryTraceMessageTarget[] {
+  return params.sourceDeliveryOutcome.visibleDeliveries
+    .filter((delivery) => !isProgressSend(delivery.target))
+    .map((delivery) => normalizeMessagingToolTarget(delivery, params.resolvedDelivery))
+    .filter((target): target is CronDeliveryTraceMessageTarget => Boolean(target));
 }
 
 export function buildCronDeliveryTrace(params: {

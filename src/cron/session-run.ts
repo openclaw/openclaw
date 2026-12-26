@@ -25,6 +25,7 @@ import { isCronExecutionIdle } from "./execution-idle.js";
 import { requiresExternalCronDelivery } from "./isolated-agent/delivery-target.js";
 import {
   buildCronDeliveryTrace,
+  collectFinalCronMessageToolTargets,
   finalizeCronPromptForResolvedTools,
   resolveCronDeliveryContext,
 } from "./isolated-agent/run-delivery-trace.js";
@@ -464,6 +465,32 @@ export async function runCronSessionTurn(
       deliveryError: result.deliveryError ?? deliveryError,
       deliveryAttempted: result.deliveryAttempted || conversationDelivered,
       deliverySuppressionReason: result.deliverySuppressionReason ?? deliverySuppressionReason,
+      ...(result.deliveredRoutes?.length
+        ? {
+            finalDeliveredRoutes: result.deliveredRoutes.flatMap((deliveredRoute) => {
+              const channel = deliveredRoute.channel?.trim();
+              if (!channel) {
+                return [];
+              }
+              const to = deliveredRoute.to?.trim() || undefined;
+              const accountId = deliveredRoute.accountId?.trim() || undefined;
+              const threadId =
+                typeof deliveredRoute.threadId === "number"
+                  ? Number.isFinite(deliveredRoute.threadId)
+                    ? String(deliveredRoute.threadId)
+                    : undefined
+                  : deliveredRoute.threadId?.trim() || undefined;
+              return [
+                {
+                  channel,
+                  ...(to ? { to } : {}),
+                  ...(accountId ? { accountId } : {}),
+                  ...(threadId ? { threadId } : {}),
+                },
+              ];
+            }),
+          }
+        : {}),
       ...(delivery
         ? {
             delivery: buildCronDeliveryTrace({
@@ -477,6 +504,15 @@ export async function runCronSessionTurn(
               },
               fallbackUsed: conversationDelivered,
               delivered,
+            }),
+            finalMessageToolSentTo: collectFinalCronMessageToolTargets({
+              sourceDeliveryOutcome: result.sourceDeliveryOutcome ?? {
+                visibleDeliveries: [],
+                verifiedMessageToolDelivery: false,
+                satisfiesSourceDelivery: delivered === true,
+                unverifiedMessageToolDelivery: false,
+              },
+              resolvedDelivery: delivery.resolvedDelivery,
             }),
           }
         : {}),
