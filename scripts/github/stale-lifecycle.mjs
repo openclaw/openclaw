@@ -189,7 +189,13 @@ function reviewMarker(snapshot) {
   ) {
     return null;
   }
-  return { state: state[1], head: state[3], decision: Boolean(state[4]), at: time(version[2]) };
+  return {
+    state: state[1],
+    head: state[3],
+    decision: Boolean(state[4]),
+    at: time(version[2]),
+    body: latest.body,
+  };
 }
 
 const ISSUE_ROUTING = new Set([WAITING, ...ISSUE_HANDOFFS, ...REPORTER_STATUSES]);
@@ -274,6 +280,50 @@ function issueHandoff(snapshot) {
   return owner.task || owner.protection ? owner : { released };
 }
 
+function currentHeadWait(marker, since, headAt) {
+  if (!headAt || headAt <= since || marker.at <= since) {
+    return since;
+  }
+  let first = marker.at;
+  const history = marker.body.split("<!-- clawsweeper-review-history v=1 total=").at(1);
+  if (history) {
+    const entries = history.split("</details>", 1)[0].trim().split(/\r?\n/).slice(1);
+    for (const line of entries.toReversed()) {
+      const entry = /^- reviewed (\S+) sha ([0-9a-f]{40}) :: (.+?) :: /.exec(line);
+      if (
+        !entry ||
+        entry[2] !== marker.head ||
+        time(entry[1]) < headAt ||
+        time(entry[1]) >= first ||
+        entry[3].startsWith("needs changes")
+      ) {
+        break;
+      }
+      first = time(entry[1]);
+    }
+  }
+  return first;
+}
+
+function clearedPrHandoff(snapshot, applied, removed) {
+  if (!applied || applied >= removed) {
+    return removed;
+  }
+  const marker = reviewMarker(snapshot);
+  if (!marker || marker.head !== snapshot.pr.head.sha || marker.at >= removed) {
+    return removed;
+  }
+  const at = Math.max(applied, marker.at);
+  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
+  const handbacks = [snapshot.changeRequestedAt, authorAt].filter(
+    (date) => date > at && date < removed,
+  );
+  if (marker.state === "needs-changes" && marker.at > applied) {
+    handbacks.push(marker.at);
+  }
+  return Math.min(removed, ...handbacks);
+}
+
 function labelHandoff(snapshot, witnesses) {
   const { pr } = snapshot;
   if (!pr.head) {
@@ -288,7 +338,9 @@ function labelHandoff(snapshot, witnesses) {
   }
   if (!active.length) {
     const labeled = labelTime(snapshot, PR_HANDOFFS, "labeled");
-    return labeled <= released ? { released } : unknown;
+    return labeled <= released
+      ? { released: clearedPrHandoff(snapshot, labeled, released) }
+      : unknown;
   }
   const [status] = active;
   const since = labelTime(snapshot, active, "labeled");
@@ -324,7 +376,7 @@ function labelHandoff(snapshot, witnesses) {
     return unknown;
   }
   return {
-    since,
+    since: currentHeadWait(marker, since, witnesses[0]?.at),
     task:
       status === DECISION ? "proof decision" : marker.decision ? "maintainer decision" : "review",
   };
@@ -332,7 +384,11 @@ function labelHandoff(snapshot, witnesses) {
 
 function reminderStart(snapshot, ci, handoff) {
   if (!ci.task) {
-    return handoff.since;
+    return snapshot.approvalSince &&
+      snapshot.approvalSince < handoff.since &&
+      snapshot.firstStartedAt >= handoff.since
+      ? snapshot.approvalSince
+      : handoff.since;
   }
   if (handoff.task) {
     return Math.min(ci.since, handoff.since);

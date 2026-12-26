@@ -155,8 +155,17 @@ async function repositoryPermission(io, login) {
   }
 }
 
-async function outstandingChangeRequestAt(io, pr, reviews) {
-  if (!pr.head || !labelsOf(pr).some((name) => PR_HANDOFFS.includes(name))) {
+async function outstandingChangeRequestAt(io, pr, reviews, timeline) {
+  if (
+    !pr.head ||
+    !(
+      labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)) ||
+      timeline.some(
+        (entry) =>
+          entry.event === "unlabeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
+      )
+    )
+  ) {
     return 0;
   }
   const decisions = new Map();
@@ -541,11 +550,12 @@ async function observedCiHandoff(io, pr, workflowRuns) {
     : ci;
 }
 
-async function firstExecutionStart(io, run) {
+async function firstExecutionStart(io, run, checkApproval) {
   const attempts = run.run_attempt ?? 1;
   if (!Number.isSafeInteger(run.id) || run.id <= 0 || !Number.isSafeInteger(attempts)) {
-    return 0;
+    return {};
   }
+  let approvalSince = 0;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let jobs;
     try {
@@ -556,7 +566,7 @@ async function firstExecutionStart(io, run) {
       );
     } catch (error) {
       if (error.status === 404) {
-        return 0;
+        return {};
       }
       throw error;
     }
@@ -568,7 +578,7 @@ async function firstExecutionStart(io, run) {
           job.head_sha !== run.head_sha,
       )
     ) {
-      return 0;
+      return {};
     }
     const starts = jobs
       .filter(
@@ -583,10 +593,30 @@ async function firstExecutionStart(io, run) {
       )
       .map((job) => time(job.started_at));
     if (starts.length) {
-      return Math.min(...starts);
+      return { firstStartedAt: Math.min(...starts), approvalSince };
+    }
+    if (checkApproval && !approvalSince && attempt < attempts) {
+      try {
+        const { data } = await io.call(io.github.rest.actions.getWorkflowRunAttempt, {
+          run_id: run.id,
+          attempt_number: attempt,
+        });
+        if (
+          data.id === run.id &&
+          data.head_sha === run.head_sha &&
+          data.run_attempt === attempt &&
+          (data.status === "action_required" || data.conclusion === "action_required")
+        ) {
+          approvalSince = time(data.created_at);
+        }
+      } catch (error) {
+        if (error.status !== 404 && error.status !== 403) {
+          throw error;
+        }
+      }
     }
   }
-  return 0;
+  return {};
 }
 
 export async function snapshotOf(
@@ -708,8 +738,16 @@ export async function snapshotOf(
     editHistory.activityProtection = "unknown-activity-identity";
   }
   const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns) : {};
-  const firstStartedAt = ci.forkRun ? await firstExecutionStart(io, ci.forkRun) : 0;
-  const changeRequestedAt = inspectChecks ? await outstandingChangeRequestAt(io, pr, reviews) : 0;
+  const { firstStartedAt = 0, approvalSince = 0 } = ci.forkRun
+    ? await firstExecutionStart(
+        io,
+        ci.forkRun,
+        labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)),
+      )
+    : {};
+  const changeRequestedAt = inspectChecks
+    ? await outstandingChangeRequestAt(io, pr, reviews, timeline)
+    : 0;
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -727,6 +765,7 @@ export async function snapshotOf(
     workflowRuns,
     ci,
     firstStartedAt,
+    approvalSince,
     statuses,
     checkRollup,
     ownershipProtection: ownerProtection,

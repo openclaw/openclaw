@@ -645,6 +645,57 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("keeps the original grace when automation clears an already returned PR", async () => {
+    const seed = requestedChanges("2026-09-03T00:00:00Z");
+    const posted = "2026-09-11T00:00:00Z";
+    seed.comments[0] = comment(1, noticeBody(seed.pr), posted);
+    const h = harness(seed);
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    const deadline = Date.parse(posted) + 7 * DAY;
+    assert.equal((await scan(deadline - 1)).reason, "warning-grace");
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(DECISION, "2026-09-12T00:00:00Z", "unlabeled"));
+    assert.equal((await scan(deadline - 1)).reason, "warning-grace");
+    assert.equal((await scan(deadline)).action, "close");
+    h.state.timeline.push(
+      statusEvent(DECISION, "2026-09-13T00:00:00Z"),
+      statusEvent(DECISION, "2026-09-15T00:00:00Z", "unlabeled"),
+    );
+    assert.equal((await scan(deadline)).eligibleAt, "2026-09-22T00:00:00.000Z");
+  });
+
+  it("dates an unchanged status from the first review of the new head across refreshes", async () => {
+    const seed = handOff(snapshot(), READY);
+    seed.workflowRuns[0].created_at = "2026-09-05T00:00:00Z";
+    seed.comments.shift();
+    const first = "2026-09-06T00:00:00.000Z";
+    const review = seed.comments[0];
+    review.body = review.body.replace("2026-09-01T00:00:00Z", first);
+    review.updated_at = first;
+    const h = harness(seed);
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => Date.parse(at) })).maintainerQueue;
+    assert.deepEqual(await scan("2026-09-08T00:00:00Z"), []);
+    const refresh = "2026-09-11T00:00:00Z";
+    h.state.comments[0].updated_at = refresh;
+    h.state.comments[0].body = [
+      "<details>",
+      "<summary>Review history (2 earlier review cycles)</summary>",
+      "",
+      "<!-- clawsweeper-review-history v=1 total=2 -->",
+      `- reviewed 2026-09-01T00:00:00Z sha ${"b".repeat(40)} :: passed. :: none`,
+      `- reviewed ${first} sha ${HEAD} :: passed. :: none`,
+      "",
+      "</details>",
+      "",
+      review.body.replace(first, refresh),
+    ].join("\n");
+    assert.deepEqual(await scan("2026-09-12T23:59:59Z"), []);
+    assert.equal((await scan("2026-09-13T00:00:00Z"))[0]?.since, first);
+  });
+
   it("withholds closure if reviewer access is lost after the close comment", async () => {
     let permission = "write";
     const seed = requestedChanges("2026-09-03T00:00:00Z");
@@ -937,6 +988,38 @@ describe("Barnacle maintainer handoffs", () => {
     end.created_at = RECENT;
     h.state.comments.pop();
     assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, []);
+  });
+
+  it("keeps a continuous review reminder when an earlier CI approval ends first", async () => {
+    const h = forkRun(RECENT);
+    const start = new Date(NOW - 11 * DAY).toISOString();
+    const review = new Date(NOW - DAY).toISOString();
+    handOff(h.state, READY, review);
+    h.run.created_at = start;
+    h.run.conclusion = "action_required";
+    const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
+    assert.equal((await scan())[0]?.since, start);
+    h.run.conclusion = "failure";
+    h.job.run_attempt = 2;
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.attempt_number === 1 ? { data: { jobs: [], total_count: 0 } } : list(params);
+    const first = { ...h.run, run_attempt: 1, conclusion: "action_required" };
+    actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+      assert.deepEqual([run_id, attempt_number], [900, 1]);
+      return { data: first };
+    };
+    assert.partialDeepStrictEqual((await scan())[0], {
+      task: "review",
+      since: start,
+      priority: "remind",
+    });
+    first.conclusion = "cancelled";
+    assert.deepEqual(await scan(), []);
+    first.conclusion = "action_required";
+    h.job.started_at = new Date(NOW - 2 * DAY).toISOString();
+    assert.deepEqual(await scan(), []);
   });
 
   it("finds the first executing attempt after approval and ignores later retries", async () => {

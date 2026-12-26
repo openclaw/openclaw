@@ -991,9 +991,11 @@ an earlier warning can still be visible while the item is protected.
   later request for changes from a verified repository writer can return work
   to the contributor. Only each writer's latest decision on the current head
   counts; a later approval supersedes that writer's request. Other human
-  reviews count as activity but cannot release
-  a handoff. Incomplete evidence preserves the item without
-  claiming that a maintainer action has been verified.
+  reviews count as activity but cannot release a handoff. Removing an old status
+  after a verified handback does not restart the clock. When a status survives
+  a push, reminders use the first verified review on the new head, not the
+  older label date. Incomplete evidence preserves the item without claiming
+  that a maintainer action has been verified.
 - **CI:** Only an explicit `action_required` on the latest matching pull-request
   run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
   repository and branch, and PR number when GitHub supplies it. Without a PR
@@ -1011,8 +1013,10 @@ an earlier warning can still be visible while the item is protected.
 
 The summary shows the items inspected in **this scan**, oldest first, with one
 row per item. When waits overlap, the continuous wait sets the age and CI
-approval takes priority. Clearing a verified review wait while approval is
-still pending does not reset the reminder. After seven days a reminder is due;
+approval takes priority. Ending either wait does not reset the reminder if
+there is evidence that the other wait already overlapped it. For a completed
+CI wait, Barnacle checks the earlier attempt for an explicit approval block;
+ordinary runner delay is not an approval wait. After seven days a reminder is due;
 after fourteen days the row escalates. The due date advances weekly, not on
 each scan. Review the linked
 item and resolve the decision or request the missing work. Barnacle doesn't ping
