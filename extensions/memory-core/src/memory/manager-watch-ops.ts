@@ -91,7 +91,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   protected markMemoryWatcherStartupDelayed(timeoutMs: number): void {
     this.dirty = true;
     log.warn(
-      `memory workspace watcher did not report ready within ${timeoutMs}ms; continuing with the published index. Run \`openclaw memory status\` for watcher details.`,
+      `memory workspace watcher did not report ready within ${timeoutMs}ms; continuing with the published index. Check that the user running the Gateway can list the configured memory folders (on macOS, grant Full Disk Access).`,
     );
   }
 

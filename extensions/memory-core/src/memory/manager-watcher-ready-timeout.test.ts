@@ -34,6 +34,7 @@ vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (origina
   };
 });
 
+// mock-isolation: This suite must withhold the production watcher's startup handshake.
 // The local watcher never acknowledges startup here, the same way an unobservable watch
 // root (for example a macOS TCC-protected extra path) leaves a real worker silent.
 vi.mock("./local-file-watcher.js", () => ({
@@ -100,7 +101,11 @@ describe("memory watcher readiness timeout", () => {
     });
     await vi.waitFor(() => expect(watcherState.pending).toHaveLength(1), { timeout: 10_000 });
     watcherState.pending.shift()!();
-    return await opening;
+    const opened = await opening;
+    if (!opened) {
+      throw new Error("memory manager unavailable");
+    }
+    return opened;
   }
 
   it("serves a published index after the bounded wait and delivers edits after late readiness", async () => {
@@ -116,11 +121,15 @@ describe("memory watcher readiness timeout", () => {
     watcherState.warn.mockReset();
 
     const startedAt = Date.now();
-    manager = await MemoryIndexManager.get({
+    const opened = await MemoryIndexManager.get({
       runInBackgroundContext: runInMemoryTestBackgroundContext,
       cfg: cfg(),
       agentId: "main",
     });
+    if (!opened) {
+      throw new Error("memory manager unavailable");
+    }
+    manager = opened;
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_000);
     expect(watcherState.pending).toHaveLength(1);
     expect(manager.status().dirty).toBe(true);
