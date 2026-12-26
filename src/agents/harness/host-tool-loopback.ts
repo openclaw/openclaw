@@ -100,6 +100,11 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
 export type HarnessToolLoopbackOptions = Readonly<{
   hostOwnedTools?: readonly string[];
   excludedTools?: readonly string[];
+  /**
+   * The harness still runs its declared native tools other than `hostOwnedTools`, so helpers
+   * may inherit the policy-allowed ones. Without it, `hostOwnedTools` marks a contained turn.
+   */
+  retainNativeTools?: boolean;
 }>;
 
 /** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
@@ -142,7 +147,7 @@ export async function openHarnessToolLoopback(params: {
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
   const { attempt, assertActive } = params;
-  const { hostOwnedTools, excludedTools } = params.options ?? {};
+  const { hostOwnedTools, excludedTools, retainNativeTools } = params.options ?? {};
   const agentId = attempt.agentId?.trim();
   if (
     attempt.disableTools === true ||
@@ -231,12 +236,15 @@ export async function openHarnessToolLoopback(params: {
   if (toolSurfacePresentation.toolSearch.enabled) {
     context.toolSurfacePresentation = toolSurfacePresentation;
   }
-  if (hostOwnedTools === undefined && params.nativeTools) {
+  const hostOwned = new Set(hostOwnedTools?.map(normalizeToolPolicyName));
+  if ((hostOwnedTools === undefined || retainNativeTools === true) && params.nativeTools) {
+    // Host-owned tools reach children through the grant; only still-native ones are added here.
     context.nativeSpawnToolAllowlist = applyEmbeddedToolGrant(
       params.nativeTools
         .filter(
           (name) =>
             isCoreCodingSurfaceToolName(name) &&
+            !hostOwned.has(normalizeToolPolicyName(name)) &&
             (!attempt.toolExecutionAllow ||
               isToolExecutionAllowed(attempt.toolExecutionAllow, name)),
         )
@@ -244,7 +252,6 @@ export async function openHarnessToolLoopback(params: {
       runtimeToolsAllowPolicy,
     ).map((tool) => tool.name);
   }
-  const hostOwned = new Set(hostOwnedTools?.map(normalizeToolPolicyName));
   const store = attempt.toolAuthProfileStore ?? attempt.authProfileStore;
   const toolAuth = store && {
     agentDir: resolveRuntimeAuthProfileAgentDir(attempt.agentDir),
