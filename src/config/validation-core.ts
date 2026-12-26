@@ -44,6 +44,7 @@ import {
 import { isRecord } from "../utils.js";
 import { findDuplicateAgentDirs, formatDuplicateAgentDirError } from "./agent-dirs.js";
 import { attachAgentListProjection } from "./agent-list-projection.js";
+import { applySessionDefaults } from "./defaults.js";
 import { applyImplicitAgentRosterDefaults } from "./implicit-agent-roster.js";
 import { findLegacyConfigRuleIssues } from "./legacy.shared.js";
 import { materializeRuntimeConfig } from "./materialize.js";
@@ -322,11 +323,12 @@ function validateNotificationSessionKey(config: OpenClawConfig): ConfigValidatio
     return issue(`"${sessionKey}" is not an agent session key (agent:<id>:<session>).`);
   }
   const agent = normalizeAgentIdSelectorStrict(parsed.agentId);
-  if (!agent.ok || !listAgentIds(config).includes(agent.value)) {
-    return issue(`Unknown agent id "${parsed.agentId}" (not in agents.entries).`);
+  const rawAgentId = sessionKey.split(":", 2)[1];
+  if (!agent.ok || rawAgentId !== parsed.agentId || !listAgentIds(config).includes(agent.value)) {
+    return issue(`Unknown agent id "${rawAgentId}" (not in agents.entries).`);
   }
   try {
-    resolveSessionStoreIdentity({ cfg: config, sessionKey });
+    resolveSessionStoreIdentity({ cfg: applySessionDefaults(config), sessionKey });
     return [];
   } catch (error) {
     return issue(`The Gateway cannot route to "${sessionKey}": ${formatErrorMessage(error)}`);

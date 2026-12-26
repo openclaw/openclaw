@@ -170,6 +170,7 @@ it.each([
   ["a key that names no agent", "notifications", "is not an agent session key"],
   ["an unknown agent", "agent:missing:notifications", 'Unknown agent id "missing"'],
   ["an id that only normalizes to an agent", "agent:!:notifications", 'Unknown agent id "!"'],
+  ["spaces around the agent id", "agent: ops :notifications", 'Unknown agent id " ops "'],
   [
     "an id that lowercases to another agent",
     "agent:\u212a:notifications",
@@ -200,12 +201,10 @@ it("checks a global notification session key against the owner of a fixed store"
         session: { scope: "global", mainKey: "home", store: "/synthetic/shared.sqlite" },
       }),
     );
-  for (const sessionKey of ["agent:ops:main", "agent:ops:home"]) {
-    expect(issueMessage(requireIssues(validate(sessionKey)), notificationKeyPath)).toContain(
-      'belongs to "main", not "ops"',
-    );
-  }
-  for (const sessionKey of ["agent:main:main", "agent:main:home", "agent:ops:notifications"]) {
+  expect(issueMessage(requireIssues(validate("agent:ops:main")), notificationKeyPath)).toContain(
+    'belongs to "main", not "ops"',
+  );
+  for (const sessionKey of ["agent:main:main", "agent:ops:home", "agent:ops:notifications"]) {
     expect(validate(sessionKey).ok).toBe(true);
   }
 });
