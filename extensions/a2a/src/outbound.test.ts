@@ -113,15 +113,21 @@ describe("A2A outbound channel delivery", () => {
     expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("authorization");
   });
 
-  it("declares A2A 1.0 on canonical and legacy compatibility requests", async () => {
-    fetchMock.mockResolvedValueOnce(rpcError()).mockResolvedValueOnce(rpcTask("versioned-task-1"));
+  it.each([
+    [-32601, "Method not found"],
+    [-32009, "A2A-Version 0.3 is required"],
+  ])("declares A2A 1.0 on canonical dispatch and 0.3 on the %s fallback", async (code, message) => {
+    fetchMock
+      .mockResolvedValueOnce(rpcError(code, message))
+      .mockResolvedValueOnce(rpcTask("versioned-task-1"));
 
     await expect(send()).resolves.toMatchObject({ messageId: "versioned-task-1" });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    for (const [, init] of fetchMock.mock.calls) {
-      expect(init?.headers).toMatchObject({ "A2A-Version": "1.0" });
-    }
+    const methods = fetchMock.mock.calls.map(([, init]) => parseA2aRequestBody(init?.body).method);
+    expect(methods).toEqual(["SendMessage", "message/send"]);
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({ "A2A-Version": "1.0" });
+    expect(fetchMock.mock.calls[1]?.[1]?.headers).toMatchObject({ "A2A-Version": "0.3" });
   });
 
   it.each([
