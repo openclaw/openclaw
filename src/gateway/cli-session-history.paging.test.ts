@@ -500,6 +500,8 @@ it("reads only the new part of Claude's file when it grows, and all of it when i
       readWhileNewerOpens.mockImplementationOnce(async (...args) => {
         await fs.appendFile(filePath, `${native("newer-open", undefined, 1007)}\n`);
         newerOpen = read();
+        const withoutClaude = { ...params, ignoreCliSessionImports: true };
+        expect(await prepareCliSessionHistoryReader(withoutClaude, readers)).toBeUndefined();
         return readers.readSessionMessagesPageWithStatsAsync(...args);
       });
       expect(

@@ -201,9 +201,15 @@ function nativeAnswerCoverage() {
   };
 }
 
-export function prepareCliSessionHistoryReader(params: ChatHistoryPageParams, readers: Readers) {
+export async function prepareCliSessionHistoryReader(
+  params: ChatHistoryPageParams,
+  readers: Readers,
+) {
+  if (params.ignoreCliSessionImports) {
+    return undefined;
+  }
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
-  return enqueueKeyedTask({
+  return await enqueueKeyedTask({
     tails: openings,
     key: identity,
     task: () => openCliSessionHistory(params, readers, identity),
@@ -215,9 +221,6 @@ async function openCliSessionHistory(
   readers: Readers,
   identity: string,
 ) {
-  if (params.ignoreCliSessionImports) {
-    return undefined;
-  }
   const binding = resolveClaudeCliHistoryBinding(params.entry);
   if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
