@@ -258,9 +258,22 @@ export function createChatPageState(
     }
   }
 
+  const keepFocusedDraftInFront = () => {
+    const layout = state.splitLayout;
+    const focused = document.activeElement?.closest("openclaw-pending-session-create");
+    if (!layout || !focused || !("sessionKey" in focused) || !host.contains(focused)) {
+      return;
+    }
+    const pane = panesOf(layout).find((candidate) => candidate.sessionKey === focused.sessionKey);
+    if (pane && paneCreating(pane)) {
+      persistLayout(setActivePane(layout, pane.id));
+    }
+  };
+
   const handleViewportChange = () => {
     if (!state.narrow && mediaQuery.matches) {
       sessionDrop.clear();
+      keepFocusedDraftInFront();
     }
     state.narrow = mediaQuery.matches;
     state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
