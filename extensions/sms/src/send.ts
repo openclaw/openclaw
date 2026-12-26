@@ -208,6 +208,7 @@ export async function prepareSmsMediaAttempt(params: {
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
+  signal?: AbortSignal;
 }): Promise<PreparedSmsMediaAttempt> {
   if (!params.mediaUrl) {
     throw new Error("MMS send requires mediaUrl.");
@@ -228,6 +229,7 @@ export async function prepareSmsMediaAttempt(params: {
       mediaLocalRoots: params.mediaLocalRoots,
       mediaReadFile: params.mediaReadFile,
       captionByteLength: Buffer.byteLength(caption ?? "", "utf8"),
+      signal: params.signal,
     });
     hostedMedia = {
       hostedMediaUrl: prepared.url,
