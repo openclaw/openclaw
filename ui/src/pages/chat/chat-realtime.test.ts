@@ -653,6 +653,9 @@ it.each(["cold", "known", "disabled", "disconnected"] as const)(
     if (mode !== "known") {
       state.realtimeTalk.update({ realtimeTalkCameraDevices: [] });
     }
+    // Earlier previews start discovery without awaiting it. Let the real import finish
+    // before replacing it so this preview cannot reuse an in-flight download.
+    await vi.dynamicImportSettled();
     // mock-isolation: Reproduce a missing discovery chunk before any exports are available.
     vi.doMock(import("./talk/device-discovery.ts"), () => {
       throw new TypeError("Failed to fetch dynamically imported module");
