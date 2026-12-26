@@ -28,9 +28,10 @@ function setup(screenReader = true) {
 
 function deliverSideEvents(presenter: ReturnType<typeof createBtwPresenter>, text: string) {
   const h = createTuiEventHandlersHarness();
-  h.btw.showResult.mockImplementation(presenter.showResult);
+  h.btw.showResult.mockImplementation((result) => presenter.showResult(result));
   const event = { kind: "btw", question: " q ", runId: "r", sessionKey: h.state.currentSessionKey };
   h.handleBtwEvent({ ...event, text: " \n\t" });
+  expect(h.btw.showResult).not.toHaveBeenCalled();
   h.handleBtwEvent({ ...event, text });
 }
 
