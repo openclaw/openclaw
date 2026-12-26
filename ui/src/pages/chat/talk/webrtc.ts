@@ -80,7 +80,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly retiredAssistantTurns = new Map<string, RetiredAssistantTurn>();
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
-  private interruptedReadback = false;
+  private interruptedTurn?: { id?: string };
   private assistantTurn?: { id: string | undefined; delegationId?: string; streamed?: string };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
@@ -288,7 +288,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.delegationDeliveries.clear();
       this.retiredAssistantTurns.clear();
       this.pendingDelegationDeliveryId = undefined;
-      this.interruptedReadback = false;
+      this.interruptedTurn = undefined;
       this.assistantTurn = undefined;
     }
   }
@@ -392,7 +392,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             return;
           }
           if (this.assistantTurn?.id && this.assistantTurn.id !== event.turn.id) {
-            this.finishAssistantTurn();
+            this.interruptAssistantTurn();
             if (this.closed) {
               return;
             }
@@ -405,9 +405,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       case "turn.done": {
         const role = event.turn?.role;
         if (role === "user" || role === "assistant") {
-          const turnId =
-            event.turn?.id ?? (role === "assistant" ? this.assistantTurn?.id : undefined);
+          const turnId = event.turn?.id;
           const active = role === "assistant" ? this.assistantTurn : undefined;
+          const interrupted = role === "assistant" ? this.interruptedTurn : undefined;
           // A matching turn can finish without a transcript. Close its live
           // caption just as for an explicit empty snapshot.
           const transcript = event.turn?.transcript;
@@ -416,18 +416,21 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             text = boundRealtimeConversationText(text);
           }
           if (role === "assistant" && turnId && this.finishRetiredAssistantTurn(turnId, text)) {
+            if (turnId === interrupted?.id) {
+              this.interruptedTurn = undefined;
+            }
             return;
           }
           const pending = role === "assistant" && !active && this.pendingDelegationDeliveryId;
-          if (pending && !text?.trim()) {
-            return;
-          }
-          // Only turn.created can name an ongoing readback. After an interruption,
-          // a final alone cannot distinguish the retired turn from the pending one.
+          // A new turn.created does not identify a delayed final. If either
+          // side of the interruption lacks an ID, keep the final unbound.
           if (
-            (active && (active.id || active.delegationId) && turnId !== active.id) ||
-            (pending && this.interruptedReadback)
+            (turnId && active && (active.id || active.delegationId) && turnId !== active.id) ||
+            (interrupted && (!turnId || (pending && !interrupted.id)))
           ) {
+            if (interrupted && (!turnId || !interrupted.id)) {
+              this.interruptedTurn = undefined;
+            }
             // A late final belongs to its own history entry. It must not end
             // the current readback or switch the call back to listening.
             if (text?.trim()) {
@@ -440,7 +443,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             }
             return;
           }
+          if (pending && !text?.trim()) {
+            return;
+          }
           if (role === "assistant") {
+            this.interruptedTurn = undefined;
             this.finishAssistantTurn(text, turnId);
             if (!this.closed) {
               this.ctx.callbacks.onStatus?.("listening");
@@ -683,9 +690,13 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.assistantTurn.id ??= id;
       return;
     }
-    this.interruptedReadback = false;
     this.assistantTurn = { id, delegationId: this.pendingDelegationDeliveryId };
     this.pendingDelegationDeliveryId = undefined;
+  }
+
+  private interruptAssistantTurn(): void {
+    this.interruptedTurn = { id: this.assistantTurn?.id };
+    this.finishAssistantTurn();
   }
 
   private finishAssistantTurn(text?: string, turnId = this.assistantTurn?.id): void {
@@ -741,9 +752,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     // User speech interrupts any readback. A new delegation alone can
     // arrive mid-speech, so let a named turn finish in that case.
     if (this.assistantTurn?.delegationId && (!nextId || !this.assistantTurn.id)) {
-      // Named late finals are resolved by the retired turn ID.
-      this.interruptedReadback = !this.assistantTurn.id;
-      this.finishAssistantTurn();
+      this.interruptAssistantTurn();
     }
   }
 

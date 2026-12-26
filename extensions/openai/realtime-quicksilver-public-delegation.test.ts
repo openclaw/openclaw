@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { publicDelegation } from "./realtime-quicksilver-events.test-support.js";
+import { OpenAIQuicksilverTranscript } from "./realtime-quicksilver-transcript.js";
 import {
   createDelegationHarness as buildDelegationHarness,
   parseSent,
@@ -115,6 +116,77 @@ it.each(["Sunny.", ""])(
     } else {
       expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
     }
+  },
+);
+
+it("keeps late library words bound when a second answer is sent for the same request", async () => {
+  const onDelegationConsultDelivery = vi.fn();
+  const h = createDelegationHarness({ onDelegationConsultDelivery }, "Library hours");
+  h.transcript("input", "Hours?", 0, 100);
+  h.delegate("library", 100);
+  await nextEventLoopTurn();
+  const id = parseSent(h.socket)[0]?.event_id;
+  expect(id).toEqual(expect.any(String));
+  h.frame({ ...publicTranscript("assistant", "Open", 100, 200), client_event_id: id });
+  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
+  expect(h.runAgentConsult.mock.calls[0]?.[0].requesterFinal?.append("Check back later.")).toBe(
+    true,
+  );
+  h.transcript("output", " ", 200, 210);
+  h.frame({ ...publicTranscript("assistant", "on Sundays.", 210, 300), client_event_id: id });
+  expect(h.finals("assistant")).toEqual([]);
+  h.transcript("output", "Check back later.", 300, 400);
+  expect(h.finals("assistant")).toEqual([["assistant", "Open on Sundays.", true]]);
+  h.transcript("input", "Holidays?", 400, 500);
+  h.delegate("holidays", 500);
+  expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toBe(
+    "<realtime_delegation>\n  <input>Holidays?</input>\n  <transcript_delta>assistant: Check back later.\nuser: Holidays?</transcript_delta>\n</realtime_delegation>",
+  );
+});
+
+it.each([false, true])(
+  "settles the old readback at speech handoff and retains a queued retry (ack=%s)",
+  (ack) => {
+    const transcript = new OpenAIQuicksilverTranscript();
+    const events: string[] = [];
+    const target = {
+      canAppend: () => true,
+      onTranscript: (_role: string, text: string, final: boolean) => {
+        if (final) {
+          events.push(text);
+        }
+      },
+    };
+    const queue = (id: string) =>
+      transcript.queuePublicReadback({
+        eventIds: new Set([id]),
+        deliver: () => events.push(id),
+      });
+    const output = (clientEventId: string, text: string) =>
+      transcript.appendPublic(
+        { kind: "transcript-delta", role: "assistant", clientEventId, text },
+        target,
+      );
+    queue("original");
+    output("original", "Open");
+    queue("retry");
+    output("retry", " ");
+    output("original", " on Sundays.");
+    expect(events).toEqual(["original"]);
+    if (ack) {
+      output("other", "One moment.");
+    }
+    output("retry", "Doors open.");
+    const snapshot = transcript.consume();
+    transcript.publish(snapshot.publication, target);
+    expect(events).toEqual([
+      "original",
+      "Open on Sundays.",
+      ...(ack ? ["One moment."] : []),
+      "retry",
+      "Doors open.",
+    ]);
+    expect(snapshot.context).toEqual(ack ? [{ role: "assistant", text: "One moment." }] : []);
   },
 );
 

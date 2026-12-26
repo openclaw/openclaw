@@ -316,23 +316,25 @@ describe("browser Talk provider item ordering", () => {
     }
     const itemId = "item_hours";
     const binding = { runId: "consult-run", messageId: "consult-reply", spokenResponseOrder: 2 };
-    call.dispatch({
-      event: "talk.event",
-      payload: {
-        voiceSessionId: "voice-1",
-        talkEvent: {
-          sessionId: "voice-1",
-          type: "tool.result",
-          itemId,
-          final: true,
-          payload: { name: "openclaw_agent_consult", result: binding },
+    const bind = (id: string, result: RealtimeTalkConsultDelivery) =>
+      call.dispatch({
+        event: "talk.event",
+        payload: {
+          voiceSessionId: "voice-1",
+          talkEvent: {
+            sessionId: "voice-1",
+            type: "tool.result",
+            itemId: id,
+            final: true,
+            payload: { name: "openclaw_agent_consult", result },
+          },
         },
-      },
-    });
+      });
+    bind(itemId, binding);
     if (!publicTiming) {
       emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
     }
-    return { call, itemId, binding, sideband };
+    return { call, itemId, binding, sideband, bind };
   }
 
   it.each(["before", "after"] as const)(
@@ -526,6 +528,54 @@ describe("browser Talk provider item ordering", () => {
         ["Open", itemId],
         ["Open on Sundays.", undefined],
         ["Sunny.", "weather"],
+      ]);
+    },
+  );
+
+  it.each(["pending", "active", "identified", "empty", "handoff"] as const)(
+    "keeps a late final off the next readback after a named interruption (%s)",
+    async (phase) => {
+      const { call, itemId, bind } = await startHoursReadback();
+      const startTurn = (id: string) =>
+        emit(call.peer, { type: "turn.created", turn: { id, role: "assistant" } });
+      const speak = (text: string) =>
+        emit(call.peer, { type: "output_transcript.added", item: { text } });
+      const done = (transcript: string, id?: string) =>
+        emit(call.peer, { type: "turn.done", turn: { role: "assistant", id, transcript } });
+      startTurn("hours");
+      speak("Open");
+      if (phase !== "handoff") {
+        emit(call.peer, { type: "turn.created", turn: { id: "stop", role: "user" } });
+      }
+      const result = { runId: "forecast-run", messageId: "forecast-answer" };
+      bind("weather", result);
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+      const pending = phase === "pending" || phase === "empty";
+      const identified = phase === "identified";
+      if (pending) {
+        done(phase === "empty" ? "" : "Open on Sundays.");
+      }
+      startTurn("forecast");
+      speak("Sunny");
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(result);
+      if (!pending) {
+        done("Open on Sundays.", identified ? "hours" : undefined);
+      }
+      expect(call.entryStates().find((entry) => entry.text === "Sunny")?.isStreaming).toBe(true);
+      speak(" tomorrow.");
+      done("Sunny tomorrow.", identified || pending ? undefined : "forecast");
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(result);
+
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "travel" });
+      startTurn("traffic");
+      speak("All");
+      done("All clear.");
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+        ["Open", itemId],
+        ...(identified || phase === "empty" ? [] : [["Open on Sundays.", undefined]]),
+        ["Sunny tomorrow.", "weather"],
+        ["All clear.", "travel"],
       ]);
     },
   );

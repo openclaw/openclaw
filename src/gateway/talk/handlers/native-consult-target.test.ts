@@ -936,7 +936,8 @@ it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
     await browserFinal("1", "weather", text);
   }
   expectOk(await dispatch("talk.client.close", { sessionKey: "main", voiceSessionId }));
-  expect(readSessionTranscriptMessageEvents({ ...scope, sessionId })).toMatchObject([
+  const saved = readSessionTranscriptMessageEvents({ ...scope, sessionId });
+  expect(saved).toMatchObject([
     { event: { message: { content, __openclaw: { runId, spokenResponse } } } },
     {
       event: {
@@ -947,6 +948,7 @@ it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
       event: { message: { role: "assistant", content: [{ type: "text", text: "Let me check." }] } },
     },
   ]);
+  expect(saved.at(-1)).not.toHaveProperty("event.message.__openclaw.voiceTranscript");
 });
 
 it("trusts only consult deliveries issued to this browser for transcript attachment", async () => {

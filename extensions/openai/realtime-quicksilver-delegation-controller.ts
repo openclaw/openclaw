@@ -627,9 +627,6 @@ export class OpenAIQuicksilverDelegationController {
     socket = this.options.getSocket(),
     eventIds?: Set<string>,
   ): boolean {
-    if (channel === "speakable") {
-      this.transcript.endPublicReadback({ onTranscript: this.options.onTranscript });
-    }
     for (const chunk of chunkOpenAIQuicksilverAppendText(text)) {
       if (
         this.stopped ||
