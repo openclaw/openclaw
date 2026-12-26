@@ -10,6 +10,9 @@ import {
   installGitHubPublicationTestHarness,
   overrideCommands,
 } from "./github-publication.test-support.js";
+import { parseLocalWorkspaceSourcePaths } from "./worker-environments/local-workspace-inventory.js";
+import * as workspaceProjection from "./worker-environments/local-workspace-projection.js";
+import { withLocalWorkspaceStore } from "./worker-environments/local-workspace-store.js";
 
 describe("imported PR source refresh", () => {
   installGitHubPublicationTestHarness({
@@ -312,28 +315,208 @@ describe("imported PR source refresh", () => {
       }
     },
   );
-  it("restages a refresh whose sandbox staging failed on a held index lock", async () => {
+  it("preserves a completed checkpoint and staged-only edits after a pending merge refusal", async () => {
     const f = await fixture();
     await f.invoke();
-    const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
-    await upstreamGit("checkout", f.pr.base.ref);
-    await fs.writeFile(path.join(f.upstream, "live-base.txt"), "new live target contents\n");
-    await upstreamGit("add", "live-base.txt");
-    await upstreamGit("commit", "-m", "Advance the target branch");
-    const liveBase = await upstreamGit("rev-parse", "HEAD");
-    const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
-    const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
-    await fs.writeFile(lock, "");
-    await expect(refresh()).rejects.toThrow("index lock");
-    await fs.rm(lock);
-    await refresh();
-    expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(liveBase);
-    expect(await f.guestGit("show", ":live-base.txt")).toBe("new live target contents");
-    expect(
-      await f.guestGit("diff", "--cached", "--name-only", "refs/openclaw/review-base"),
-    ).not.toContain("live-base.txt");
-    expect(f.writes).toEqual([]);
+    const completed = await f.guestGit("rev-parse", "refs/openclaw/review-base");
+    await fs.writeFile(path.join(f.projection, "artifact.txt"), "staged-only merge work\n");
+    await f.guestGit("add", "artifact.txt");
+    await fs.writeFile(path.join(f.projection, "artifact.txt"), "unstaged merge work\n");
+    const index = await f.guestGit("write-tree");
+    const merge = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "MERGE_HEAD");
+    await fs.writeFile(merge, `${f.headCommit}\n`);
+    try {
+      await expect(f.invoke()).rejects.toThrow("Finish the pending sandbox Git merge");
+      const observed = await f.sandbox.backend!.runShellCommand({
+        script: "git rev-parse --verify --quiet refs/openclaw/review-base || :",
+      });
+      expect.soft(observed.stdout.toString().trim()).toBe(completed);
+    } finally {
+      await fs.rm(merge);
+    }
+    await f.invoke();
+    expect(await f.guestGit("write-tree")).toBe(index);
+    expect(await f.guestGit("show", ":artifact.txt")).toBe("staged-only merge work");
+    expect(await fs.readFile(path.join(f.projection, "artifact.txt"), "utf8")).toBe(
+      "unstaged merge work\n",
+    );
   });
+
+  it.each(["index lock", "inventory response", "host inventory"])(
+    "restages a refresh after losing its %s",
+    async (fault) => {
+      const f = await fixture();
+      await f.invoke();
+      const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+      await upstreamGit("checkout", f.pr.base.ref);
+      await fs.writeFile(path.join(f.upstream, "live-base.txt"), "new live target contents\n");
+      await upstreamGit("add", "live-base.txt");
+      await upstreamGit("commit", "-m", "Advance the target branch");
+      const liveBase = await upstreamGit("rev-parse", "HEAD");
+      const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
+      const index = await f.guestGit("write-tree");
+      const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
+      const backend = f.sandbox.backend!;
+      const run = backend.runShellCommand.bind(backend);
+      let lost = false;
+      const project = workspaceProjection.withLocalWorkspaceProjection;
+      const metadataFailure = vi
+        .spyOn(workspaceProjection, "withLocalWorkspaceProjection")
+        .mockImplementation((workspace, operation) =>
+          project(workspace, (state) =>
+            operation({
+              ...state,
+              canonicalPaths: async () => {
+                if (
+                  fault === "host inventory" &&
+                  !lost &&
+                  state.current().base_commit === liveBase
+                ) {
+                  lost = true;
+                  throw new Error("host canonical inventory unavailable");
+                }
+                return await state.canonicalPaths();
+              },
+            }),
+          ),
+        );
+      const interruption = vi
+        .spyOn(backend, "runShellCommand")
+        .mockImplementation(async (command) => {
+          const result = await run(command);
+          if (
+            fault === "inventory response" &&
+            !lost &&
+            command.script.includes("git update-ref -d refs/openclaw/review-base")
+          ) {
+            expect(result.code).toBe(0);
+            lost = true;
+            throw new Error("lost inventory response");
+          }
+          return result;
+        });
+      if (fault === "index lock") {
+        await fs.writeFile(lock, "");
+      }
+      try {
+        await expect(refresh()).rejects.toThrow(
+          fault === "index lock"
+            ? "index.lock"
+            : fault === "host inventory"
+              ? "host canonical inventory unavailable"
+              : "lost inventory response",
+        );
+      } finally {
+        interruption.mockRestore();
+        metadataFailure.mockRestore();
+        if (fault === "index lock") {
+          await fs.rm(lock);
+        }
+      }
+      expect(await f.guestGit("write-tree")).toBe(index);
+      expect(await refresh()).toMatchObject({ status: "current" });
+      expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(liveBase);
+      expect(await f.guestGit("show", ":live-base.txt")).toBe("new live target contents");
+      expect(
+        await f.guestGit("diff", "--cached", "--name-only", "refs/openclaw/review-base"),
+      ).not.toContain("live-base.txt");
+      expect(f.writes).toEqual([]);
+    },
+  );
+
+  it.each(["none", "inventory response", "pre-upgrade index lock"])(
+    "stages a deletion introduced by an earlier refresh (interruption=%s)",
+    async (interrupted) => {
+      const f = await fixture();
+      await f.invoke();
+      const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+      const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
+      await upstreamGit("checkout", f.pr.base.ref);
+      await fs.writeFile(path.join(f.upstream, "obsolete.txt"), "source introduced by refresh\n");
+      await upstreamGit("add", "obsolete.txt");
+      await upstreamGit("commit", "-m", "Introduce upstream source");
+      await refresh();
+      expect(await f.guestGit("show", ":obsolete.txt")).toBe("source introduced by refresh");
+      await upstreamGit("rm", "obsolete.txt");
+      await upstreamGit("commit", "-m", "Remove upstream source");
+      if (interrupted === "pre-upgrade index lock") {
+        const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
+        await fs.writeFile(lock, "");
+        try {
+          await expect(refresh()).rejects.toThrow("index.lock");
+        } finally {
+          await fs.rm(lock);
+        }
+        await withLocalWorkspaceStore(
+          { worktreeId: f.readSession().worktree!.id },
+          async (store) => {
+            const row = store.get();
+            if (!row) {
+              throw new Error("Missing legacy source-admission fixture");
+            }
+            const paths = parseLocalWorkspaceSourcePaths(row.source_paths_json);
+            const legacy = paths.filter((name) => name !== "obsolete.txt");
+            if (legacy.length !== paths.length) {
+              await store.update(row, { source_paths_json: JSON.stringify(legacy) });
+            }
+            expect(JSON.parse(store.get()!.source_paths_json)).not.toContain("obsolete.txt");
+          },
+        );
+        expect(await f.guestGit("show", ":obsolete.txt")).toBe("source introduced by refresh");
+        await closeOpenClawAgentDatabasesAsync();
+        const note = path.join(f.projection, "index-only-upgrade.txt");
+        await fs.writeFile(note, "preserve staged upgrade work\n");
+        await f.guestGit("add", "index-only-upgrade.txt");
+        await fs.unlink(note);
+        const staged = await f.guestGit("write-tree");
+        await expect(refresh()).rejects.toThrow("Commit the staged changes");
+        expect(await f.guestGit("write-tree")).toBe(staged);
+        expect(await f.guestGit("show", ":index-only-upgrade.txt")).toBe(
+          "preserve staged upgrade work",
+        );
+        await fs.writeFile(note, "preserve staged upgrade work\n");
+        await f.guestGit("rm", "--cached", "--quiet", "index-only-upgrade.txt");
+      } else if (interrupted === "inventory response") {
+        const backend = f.sandbox.backend!;
+        const run = backend.runShellCommand.bind(backend);
+        let lost = false;
+        const interruption = vi
+          .spyOn(backend, "runShellCommand")
+          .mockImplementation(async (command) => {
+            const result = await run(command);
+            if (!lost && command.script.includes("git update-ref -d refs/openclaw/review-base")) {
+              expect(result.code).toBe(0);
+              lost = true;
+              throw new Error("lost deletion inventory response");
+            }
+            return result;
+          });
+        try {
+          await expect(refresh()).rejects.toThrow("lost deletion inventory response");
+        } finally {
+          interruption.mockRestore();
+        }
+        expect(lost).toBe(true);
+        await fs.writeFile(
+          path.join(f.upstream, "later-source.txt"),
+          "upstream advanced after interruption\n",
+        );
+        await upstreamGit("add", "later-source.txt");
+        await upstreamGit("commit", "-m", "Advance after interrupted deletion");
+      }
+      const base = await upstreamGit("rev-parse", "HEAD");
+      await refresh();
+      expect(await f.guestGit("ls-files", "--", "obsolete.txt")).toBe("");
+      expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(base);
+      await expect(fs.stat(path.join(f.projection, "obsolete.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const index = await f.guestGit("write-tree");
+      expect(await refresh()).toMatchObject({ status: "current" });
+      expect(await f.guestGit("write-tree")).toBe(index);
+      expect(f.writes).toEqual([]);
+    },
+  );
 
   it("refuses an unrelated bot-authored PR when the linked account has no commit credit", async () => {
     const f = await fixture({ priorPublication: true });
@@ -780,11 +963,15 @@ describe("imported PR source refresh", () => {
     vi.spyOn(backend, "runShellCommand").mockImplementation(async (params) => {
       if (!failed && params.script.includes("index-pack")) {
         failed = true;
-        return { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+        return {
+          code: 1,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("fatal: synthetic read-only index\n"),
+        };
       }
       return await run(params);
     });
-    await expect(f.invoke()).rejects.toThrow("review-base preparation failed");
+    await expect(f.invoke()).rejects.toThrow("fatal: synthetic read-only index");
     expect(failed).toBe(true);
     expect(await f.guestGit("status", "--porcelain", "pr.txt")).toBe("AM pr.txt");
     await fs.writeFile(path.join(f.projection, "pr.txt"), "staged by the guest\n");
