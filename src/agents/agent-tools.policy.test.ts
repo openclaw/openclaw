@@ -181,6 +181,28 @@ describe("resolveGroupToolPolicy group context validation", () => {
     expect(isToolAllowedByPolicyName("read", policy)).toBe(runs);
   });
 
+  it("keeps the folded ID when the channel lists another spelling than the account", () => {
+    const sessionKey = "agent:main:whatsapp:group:abc";
+    const groups = { "*": none, ABC: full } as WhatsAppConfig["groups"];
+    const runs = (channelGroups: WhatsAppConfig["groups"]) =>
+      isToolAllowedByPolicyName(
+        "read",
+        resolveRequesterConversationToolPolicy({
+          config: whatsapp(channelGroups, { work: { groups } }),
+          sessionKey,
+          requesterOrigin: {
+            sessionKey,
+            messageProvider: "whatsapp",
+            chatType: "group",
+            accountId: "work",
+            groupId: "abc",
+            conversationId: "ABC",
+          },
+        }),
+      );
+    expect([runs({ ABC: full }), runs({ abc: none })]).toEqual([true, false]);
+  });
+
   it("honors the Telegram account deny in a routed group session", () => {
     const tools = { deny: ["exec"] };
     const cfg = {
