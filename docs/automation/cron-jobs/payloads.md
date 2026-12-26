@@ -62,7 +62,7 @@ The `--clear-*` flags apply to `automations edit` and cannot be combined with th
 - Jobs that spawn subagents still count toward `agents.defaults.subagents.maxSpawnDepth`.
 - A job an agent creates cannot use more tools than the turn that created it. An entry that matches no available tool fails the save and is named in the error; fix the name or runtime, or remove it. Scripts reach MCP only through servers their list names.
 - If policy metadata is missing, reauthorize the job as a signed-in operator, or have its creator recreate it.
-- Scheduled turns can inspect, turn off and remove only their own job.
+- Scheduled turns can manage only their own job.
 - Starting a job manually does not give it the caller's extra permissions.
 
 For Codex Gateway shell access, use `--tools exec,process`; Codex shows these as `gateway_exec` and `gateway_process`. Naming `exec` cannot widen the creator's access or move the command to another host.

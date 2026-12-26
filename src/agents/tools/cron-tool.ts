@@ -314,7 +314,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               "Automation target has no current revision. Inspect it again before retrying.",
             );
           }
-          return target as Record<string, unknown> & { configRevision: string };
+          return { job: target, configRevision: target.configRevision };
         };
         const readTargetRevision = async (id: string) => (await readTarget(id))?.configRevision;
         const noticeChat = async (
@@ -334,6 +334,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               sessionKey: callerSessionKey,
               name: isRecord(job) && typeof job.name === "string" ? job.name : id,
               change,
+              replyTo: opts?.currentDeliveryContext,
             });
           }
         };
@@ -419,7 +420,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 ...(target ? { expectedConfigRevision: target.configRevision } : {}),
               });
               if (isRecord(removed) && removed.removed === true) {
-                await noticeChat(target, id, "deleted");
+                await noticeChat(target?.job, id, "deleted");
               }
               return jsonResult(removed);
             }

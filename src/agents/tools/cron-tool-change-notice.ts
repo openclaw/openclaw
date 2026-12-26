@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureSessionGeneration, postSessionNotice } from "../../sessions/session-notice.js";
+import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 
 const log = createSubsystemLogger("agents/automations");
 
@@ -12,6 +13,7 @@ export async function postChatAutomationChangeNotice(params: {
   sessionKey: string;
   name: string;
   change: "off" | "changed" | "deleted";
+  replyTo?: DeliveryContext;
 }) {
   const name = params.name.trim();
   const text = {
@@ -28,7 +30,9 @@ export async function postChatAutomationChangeNotice(params: {
           generation,
           notice: { type: "system-notice", text, data: {} },
           idempotencyKey: `cron-chat-change:${randomUUID()}`,
-          deliver: {},
+          ...(params.replyTo?.channel && params.replyTo.to
+            ? { deliver: {}, onlyTo: params.replyTo }
+            : {}),
         })
       : undefined;
     if (result?.status !== "posted") {
