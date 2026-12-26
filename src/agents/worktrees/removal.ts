@@ -38,6 +38,7 @@ import {
 } from "./removal-errors.js";
 import {
   assertExactStateOwner,
+  assertWorktreeRemovable,
   prepareSnapshotBranchDeletion,
   removeManagedCheckout,
   requireExactManagedWorktreeHead,
@@ -302,6 +303,9 @@ async function removeSettledManagedWorktree(
           ? `worktree is locked by live OpenClaw pid ${state.pid}`
           : `worktree has a foreign lock${state.reason ? `: ${state.reason}` : ""}`,
       );
+    }
+    if (params.requireLossless) {
+      await assertWorktreeRemovable(record.path, params.signal);
     }
     if (state.kind !== "none") {
       params.commitGuard?.();

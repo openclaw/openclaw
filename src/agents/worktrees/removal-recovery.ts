@@ -23,6 +23,7 @@ import {
   updateRegistryWorktree,
 } from "./registry.js";
 import {
+  assertWorktreeRemovable,
   prepareSnapshotBranchDeletion,
   removeManagedCheckout,
   withExactStateGitLocks,
@@ -420,6 +421,7 @@ async function recoverRemovalWithAllocation(params: {
       });
       const missing = await inventory.verify();
       await assertRefs();
+      await assertWorktreeRemovable(record.path, params.signal);
       await params.requireDiskSpace(
         [
           {
