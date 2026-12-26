@@ -343,6 +343,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     ) {
       activeModelOption.resetsHiddenModel = true;
     }
+    if (activeModelOption && props.selectedSession?.fastModeDeclinedReason) {
+      activeModelOption.retriesDeclinedFast = true;
+    }
     const activeSessionModel = catalog.entry(sessionModelValue);
     const activeOptionModel = activeModelOption
       ? catalog.entry(activeModelOption.value)

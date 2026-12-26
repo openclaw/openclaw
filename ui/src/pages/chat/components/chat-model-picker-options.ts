@@ -20,6 +20,7 @@ export type ChatModelPickerOption = {
   unavailableUntil?: number;
   isDefault: boolean;
   resetsHiddenModel?: boolean;
+  retriesDeclinedFast?: boolean;
   label: string;
   provider: string;
   recommended?: boolean;

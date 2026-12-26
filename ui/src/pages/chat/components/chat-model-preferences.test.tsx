@@ -100,6 +100,24 @@ async function controls(overrides: Partial<Props>) {
   };
 }
 
+it.each([undefined, "extra_usage_disabled"])(
+  "dispatches a click on the current model only to retry a declined Fast (%s)",
+  async (fastModeDeclinedReason) => {
+    const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+    const view = await controls({
+      selectedSession: { ...sessions.sessions[0]!, fastModeDeclinedReason },
+    });
+
+    view.container
+      .querySelector<HTMLButtonElement>('[data-chat-model-option="example/primary"]')!
+      .click();
+
+    expect(view.onModelSelect.mock.calls).toEqual(
+      fastModeDeclinedReason ? [["example/primary", "main", undefined]] : [],
+    );
+  },
+);
+
 it.each([
   { name: "sending", sending: true },
   { name: "preparing", activeRunId: "active-run" },

@@ -338,15 +338,21 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       event.preventDefault();
       return;
     }
-    if (
-      entry.resetsHiddenModel ||
-      !isModelPickerOptionSelected(entry, selectedModelValue(), selectedAgentRuntime())
-    ) {
+    const selected = isModelPickerOptionSelected(
+      entry,
+      selectedModelValue(),
+      selectedAgentRuntime(),
+    );
+    if (entry.resetsHiddenModel || entry.retriesDeclinedFast || !selected) {
+      // Reselecting only to retry a declined Fast must leave the chat runtime alone.
+      const keepRuntime = selected && !entry.resetsHiddenModel;
       void panel.params.onModelSelect(
         entry.commitValue,
         panel.params.sessionKey,
-        entry.runtimeOverride ??
-          (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
+        keepRuntime
+          ? undefined
+          : (entry.runtimeOverride ??
+              (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined)),
       );
     }
     searchView?.closeAfterSelection(event);
