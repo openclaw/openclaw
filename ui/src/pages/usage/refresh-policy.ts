@@ -12,6 +12,11 @@ type UsageRefreshPolicyOptions = {
     manual?: boolean;
   }) => void | Promise<void>;
   onIncompleteUsageExhausted?: () => void;
+  /**
+   * Whether the page already shows usable usage data. Until it does, a
+   * committed publication may fetch while visible but unfocused.
+   */
+  hasUsableReport?: () => boolean;
 };
 
 export class UsageRefreshPolicy {
@@ -120,28 +125,36 @@ export class UsageRefreshPolicy {
   }
 
   async flushPending(): Promise<void> {
-    if (
-      this.options.isSessionLoading() ||
-      document.visibilityState !== "visible" ||
-      !document.hasFocus()
-    ) {
+    if (this.options.isSessionLoading() || document.visibilityState !== "visible") {
+      return;
+    }
+    const awaitingFirstReport =
+      this.publicationPending && this.options.hasUsableReport?.() === false;
+    const focused = document.hasFocus();
+    if (!focused && !awaitingFirstReport) {
       return;
     }
     const now = Date.now();
     const expired = (loadedAtMs: number | null) =>
       loadedAtMs === null || now - loadedAtMs >= USAGE_PAYLOAD_TTL_MS;
-    const sessions =
-      this.publicationPending ||
-      (this.activationPending && (this.reloadPending || expired(this.sessionsLoadedAtMs)));
+    const sessions = focused
+      ? this.publicationPending ||
+        (this.activationPending && (this.reloadPending || expired(this.sessionsLoadedAtMs)))
+      : true;
+    // An unfocused window may only fetch the pending session report; provider
+    // polls and activation work stay queued for the focused path.
     const provider =
+      focused &&
       !this.options.isProviderLoading() &&
       (this.pollPending || (this.activationPending && expired(this.providerLoadedAtMs)));
-    this.activationPending = false;
-    if (provider) {
-      if (!this.pollPending && !this.publicationPending) {
-        this.resetRetryCycle();
+    if (focused) {
+      this.activationPending = false;
+      if (provider) {
+        if (!this.pollPending && !this.publicationPending) {
+          this.resetRetryCycle();
+        }
+        this.pollPending = false;
       }
-      this.pollPending = false;
     }
     if (sessions || provider) {
       await this.options.reload({ sessions, provider });
