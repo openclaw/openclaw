@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
+import type { CreatedChatTargetAdoption } from "./chat-send-session-adoption.js";
 import {
   authorizeGatewaySessionCreation,
   operatorSessionCap,
@@ -49,7 +50,7 @@ import {
   authorizeSessionMutationTargetPolicy,
   hiddenSessionNotFound,
   resolveIncognitoSessionSharingTarget,
-  isSessionSharingOwnerEquivalent,
+  isSessionOwnRequester,
   sharingIdentity,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
@@ -108,6 +109,7 @@ export function resolveSessionMutationAuthorization(
   resident?: SessionRowProjection,
 ): {
   authorization?: SessionMutationAuthorization;
+  adoptCreatedChatTarget?: CreatedChatTargetAdoption;
   error: ErrorShape | null;
 } {
   const requestPreparation = prepareSessionMutationAuthorizationRequest(request);
@@ -422,9 +424,7 @@ export function resolveSessionMutationAuthorization(
     supplied?: typeof committingFacts,
     currentTalkTarget?: PreparedTalkSessionTarget,
     bindSessionIdentity = true,
-    adoptCreatedTarget?: Parameters<
-      NonNullable<SessionMutationAuthorization["adoptCreatedChatTarget"]>
-    >[0],
+    adoptCreatedTarget?: Parameters<CreatedChatTargetAdoption>[0],
   ): void => {
     const prepared = committingFacts ?? supplied;
     if (!prepared && !consuming.sharing && params.preparedTargets) {
@@ -509,7 +509,7 @@ export function resolveSessionMutationAuthorization(
               sender.id,
               params.client?.preparedSessionProfile?.aliases ?? new Set(),
             )(current.entry.createdActor)
-          : isSessionSharingOwnerEquivalent(params.client, senderActor) &&
+          : isSessionOwnRequester({ cfg: currentCfg, client: params.client }, current) &&
             (creatorId === undefined || creatorId === GATEWAY_OWNER_PROFILE_ID)) ||
         (current.entry.sessionId?.trim() || null) !== adoptCreatedTarget.sessionId ||
         current.entry.lifecycleRevision !== adoptCreatedTarget.lifecycleRevision
@@ -830,29 +830,6 @@ export function resolveSessionMutationAuthorization(
         ),
       );
     },
-    ...(chatTarget
-      ? {
-          adoptCreatedChatTarget: (
-            adoptedIdentity: Parameters<
-              NonNullable<SessionMutationAuthorization["adoptCreatedChatTarget"]>
-            >[0],
-          ) => {
-            const currentCfg = params.context.getRuntimeConfig();
-            withSelectedStorage(() =>
-              assertTargetCurrent(
-                chatTarget,
-                chatTarget,
-                currentCfg,
-                undefined,
-                undefined,
-                undefined,
-                true,
-                adoptedIdentity,
-              ),
-            );
-          },
-        }
-      : {}),
   };
   authorization.admittedInputAuthority = createSessionSharingInputAuthority(
     params,
@@ -869,5 +846,26 @@ export function resolveSessionMutationAuthorization(
     },
     () => consuming.sharing!,
   );
-  return { error: null, authorization };
+  const adoptCreatedChatTarget: CreatedChatTargetAdoption | undefined = chatTarget
+    ? (adoptedIdentity) => {
+        const currentCfg = params.context.getRuntimeConfig();
+        withSelectedStorage(() =>
+          assertTargetCurrent(
+            chatTarget,
+            chatTarget,
+            currentCfg,
+            undefined,
+            undefined,
+            undefined,
+            true,
+            adoptedIdentity,
+          ),
+        );
+      }
+    : undefined;
+  return {
+    error: null,
+    authorization,
+    ...(adoptCreatedChatTarget ? { adoptCreatedChatTarget } : {}),
+  };
 }

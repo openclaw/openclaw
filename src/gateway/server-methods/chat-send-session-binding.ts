@@ -17,6 +17,7 @@ import {
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { bindSessionControllerEntryTarget } from "../../sessions/session-controller.state.js";
+import { readChatSendSessionAdoption } from "../chat-send-session-adoption.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 export function bindChatSendPreparedSession(params: {
@@ -102,6 +103,7 @@ export function createChatSendSessionInitialization(params: {
   > {
   const { authorization } = params;
   const target = { sessionKey: params.sessionKey, agentId: params.agentId };
+  const adoptConcurrentSessionCreation = readChatSendSessionAdoption(authorization);
   return () => ({
     ...params.getSessionInitializationOptions(),
     onDatabaseRegistration: authorization?.followRegistration
@@ -116,10 +118,10 @@ export function createChatSendSessionInitialization(params: {
           onSessionCreated: (created) => {
             authorization.recordCreatedSession?.(created);
           },
-          ...(authorization.adoptConcurrentSessionCreation
+          ...(adoptConcurrentSessionCreation
             ? {
                 adoptConcurrentSessionCreation: async (entry: SessionEntry) =>
-                  await authorization.adoptConcurrentSessionCreation!({
+                  await adoptConcurrentSessionCreation({
                     ...target,
                     sessionId: entry.sessionId,
                     lifecycleRevision: entry.lifecycleRevision,

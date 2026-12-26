@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
@@ -41,6 +42,7 @@ import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
+import { readChatSendSessionAdoption } from "./chat-send-session-adoption.js";
 import {
   assertAdoptedChatSendSessionSettings,
   SESSION_SETTINGS_CHANGED_MESSAGE,
@@ -733,7 +735,7 @@ it.each([
       }
       const created = loadExactSessionEntryReadOnly(session)!.entry;
       expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
-      const adoption = authorization.adoptConcurrentSessionCreation!({
+      const adoption = readChatSendSessionAdoption(authorization)!({
         ...session,
         sessionId: incarnation === "replaced" ? "earlier-session" : created.sessionId,
         lifecycleRevision: created.lifecycleRevision,
@@ -798,13 +800,45 @@ it.each([false, true])(
         ...session,
         storePath: databasePath,
       })!.entry;
-      const adoption = authorization.adoptConcurrentSessionCreation!({
+      const adoption = readChatSendSessionAdoption(authorization)!({
         ...session,
         sessionId: created.sessionId,
         lifecycleRevision: created.lifecycleRevision,
         assertAdoptedEntry: () => {},
       });
       if (replaced) {
+        await expect(adoption).rejects.toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
+    }),
+);
+
+it.each([
+  { roles: false, adopted: true },
+  { roles: true, adopted: false },
+])(
+  "chat.send from a device-token client with the owner profile adopts the owner's concurrent creation only without operator roles (roles=$roles)",
+  ({ roles, adopted }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = roles ? rolePolicyConfig() : {};
+      const client = sharingPolicyClient({ user: GATEWAY_OWNER_PROFILE_ID });
+      const authorization = await authorize(client, session, () => cfg as PolicyConfig);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      replaceSessionEntrySync(session, {
+        sessionId: "owner-device",
+        updatedAt: 1,
+        createdActor: createdActor(GATEWAY_OWNER_PROFILE_ID),
+      });
+      const created = loadExactSessionEntryReadOnly(session)!.entry;
+      const adoption = readChatSendSessionAdoption(authorization)!({
+        ...session,
+        sessionId: created.sessionId,
+        lifecycleRevision: created.lifecycleRevision,
+        assertAdoptedEntry: () => {},
+      });
+      if (!adopted) {
         await expect(adoption).rejects.toThrow("session changed before chat.send");
         return;
       }

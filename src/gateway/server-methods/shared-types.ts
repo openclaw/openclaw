@@ -484,13 +484,6 @@ export type GatewayRequestOptions = {
   hasCurrentClientAuthority?: () => boolean;
 };
 
-type AdoptedSessionEntryAssertion = (
-  entry: Pick<
-    import("../../config/sessions/types.js").SessionEntry,
-    "permissionMode" | "toolOverrides"
-  >,
-) => void;
-
 export type SessionMutationAuthorization = {
   hasInvitedSessionWriter?: true;
   readTargetSharing?: (target: {
@@ -541,18 +534,6 @@ export type SessionMutationAuthorization = {
   assertAdmittedInputCurrent?: () => void;
   assertAdmittedSourceCurrent?: () => void;
   admittedInputAuthority?: import("../../config/sessions/session-pending-input-authority.js").SessionPendingInputAuthority;
-  adoptConcurrentSessionCreation?: (target: {
-    sessionKey: string;
-    agentId: string;
-    sessionId: string;
-    lifecycleRevision?: string;
-    assertAdoptedEntry: AdoptedSessionEntryAssertion;
-  }) => Promise<void>;
-  adoptCreatedChatTarget?: (expected: {
-    sessionId: string;
-    lifecycleRevision?: string;
-    assertAdoptedEntry: AdoptedSessionEntryAssertion;
-  }) => void;
   recordCreatedSession?: (target: {
     entry?: import("../../config/sessions/types.js").SessionEntry;
     agentId: string;

@@ -35,6 +35,10 @@ import {
 import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.js";
 import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
+import {
+  bindChatSendSessionAdoption,
+  type ChatSendSessionAdoption,
+} from "./chat-send-session-adoption.js";
 import { errorShapeFromError } from "./error-shape.js";
 import {
   admitSessionPrincipalScope,
@@ -51,7 +55,11 @@ import {
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
 import { hasInvitedSessionWriter } from "./server-methods/sessions-sharing-permissions.js";
-import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  SessionMutationAuthorization,
+} from "./server-methods/shared-types.js";
 import {
   prepareSessionDelegatedOperatorAuthority,
   prepareSessionParticipantSystemTurnAuthority,
@@ -716,8 +724,57 @@ export async function resolveSessionMutationAuthorizationAsync({
         ({ storageTarget }) =>
           storageTarget.canonicalKey === sessionKey && storageTarget.agentId === agentId,
       );
-    return {
-      ...result,
+    const { adoptCreatedChatTarget, ...publicResult } = result;
+    const adoptConcurrentSessionCreation: ChatSendSessionAdoption | undefined =
+      params.method === "chat.send" && adoptCreatedChatTarget
+        ? async ({ sessionKey, agentId, sessionId, lifecycleRevision, assertAdoptedEntry }) => {
+            const selected = findStorageTarget(sessionKey, agentId);
+            if (!active || !selected) {
+              throw sessionMutationTargetChanged(params.method, sessionKey);
+            }
+            if (selected.absent) {
+              const currentCfg = params.context.getRuntimeConfig();
+              const retained = await prepareSessionMutationFacts({
+                cfg: currentCfg,
+                sessionKey: selected.storageTarget.canonicalKey,
+                agentId: selected.storageTarget.agentId,
+                allowMissing: true,
+                followLifecycle: true,
+                followTranscript: true,
+                sessionAccessOnly,
+              });
+              if (!active) {
+                retained.release();
+                throw sessionMutationTargetChanged(params.method, sessionKey);
+              }
+              reads.push(retained);
+              const facts = retained.readCurrent(currentCfg);
+              if (
+                !facts.target ||
+                !isSameSessionSharingSource(
+                  { readSource: facts.readSource, storePath: facts.target.storePath },
+                  { readSource: selected.readSource, storePath: facts.target.storePath },
+                ) ||
+                facts.membership.size > 0 ||
+                facts.target.entry.delegatedOperatorSource
+              ) {
+                throw sessionMutationTargetChanged(params.method, sessionKey);
+              }
+              Object.assign(
+                selected,
+                readPreparedTargetFacts(retained, facts.readSource, sessionKey),
+              );
+              selected.absent = false;
+            }
+            adoptCreatedChatTarget({
+              sessionId,
+              lifecycleRevision,
+              assertAdoptedEntry,
+            });
+          }
+        : undefined;
+    const response = {
+      ...publicResult,
       authorization: {
         ...authorization,
         ...(invitedSessionWriter ? { hasInvitedSessionWriter: true as const } : {}),
@@ -734,64 +791,6 @@ export async function resolveSessionMutationAuthorizationAsync({
           authorization.assertTargetCurrent(selected);
           return selected.read();
         },
-        ...(params.method === "chat.send"
-          ? {
-              adoptConcurrentSessionCreation: async ({
-                sessionKey,
-                agentId,
-                sessionId,
-                lifecycleRevision,
-                assertAdoptedEntry,
-              }) => {
-                const selected = findStorageTarget(sessionKey, agentId);
-                if (!active || !selected) {
-                  throw sessionMutationTargetChanged(params.method, sessionKey);
-                }
-                if (selected.absent) {
-                  const currentCfg = params.context.getRuntimeConfig();
-                  const retained = await prepareSessionMutationFacts({
-                    cfg: currentCfg,
-                    sessionKey: selected.storageTarget.canonicalKey,
-                    agentId: selected.storageTarget.agentId,
-                    allowMissing: true,
-                    followLifecycle: true,
-                    followTranscript: true,
-                    sessionAccessOnly,
-                  });
-                  if (!active) {
-                    retained.release();
-                    throw sessionMutationTargetChanged(params.method, sessionKey);
-                  }
-                  reads.push(retained);
-                  const facts = retained.readCurrent(currentCfg);
-                  if (
-                    !facts.target ||
-                    !isSameSessionSharingSource(
-                      { readSource: facts.readSource, storePath: facts.target.storePath },
-                      { readSource: selected.readSource, storePath: facts.target.storePath },
-                    ) ||
-                    facts.membership.size > 0 ||
-                    facts.target.entry.delegatedOperatorSource
-                  ) {
-                    throw sessionMutationTargetChanged(params.method, sessionKey);
-                  }
-                  Object.assign(
-                    selected,
-                    readPreparedTargetFacts(retained, facts.readSource, sessionKey),
-                  );
-                  selected.absent = false;
-                }
-                if (!authorization.adoptCreatedChatTarget) {
-                  throw sessionMutationTargetChanged(params.method, sessionKey);
-                }
-                authorization.adoptCreatedChatTarget({
-                  sessionId,
-                  lifecycleRevision,
-                  assertAdoptedEntry,
-                });
-              },
-            }
-          : {}),
         retain,
         retainForRun: () => ({
           ...((startsSessionRun ||
@@ -886,8 +885,12 @@ export async function resolveSessionMutationAuthorizationAsync({
             });
           }
         },
-      },
+      } satisfies SessionMutationAuthorization,
     };
+    if (adoptConcurrentSessionCreation) {
+      bindChatSendSessionAdoption(response.authorization, adoptConcurrentSessionCreation);
+    }
+    return response;
   } catch (error) {
     release();
     if (
