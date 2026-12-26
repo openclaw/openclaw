@@ -155,7 +155,7 @@ function parseLineMarkdown(text: string, tableMode: "block" | "bullets" = "block
 
 type PlainTextInsertion =
   | { position: number; text: string }
-  | { position: number; blockText: string; literal: boolean }
+  | { position: number; blockText: string; literal: boolean; sourceEnd?: number }
   | { position: number; literalText: string }
   | { position: number; message: FlexMessage };
 
@@ -285,7 +285,10 @@ function projectPlainText(
           if (value) {
             parts.push({ text: value, literal: !block || insertion.literal });
           }
-          output = padding;
+          output =
+            block && insertion.sourceEnd !== undefined && ir.text[insertion.sourceEnd] === "\n"
+              ? "\n"
+              : padding;
         } else if (onSegment) {
           flushText();
           onSegment({ type: "flex", message: insertion.message });
@@ -554,12 +557,18 @@ export function processLineMessage(
   }
 
   for (const span of codeSpans) {
-    const code = ir.text.slice(span.start, span.end).replace(/\n$/u, "");
-    if (!code.trim()) {
+    const code = ir.text.slice(span.start, span.end);
+    const cardCode = code.trimEnd();
+    if (!cardCode) {
       continue;
     }
-    if (code.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
-      plainTextInsertions.push({ position: span.start, blockText: code, literal: true });
+    if (cardCode.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
+      plainTextInsertions.push({
+        position: span.start,
+        sourceEnd: span.end,
+        blockText: code.replace(/\n$/u, ""),
+        literal: true,
+      });
       continue;
     }
     const titleText = span.language ? `Code (${span.language})` : "Code";
@@ -573,7 +582,7 @@ export function processLineMessage(
             cardText(titleText, { weight: "bold", size: "sm", color: "#666666" }),
             cardBox(
               "vertical",
-              [cardText(code.trimEnd(), { size: "xs", color: "#333333", wrap: true })],
+              [cardText(cardCode, { size: "xs", color: "#333333", wrap: true })],
               {
                 backgroundColor: "#F5F5F5",
                 paddingAll: "md",

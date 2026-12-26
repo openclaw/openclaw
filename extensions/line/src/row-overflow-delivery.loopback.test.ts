@@ -303,6 +303,41 @@ it.each([
   }
 });
 
+it.each([
+  [2000, "  ", "flex"],
+  [2000, "\n\n", "flex"],
+  [2001, "  \n\n", "text"],
+] as const)(
+  "uses the displayed %i-unit fence body for card eligibility with suffix %j",
+  async (size, suffix, kind) => {
+    const displayed = "x".repeat(size);
+    const literal = displayed + suffix;
+    const text = "```ts\n" + literal + "\n```\n\nAfter";
+    await deliverLineAutoReply({
+      ...baseDeliveryParams,
+      cfg: LINE_TEST_CFG,
+      payload: { text },
+      lineData: {},
+    });
+    expect(requests.map(({ path }) => path)).toEqual(["/v2/bot/message/reply"]);
+    const messages = requests[0]?.body.messages ?? [];
+    if (kind === "flex") {
+      expect(messages).toMatchObject([
+        {
+          type: "flex",
+          contents: {
+            body: { contents: [{ text: "Code (ts)" }, { contents: [{ text: displayed }] }] },
+          },
+        },
+        { type: "text", text: "After" },
+      ]);
+    } else {
+      expect(messages.every((message) => message.type === "text")).toBe(true);
+      expect(messages.map((message) => message.text).join("")).toBe(literal + "\n\nAfter");
+    }
+  },
+);
+
 it("trims a prose push chunk even when a later table retains code spaces", async () => {
   const prose = "p".repeat(4995);
   const table = ["| ID | Value |", "|---|---|", ...Array(13).fill("| next | `  go  ` |")].join(
