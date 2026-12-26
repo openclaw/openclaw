@@ -12,6 +12,7 @@ import { downloadMacGatewayRelease, TemporaryMacDownloadError } from "./mac-gate
 import type { DesktopComputerLease } from "./managed-linux.js";
 
 const appName = "OpenClawGatewayDesktop.app";
+const helperFolder = "Application Support/OpenClaw/GatewayDesktop";
 const identity =
   'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FWJYW4S8P8"';
 const run = promisify(execFile);
@@ -35,6 +36,9 @@ const guidance = {
   download: "Check the Gateway Mac’s network connection and retry desktop setup.",
   install:
     "The matching signed OpenClaw Gateway Desktop helper is missing or could not be verified. Update OpenClaw on the Gateway Mac and retry.",
+  get cached() {
+    return `Could not verify the installed OpenClaw Gateway Desktop helper. Retry first. If this persists, stop using desktop control on the Gateway Mac. In Finder, hold Option and choose Go → Library. Open ${helperFolder}/${VERSION} and move only ${appName} to another folder. Do not open it. Choose Retry in Configure.`;
+  },
   startup: "The desktop helper could not start. Retry desktop setup on the Gateway Mac.",
   cleanup:
     "Could not confirm a clean desktop shutdown. Check OpenClaw Gateway Desktop on the Gateway Mac and retry setup.",
@@ -111,7 +115,7 @@ async function install(options: Options | ProvisionOptions, home: string, allowI
   if (!/^\d+\.\d+\.\d+[a-zA-Z0-9.+-]*$/.test(VERSION)) {
     throw new Error("Invalid Gateway desktop version");
   }
-  const parent = path.join(home, "Library/Application Support/OpenClaw/GatewayDesktop", VERSION);
+  const parent = path.join(home, "Library", helperFolder, VERSION);
   const app = path.join(parent, appName);
   const { signal } = options;
   const exists = await fs.lstat(app).then(
@@ -173,7 +177,14 @@ async function install(options: Options | ProvisionOptions, home: string, allowI
     }
   }
   check(options);
-  await verify(app, signal);
+  try {
+    await verify(app, signal);
+  } catch (error) {
+    if (exists && "interactive" in options && options.interactive) {
+      throw new MacGatewayDesktopError("cached");
+    }
+    throw error;
+  }
   return app;
 }
 
@@ -338,6 +349,9 @@ async function prepare(options: Options | ProvisionOptions, home: string, allowI
   check(options);
   const app = await install(options, home, allowInstall).catch((error: unknown) => {
     check(options);
+    if (error instanceof MacGatewayDesktopError) {
+      throw error;
+    }
     throw new MacGatewayDesktopError(
       error instanceof TemporaryMacDownloadError ? "download" : "install",
     );

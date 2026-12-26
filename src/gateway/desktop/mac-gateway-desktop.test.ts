@@ -782,9 +782,38 @@ it.each(["identity", "version", "notarization"])(
     expect(mac.cleanup).toHaveBeenCalledOnce();
   },
 );
-it("never starts an unverifiable app", async () => {
+it("guides recovery without starting or replacing an unverifiable installed helper", async () => {
+  const { options } = fixture(JSON.stringify(endpoint), JSON.stringify(endpoint));
+  const app = endpoint.binaryPath.split("/Contents/")[0]!;
+  mac.installed.add(bundled);
   mac.run.mockRejectedValueOnce(new Error("untrusted-fixture"));
-  await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toMatchObject({
+  const failure = await acquireMacGatewayDesktop(options).catch((error: unknown) => error);
+  expect(failure).toMatchObject({
+    message: expect.stringContaining("Application Support/OpenClaw/GatewayDesktop/2026.12.20"),
+  });
+  expect(String(failure)).toContain("OpenClawGatewayDesktop.app");
+  expect(String(failure)).not.toMatch(/untrusted-fixture|Users|Update OpenClaw/u);
+  expect(mac.spawn).not.toHaveBeenCalled();
+  expect(mac.rename).not.toHaveBeenCalled();
+  expect(mac.cleanup).not.toHaveBeenCalled();
+
+  mac.installed.delete(app);
+  mac.rename.mockImplementationOnce(async (_source: string, destination: string) => {
+    mac.installed.add(destination);
+  });
+  await (await acquireMacGatewayDesktop(options)).release();
+  await (await acquireMacGatewayDesktop({ ...options, interactive: false })).release();
+  expect(mac.rename).toHaveBeenCalledOnce();
+  expect(mac.fetch).not.toHaveBeenCalled();
+  expect(
+    mac.run.mock.calls.filter(([cmd]) => cmd === "/usr/sbin/spctl").map(([, args]) => args.at(-1)),
+  ).toEqual([bundled, mac.rename.mock.calls[0]?.[0], app]);
+});
+it("never starts an unverifiable app during passive acquisition", async () => {
+  mac.run.mockRejectedValueOnce(new Error("untrusted-fixture"));
+  await expect(
+    acquireMacGatewayDesktop({ ...fixture().options, interactive: false }),
+  ).rejects.toMatchObject({
     reason: "install",
     message: expect.stringMatching(
       /^COMPUTER_DRIVER_UNAVAILABLE: The matching signed .*Update OpenClaw on the Gateway Mac and retry[.]$/u,
