@@ -74,11 +74,13 @@ export function projectTranscriptRecovery(
           : { status: "loaded", markdown, message, revision: revision + 1 },
       );
       const source = message
-        ? props.messages.find(
-            (entry) =>
-              asNullableRecord(entry)?.role === "assistant" &&
-              resolveCappedMessageId(entry, "assistant") === messageId,
-          )
+        ? props.messages.find((entry) => {
+            const role = asNullableRecord(entry)?.role;
+            return (
+              (role === "assistant" || role === "user") &&
+              resolveCappedMessageId(entry, role) === messageId
+            );
+          })
         : undefined;
       if (message && source) {
         const { openclawResponsesInputReplay: _replay, ...display } = message;
@@ -94,10 +96,15 @@ export function projectTranscriptRecovery(
       sessionKey: props.sessionKey,
       ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
       messageId,
-      ...(props.messages.some(
-        (message) =>
-          resolveSourceMessageId(message) === messageId &&
-          asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.reason === "oversized",
+      ...([...props.messages, ...(props.pendingInputs ?? []).map((input) => input.message)].some(
+        (message) => {
+          const record = asNullableRecord(message);
+          return (
+            resolveSourceMessageId(message) === messageId &&
+            (record?.role === "user" ||
+              asNullableRecord(record?.["__openclaw"])?.reason === "oversized")
+          );
+        },
       )
         ? { maxChars: CHAT_MESSAGE_MAX_CHARS }
         : {}),

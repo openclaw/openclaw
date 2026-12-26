@@ -114,7 +114,13 @@ describe("message action projections", () => {
       cappedMeta,
       { fullId: "msg-1", markdown: indented, expanded: indented },
     ],
-    ["capped user", "user", "Preview\n...(truncated)...", cappedMeta, { onReply: true }],
+    [
+      "capped user",
+      "user",
+      "Preview\n...(truncated)...",
+      cappedMeta,
+      { fullId: "msg-1", expanded: "<think>literal user input</think>", onReply: true },
+    ],
     [
       "accepted input",
       "user",
@@ -182,7 +188,7 @@ describe("message action projections", () => {
         });
         expect(loaded?.fullMessage?.messageId).toBe(entry.fullId);
         expect(loaded?.markdown).toBe(markdown);
-        if (entry.role === "user") {
+        if (entry.fullId?.startsWith("pending:")) {
           expect(loaded?.replyTarget).toBeUndefined();
           expect(persistedMessageEntryId(message)).toBeNull();
         } else if (entry.onReply) {

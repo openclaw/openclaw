@@ -1,5 +1,8 @@
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import {
+  normalizeMessage,
+  normalizeRoleForGrouping,
+} from "../../../lib/chat/message-normalizer.ts";
 import { isSameOriginMediaRoute, labelForMediaPath } from "../../../lib/media-file-extension.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
@@ -70,7 +73,8 @@ export function projectTranscriptAttachments(
     const normalized = normalizeMessage(row.message);
     omittedMedia ||=
       normalized.content.some((item) => item.type === "omitted_media") ||
-      Boolean(resolveCappedMessageId(row.message, normalized.role));
+      (normalizeRoleForGrouping(normalized.role) === "assistant" &&
+        Boolean(resolveCappedMessageId(row.message, normalized.role)));
     const media = projectMessageMedia(row.message, normalized.content);
     const timestamp = rawMessageTimestamp(row.message) ?? undefined;
     if (media.nextPairingQrExpiresAt !== undefined) {

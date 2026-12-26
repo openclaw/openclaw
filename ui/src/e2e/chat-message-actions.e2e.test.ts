@@ -385,7 +385,10 @@ suite.define(() => {
           reason: "oversized",
         });
       const gateway = await installMockGateway(page, {
-        deferredMethods: ["chat.message.get"],
+        deferredRequests: ["assistant-full-message", "oversized-user"].map((messageId) => ({
+          method: "chat.message.get",
+          match: { messageId },
+        })),
         historyMessages: [
           historyMessage("assistant", messageText, "assistant-action-proof", 1, 0),
           historyMessage(
@@ -522,7 +525,8 @@ suite.define(() => {
       const fullTextGroup = fullTextBubble.locator(
         "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' chat-group ')]",
       );
-      await gateway.waitForRequest("chat.message.get");
+      const assistantRequest = { match: { messageId: "assistant-full-message" } };
+      await gateway.waitForRequest("chat.message.get", assistantRequest);
       await pollText(fullTextBubble.locator(".chat-text")).toContain(oversizedNotice);
       expect(await fullTextBubble.getAttribute("data-message-text")).toBe(oversizedNotice);
       expect(await page.locator("body").textContent()).not.toContain(rawOversizedMarker);
@@ -532,10 +536,11 @@ suite.define(() => {
       await contextAction(fullTextBubble, "Reply to message");
       await replyText(fullTextReplyPreview).toBe(oversizedNotice);
       await fullTextReplyPreview.getByRole("button", { name: "Cancel reply" }).click();
-      await gateway.resolveDeferred("chat.message.get", {
-        ok: true,
-        message: { role: "assistant", content: fullAssistantContent },
-      });
+      await gateway.resolveDeferred(
+        "chat.message.get",
+        { ok: true, message: { role: "assistant", content: fullAssistantContent } },
+        assistantRequest,
+      );
       const fullTail = fullTextBubble.getByRole("heading", { name: "Final verification" });
       await fullTail.waitFor({ state: "visible" });
       expect(await fullTextBubble.getByRole("button", { name: "Show more" }).count()).toBe(0);
@@ -556,6 +561,19 @@ suite.define(() => {
       const userOversizedBubble = page.locator('.chat-bubble[data-entry-id="oversized-user"]');
       expect(await userOversizedBubble.getAttribute("data-message-text")).toBe(oversizedNotice);
       await pollText(userOversizedBubble.locator(".chat-text")).toContain(oversizedNotice);
+      const userRequest = { match: { messageId: "oversized-user" } };
+      await gateway.waitForRequest("chat.message.get", userRequest);
+      const fullUserContent = `${"Pasted log line.\n".repeat(800)}USER_LOG_END`;
+      await gateway.resolveDeferred(
+        "chat.message.get",
+        { ok: true, message: { role: "user", content: fullUserContent } },
+        userRequest,
+      );
+      await expect
+        .poll(() => userOversizedBubble.getAttribute("data-message-text"))
+        .toBe(fullUserContent);
+      await contextAction(userOversizedBubble, "Copy as markdown");
+      await expectClipboard(page, fullUserContent);
 
       const activitySummary = page.locator(".chat-activity-group__summary").last();
       await activitySummary.click();
@@ -587,6 +605,6 @@ suite.define(() => {
       await fullTextReplyPreview.getByRole("button", { name: "Cancel reply" }).click();
 
       await fullTail.scrollIntoViewIfNeeded();
-      expect(await gateway.getRequests("chat.message.get")).toHaveLength(1);
+      expect(await gateway.getRequests("chat.message.get")).toHaveLength(2);
     }));
 });
