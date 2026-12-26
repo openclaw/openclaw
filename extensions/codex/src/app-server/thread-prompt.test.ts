@@ -246,6 +246,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     [true, false, true, false],
     [true, true, false, false],
     [true, false, false, true],
+    [false, false, false, true],
   ] as const)(
     "selects discovery (JavaScript: %s, code-only: %s, restricted: %s, large: %s)",
     (enabled, codeOnly, restricted, large) => {
@@ -285,7 +286,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
           expect(instructions).not.toContain(name);
         }
       } else {
-        expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
+        expect(instructions).toContain("ALL_TOOLS");
         expect(instructions).toContain(large ? "svc0" : "openclaw.dashboard");
       }
       if (large) {
