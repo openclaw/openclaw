@@ -197,7 +197,7 @@ async function connectRecovery() {
   return { ...recovery, socket };
 }
 const healthProbes = (socket: MockWebSocket) =>
-  socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health");
+  socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health.ping");
 
 it.each(["visibility", "focus"])(
   "probes a recently active open socket on %s and confirms silence before retiring it",
@@ -216,7 +216,7 @@ it.each(["visibility", "focus"])(
     await vi.advanceTimersByTimeAsync(0);
     const probes = healthProbes(socket);
     expect(probes).toHaveLength(1);
-    expect(probes[0].params).toEqual({ probe: false });
+    expect(probes[0].params).toBeUndefined();
     await vi.advanceTimersByTimeAsync(4_999);
     window.dispatchEvent(new FocusEvent("focus"));
     expect(healthProbes(socket)).toHaveLength(1);
