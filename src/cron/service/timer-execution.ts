@@ -3,12 +3,12 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { cronHostRefusal } from "../host-refusal.js";
 import {
   assertCronOccurrenceHumanOwner,
   CronHumanOwnerUnavailableError,
-  resolveCronOwnerTransferRecoveryError,
+  resolveCronOwnerTransferError,
 } from "../human-owner.js";
-import { cronOperatorSourceRefusal } from "../operator-source-error.js";
 import { readDefaultProactiveJobReceiptsByKeyAsync } from "../proactive-job-receipt.js";
 import { isProactiveJobMigrationPending } from "../proactive-job-receipt.kernel.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
@@ -60,9 +60,16 @@ export async function executeJobCore(
   if (abortSignal?.aborted) {
     return resolveAbortError();
   }
-  const ownerTransferError = resolveCronOwnerTransferRecoveryError(job);
-  if (ownerTransferError) {
-    return { status: "error", error: ownerTransferError, executionStarted: false };
+  const transferError = resolveCronOwnerTransferError(job);
+  if (transferError) {
+    return { status: "error", error: transferError, executionStarted: false };
+  }
+  if (job.openClawIdSuspension) {
+    return {
+      status: "error",
+      error: "Reauthorize this automation after the OpenClaw ID reset.",
+      executionStarted: false,
+    };
   }
   const executionBlockReason = describeCronHostExecutionRestriction(
     job,
@@ -320,7 +327,7 @@ export async function executeJobCore(
         streamBatch: options?.streamBatch,
         abortSignal,
         executionIdentity: options?.executionIdentity,
-      }).catch(cronOperatorSourceRefusal);
+      }).catch(cronHostRefusal);
       sessionPreparation?.notices.assertCurrent();
       if (abortSignal?.aborted) {
         return resolveAbortError();
@@ -454,7 +461,7 @@ export async function executeJobCore(
       occurrence,
       abortSignal,
       options,
-    ).catch(cronOperatorSourceRefusal);
+    ).catch(cronHostRefusal);
     return triggerEval ? { ...result, triggerEval } : result;
   } finally {
     occurrence?.release();

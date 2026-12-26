@@ -17,7 +17,7 @@ import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../../cron/inference-binding.js";
-import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
+import { cronOwnerAuthContext } from "../../cron/owner-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -463,9 +463,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         isNewSession,
         assertCommitAllowed: assertPreparationActive,
         requesterProfileId: readSessionInputProfileId(ctx),
-        ...transferredCronAuthContext(
+        ...cronOwnerAuthContext(
           job,
-          opts?.operatorAuthority,
           preparedSessionState.sessionEntry,
           authSessionKey,
           selectedProfileId,

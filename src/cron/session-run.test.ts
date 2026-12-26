@@ -2,7 +2,6 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -10,8 +9,6 @@ import type {
 import type * as SessionHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import type { RestoredGatewayOperatorAuthority } from "../gateway/operator-run-recovery.js";
-import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { prepareAutomationSystemEvents } from "../infra/system-events.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
@@ -29,7 +26,6 @@ const fixture = vi.hoisted(() => ({
   enqueue: vi.fn<typeof SessionHandoff.enqueueSessionEventForHost>(),
   delivery:
     vi.fn<typeof import("./isolated-agent/run-delivery-trace.js").resolveCronDeliveryContext>(),
-  restore: vi.fn<typeof import("../gateway/cron-operator-source.js").restoreCronOperatorSource>(),
   readScratch: vi.fn<typeof import("./scratch-read.js").readCronScratchSnapshot>(),
 }));
 
@@ -44,10 +40,6 @@ vi.mock("../config/config.js", () => ({ getRuntimeConfig: () => fixture.config }
 vi.mock("./isolated-agent/run-delivery-trace.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./isolated-agent/run-delivery-trace.js")>()),
   resolveCronDeliveryContext: fixture.delivery,
-}));
-// mock-isolation: The restoration boundary supplies an independently revocable source lease.
-vi.mock("../gateway/cron-operator-source.js", () => ({
-  restoreCronOperatorSource: fixture.restore,
 }));
 // mock-isolation: These receipt/prompt contracts use a job with no saved scratch.
 vi.mock("./scratch-read.js", () => ({ readCronScratchSnapshot: fixture.readScratch }));
@@ -114,39 +106,9 @@ function input(): Parameters<typeof runCronSessionTurn>[0] {
         sessionTarget: "session:agent:main:scheduled",
         delivery: { mode: "none" },
       }),
-      operatorSource: {
-        executionRevision: "original-definition",
-        source: {
-          version: 1,
-          agentId: "main",
-          ...target,
-          sourceRunId: "original-request",
-          snapshot: operatorRecoverySnapshotFixture("requester", "original-grant", {
-            sourceIngress: "control-ui",
-            automationAdmin: true,
-          }),
-        },
-      },
     },
     prepare: vi.fn(async () => {}),
     assertCurrent: vi.fn(() => {}),
-  };
-}
-
-function restoredSource(): RestoredGatewayOperatorAuthority {
-  return {
-    authority: createTestOperatorAuthority({
-      profileId: "requester",
-      scopes: ["operator.read"],
-    }),
-    authenticatedUserProfile: {
-      profileId: "requester",
-      displayName: null,
-      avatarRevision: "0",
-      hasAvatar: false,
-      updatedAt: 0,
-    },
-    release: vi.fn(),
   };
 }
 
@@ -493,7 +455,6 @@ describe("scheduled session execution custody", () => {
   ] as const)(
     "preserves $reason precedence over provider $errorReason",
     async ({ reason, errorReason, expected }) => {
-      fixture.restore.mockResolvedValue(restoredSource());
       fixture.enqueue.mockReturnValue(
         receipt(
           Promise.resolve({
@@ -558,9 +519,7 @@ describe("scheduled session execution custody", () => {
     }
   });
 
-  it("retains the restored source after acceptance until the controller settles", async () => {
-    const source = restoredSource();
-    fixture.restore.mockResolvedValue(source);
+  it("reports the accepted turn once the controller settles", async () => {
     const accepted = createDeferred<{ ok: true }>();
     const { terminal, enqueued } = captureSession(accepted.promise);
     const onExecutionStarted = vi.fn();
@@ -572,8 +531,6 @@ describe("scheduled session execution custody", () => {
     );
     accepted.resolve({ ok: true });
     await accepted.promise;
-    expect(source.release).not.toHaveBeenCalled();
-    expect(options.scheduledAutomation?.operatorAuthority).toBe(source.authority);
     expect(options.scheduledAutomation?.admissionSource).toBe("requester-schedule");
     options.scheduledAutomation?.onExecutionStarted?.({
       runId: "scheduled-run",
@@ -594,40 +551,13 @@ describe("scheduled session execution custody", () => {
       sessionKey: "agent:main:scheduled",
       nextCheck: { delayMs: 120_000 },
     });
-    expect(source.release).toHaveBeenCalledOnce();
     expect(onExecutionStarted).toHaveBeenCalledOnce();
   });
 
-  it.each(["failed", "cancelled"] as const)(
-    "records controller %s as error and releases the restored source",
-    async (status) => {
-      const source = restoredSource();
-      fixture.restore.mockResolvedValue(source);
-      fixture.enqueue.mockReturnValue(
-        receipt(Promise.resolve({ status, executionStarted: false, delivered: false })),
-      );
-      await expect(runCronSessionTurn(input())).resolves.toMatchObject({ status: "error" });
-      expect(source.release).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("refuses an occurrence stopped while source restoration was awaited", async () => {
-    const source = restoredSource();
-    const restoring = createDeferred();
-    const restored = createDeferred<RestoredGatewayOperatorAuthority>();
-    fixture.restore.mockImplementation(() => {
-      restoring.resolve();
-      return restored.promise;
-    });
-    const params = input();
-    const run = runCronSessionTurn(params);
-    await awaitGateBeforeSettlement(restoring.promise, run, "settled before restoring source");
-    vi.mocked(params.assertCurrent).mockImplementation(() => {
-      throw new Error("scheduled occurrence stopped");
-    });
-    restored.resolve(source);
-    await expect(run).rejects.toThrow("scheduled occurrence stopped");
-    expect(fixture.enqueue).not.toHaveBeenCalled();
-    expect(source.release).toHaveBeenCalledOnce();
+  it.each(["failed", "cancelled"] as const)("records controller %s as error", async (status) => {
+    fixture.enqueue.mockReturnValue(
+      receipt(Promise.resolve({ status, executionStarted: false, delivered: false })),
+    );
+    await expect(runCronSessionTurn(input())).resolves.toMatchObject({ status: "error" });
   });
 });

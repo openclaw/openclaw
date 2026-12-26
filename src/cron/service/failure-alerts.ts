@@ -33,7 +33,7 @@ import {
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
-import { cronRefusalHashInput } from "../operator-source-error.js";
+import { cronRefusalHashInput } from "../host-refusal.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
@@ -704,9 +704,7 @@ function buildFailureAlertPayload(params: {
       ? [ONE_TIME_RUN_ENDED]
       : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
-    ...(params.status === "error" &&
-    params.route.mode !== "webhook" &&
-    refusal !== "automation-gateway-secret-changed"
+    ...(params.status === "error" && params.route.mode !== "webhook"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");

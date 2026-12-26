@@ -13,11 +13,7 @@ import {
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
-import { runCronCommandUnderSource } from "./cron-command-source.js";
-import {
-  setOpenClawIdTunnelPrincipalLookup,
-  type OpenClawIdTunnelPrincipal,
-} from "./openclaw-id/tunnel-principal.js";
+import { runCronHostCommand } from "./cron-host-process.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { handleUsersSetRole } from "./server-methods/users-role.js";
@@ -26,11 +22,6 @@ import {
   createOperatorClient,
 } from "./server-plugin-in-process-dispatch.test-support.js";
 
-const device: OpenClawIdTunnelPrincipal = {
-  kind: "owner",
-  peerKey: `iroh:${"de".repeat(32)}`,
-  authority: { clawId: "command-claw", rootPub: "command-root", listedSeq: 1 },
-};
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 it("refuses the next saved command when its requester now requires a sandbox", async () => {
@@ -65,7 +56,7 @@ it("refuses the next saved command when its requester now requires a sandbox", a
         [["users.setRole", "operator.admin", "users", handleUsersSetRole]],
         () => cfg,
       );
-      const { snapshot } = await recoveryFixture(stateDir, requester.id, {
+      await recoveryFixture(stateDir, requester.id, {
         context,
         config: cfg,
         tokenlessDevice: true,
@@ -79,7 +70,7 @@ it("refuses the next saved command when its requester now requires a sandbox", a
         log: silent,
         enqueueSystemEvent: () => {},
         runIsolatedAgentJob: async () => ({ status: "ok" }),
-        runCommandJob: (params) => runCronCommandUnderSource(params, () => context),
+        runCommandJob: (params) => runCronHostCommand(params, () => context),
       });
       context.cron = cron;
       const marker = path.join(stateDir, "command-ran");
@@ -101,13 +92,7 @@ it("refuses the next saved command when its requester now requires a sandbox", a
       };
       try {
         const saved = await cron.add(definition, {
-          operatorSource: {
-            version: 1,
-            kind: "gateway",
-            agentId: "main",
-            sourceRunId: "command-creation",
-            snapshot,
-          },
+          saver: { profileId: requester.id },
         });
         await cron.run(saved.id, "force");
         expect(fs.readFileSync(marker, "utf8")).toBe("x");
@@ -139,21 +124,14 @@ it("refuses the next saved command when its requester now requires a sandbox", a
   );
 });
 
-it.each(["source removal", "named-person Stop"] as const)(
-  "applies %s to a real admitted Cron command",
-  async (change) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const peers = new Map([[device.peerKey, device]]);
-      const publish = () => setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
-      publish();
+it("stops a running command with its owner's work", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
       const context = createContext();
       const resolveGatewayContext = () => context;
       context.resolveGatewayContext = resolveGatewayContext;
       const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
-      const { snapshot } = await recoveryFixture(stateDir, profile.id, {
-        context,
-        openclawIdPrincipal: device,
-      });
       const cron = new CronService({
         storePath: path.join(stateDir, "cron", "jobs.json"),
         scheduler: createTestGatewayScheduler(),
@@ -162,7 +140,7 @@ it.each(["source removal", "named-person Stop"] as const)(
         log: silent,
         enqueueSystemEvent: () => {},
         runIsolatedAgentJob: async () => ({ status: "ok" }),
-        runCommandJob: (params) => runCronCommandUnderSource(params, resolveGatewayContext),
+        runCommandJob: (params) => runCronHostCommand(params, resolveGatewayContext),
       });
       context.cron = cron;
       const ran = path.join(stateDir, "command-ran");
@@ -183,15 +161,7 @@ it.each(["source removal", "named-person Stop"] as const)(
               timeoutSeconds: 60,
             },
           },
-          {
-            operatorSource: {
-              version: 1,
-              kind: "gateway",
-              agentId: "main",
-              sourceRunId: "turn",
-              snapshot,
-            },
-          },
+          { saver: { profileId: profile.id } },
         );
       try {
         const once = await add(`require("node:fs").appendFileSync(${JSON.stringify(ran)}, "x")`);
@@ -207,40 +177,21 @@ it.each(["source removal", "named-person Stop"] as const)(
         );
         const running = cron.run(held.id, "force");
         await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), { timeout: 15_000 });
-        if (change === "named-person Stop") {
-          await stopWorkStartedBy(context, {
-            profileId: profile.id,
-            stopReason: "access-reduced",
-          });
-        } else {
-          peers.delete(device.peerKey);
-          publish();
-        }
+        await stopWorkStartedBy(context, {
+          profileId: profile.id,
+          stopReason: "access-reduced",
+        });
         fs.writeFileSync(release, "go");
         await running;
-        expect(cron.getJob(held.id)?.state.lastRunStatus).toBe(
-          change === "named-person Stop" ? "error" : "ok",
-        );
-        expect(fs.readFileSync(ran, "utf8")).toBe(change === "named-person Stop" ? "x" : "xy");
-
-        if (change === "named-person Stop") {
-          return;
-        }
-
-        await cron.run(once.id, "force");
-        expect(fs.readFileSync(ran, "utf8")).toBe("xy");
-        expect(cron.getJob(once.id)?.state).toMatchObject({
-          lastRunStatus: "error",
-          lastError: expect.stringContaining("operator authority"),
-        });
+        expect(cron.getJob(held.id)?.state.lastRunStatus).toBe("error");
+        expect(fs.readFileSync(ran, "utf8")).toBe("x");
       } finally {
         fs.writeFileSync(release, "go");
         cron.stop();
-        setOpenClawIdTunnelPrincipalLookup(undefined);
       }
-    });
-  },
-);
+    },
+  );
+});
 
 it("the role writer settles the selected direct Cron process tree and preserves another requester", async () => {
   await withOpenClawTestState(
@@ -288,7 +239,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
       for (const person of people) {
         await setCanonicalUserProfileRole(person.id, "admin");
       }
-      const sources = await Promise.all(
+      await Promise.all(
         people.map((p, i) =>
           recoveryFixture(stateDir, p.id, {
             context,
@@ -308,7 +259,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         log: silent,
         enqueueSystemEvent: () => {},
         runIsolatedAgentJob: async () => ({ status: "ok" }),
-        runCommandJob: (p) => runCronCommandUnderSource(p, () => context),
+        runCommandJob: (p) => runCronHostCommand(p, () => context),
       });
       context.cron = cron;
       const files = ["selected", "other"].map((x) => ({
@@ -337,15 +288,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
                 timeoutSeconds: 60,
               },
             },
-            {
-              operatorSource: {
-                version: 1,
-                kind: "gateway",
-                agentId: "main",
-                sourceRunId: "turn-" + i,
-                snapshot: expectDefined(sources[i], `requester ${i} source`).snapshot,
-              },
-            },
+            { saver: { profileId: expectDefined(people[i], `requester ${i}`).id } },
           );
           jobs.push(job);
           runs.push(cron.run(job.id, "force"));

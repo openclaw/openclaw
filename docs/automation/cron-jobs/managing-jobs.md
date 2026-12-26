@@ -98,8 +98,23 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
-- An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
+- An agent-turn job needs `operator.write` authority to run. If it is missing, its owner must change the job's prompt or tools while signed in with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
+
+### Who a job runs as
+
+A job belongs to the person who created it, and runs as them. It does not store their sign-in, so signing out, removing a device, or changing the Gateway token or password does not stop it.
+
+Each run checks the owner's current sign-in, role, and access-policy plugin:
+
+- If the owner's role allows less than before, the next run has less access too.
+- Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. Its access changes only when its owner changes the task itself (its prompt, tools, or command) or takes over the job; it then gets the access they are signed in with. A new schedule or description, or turning the job on or off, changes nothing. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
+- If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
+- If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
+- Limits on which models a role may use apply to conversations, not to automations. Set the job's model with `--model`.
+
+Guests cannot create or change automations. After an upgrade, jobs created by a guest, or with no known owner, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
 
 ### CLI management
 

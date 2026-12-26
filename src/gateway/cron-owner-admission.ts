@@ -1,0 +1,83 @@
+import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
+import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import { resolveScheduledRequester } from "../cron/execution-context.js";
+import { CronHostRefusalError } from "../cron/host-refusal.js";
+import {
+  assertCronOccurrenceHumanOwner,
+  CronHumanOwnerUnavailableError,
+} from "../cron/human-owner.js";
+import type { CronStoredJob } from "../cron/types.js";
+import { isAbortError } from "../infra/abort-signal.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { admitScheduledHostRequester, assertProfileSignInRemains } from "./operator-admission.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
+
+export async function admitCronHostRun(params: {
+  job: CronStoredJob;
+  context: GatewayRequestContext | undefined;
+  assertCurrent?: () => void;
+  signal?: AbortSignal;
+  sandboxed?: boolean;
+}) {
+  const { job, context } = params;
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+  };
+  const requester = resolveScheduledRequester(job);
+  if (requester.kind === "unknown") {
+    return undefined;
+  }
+  try {
+    if (!context) {
+      throw new Error("Automation host access requires its live Gateway.");
+    }
+    assertCurrent();
+    await assertCronOccurrenceHumanOwner(job);
+    await assertCronOwnerSignIn(job, context);
+    const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
+    const admission = await admitScheduledHostRequester({
+      config,
+      agentId: tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId()),
+      requester,
+      sandboxed: params.sandboxed,
+      assertCurrent,
+    });
+    noteActiveCronJobOperator(job.id, admission.profileId);
+    return { ...admission, config };
+  } catch (error) {
+    if (
+      isOperatorAuthorityUnavailable(error) ||
+      error instanceof CronHumanOwnerUnavailableError ||
+      (error instanceof GatewayDispatchUnavailableError && error.retryable) ||
+      params.signal?.aborted ||
+      isAbortError(error)
+    ) {
+      throw error;
+    }
+    throw new CronHostRefusalError(error);
+  }
+}
+
+export async function assertCronOwnerSignIn(
+  job: CronStoredJob,
+  context: GatewayRequestContext | undefined,
+): Promise<void> {
+  const requester = resolveScheduledRequester(job);
+  if (!context || requester.kind !== "profile") {
+    return;
+  }
+  try {
+    await assertProfileSignInRemains(requester.profileId, context);
+  } catch (error) {
+    if (isOperatorAuthorityUnavailable(error)) {
+      throw new CronHumanOwnerUnavailableError("access-check-unavailable", true);
+    }
+    if (error instanceof OperatorRefusalError) {
+      throw new CronHumanOwnerUnavailableError(error.refusal);
+    }
+    throw error;
+  }
+}

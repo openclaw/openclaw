@@ -643,9 +643,7 @@ export type CronAddInput = CronJobCreate;
 export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
-  | "operatorSource"
-  | "directGatewayCapture"
-  | "operatorSourceExecutionRevision"
+  | "saver"
   | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
@@ -655,14 +653,11 @@ export type CronUpdateOptions = Pick<
   | "execPolicy"
   | "streamExecApproval"
   | "streamSandbox"
-  | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
-  requireOwnerReauthorization?: true;
   reauthorizeOpenClawId?: true;
-  operatorSourceCaptured?: true;
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;

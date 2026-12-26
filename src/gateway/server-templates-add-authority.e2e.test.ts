@@ -746,12 +746,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         expect(stored).toMatchObject({
           agentId: allowed.agentId,
           enabled: false,
-          operatorSource: {
-            source: {
-              kind: "gateway",
-              snapshot: { device: { deviceId: creator.identity.deviceId } },
-            },
-          },
+          ownerProfileId: expect.any(String),
         });
         assert(stored);
         expect(stored.payload).not.toHaveProperty("model");
@@ -766,32 +761,6 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         expect(accepted.run).toMatchObject({ status: "ok" });
         expect(providerRequests).toBe(2);
         expect(await fs.readFile(effectFile, "utf8")).toBe("called\n");
-        await admin.client.request("device.token.revoke", {
-          deviceId: creator.identity.deviceId,
-          role: "operator",
-        });
-        await withinTest(author.closed, signal);
-        const refused = await run();
-        expect(
-          refused.run,
-          JSON.stringify({ providerRequests, toolEffects: await fs.readFile(effectFile, "utf8") }),
-        ).toMatchObject({
-          status: "error",
-          error: expect.stringContaining(
-            "operator authority that created this automation was refused",
-          ),
-        });
-        expect(providerErrors).toEqual([]);
-        expect(providerRequests).toBe(2);
-        expect(await fs.readFile(effectFile, "utf8")).toBe("called\n");
-        const unchanged = (await loadCronJobsStore(state.statePath("cron", "jobs.json"))).jobs.find(
-          (job) => job.id === stored.id,
-        );
-        expect(unchanged).toEqual({
-          ...stored,
-          state: unchanged?.state,
-          updatedAtMs: unchanged?.updatedAtMs,
-        });
       }
       expect(await effects(allowed, allowedWorkspace)).toMatchObject({
         agent: expect.objectContaining({}),

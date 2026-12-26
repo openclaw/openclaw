@@ -4,11 +4,8 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  readCronOperatorSnapshot,
-  resolveCronCreatorSandbox,
-} from "../../cron/operator-source-snapshot.js";
 import { createCronExecutionId } from "../../cron/run-id.js";
+import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import { cronRunAcceptance } from "../../infra/agent-run-registry.automation.js";
 import {
   execRequestAbortSignal,
@@ -354,10 +351,8 @@ export function buildSessionEventContext(params: {
   }
   const creatorSandbox =
     automation &&
-    resolveCronCreatorSandbox(params.cfg, {
+    resolveCreatorSandbox(params.cfg, {
       actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
-      snapshot: readCronOperatorSnapshot(automation.job),
-      operatorAuthority: automation.operatorAuthority,
     });
   if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
@@ -369,14 +364,14 @@ export function buildSessionEventContext(params: {
         : {}),
     };
   }
-  const operatorAuthority = automation
-    ? automation.operatorAuthority
-    : options.source === "plugin" ||
-        options.source === "exec" ||
-        options.source === "tool_handoff" ||
-        options.source === "restart" ||
-        options.source === "cron" ||
-        options.source === "cron_failure_repair"
+  const operatorAuthority =
+    !automation &&
+    (options.source === "plugin" ||
+      options.source === "exec" ||
+      options.source === "tool_handoff" ||
+      options.source === "restart" ||
+      options.source === "cron" ||
+      options.source === "cron_failure_repair")
       ? readSessionEventTargetOperatorAuthority(target)
       : undefined;
   const scheduled = readSessionEventTargetScheduledRequester(target);

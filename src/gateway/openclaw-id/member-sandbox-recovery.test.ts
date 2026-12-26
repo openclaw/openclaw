@@ -88,16 +88,8 @@ it("restored member runs and scheduled admission retain required profile sandbox
         ).not.toThrow();
         const job = makeIsolatedAgentJobFixture({
           createdActor: { type: "human", source: "profile", id: profile.id },
-          operatorSource: {
-            executionRevision: "execution-1",
-            source: {
-              kind: "gateway",
-              version: 1,
-              agentId: "main",
-              sourceRunId: "source-run",
-              snapshot: fixture.snapshot,
-            },
-          },
+          ownerProfileId: profile.id,
+          scopeLimit: ["operator.write"],
         });
         expect(
           assembleScheduledAdmissionFacts(
@@ -181,16 +173,8 @@ it.each(["isolated", "main"] as const)(
           const job: CronStoredJob = {
             ...makeCronJob({ sessionTarget, delivery: { mode: "none" } }),
             createdActor: { type: "human", source: "profile", id: profile.id },
-            operatorSource: {
-              executionRevision: "revision",
-              source: {
-                version: 1,
-                kind: "gateway",
-                agentId: "main",
-                sourceRunId: "turn",
-                snapshot: fixture.snapshot,
-              },
-            },
+            ownerProfileId: profile.id,
+            scopeLimit: ["operator.write"],
           };
           let grantId: string = grant.grantId;
           setOpenClawIdTunnelPrincipalLookup(
@@ -209,7 +193,6 @@ it.each(["isolated", "main"] as const)(
           using resources = new DisposableStack();
           const operator = await start();
           resources.defer(operator.release);
-          const operatorAuthority = operator.authority;
           grantId = "different-grant";
           const occurrence = await admitScheduledOccurrence({
             cfg,
@@ -231,7 +214,6 @@ it.each(["isolated", "main"] as const)(
                 scheduledAutomation: {
                   job,
                   occurrence,
-                  operatorAuthority,
                   admissionSource: "operator-schedule",
                   assertCurrent() {},
                 },
@@ -250,7 +232,6 @@ it.each(["isolated", "main"] as const)(
             agentId: "main",
             runId: "one",
             runSessionKey,
-            operatorAuthority,
           });
           resources.defer(minted.release);
           expect(

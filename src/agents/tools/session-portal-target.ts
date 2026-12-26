@@ -1,3 +1,4 @@
+import { readScheduledRequesterCeiling } from "../../cron/execution-context-registry.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { captureSessionPortalTarget } from "../../gateway/worker-environments/session-portal-target.js";
 import {
@@ -11,6 +12,7 @@ import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { participationAllowsTool } from "../participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
@@ -28,6 +30,7 @@ export function prepareSessionPortalToolAccess(input: {
   sessionId?: string;
   senderIsOwner?: boolean;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
+  operationalRunInstance?: OperationalRunInstanceRef;
   isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
@@ -57,7 +60,10 @@ export function prepareSessionPortalToolAccess(input: {
       operatorAuthority,
       input.isTurnTainted?.(),
     ),
-    ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
+    ...resolveOperatorScopedToolDenylist(
+      input.senderIsOwner,
+      operatorAuthority ?? readScheduledRequesterCeiling(input),
+    ),
   ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,

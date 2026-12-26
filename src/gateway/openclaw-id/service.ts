@@ -564,8 +564,6 @@ export function createOpenClawIdService(params: {
   };
 
   const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
-    const { clawId, generation } = trust.binding;
-    const lineage = trust.pendingReset?.lineage ?? { v: 2 as const, clawId, generation };
     const nodes = (trust.nodes ?? []).map((node) => node.peerKey);
     const cancelRemoteRuns = async () => {
       const effects = await getEffects();
@@ -581,7 +579,7 @@ export function createOpenClawIdService(params: {
       nodes.length
         ? getEffects()?.then((effects) => effects.removeNodePairings?.(nodes))
         : undefined,
-      params.resetScheduler?.()?.stopOpenClawIdRuns?.(lineage),
+      params.resetScheduler?.()?.stopOpenClawIdRuns?.(),
     ]);
     if (results.some((result) => result.status === "rejected")) {
       params.log.warn("openclaw-id: stopping work after unlink was not confirmed");

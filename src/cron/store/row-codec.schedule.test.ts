@@ -27,18 +27,27 @@ it.each([
   ["missing target", undefined],
   ["unsupported backend", { ...target, backendId: "ssh" }],
   ["missing session identity", { ...target, sessionId: "" }],
-  [
-    "missing grant observation",
-    { ...target, operatorSource: { kind: "gateway", snapshot: operator } },
-  ],
-  [
-    "malformed grant",
-    { ...target, operatorSource: { kind: "gateway", snapshot: { ...operator, grant: {} } } },
-  ],
 ])("rejects a persisted sandbox stream with %s", (_, streamSandbox) => {
   expect(
     decode({ ...makeCronJob({}), schedule: { ...stream, kind: "sandbox-stream" }, streamSandbox }),
   ).toBeNull();
+});
+
+it.each([
+  ["missing grant observation", operator],
+  ["malformed grant", { ...operator, grant: {} }],
+])("keeps the person and drops the login of a sandbox stream with %s", (_, snapshot) => {
+  const job = decode({
+    ...makeCronJob({}),
+    schedule: { ...stream, kind: "sandbox-stream" },
+    streamSandbox: { ...target, operatorSource: { kind: "gateway", snapshot } },
+  });
+  expect(job).toMatchObject({
+    ownerProfileId: "profile-ada",
+    scopeLimit: ["operator.write"],
+    streamSandbox: target,
+  });
+  expect(job?.streamSandbox).not.toHaveProperty("operatorSource");
 });
 
 it("requires the persisted sandbox discriminator and preserves the private target", () => {
@@ -51,7 +60,6 @@ it("requires the persisted sandbox discriminator and preserves the private targe
   const projected = project(job);
   expect(projected.streamSandbox).toEqual(target);
   expect(projected.streamSandbox).not.toBe(target);
-  expect(projected.streamSandbox?.operatorSource).not.toBe(target.operatorSource);
 });
 
 it("round-trips a paced stream without aliasing input config or runtime state", () => {
@@ -77,10 +85,13 @@ it("round-trips a paced stream without aliasing input config or runtime state", 
   expect(projected.state.triggerState).toStrictEqual(before.state.triggerState);
 });
 
-it("quarantines malformed native process authority rather than dropping its private fence", () => {
+it("disables a stream whose saved login names no person", () => {
   const native = {
     ...makeCronJob({ schedule: structuredClone(stream) }),
     streamOperatorSource: {},
   };
-  expect(decode(native)).toBeNull();
+  expect(decode(native)).toMatchObject({
+    enabled: false,
+    state: { lastError: expect.stringContaining("does not say who it belongs to") },
+  });
 });

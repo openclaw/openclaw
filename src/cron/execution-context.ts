@@ -1,14 +1,10 @@
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
-import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-scribe-scope.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
-import {
-  decodeGatewayOperatorRecoverySource,
-  type RestartRecoveryOperatorSource,
-} from "../gateway/operator-run-recovery-source.codec.js";
+import type { RestartRecoveryOperatorSource } from "../gateway/operator-run-recovery-source.codec.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
@@ -31,14 +27,22 @@ type ScheduledParentRef = ScheduledParentLink &
   Readonly<{ sessionId: string; lifecycleRevision?: string }>;
 
 export type ScheduledRequesterRef =
-  | Readonly<{ kind: "operator-source"; source: RestartRecoveryOperatorSource }>
-  | Readonly<{ kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }>
-  | Readonly<{ kind: "profile"; profileId: string }>
+  | Readonly<{
+      kind: "channel";
+      requester: CronAuthenticatedChannelRequester;
+      profileId?: string;
+      scopeLimit?: readonly string[];
+    }>
+  | Readonly<{ kind: "profile"; profileId: string; scopeLimit?: readonly string[] }>
   | Readonly<{ kind: "unknown" }>;
+
+export type SavedScheduledRequesterRef =
+  | Exclude<ScheduledRequesterRef, { kind: "unknown" }>
+  | Readonly<{ kind: "operator-source"; source: RestartRecoveryOperatorSource }>;
 
 type ParentlessScheduledPrincipal =
   | Readonly<{ kind: "unbound-parent"; parent: ScheduledParentLink }>
-  | Readonly<{ kind: "operator"; basis: "trusted-policy" | "unlinked-legacy" | "operator-source" }>
+  | Readonly<{ kind: "operator"; basis: "trusted-policy" | "unlinked-legacy" }>
   | Readonly<{ kind: "ingress"; ingress: ScheduledIngress }>;
 
 type ScheduledPrincipal =
@@ -53,13 +57,7 @@ type ScheduledPlacement = "child" | "in-session" | "detached";
 
 type ScheduledAuthority = Readonly<{
   owner: boolean;
-  basis:
-    | "operator-source"
-    | "channel-owner"
-    | "profile-role"
-    | "trusted-policy"
-    | "legacy"
-    | "none";
+  basis: "channel-owner" | "profile-role" | "trusted-policy" | "legacy" | "none";
   admissionSource?: NonNullable<AdmittedRunContext["admissionSource"]>;
 }>;
 
@@ -109,7 +107,7 @@ type ScheduledInferenceAccount =
 export type ScheduledExecutionFacts = Readonly<{
   version: 1;
   jobId: string;
-  occurrence: Readonly<{ runId: string; executionRevision: string }>;
+  occurrence: Readonly<{ runId: string }>;
   principal: ScheduledPrincipal;
   placement: ScheduledPlacement;
   authority: ScheduledAuthority;
@@ -134,7 +132,7 @@ type LiveScheduledParentRow = Readonly<{
 export type ScheduledAdmissionFacts = Readonly<{
   trigger: "cron" | "event";
   ingress?: ScheduledIngress;
-  occurrence: Readonly<{ runId: string; executionRevision: string }>;
+  occurrence: Readonly<{ runId: string }>;
   agentId: string;
   runSessionKey: string;
   agentMainSessionKey: string;
@@ -143,7 +141,7 @@ export type ScheduledAdmissionFacts = Readonly<{
   resolvedToolsAllow?: ToolGrant<readonly string[]>;
   parentRow?: ScheduledParentRowFacts;
   requesterCheck?: Readonly<{ owner: boolean }>;
-  operatorGrant?: Pick<TurnGrant, "owner">;
+  operatorGrant?: Readonly<{ owner: boolean }>;
 }>;
 
 type ScheduledParentUnavailableReason = "removed" | "archived";
@@ -166,10 +164,10 @@ type BuilderJob = Pick<
   | "owner"
   | "scheduledToolPolicy"
   | "payload"
-  | "operatorSource"
   | "sourceConversation"
   | "ownerProfileId"
   | "createdActor"
+  | "scopeLimit"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "runtimeAuthority"
@@ -179,21 +177,21 @@ type BuilderJob = Pick<
 export function resolveScheduledRequester(
   job: Pick<
     CronStoredJob,
-    "operatorSource" | "toolsAllowProvenance" | "createdActor" | "ownerProfileId"
+    "toolsAllowProvenance" | "createdActor" | "ownerProfileId" | "scopeLimit"
   >,
 ): ScheduledRequesterRef {
-  if (job.operatorSource) {
-    return {
-      kind: "operator-source",
-      source: decodeGatewayOperatorRecoverySource(job.operatorSource.source),
-    };
-  }
   const profileId = job.ownerProfileId ?? profileIdOf(job.createdActor);
+  const limit = job.scopeLimit ? { scopeLimit: job.scopeLimit } : {};
   const channelRequester = job.toolsAllowProvenance?.channelRequester;
   if (channelRequester) {
-    return { kind: "channel", requester: channelRequester, ...(profileId ? { profileId } : {}) };
+    return {
+      kind: "channel",
+      requester: channelRequester,
+      ...(profileId ? { profileId } : {}),
+      ...limit,
+    };
   }
-  return profileId ? { kind: "profile", profileId } : { kind: "unknown" };
+  return profileId ? { kind: "profile", profileId, ...limit } : { kind: "unknown" };
 }
 
 function profileIdOf(actor: SessionCreatedActor | undefined) {
@@ -212,29 +210,6 @@ export function resolveScheduledPrincipal(
     return facts.ingress
       ? { kind: "ingress", ingress: facts.ingress }
       : { error: "event-triggered runs must name their ingress" };
-  }
-  if (job.operatorSource) {
-    let source: RestartRecoveryOperatorSource;
-    try {
-      source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
-    } catch {
-      return {
-        error:
-          "stored operator source is invalid. Recreate the automation from a chat that still has access.",
-      };
-    }
-    const parent = source.kind === "gateway" ? job.sourceConversation : source;
-    if (!parent) {
-      return { kind: "operator", basis: "operator-source" };
-    }
-    return {
-      kind: "parent",
-      parent:
-        source.kind === "gateway"
-          ? parentLink(parent.sessionKey, source.agentId)
-          : { agentId: source.agentId, sessionKey: source.sessionKey },
-      requester: { kind: "operator-source", source },
-    };
   }
   const source = job.sourceConversation;
   if (source) {
@@ -281,10 +256,7 @@ function resolveAuthority(
     ...(admissionSource ? { admissionSource } : {}),
   });
   if (facts.trigger === "cron" && facts.operatorGrant) {
-    return withSource(facts.operatorGrant.owner, "operator-source");
-  }
-  if (facts.trigger === "cron" && job.operatorSource) {
-    return withSource(facts.requesterCheck?.owner === true, "operator-source");
+    return withSource(facts.operatorGrant.owner, "profile-role");
   }
   if (facts.trigger === "cron") {
     const requester = resolveScheduledRequester(job);
@@ -295,14 +267,10 @@ function resolveAuthority(
           : withSource(false, "none");
       }
     } else {
-      const owner = facts.requesterCheck?.owner === true;
-      const basis =
-        requester.kind === "operator-source"
-          ? "operator-source"
-          : requester.kind === "channel"
-            ? "channel-owner"
-            : "profile-role";
-      return withSource(owner, owner ? basis : "none");
+      return withSource(
+        facts.requesterCheck?.owner === true,
+        requester.kind === "channel" ? "channel-owner" : "profile-role",
+      );
     }
   }
   if (principal.kind === "unbound-parent" || principal.kind === "operator") {

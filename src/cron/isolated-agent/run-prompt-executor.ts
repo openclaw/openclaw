@@ -38,7 +38,10 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
-import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import {
+  resolveScheduledRunMemoryReceipt,
+  resolveScheduledRunOwner,
+} from "../execution-context-registry.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -196,12 +199,10 @@ export function createCronPromptExecutor(
       runSessionKey: params.runSessionKey,
       executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
       toolsAllow: params.agentPayload?.toolsAllow,
-      operatorAuthority: params.operatorAuthority,
     });
     const cronAdmission = prepareCronRunAdmission({
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
-      operatorAuthority: params.operatorAuthority,
       // A read-only ceiling inherited from the scheduling conversation applies to this run.
       executionGrant:
         params.cronSession.sessionEntry.permissionMode === "read-only"
@@ -654,6 +655,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      ...resolveScheduledRunOwner(scheduledExecution.result),
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,

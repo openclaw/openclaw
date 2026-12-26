@@ -1,7 +1,6 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
-import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
@@ -9,10 +8,8 @@ import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { removeSessionMember } from "../config/sessions/session-sharing-store.js";
-import { loadCronJobsStore } from "../cron/store.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
-import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { readClosedDatabase } from "./server-close.lifecycle.test-support.js";
 import * as restartResume from "./session-restart-resume.js";
@@ -47,7 +44,7 @@ it("readmits persisted participant work after restart without substituting the c
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
-      const { sender, invited, carol, providerReplies, providerRequests, state } = fixture;
+      const { sender, carol, providerReplies, providerRequests, state } = fixture;
       await withinTest(recovery.promise, signal);
       const { key, sessionId } = await sender.request<{ key: string; sessionId: string }>(
         "sessions.create",
@@ -60,85 +57,6 @@ it("readmits persisted participant work after restart without substituting the c
         { ...target, identityId: carol.id, access: "send" },
         { signal },
       );
-      let step = 0;
-      const outputs: string[] = [];
-      providerReplies.reply = (body, response) => {
-        const input = (JSON.parse(body) as { input: Array<{ type?: string; output?: string }> })
-          .input;
-        const output = input.findLast((item) => item.type === "function_call_output")?.output;
-        if (output) {
-          outputs.push(output);
-        }
-        if (step++ === 0) {
-          writeToolCall(response, "automations", {
-            action: "plan",
-            names: ["Retained invitation"],
-          });
-        } else if (step === 2) {
-          writeToolCall(response, "automations", {
-            action: "add",
-            job: {
-              name: "Retained invitation",
-              declarationKey: "status",
-              schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
-              sessionTarget: `session:${key}`,
-              wakeMode: "now",
-              payload: { kind: "agentTurn", message: "INVITATION_OCCURRENCE_PROOF" },
-              delivery: { mode: "none" },
-            },
-          });
-        } else {
-          writeOpenAiResponsesText(response, {
-            text: "Automation saved.",
-            messageId: "schedule-reply",
-            responseId: "schedule-response",
-          });
-        }
-      };
-      await invited.request(
-        "chat.send",
-        {
-          ...target,
-          message: "Create the requested one-time automation in this conversation.",
-          idempotencyKey: "participant-schedule",
-        },
-        { signal },
-      );
-      await expect(
-        sender.request("agent.wait", { runId: "participant-schedule" }, { signal }),
-      ).resolves.toMatchObject({ status: "ok" });
-      const jobs = (await loadCronJobsStore()).jobs;
-      expect(jobs, JSON.stringify(outputs)).toHaveLength(1);
-      const job = jobs[0]!;
-      expect(job.operatorSource?.source.snapshot.participationCeiling).toMatchObject({
-        profileId: carol.id,
-        sessionKey: key,
-        source: { agentId: "main" },
-      });
-      const declare = () =>
-        sender.request<{ job: { id: string }; created: boolean }>(
-          "cron.add",
-          {
-            declarationKey: "status",
-            name: "Inviter status",
-            agentId: "main",
-            owner: job.owner,
-            enabled: false,
-            schedule: job.schedule,
-            sessionTarget: `session:${key}`,
-            wakeMode: "now",
-            payload: { kind: "agentTurn", message: "INVITER_STATUS" },
-            delivery: { mode: "none" },
-          },
-          { signal },
-        );
-      const inviter = await declare();
-      expect(inviter).toMatchObject({ created: true, job: { ownerProfileId: fixture.alice.id } });
-      expect(await declare()).toMatchObject({ created: false, job: { id: inviter.job.id } });
-      const afterRetry = (await loadCronJobsStore()).jobs;
-      expect(afterRetry).toHaveLength(2);
-      expect(afterRetry.find(({ id }) => id === job.id)).toEqual(job);
-      await sender.request("cron.remove", { id: inviter.job.id }, { signal });
       const resumeReached = createDeferred();
       const queuedModel = createDeferred();
       const resumeTools: string[][] = [];
@@ -318,98 +236,6 @@ it("readmits persisted participant work after restart without substituting the c
       const history = await fixture.sender.request("chat.history", target, { signal });
       expect(JSON.stringify(history)).toContain("this run could not resume");
       expect(providerRequests).toHaveLength(beforeRestart);
-      expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
-      const activeSender = fixture.sender;
-      let lastAlertId = job.state.lastFailureNotificationId;
-      const runRefusedOccurrence = async () => {
-        const alertDelivered = createDeferred<boolean>();
-        const stopObserving = observeCronJobCommits(job.id, (jobState) => {
-          if (
-            jobState.lastFailureNotificationId &&
-            jobState.lastFailureNotificationId !== lastAlertId &&
-            jobState.lastFailureNotificationDelivered !== undefined
-          ) {
-            lastAlertId = jobState.lastFailureNotificationId;
-            alertDelivered.resolve(jobState.lastFailureNotificationDelivered);
-          }
-        });
-        try {
-          const receipt = await activeSender.request(
-            "cron.run",
-            { id: job.id, mode: "force", waitTimeoutMs: 30_000 },
-            { signal },
-          );
-          expect(receipt).toMatchObject({
-            run: { status: "error", error: expect.stringContaining("authority") },
-          });
-          expect(await withinTest(alertDelivered.promise, signal)).toBe(true);
-          return receipt;
-        } finally {
-          stopObserving();
-        }
-      };
-      const before = providerRequests.length;
-      const receipt = await runRefusedOccurrence();
-      const alertHistory = await activeSender.request("chat.history", target, { signal });
-      expect(JSON.stringify(alertHistory)).toContain(
-        String.raw`Automation \"Retained invitation\" failed`,
-      );
-      expect
-        .soft(
-          providerRequests.slice(before).map((body) => ({
-            repair: body.includes("Automation repair request from the scheduler"),
-            tools: (JSON.parse(body) as { tools: { name: string }[] }).tools.map(
-              ({ name }) => name,
-            ),
-          })),
-          "removed membership must refuse repair before the provider",
-        )
-        .toEqual([]);
-      await activeSender.request(
-        "session.members.add",
-        { ...target, identityId: carol.id, access: "send" },
-        { signal },
-      );
-      for (const access of ["read", "suggest"] as const) {
-        await activeSender.request(
-          "session.members.setAccess",
-          { ...target, identityId: carol.id, access },
-          { signal },
-        );
-        const beforeDowngrade = providerRequests.length;
-        await runRefusedOccurrence();
-        expect.soft(providerRequests.length, access).toBe(beforeDowngrade);
-      }
-      await activeSender.request(
-        "session.members.setAccess",
-        { ...target, identityId: carol.id, access: "send" },
-        { signal },
-      );
-      const resumed = await activeSender.request(
-        "cron.run",
-        { id: job.id, mode: "force", waitTimeoutMs: 30_000 },
-        { signal },
-      );
-      expect(resumed).toMatchObject({ run: { status: "ok" } });
-      expect(providerRequests.length).toBeGreaterThan(before);
-      await activeSender.request("cron.remove", { id: job.id }, { signal });
-      console.info(
-        "participation-recovery-proof",
-        JSON.stringify({
-          sessionKey: key,
-          sessionId,
-          jobId: job.id,
-          revokedInputId: inputId,
-          rootResumeInputId: rootReceipt.id,
-          rootOutcome,
-          retainedResumeProviderRequests: resumeTools.length,
-          beforeRevokedRestart: beforeRestart,
-          beforeRemovedOccurrence: before,
-          finalProviderRequests: providerRequests.length,
-          removedOccurrence: receipt,
-          regrantedOccurrence: resumed,
-        }),
-      );
     },
     {
       maxInvitedAccess: "send",

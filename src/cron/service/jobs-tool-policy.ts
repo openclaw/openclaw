@@ -1,12 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
-import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { isCronScriptClonerSource } from "../human-owner.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
 import {
@@ -15,7 +9,6 @@ import {
   resolveCronScheduledToolPolicy,
   type CronScheduledToolPolicy,
 } from "../scheduled-tool-policy.js";
-import { isCronOperatorSourceParent } from "../session-target.js";
 import {
   normalizeCronToolsAllowProvenance,
   resolveCronAuthenticatedCallerOrigin,
@@ -28,6 +21,7 @@ import type {
   CronToolsAllowExecTargetRequirement,
   CronToolsAllowProvenance,
 } from "../types.js";
+import type { CronSaver } from "./job-options.types.js";
 import { isTimeScheduledJob } from "./jobs-scheduling.js";
 import type { CronAddOptions, CronUpdateOptions } from "./state.js";
 
@@ -79,23 +73,18 @@ export function cronJobMessageActionAuthorityInputsEqual(
 }
 
 export function resolveCronJobRunRevision(job: CronStoredJob): string {
-  const {
-    operatorSource: _operatorSource,
-    description: _description,
-    displayName: _displayName,
-    ...definition
-  } = job;
+  const { description: _description, displayName: _displayName, ...definition } = job;
   return resolveCronJobConfigRevision(definition);
 }
 
 export function resolveCronRequesterExecutionRevision(job: CronStoredJob): string {
   const {
     openClawIdSuspension: _openClawIdSuspension,
-    streamOperatorSource: _streamOperatorSource,
     createdActor: _createdActor,
     ownerProfileId: _ownerProfileId,
     ownerTransferPending: _ownerTransferPending,
     toolsAllowProvenance: _toolsAllowProvenance,
+    scopeLimit: _scopeLimit,
     ...executableJob
   } = job;
   return resolveCronJobRunRevision(executableJob);
@@ -105,71 +94,11 @@ export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
-function cronRecipientSource(job: CronStoredJob, recipient: string | undefined) {
-  const sealed = job.operatorSource;
-  return recipient &&
-    !job.ownerTransferPending &&
-    !job.requiresOperatorSource &&
-    !job.runtimeAuthority &&
-    !job.runtimeAuthorityRecoveryRequired &&
-    !job.streamOperatorSource &&
-    job.schedule.kind !== "stream" &&
-    job.schedule.kind !== "on-exit" &&
-    job.payload.kind === "agentTurn" &&
-    !job.toolsAllowProvenance?.channelRequester &&
-    !job.inferenceBinding &&
-    [job.payload.model, ...(job.payload.fallbacks ?? [])].every((ref) => {
-      const pin = ref && splitTrailingAuthProfile(ref).profile;
-      return !pin || parseUserModelAuthProfileId(pin)?.ownerProfileId === recipient;
-    }) &&
-    (job.useTransferredOwnerAccount ||
-      (job.sessionTarget === "isolated" && !job.sourceConversation)) &&
-    sealed?.source.kind === "gateway" &&
-    sealed.source.snapshot.profileId === recipient
-    ? sealed
-    : undefined;
-}
-
-export function canRetainCronRecipientSource(
-  job: CronStoredJob,
-  recipient: string | undefined,
-  next = job,
-): boolean {
-  if (recipient === GATEWAY_OWNER_PROFILE_ID && job.ownerProfileId !== recipient) {
-    return false;
-  }
-  const sealed = cronRecipientSource(job, recipient);
-  return Boolean(
-    sealed &&
-    sealed.executionRevision === resolveCronOperatorExecutionRevision(job) &&
-    (next === job || sealed.executionRevision === resolveCronOperatorExecutionRevision(next)),
-  );
-}
-
-export function cronOwnerDeviceSource(job: CronStoredJob) {
-  const snapshot = job.operatorSource?.source.snapshot;
-  return snapshot?.openclawIdPrincipal?.authority &&
-    snapshot.sourceIngress === "control-ui" &&
-    !snapshot.participationCeiling &&
-    !job.useTransferredOwnerAccount &&
-    !job.owner &&
-    !job.trigger &&
-    isTimeScheduledJob(job) &&
-    job.createdActor?.type === "human" &&
-    job.createdActor.source === "profile" &&
-    job.createdActor.id === job.ownerProfileId
-    ? cronRecipientSource(job, job.ownerProfileId)
-    : undefined;
-}
-
-export function resolveCronScriptCopyEditRevision(
-  previous: CronStoredJob,
-  next: CronStoredJob,
-): string {
+function cronTaskRevision(job: CronStoredJob, previous: CronStoredJob): string {
   return resolveCronOperatorExecutionRevision({
-    ...next,
-    name: previous.name,
-    ...(isTimeScheduledJob(previous) && isTimeScheduledJob(next)
+    ...job,
+    name: previous.payload.kind === "agentTurn" ? job.name : previous.name,
+    ...(isTimeScheduledJob(previous) && isTimeScheduledJob(job)
       ? {
           schedule: previous.schedule,
           deleteAfterRun: previous.deleteAfterRun,
@@ -181,99 +110,42 @@ export function resolveCronScriptCopyEditRevision(
   });
 }
 
-export function reconcileCronOperatorSource(params: {
+export function cronTaskChanged(previous: CronStoredJob, next: CronStoredJob): boolean {
+  return cronTaskRevision(next, previous) !== cronTaskRevision(previous, previous);
+}
+
+export function applyCronSaver(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
-  captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
-  capturedExecutionRevision?: string;
-  requestedExecutionRevision?: string;
-  defaultAgentId?: string;
+  saver: CronSaver | undefined;
 }): void {
-  const { job, previousJob } = params;
-  if (!params.captured && !previousJob?.operatorSource && !job.requiresOperatorSource) {
-    delete job.operatorSource;
+  const { job, previousJob, saver } = params;
+  const transferred = previousJob && previousJob.ownerProfileId !== job.ownerProfileId;
+  if (transferred && job.ownerProfileId && job.ownerProfileId !== saver?.profileId) {
+    job.ownerTransferPending = true;
+  }
+  if (!saver) {
     return;
   }
-  const executionRevision = resolveCronOperatorExecutionRevision(job);
-  const captured =
-    params.capturedExecutionRevision === (params.requestedExecutionRevision ?? executionRevision)
-      ? params.captured
-      : undefined;
-  const previous = previousJob?.operatorSource;
-  if (
-    job.requiresOperatorSource &&
-    job.enabled &&
-    (job.schedule.kind === "on-exit" || job.schedule.kind === "stream")
-  ) {
-    throw new TypeError(
-      "Choose a time-based schedule before enabling this script copy. Its process watcher needs separate execution authority.",
-    );
+  if (!previousJob) {
+    job.ownerProfileId = saver.profileId;
   }
-  const source = captured ?? previous?.source;
-  if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
-    if (
-      previousJob &&
-      !params.captured &&
-      (!job.enabled || job.ownerProfileId !== previousJob.ownerProfileId)
-    ) {
-      delete job.operatorSource;
-      return;
-    }
-    throw new TypeError(
-      operatorRefusalText("automation-script-source-required", "authorize this script"),
-    );
-  }
-  if (source?.kind === "gateway") {
-    if (
-      !captured &&
-      previous?.executionRevision !== executionRevision &&
-      (!previousJob?.requiresOperatorSource ||
-        previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
-    ) {
-      throw new TypeError(
-        "This automation needs current authenticated source authority for an executable edit.",
-      );
-    }
-    if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
-      throw new TypeError("The automation's authenticated source belongs to another agent.");
-    }
-    if (
-      !job.enabled &&
-      previousJob &&
-      previous &&
-      previous.executionRevision !== executionRevision &&
-      cronOwnerDeviceSource(previousJob) &&
-      isDeepStrictEqual(source, previous.source) &&
-      executionRevision === resolveCronOperatorExecutionRevision(previousJob)
-    ) {
-      job.operatorSource = previous;
-      return;
-    }
-    job.operatorSource = { source, executionRevision };
+  if (job.ownerProfileId !== saver.profileId) {
     return;
   }
-  if (
-    source &&
-    (captured || previous?.executionRevision === executionRevision) &&
-    (job.payload.kind === "agentTurn" ||
-      (source.snapshot.openclawIdPrincipal !== undefined &&
-        (job.payload.kind === "script" || job.schedule.kind === "stream"))) &&
-    job.owner?.sessionKey === source.sessionKey &&
-    ((job.scheduledToolPolicy?.mode === "account" &&
-      job.scheduledToolPolicy.ownerSessionKey === source.sessionKey) ||
-      (source.snapshot.openclawIdPrincipal !== undefined &&
-        job.schedule.kind === "stream" &&
-        job.payload.kind === "command")) &&
-    tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) === source.agentId &&
-    isCronOperatorSourceParent(job, source.sessionKey)
-  ) {
-    job.operatorSource = { source, executionRevision };
-  } else if (source?.snapshot.participationCeiling) {
-    throw new TypeError(
-      "Participant automation edits must retain authenticated execution authority.",
-    );
+  const changed =
+    !previousJob ||
+    transferred ||
+    previousJob.ownerTransferPending ||
+    cronTaskChanged(previousJob, job);
+  delete job.ownerTransferPending;
+  if (!changed) {
+    return;
+  }
+  if (saver.scopeLimit) {
+    job.scopeLimit = saver.scopeLimit;
   } else {
-    delete job.operatorSource;
+    delete job.scopeLimit;
   }
 }
 
@@ -421,10 +293,6 @@ function reconcileScheduledToolPolicy(params: {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 }): void {
   const { job } = params;
-  if (job.requiresOperatorSource) {
-    delete job.scheduledToolPolicy;
-    return;
-  }
   const current = resolveCronScheduledToolPolicy({
     toolsAllow: job.payload.toolsAllow ?? [],
     scheduledToolPolicy: job.scheduledToolPolicy,

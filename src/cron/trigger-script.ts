@@ -45,7 +45,6 @@ import { createAdmittedGatewayToolCallerIdentity } from "../agents/tools/gateway
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { restoreCronScriptOperatorSource } from "../gateway/cron-operator-source.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
@@ -63,13 +62,11 @@ import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
-import { CronOperatorSourceError } from "./operator-source-error.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
 import {
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
 } from "./scheduled-tool-policy.js";
-import { assertCronScriptToolScopes, authorizeCronScriptTools } from "./script-activation.js";
 import {
   DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
   DEFAULT_CRON_SCRIPT_TOOL_BUDGET,
@@ -491,20 +488,8 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     let mcp: CronScriptMcpTools | undefined;
     let releaseRuntime = () => {};
     try {
-      using operator = await restoreCronScriptOperatorSource(
-        params.job,
-        deps.resolveGatewayContext?.(),
-        evaluationScope,
-        params.deliveryAttemptFence,
-      );
       const { job } = params;
       const toolsAllow = resolveCronRunToolsAllow(job);
-      if (operator && !job.requiresOperatorSource) {
-        assertCronScriptToolScopes(operator.authority, toolsAllow);
-      }
-      const activation = job.requiresOperatorSource
-        ? authorizeCronScriptTools(operator?.authority, toolsAllow)
-        : undefined;
       if (params.occurrence.childParent?.sandbox === "required") {
         throw new TypeError(
           operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
@@ -514,16 +499,14 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
         agentId: job.agentId,
-        toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
-        scheduledToolPolicy: activation
-          ? activation.scheduledToolPolicy
-          : resolveCronScheduledToolPolicy({
-              toolsAllow,
-              scheduledToolPolicy: job.scheduledToolPolicy,
-              owner: job.owner,
-            }),
+        toolsAllow,
+        scheduledToolPolicy: resolveCronScheduledToolPolicy({
+          toolsAllow,
+          scheduledToolPolicy: job.scheduledToolPolicy,
+          owner: job.owner,
+        }),
         execTarget: job.toolsAllowExecTarget,
-        callerOrigin: activation ? undefined : job.toolsAllowProvenance?.callerOrigin,
+        callerOrigin: job.toolsAllowProvenance?.callerOrigin,
       };
       const { runtime, release } = await resolveCachedRuntime(request, evaluationScope, {
         cancelSignal: params.abortSignal,
@@ -536,7 +519,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runId,
         runSessionKey: runtime.context.sessionKey,
         toolsAllow: request.toolsAllow,
-        operatorAuthority: operator?.authority,
       });
       if (
         scheduledExecution.result.status === "ready" &&
@@ -551,7 +533,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       }
       admission = prepareCronRunAdmission({
         scheduledExecution,
-        operatorAuthority: operator?.authority,
         cfg: runtime.context.config,
         runId,
         agentId: runtime.context.agentId,
@@ -560,7 +541,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         deliveryAttemptFence: params.deliveryAttemptFence,
         toolsAllow: request.toolsAllow,
         scheduledToolPolicy: runtime.scheduledToolPolicy,
-        channelRequester: activation ? undefined : resolveCronAuthenticatedChannelRequester(job),
+        channelRequester: resolveCronAuthenticatedChannelRequester(job),
         executionIdentity: params.executionIdentity,
         ingressBoundary: "cron.script",
         resolveGatewayContext: deps.resolveGatewayContext,
@@ -591,14 +572,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         evaluationScope,
         assertActive,
       );
-      const senderBit = readScheduledScriptSenderBit(admitted);
-      const toolAuthority = activation
-        ? {
-            pluginExecutionAuthority: activation.authority,
-            operatorProfileId: activation.authority.profileId,
-            ...senderBit,
-          }
-        : senderBit;
+      const toolAuthority = readScheduledScriptSenderBit(admitted);
       let tools = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
         runtime.createTools(
           admitted,
@@ -658,7 +632,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
-      if (isOperatorAuthorityUnavailable(error) || error instanceof CronOperatorSourceError) {
+      if (isOperatorAuthorityUnavailable(error)) {
         throw error;
       }
       return scriptFailure(

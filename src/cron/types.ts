@@ -404,15 +404,9 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
     wasEnabled: boolean;
   };
-  requiresOperatorSource?: true;
-  pluginCommand?: PluginCommandSchedule;
-  operatorSource?: {
-    source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
-    executionRevision: string;
-    directGatewayCapture?: boolean;
-  };
+  scopeLimit?: string[];
   ownerTransferPending?: true;
-  useTransferredOwnerAccount?: true;
+  pluginCommand?: PluginCommandSchedule;
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;
   systemEventAccount?: "session";
   sourceConversation?: {
@@ -420,7 +414,6 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
     sessionId: string;
     lifecycleRevision?: string;
   };
-  streamOperatorSource?: import("./stream-operator-source.js").CronStreamOperatorSource;
   streamSandbox?: CronStreamSandboxTarget;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   createdActor?: SessionCreatedActor;

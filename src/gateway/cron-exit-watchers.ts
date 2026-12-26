@@ -1,7 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { CronHostRefusalError } from "../cron/host-refusal.js";
 import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
-import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { hasCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
@@ -37,7 +37,7 @@ export type CronExitResult = {
 
 export type CronExitWatcherHandlers = {
   getDefaultAgentId?: () => string | undefined;
-  runUnderSource?: <T>(
+  runAsOwner?: <T>(
     job: CronStoredJob,
     sourceGuard: () => void,
     run: (signal?: AbortSignal) => Promise<T>,
@@ -121,7 +121,7 @@ export function createCronExitWatchers(
     cwd: string | undefined;
     consecutiveFailures: number;
     retryJob: GatewayScheduledJob | undefined;
-    ownerBlocked?: true;
+    ownerBlockedRevision?: string;
   };
   const active = new Map<string, WatcherSlot>();
   const settlingSlots = new Set<WatcherSlot>();
@@ -287,9 +287,7 @@ export function createCronExitWatchers(
                   ) {
                     throw new Error("cron on-exit watcher no longer owns this launch");
                   }
-                  if (!slot.job.operatorSource) {
-                    assertCronHumanOwner(current);
-                  }
+                  assertCronHumanOwner(current);
                   return launch();
                 },
                 scopeKey: scopeKey(job.id),
@@ -317,12 +315,8 @@ export function createCronExitWatchers(
               signal?.removeEventListener("abort", stop);
             }
           };
-          if (slot.job.operatorSource) {
-            const runUnderSource = handlers.runUnderSource;
-            if (!runUnderSource) {
-              throw new CronOperatorSourceError("Scheduled host-process admission is unavailable");
-            }
-            exit = await runUnderSource(
+          if (handlers.runAsOwner) {
+            exit = await handlers.runAsOwner(
               slot.job,
               () => {
                 if (!owns() || slot.cancelled) {
@@ -337,7 +331,7 @@ export function createCronExitWatchers(
         } catch (err) {
           await closeScope();
           if (
-            err instanceof CronOperatorSourceError ||
+            err instanceof CronHostRefusalError ||
             (err instanceof CronHumanOwnerUnavailableError && !err.retryable)
           ) {
             if (owns() && !slot.cancelled) {
@@ -345,8 +339,8 @@ export function createCronExitWatchers(
                 { jobId: job.id, err: err.message },
                 "cron-exit: owner unavailable",
               );
+              slot.ownerBlockedRevision = resolveCronJobConfigRevision(slot.job);
               await persistWatcherState({ lastError: err.message });
-              slot.ownerBlocked = true;
             }
             return;
           }
@@ -491,8 +485,8 @@ export function createCronExitWatchers(
           slot.cwd === cwd &&
           (slot.run !== undefined ||
             (slot.job.ownerProfileId === job.ownerProfileId &&
-              (!slot.ownerBlocked ||
-                isDeepStrictEqual(slot.job.operatorSource, job.operatorSource))))
+              (slot.ownerBlockedRevision === undefined ||
+                slot.ownerBlockedRevision === resolveCronJobConfigRevision(job))))
         ) {
           slot.job = job;
           continue;
@@ -526,7 +520,7 @@ export function createCronExitWatchers(
       Array.from(
         new Set([
           ...Array.from(active.entries())
-            .filter(([, slot]) => !slot.fired && !slot.ownerBlocked)
+            .filter(([, slot]) => !slot.fired && slot.ownerBlockedRevision === undefined)
             .map(([jobId]) => jobId),
           ...Array.from(settlingSlots, (slot) => slot.job.id),
         ]),

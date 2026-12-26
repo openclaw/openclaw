@@ -16,12 +16,13 @@ const scopes = [
   "operator.read",
   "operator.sessions.read",
   "operator.sessions.write",
+  "operator.write",
   "operator.cron",
 ];
 const principal = "cron-requester@example.test";
 const createMarker = "CRON-REQUESTER-CREATE";
 const effectMarker = "CRON-REQUESTER-EFFECT";
-const ownerRefusal = "I did not run gateway. It needs the Gateway owner's authority";
+const ownerRefusal = "OpenClaw did not run gateway. It needs the Gateway owner's authority";
 const published = {
   "2026.11.5": {
     commit: "e13cf15ece9bbd969b7362927c315362c90c97ff",
@@ -34,6 +35,10 @@ const published = {
   "2026.12.8": {
     commit: "d62c5728597f6dd708ac856b25befb3f62b1fca1",
     sha256: "b16421fb6e72dc5f26d7ac09abfc711dc06b06caef06bb2fba76d28535a47bc2",
+  },
+  "2026.12.21": {
+    commit: "65b513ad40242d1357f02104f3d2a30d1681f6d6",
+    sha256: "de4f506e8d3b5377493e4a5bf1e2976df55b5b89b1c2f34edf2a320243cc124b",
   },
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -203,28 +208,17 @@ function stored(p, id) {
     };
   });
 }
-function assertUnrecorded(job, expectedProfile, enabled = true) {
+function assertCreator(job, expectedProfile, enabled = true) {
   assert.equal(job.createdActor?.type, "human");
   assert.equal(job.createdActor?.source, "profile");
   assert.equal(job.createdActor?.id, expectedProfile);
-  assert.equal(
-    job.operatorSource,
-    undefined,
-    "Published producer unexpectedly captured requester source",
-  );
   assert.equal(job.enabled, enabled);
 }
-function sourceReceipt(job, expectedProfile, granted) {
-  const source = job.operatorSource?.source;
-  assert.equal(source?.kind, "gateway");
-  assert.equal(source.snapshot.profileId, expectedProfile);
-  assert.equal(job.ownerProfileId, expectedProfile);
-  return {
-    kind: source.kind,
-    profileId: expectedProfile,
-    scopes: boundedScopes(source.snapshot.scopes, granted),
-  };
+function assertUnrecorded(job, expectedProfile, enabled = true) {
+  assertCreator(job, expectedProfile, enabled);
+  assert.equal(job.operatorSource, undefined, "Automation unexpectedly stores a login");
 }
+
 async function serve(p) {
   const observation = { producerResults: [], requests: 0, effects: 0, authorityResults: [] };
   const save = () => writeJson(p.service, observation);
@@ -503,8 +497,11 @@ async function seed(p, packageRoot) {
     const row = stored(p, result.id),
       profileId = row.createdActor?.id;
     assert.equal(typeof profileId, "string");
-    assertUnrecorded(row, profileId);
+    assertCreator(row, profileId);
     const version = readJson(path.join(packageRoot, "package.json")).version;
+    if (version !== "2026.12.21") {
+      assertUnrecorded(row, profileId);
+    }
     if (version === "2026.11.5") {
       assert.equal(row.ownerProfileId, undefined);
     } else {
@@ -565,7 +562,8 @@ async function prove(p, packageRoot) {
     assert.equal(typeof installed.buildId, "string", "Installed package buildId is missing");
     assert(installed.buildId.length > 0, "Installed package buildId is empty");
     assert.equal(client.server.buildId, installed.buildId, "Serving Gateway buildId differs");
-    assertUnrecorded(stored(p, fixture.jobId), fixture.profileId);
+    assertCreator(stored(p, fixture.jobId), fixture.profileId);
+    const limit = fixture.baseline.operatorSource?.source.snapshot.scopes;
     const loaded = await client.call("cron.get", { id: fixture.jobId });
     assert.equal(loaded.id, fixture.jobId);
     const { requests: beforeRequests, effects: beforeEffects } = readJson(p.service);
@@ -656,12 +654,11 @@ async function prove(p, packageRoot) {
     }
     assertUnrecorded(stored(p, fixture.jobId), fixture.profileId, false);
     const enabled = await setEnabled(true);
-    const retained = sourceReceipt(
-      stored(p, fixture.jobId),
-      fixture.profileId,
-      boundedScopes(enabled.granted),
-    );
-    assert.equal(stored(p, fixture.jobId).enabled, true);
+    boundedScopes(enabled.granted);
+    const retained = stored(p, fixture.jobId);
+    assertUnrecorded(retained, fixture.profileId);
+    assert.equal(retained.ownerProfileId, fixture.profileId);
+    assert.deepEqual(retained.scopeLimit, limit);
     const firstEffects = readJson(p.service).effects;
     const firstAuthority = readJson(p.service).authorityResults.length;
     const allowed = await force(client, fixture.jobId);
@@ -671,8 +668,8 @@ async function prove(p, packageRoot) {
     const firstWitness = readJson(p.service).authorityResults.slice(firstAuthority);
     assert(
       firstWitness.length > 0 &&
-        firstWitness.every((item) => item.requesterAdmitted && item.ownerDenied),
-      "First occurrence did not enforce its non-owner grant",
+        firstWitness.every((item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit)),
+      "First occurrence did not keep the access it was saved with",
     );
     const secondAuthority = readJson(p.service).authorityResults.length;
     const again = await force(client, fixture.jobId);
@@ -685,8 +682,10 @@ async function prove(p, packageRoot) {
     const secondWitness = readJson(p.service).authorityResults.slice(secondAuthority);
     assert(
       secondWitness.length > 0 &&
-        secondWitness.every((item) => item.requesterAdmitted && item.ownerDenied),
-      "Later occurrence did not enforce its non-owner grant",
+        secondWitness.every(
+          (item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit),
+        ),
+      "Later occurrence did not keep the access it was saved with",
     );
     await page.reload();
     await toggle.waitFor();
@@ -697,10 +696,11 @@ async function prove(p, packageRoot) {
     writeJson(path.join(p.artifacts, "cron-requester-result.json"), {
       baselineVersion: fixture.baselineVersion,
       jobId: fixture.jobId,
-      source: retained,
+      job: retained,
       grantedScopes: client.granted,
       uiGrants: ui.grants,
       authenticatedUiEnable: true,
+      savedLimit: limit ?? null,
       upgraded: upgraded.state,
       allowed: allowed.state,
       nextOccurrence: again.state,

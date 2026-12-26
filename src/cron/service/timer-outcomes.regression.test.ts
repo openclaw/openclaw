@@ -14,13 +14,12 @@ import {
   operatorRefusalText,
   refuseMissingCronPinnedAccount,
 } from "../../gateway/operator-refusal.js";
-import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { buildScheduledExecutionContext } from "../execution-context.js";
-import { CronOperatorSourceError } from "../operator-source-error.js";
+import { CronHostRefusalError } from "../host-refusal.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
@@ -95,7 +94,7 @@ it("keeps a command trigger's consecutive failure count when paused-parent wordi
           return {
             result: buildScheduledExecutionContext(job, {
               trigger: "cron",
-              occurrence: { runId: run.runId, executionRevision: "" },
+              occurrence: { runId: run.runId },
               agentId: run.agentId,
               runSessionKey: run.runSessionKey,
               agentMainSessionKey: "agent:main:main",
@@ -267,12 +266,12 @@ it.each(["trigger", "payload"] as const)(
   "keeps the legacy hash for a source refusal inside a typed %s failure",
   (source) => {
     const { job, apply } = outcomeFixture(startedAt);
-    const legacy = new CronOperatorSourceError(
+    const legacy = new CronHostRefusalError(
       new Error(
         "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
       ),
     ).message;
-    const current = new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message;
+    const current = new CronHostRefusalError(new OperatorRefusalError("sign-in-ended")).message;
     const details = cronScriptFailureMetadata(source, "internal_error");
     const diagnostic = " | Synthetic detail";
     const legacyError = formatCronScriptFailure(source, "internal_error", legacy + diagnostic);
@@ -347,14 +346,14 @@ it.each([
   },
   {
     name: "operator-source recovery envelope with an unrelated cause",
-    error: new CronOperatorSourceError(
+    error: new CronHostRefusalError(
       new Error("OpenClaw did not start this request. Provider unavailable."),
     ).message,
     metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
     name: "unrelated leading text before a real operator-source envelope",
-    error: "Provider failed. " + new CronOperatorSourceError(new Error(sandboxRefusal)).message,
+    error: "Provider failed. " + new CronHostRefusalError(new Error(sandboxRefusal)).message,
     metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
@@ -482,36 +481,12 @@ it("preserves a deferred one-shot restart retry through schedule maintenance", (
   expect(isRunnableJob({ job, nowMs: retryAtMs })).toBe(true);
 });
 
-const operatorSource: RestartRecoveryOperatorSource = {
-  version: 1,
-  agentId: "main",
-  sessionKey: "agent:main:watcher-owner",
-  sourceRunId: "creator-run",
-  snapshot: {
-    profileId: "fixture-operator",
-    scopes: ["operator.write"],
-    assignedRole: null,
-    githubLogin: null,
-    grant: null,
-    aliasBindingIds: [],
-    authPolicy: {
-      generation: "",
-      grantGeneration: "fixture-generation",
-      role: "operator",
-      authMethod: "token",
-    },
-    controlUiAdmin: true,
-    localOperator: false,
-    sourceIngress: "control-ui",
-  },
-};
-
 it.each(["aborted", "internal_error"] as const)(
   "a key-linked watcher whose condition ends with %s stays enabled",
   (code) => {
     const { job, apply } = outcomeFixture(startedAt, {
       trigger: { script: "return { fire: false }" },
-      operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+      ownerProfileId: "fixture-operator",
     });
     apply({
       status: "error",
@@ -1068,11 +1043,11 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
 it.each([
   { failure: "command exited with code 1", argv: [process.execPath, "-e", "process.exit(1)"] },
   { failure: "ENOENT", argv: ["openclaw-command-that-does-not-exist"] },
-])("rearms a source-bound one-shot on Enable after $failure", async ({ argv, failure }) => {
+])("rearms a one-shot on Enable after $failure", async ({ argv, failure }) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
     payload: { kind: "command", argv },
-    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    ownerProfileId: "fixture-operator",
   });
   const result = await runCronCommandJob({ job });
   expect(result.error).toContain(failure);
@@ -1095,10 +1070,10 @@ it.each([
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt + 60_000).toISOString() },
-    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    ownerProfileId: "fixture-operator",
   });
   apply(
-    { status: "error", errorClassification: { kind: "permanent" } },
+    { status: "error", errorClassification: { kind: "permanent" }, executionStarted: false },
     { scheduleMode: "preserve" },
   );
   expect(job.enabled).toBe(false);

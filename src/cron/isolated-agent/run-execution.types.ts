@@ -1,4 +1,3 @@
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { RunEntryThinkingInput } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import type { AgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
@@ -54,7 +53,6 @@ export type CronRunExecutionParams = Pick<
     | "occurrence"
   > & {
     runId: string;
-    operatorAuthority?: AdmittedRunOperatorAuthority;
     agentVerboseDefault: AgentDefaultsConfig["verboseDefault"];
     thinking: RunEntryThinkingInput;
     persistRunContinuationSession?: CronRunContinuationSession["sync"];

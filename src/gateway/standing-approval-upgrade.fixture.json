@@ -1,0 +1,261 @@
+{
+  "admin": {
+    "config": "sha256:g10EU1qMPYAAduDsN8elPHOcQJ6My5qV1onEopHLZss",
+    "definition": "sha256:C4xLN7NVtmM9jZzwbYcw5-LZONFfqiDDLMgN2y2mAYw",
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1799999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "run the backup"
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "alice"
+      },
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "old",
+          "snapshot": {
+            "profileId": "alice",
+            "scopes": [
+              "operator.admin"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "removed-device"
+          }
+        },
+        "executionRevision": "old"
+      },
+      "delivery": {
+        "mode": "announce"
+      },
+      "state": {}
+    }
+  },
+  "limited": {
+    "config": "sha256:jfnAQYmyQQSJAsveKqBQz2FMLAJEUfTy7KCp1S21JAA",
+    "definition": "sha256:sZC0WbekMb4IHiehG-0t698qptwDm42Y0o-moCHdLNQ",
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1799999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "run the backup"
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "alice"
+      },
+      "ownerProfileId": "alice",
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "old",
+          "snapshot": {
+            "profileId": "alice",
+            "scopes": [
+              "operator.read",
+              "operator.write"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "removed-device"
+          }
+        },
+        "executionRevision": "old"
+      },
+      "delivery": {
+        "mode": "announce"
+      },
+      "state": {}
+    }
+  },
+  "loginOnly": {
+    "config": "sha256:b_OLqTZcOoL-wuo33h7CH8eAmqxgyh9nYBNWMWqemeU",
+    "definition": "sha256:OaSLEFFa3zTtx9OEiCKE3JBRL_z7dJojrsJfizfbjBo",
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1799999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "run the backup"
+      },
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "old",
+          "snapshot": {
+            "profileId": "alice",
+            "scopes": [
+              "operator.admin"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "removed-device"
+          }
+        },
+        "executionRevision": "old"
+      },
+      "delivery": {
+        "mode": "announce"
+      },
+      "state": {}
+    }
+  },
+  "transferred": {
+    "config": "sha256:jBt-N5-JeYCx5wGVuBK5hR2BpRb7s6DRUBcChgB6mkY",
+    "definition": "sha256:_lc--AM6TTwxuh61emwEJKXGZNmxpq7UtKQW16-DmIw",
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1799999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "run the backup"
+      },
+      "ownerProfileId": "alice",
+      "useTransferredOwnerAccount": true,
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "old",
+          "snapshot": {
+            "profileId": "alice",
+            "scopes": [
+              "operator.admin"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "removed-device"
+          }
+        },
+        "executionRevision": "old"
+      },
+      "delivery": {
+        "mode": "announce"
+      },
+      "ownerTransferPending": true,
+      "state": {}
+    }
+  },
+  "rollbackAdmin": {
+    "config": "sha256:bKDn4oPlDOeL7Ob7THBR0442o4wUyHW3nnZXy8wif0E",
+    "definition": "sha256:D_cjg2jBzrlogX-7-aakEbXU5AQkEAiiW8t0mpJjwlk",
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1799999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "run the backup"
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "alice"
+      },
+      "ownerProfileId": "alice",
+      "delivery": {
+        "mode": "announce"
+      },
+      "state": {}
+    }
+  },
+  "rollbackLimited": {
+    "config": "sha256:tEYBpfQq3GyMPioGp1YoG-T-tNJZU4B55BhD3MaAvEg",
+    "definition": "sha256:_UJkjZigpbvsmQMCXCDEEfR_0JnXNmx_-FwpBiI-5S8",
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1799999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "run the backup"
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "alice"
+      },
+      "ownerProfileId": "alice",
+      "scopeLimit": [
+        "operator.read",
+        "operator.write"
+      ],
+      "delivery": {
+        "mode": "announce"
+      },
+      "state": {}
+    }
+  }
+}

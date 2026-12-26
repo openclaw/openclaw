@@ -24,10 +24,11 @@ import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered
 import { readRecordingDestination } from "../../sessions/user-turn-transcript-admission.js";
 import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
-  assertOperatorAccessProgramAllowed,
+  assertRunAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
   readRunExecutionGrant,
+  readRunAccessProgramPolicy,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -239,7 +240,7 @@ export async function runAgentHarnessAttempt(
     nativeSessionRuntime?.auth === "native" &&
     nativeSessionRuntime.harness.nativeModelPolicySupport === "exact";
   if (!nativeOwnsAccessProgram) {
-    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+    assertRunAccessProgramAllowed(params, params.cyberAccessProgram);
   }
   let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
@@ -469,10 +470,7 @@ export async function runAgentHarnessAttempt(
           }
           attempt.hostCapabilities?.assertActive();
           if (!nativeOwnsAccessProgram) {
-            assertOperatorAccessProgramAllowed(
-              readRunOperatorAuthority(params),
-              params.cyberAccessProgram,
-            );
+            assertRunAccessProgramAllowed(params, params.cyberAccessProgram);
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
@@ -803,7 +801,7 @@ function assertHarnessModelPolicySupport(
   const authority = readRunOperatorAuthority(params);
   assertParticipationRuntime(authority?.participationCeiling, harness.id);
   const error = !isBuiltInOpenClawAgentHarness(harness)
-    ? resolveAgentHarnessOperatorPolicyError(harness, authority)
+    ? resolveAgentHarnessOperatorPolicyError(harness, readRunAccessProgramPolicy(params))
     : undefined;
   if (error) {
     throw new AgentHarnessPreflightError(error);

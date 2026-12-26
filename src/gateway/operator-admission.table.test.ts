@@ -76,7 +76,7 @@ const rows: Record<Kind, Row> = {
   "recorded-system-turn": { credential: "recorded-system-turn", ingress: "live" },
   "cron-standing-grant": { credential: "cron-standing-grant", ingress: "live" },
   "cron-management-grant": { credential: "cron-management-grant", ingress: "live" },
-  "cron-operator-source": { credential: "cron-operator-source", ingress: "live" },
+  "cron-owner": { credential: "cron-owner", ingress: "live" },
   "live-device": { credential: "live-device", ingress: "live" },
   "live-proxy": { credential: "live-proxy", ingress: "live" },
   "live-ingress": { credential: "live-ingress", ingress: "live" },

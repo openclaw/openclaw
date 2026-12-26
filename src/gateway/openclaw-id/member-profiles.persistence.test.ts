@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   bytesToBase64url,
@@ -12,7 +12,11 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { markCronJobActive, noteActiveCronJobOperator } from "../../cron/active-jobs.js";
+import {
+  clearCronJobActive,
+  markCronJobActive,
+  noteActiveCronJobOperator,
+} from "../../cron/active-jobs.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -972,6 +976,7 @@ it.for(recoveredRoles)("settles recovered membership as %s", async ([role, stop]
     const statement = await signCurrent(claw, authority, directMember(accountId, role));
     armed = true;
     const automation = markCronJobActive("automation");
+    onTestFinished(() => clearCronJobActive("automation", automation));
     noteActiveCronJobOperator("automation", profile.id);
     expect(await authority.submit(statement, "local_operator")).toMatchObject({
       ok: true,

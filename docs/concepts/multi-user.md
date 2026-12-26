@@ -16,7 +16,7 @@ Several people who trust each other can use the same OpenClaw agent. Each sessio
 Everyone who can operate an agent can make it do anything that agent can do. Session ownership, sidebar visibility, and presence are usability features, not security boundaries. If people must not access each other's sessions, tools, credentials, or files, give them separate agents or separate gateway/host trust boundaries.
 </Warning>
 
-A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's.
+A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's. An automation still [runs as its owner](/automation/cron-jobs/managing-jobs#who-a-job-runs-as) after someone else edits it. Guests cannot create or change automations.
 
 ## World-readable session links
 
@@ -186,7 +186,7 @@ These keep running:
 - An automation with no person recorded behind it, such as some older ones.
 - Child agents of an automation created from a chat app, and of some older automations.
 - Background commands started by a script automation, or left over from an automation run that has already finished.
-- Everything, when the new role only changes other limits, such as requiring a sandbox or allowing different models. That applies from the next message or run.
+- Everything, when the new role only changes other limits, such as requiring a sandbox or allowing different models. That applies from the next message or run, except that model limits do not apply to automations.
 - Everything, when you change the configuration or a role definition instead. That applies from the next message or run.
 
 Messages still waiting for their turn, and automations still waiting for a free slot or a busy chat, are checked against the new role when they start.

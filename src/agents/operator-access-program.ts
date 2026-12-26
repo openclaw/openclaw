@@ -9,8 +9,13 @@ type OperatorModelExecutionPolicy = Pick<AdmittedRunOperatorAuthority, "modelPol
   rolePolicy?: AccessRolePolicy;
 };
 
+export type OperatorAccessProgramPolicy = Pick<
+  OperatorModelExecutionPolicy,
+  "scopes" | "rolePolicy"
+>;
+
 export function isOperatorAccessProgramAllowed(
-  authority: Pick<OperatorModelExecutionPolicy, "scopes" | "rolePolicy"> | undefined,
+  authority: OperatorAccessProgramPolicy | undefined,
   program: CyberAccessProgram | undefined,
 ): boolean {
   if (!authority?.rolePolicy || !program || program === "standard") {
@@ -21,7 +26,7 @@ export function isOperatorAccessProgramAllowed(
 }
 
 export function resolvePermittedOperatorCyberAccessPrograms(
-  authority: Pick<OperatorModelExecutionPolicy, "scopes" | "rolePolicy"> | undefined,
+  authority: OperatorAccessProgramPolicy | undefined,
 ): CyberAccessProgram[] {
   return (["standard", "daybreak_blue", "daybreak_red"] as const).filter((program) =>
     isOperatorAccessProgramAllowed(authority, program),

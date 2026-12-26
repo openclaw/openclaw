@@ -18,8 +18,6 @@ import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-ag
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import fixture from "./ordinary-upgrade.fixture.json" with { type: "json" };
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
@@ -82,20 +80,6 @@ it("admits main-written ordinary recovery, queued input, and cron state after up
       expect(fixture.commit).toBe("a10e445719a65729e73abd835c774c716aba752d");
       const rows = (await readSessionQueuedInputPage(target)).rows;
       expect(rows).toEqual(fixture.queued);
-      const source = decodeGatewayOperatorRecoverySource(fixture.job.operatorSource.source);
-      expect(source.snapshot.version).toBeUndefined();
-      const restored = await restoreGatewayOperatorSource({
-        snapshot: source.snapshot,
-        agentId: "main",
-        context,
-        assertCurrent: () => signal.throwIfAborted(),
-      });
-      try {
-        expectOrdinaryOwner(restored.authority);
-      } finally {
-        restored.release();
-      }
-
       const committed = createDeferred();
       dispatchInboundMessageMock.mockImplementation(async (input) => {
         expectOrdinaryOwner(input.replyOptions?.operatorAuthority);
@@ -126,7 +110,6 @@ it("admits main-written ordinary recovery, queued input, and cron state after up
         .mockImplementation((text, options) => {
           expect(text).toContain("MAIN_WRITTEN_CRON_INPUT");
           expect(options.source).toBe("cron");
-          expectOrdinaryOwner(options.scheduledAutomation?.operatorAuthority);
           options.scheduledAutomation?.assertCurrent();
           return {
             id: "ordinary-upgrade-cron-result",
@@ -142,7 +125,8 @@ it("admits main-written ordinary recovery, queued input, and cron state after up
         });
       await service.cron.start();
       const job = await service.cron.readJob(fixture.job.id);
-      expect(job?.operatorSource).toEqual(fixture.job.operatorSource);
+      expect(job).not.toHaveProperty("operatorSource");
+      expect(job?.ownerProfileId).toBe(fixture.profileId);
       expect(job?.payload).toEqual(fixture.job.payload);
       await expect(service.cron.run(fixture.job.id, "force")).resolves.toMatchObject({
         ok: true,

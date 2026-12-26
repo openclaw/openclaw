@@ -1,5 +1,6 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
+import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
 
 export const DEFAULT_GATEWAY_HTTP_TOOL_DENY = [
   "exec",
@@ -146,7 +147,7 @@ export function resolveGatewayOwnerOnlyToolDenylist(
 
 export function resolveOperatorScopedToolDenylist(
   senderIsOwner: boolean | undefined,
-  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
+  operator: AdmittedRunOperatorAuthority | ScheduledRequesterCeiling | undefined,
 ): string[] {
-  return operatorAuthority || senderIsOwner === true ? [] : ["session_project"];
+  return operator || senderIsOwner === true ? [] : ["session_project"];
 }

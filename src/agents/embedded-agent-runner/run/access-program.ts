@@ -5,8 +5,8 @@ import type { ProviderPlugin } from "../../../plugins/types.js";
 import { accessProgramLabels } from "../../../shared/model-access-program.js";
 import { recordAccessProgramFallback } from "../../access-program-fallback.js";
 import {
-  assertOperatorAccessProgramAllowed,
-  readRunOperatorAuthority,
+  assertRunAccessProgramAllowed,
+  readRunAccessProgramPolicy,
 } from "../../admitted-run-context.js";
 import type { AuthProfileCredential } from "../../auth-profiles/types.js";
 import { FailoverError } from "../../failover-error.js";
@@ -258,7 +258,7 @@ export async function prepareEmbeddedAccessProgramGuard(
   );
   const initialPrograms = readPrograms();
   const program = resolveOperatorCompatibleCyberAccessProgram(
-    readRunOperatorAuthority(attempt),
+    readRunAccessProgramPolicy(attempt),
     initialPrograms,
     selected,
   );
@@ -268,8 +268,7 @@ export async function prepareEmbeddedAccessProgramGuard(
       recordAccessProgramFallback(extraParams, selected, program);
     }
   }
-  const assertRole = () =>
-    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
+  const assertRole = () => assertRunAccessProgramAllowed(attempt, program);
   assertRole();
   if (
     program === undefined ||

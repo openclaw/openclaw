@@ -548,12 +548,6 @@ export function cronJobMatchesDeclarationScope(params: {
   creatorProfileId?: string;
   defaultAgentId?: string;
 }): boolean {
-  if (
-    params.job.operatorSource?.source.snapshot.participationCeiling &&
-    (!params.creatorProfileId || params.job.ownerProfileId !== params.creatorProfileId)
-  ) {
-    return false;
-  }
   if (params.callerScope) {
     if (usesOnlyPersonalJobs(params.callerScope)) {
       return (

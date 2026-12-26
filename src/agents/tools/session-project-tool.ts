@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readScheduledRequesterCeiling } from "../../cron/execution-context-registry.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
@@ -43,7 +44,10 @@ function currentOperator() {
 
 async function currentProjectRequester(cfg: OpenClawConfig) {
   const { resolveRunProjectRequester } = await import("../../gateway/project-access.js");
-  return resolveRunProjectRequester(cfg, { operatorAuthority: currentOperator() });
+  return resolveRunProjectRequester(cfg, {
+    operatorAuthority:
+      currentOperator() ?? readScheduledRequesterCeiling(getGatewayToolCallerIdentity()),
+  });
 }
 
 export function createSessionProjectTool(

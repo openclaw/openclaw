@@ -67,7 +67,6 @@ export function resolveSessionEventReplyOptions(
   | "timeoutOverrideSeconds"
   | "bootstrapContextMode"
 > &
-  Pick<ScheduledSessionAutomation, "operatorAuthority"> &
   Pick<SessionEventOptions, "replyExpectation"> & { modelOverride?: string } {
   const automation = options.scheduledAutomation;
   if (!automation) {
@@ -75,7 +74,6 @@ export function resolveSessionEventReplyOptions(
   }
   const payload = automation.job.payload;
   return {
-    operatorAuthority: automation.operatorAuthority,
     sourceReplyDeliveryMode: "automatic",
     ...(payload.kind === "agentTurn"
       ? {

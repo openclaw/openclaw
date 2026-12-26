@@ -267,7 +267,8 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
     return (
       baselineSpec === "openclaw@2026.11.5" ||
       baselineSpec === "openclaw@2026.12.7" ||
-      baselineSpec === "openclaw@2026.12.8"
+      baselineSpec === "openclaw@2026.12.8" ||
+      baselineSpec === "openclaw@2026.12.21"
     );
   }
   if (scenario === "cron-owner-doctor") {

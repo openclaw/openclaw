@@ -2224,9 +2224,11 @@ const reviewedOperations = new Map([
           "deleteCronJobRowInDatabase",
           "revokeCronJobStandingGrants",
           "readMaximumRetainedGrantDefinitionGeneration",
+          "rebindRunReceipts",
+          "rebindStandingGrants",
         ],
         evidence:
-          "Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
+          "rebindStandingGrants runs only inside upsertCronJobRow; rebindRunReceipts runs there, in run-recovery.worker.ts:31 and in run-receipt-delivery.ts, reached through delivery-queue.worker.ts. Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
       },
       {
         tier: "W",

@@ -51,8 +51,7 @@ import { finishReplyOperationBackend } from "../../sessions/session-controller.s
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isCronWithinActiveHours } from "../active-hours.js";
 import { isCronExecutionIdle } from "../execution-idle.js";
-import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
-import { CronOperatorSourceError } from "../operator-source-error.js";
+import { resolveCronOwnerTransferError } from "../human-owner.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -118,9 +117,9 @@ async function runCronIsolatedAgentTurnInTrace(
   params: RunCronAgentTurnParams,
 ): Promise<RunCronAgentTurnResult> {
   params.assertCurrent?.();
-  const ownerTransferError = resolveCronOwnerTransferRecoveryError(params.job);
-  if (ownerTransferError) {
-    return { status: "error", error: ownerTransferError };
+  const transferError = resolveCronOwnerTransferError(params.job);
+  if (transferError) {
+    return { status: "error", error: transferError };
   }
   const admittedLifecycleGeneration = getAgentEventLifecycleGeneration();
   const upstreamAbortSignal = params.abortSignal ?? params.signal;
@@ -150,15 +149,6 @@ async function runCronIsolatedAgentTurnInTrace(
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
-    if (err instanceof CronOperatorSourceError) {
-      return {
-        status: "error",
-        error: err.message,
-        errorClassification: { kind: "permanent" },
-        executionStarted: false,
-        admissionDisposition: "rejected",
-      };
-    }
     if (
       isOperatorAuthorityUnavailable(err) ||
       (err instanceof GatewayDispatchUnavailableError && err.retryable)
@@ -562,7 +552,6 @@ async function runCronIsolatedAgentTurnInTrace(
               }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
               if (finalized.status === "ok" && params.onRunCompleted) {
-                const { operatorAuthority } = prepared.context;
                 try {
                   params.onRunCompleted({
                     job: params.job,
@@ -570,8 +559,7 @@ async function runCronIsolatedAgentTurnInTrace(
                     agentId: prepared.context.agentId,
                     agentSessionKey: prepared.context.agentSessionKey,
                     runSessionKey: prepared.context.runSessionKey,
-                    operatorAuthority,
-                    release: operatorAuthority?.retain?.() ?? (() => {}),
+                    senderIsOwner: execution.senderIsOwner === true,
                   });
                 } catch (error) {
                   logWarn(`[cron:${params.job.id}] automation review skipped: ${String(error)}`);
@@ -628,13 +616,11 @@ async function runCronIsolatedAgentTurnInTrace(
                 }
               }
               const errorClassification: CronRunErrorClassification | undefined =
-                err instanceof CronOperatorSourceError
-                  ? { kind: "permanent" }
-                  : err instanceof CronSessionLifecycleClaimError
-                    ? { kind: "session-conflict" }
-                    : interruptedByRestart || lifecycleAbortController.signal.aborted
-                      ? { kind: "aborted" }
-                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+                err instanceof CronSessionLifecycleClaimError
+                  ? { kind: "session-conflict" }
+                  : interruptedByRestart || lifecycleAbortController.signal.aborted
+                    ? { kind: "aborted" }
+                    : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
               const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
                 (errorClassification.reason === "auth" ||

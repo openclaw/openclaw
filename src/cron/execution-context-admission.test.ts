@@ -11,7 +11,6 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 const readSessionEntryInWorker = vi.fn<(params: { sessionKey: string }) => Promise<unknown>>();
@@ -205,7 +204,7 @@ describe("admitScheduledOccurrence", () => {
         expect((await occurrence.mint({ ...RUN, cfg })).result).toMatchObject({
           status: "ready",
           facts: {
-            authority: { owner, basis: owner ? "channel-owner" : "none" },
+            authority: { owner, basis: "channel-owner" },
             resources: { memory: { source: "parent", owner } },
           },
         });
@@ -255,7 +254,11 @@ describe("admitScheduledOccurrence", () => {
           { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
         ],
         ["research-admin", cfg, { status: "fail", error: expect.stringContaining('agent "main"') }],
-        ["member", cfg, { status: "ready", facts: { authority: { owner: false, basis: "none" } } }],
+        [
+          "member",
+          cfg,
+          { status: "ready", facts: { authority: { owner: false, basis: "profile-role" } } },
+        ],
         [
           "member",
           {},
@@ -505,32 +508,6 @@ describe("admitScheduledOccurrence", () => {
     expect(retry.result).toMatchObject({
       status: "ready",
       facts: { occurrence: { runId: "run-2" } },
-    });
-    occurrence.release();
-  });
-
-  it("checks a restored operator source per run", async () => {
-    readSessionEntryInWorker.mockResolvedValue({
-      sessionId: "parent-session",
-      lifecycleRevision: "rev-1",
-    });
-    const occurrence = await admit(
-      job({
-        sessionTarget: `session:${PARENT_KEY}`,
-        operatorSource: createTestCronOperatorSource(PARENT_KEY),
-      }),
-    );
-    const runSessionKey = PARENT_KEY;
-    expect((await occurrence.mint({ ...RUN, runSessionKey })).result).toMatchObject({
-      status: "ready",
-      facts: { authority: { owner: false, basis: "operator-source" } },
-    });
-    expect(
-      (await occurrence.mint({ ...RUN, runSessionKey, operatorAuthority: RESTORED_OPERATOR }))
-        .result,
-    ).toMatchObject({
-      status: "ready",
-      facts: { authority: { owner: true, basis: "operator-source" } },
     });
     occurrence.release();
   });

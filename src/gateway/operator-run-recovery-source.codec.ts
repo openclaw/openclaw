@@ -213,18 +213,6 @@ export type OperatorRunRecoverySnapshot = z.infer<typeof operatorRunRecoverySnap
 
 export type RestartRecoveryOperatorSource = z.infer<typeof sourceSchema>;
 
-export function decodeGatewayOperatorRecoverySource(value: unknown): RestartRecoveryOperatorSource {
-  const json = JSON.stringify(value);
-  if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
-    throw new Error("Restart recovery operator source exceeds its storage bound.");
-  }
-  const parsed = sourceSchema.safeParse(withoutSnapshotRequesterBound(value));
-  if (!parsed.success) {
-    throw new Error("Restart recovery operator source is invalid; start a new user turn.");
-  }
-  return freezeJsonSnapshot(parsed.data);
-}
-
 export function normalizeGatewayOperatorRecoverySnapshot(
   value: unknown,
 ): OperatorRunRecoverySnapshot | undefined {
@@ -236,12 +224,4 @@ export function normalizeGatewayOperatorRecoverySnapshot(
     withoutRequesterBound(JSON.parse(json)),
   );
   return parsed.success ? freezeJsonSnapshot(parsed.data) : undefined;
-}
-
-export function hasAutomationAdminDelegation(snapshot: OperatorRunRecoverySnapshot): boolean {
-  return (
-    snapshot.sourceIngress !== "principal" &&
-    (snapshot.automationAdmin ?? snapshot.controlUiAdmin) &&
-    snapshot.scopes.includes("operator.admin")
-  );
 }

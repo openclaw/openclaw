@@ -1,44 +1,28 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
-import { ToolSearchRuntime } from "../../agents/tool-search-runtime.js";
-import { resolveToolSearchConfig } from "../../agents/tool-search.js";
-import { jsonResult } from "../../agents/tools/common.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { isCronJobActive } from "../../cron/active-jobs.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
-import { readScheduledSenderBit } from "../../cron/execution-context-registry.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import { readCronRunHistoryPageForTests } from "../../cron/run-history.test-support.js";
 import { CronService } from "../../cron/service.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
-import { loadCronStore, noteCronJobsStoreCommit, saveCronStore } from "../../cron/store.js";
-import {
-  makeCronStreamOperatorSnapshot,
-  makeCronStreamSandboxTarget,
-} from "../../cron/stream-sandbox.test-support.js";
-import { createCronScriptRuntime } from "../../cron/trigger-script.js";
-import type { CronJobCreate, CronSchedule } from "../../cron/types.js";
+import { noteCronJobsStoreCommit } from "../../cron/store.js";
+import { makeCronStreamSandboxTarget } from "../../cron/stream-sandbox.test-support.js";
+import type { CronJobCreate } from "../../cron/types.js";
 import { ensureDeviceToken, revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
-import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalUserProfileForEmail,
   ensureCanonicalUserProfileForOpenClawIdIdentity,
   setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { captureGatewayAuthPolicy } from "../auth-policy.js";
-import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
-import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { buildCronExecOperationBinding } from "../operator-approval-standing-grants.js";
 import {
   insertOperatorApproval,
@@ -53,11 +37,7 @@ import {
   recoveryFixture,
 } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
-import { cronHandlers } from "../server-methods/cron.js";
-import {
-  createContext,
-  createOperatorClient,
-} from "../server-plugin-in-process-dispatch.test-support.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
@@ -72,573 +52,6 @@ afterEach(() => {
   setOpenClawIdTunnelPrincipalLookup(undefined);
   setOpenClawIdMemberAccountLookup(undefined);
 });
-
-async function ownerDevices(stateDir: string, resolveDefaultAgentId = () => "main") {
-  const config = {
-    gateway: { openclawId: { enabled: true }, roles: { definitions: MEMBER_ROLE_PRESETS } },
-    agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
-  };
-  setRuntimeConfigSnapshot(config);
-  const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
-  const original: OpenClawIdTunnelPrincipal = {
-    kind: "owner",
-    peerKey: `iroh:${"ad".repeat(32)}`,
-    authority: { clawId: "watch-claw", rootPub: "watch-root", listedSeq: 1 },
-  };
-  const editor: OpenClawIdTunnelPrincipal = {
-    ...original,
-    peerKey: `iroh:${"ae".repeat(32)}`,
-    authority: { ...original.authority!, listedSeq: 2 },
-  };
-  const peers = new Map([
-    [original.peerKey, original],
-    [editor.peerKey, editor],
-  ]);
-  setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
-  const context = createContext([], () => config);
-  context.resolveGatewayContext = () => context;
-  const a = await recoveryFixture(stateDir, profile.id, {
-    context,
-    config,
-    openclawIdPrincipal: original,
-  });
-  const b = await recoveryFixture(stateDir, profile.id, {
-    context,
-    config,
-    openclawIdPrincipal: editor,
-  });
-  const scheduler = createTestGatewayScheduler();
-  const cron = new CronService({
-    storePath: path.join(stateDir, "cron", "jobs.json"),
-    scheduler,
-    cronEnabled: false,
-    resolveDefaultAgentId,
-    log: { debug() {}, info() {}, warn() {}, error() {} },
-    enqueueSystemEvent() {},
-    runIsolatedAgentJob: async () => ({ status: "ok" }),
-  });
-  context.cron = cron;
-  return { original, editor, peers, context, a, b, scheduler, cron };
-}
-
-const edits = ["resume", "reschedule", "rename", "review"];
-it.each(edits)("narrows %s to the editor's access", async (action) => {
-  await withOpenClawTestState(
-    { scenario: "minimal", prepareProfileCatalog: true },
-    async ({ stateDir }) => {
-      let defaultAgentId = "main";
-      const { original, editor, peers, context, a, b, scheduler, cron } = await ownerDevices(
-        stateDir,
-        () => defaultAgentId,
-      );
-      for (const { client } of [a, b]) {
-        client.connId = `${action}-${client.internal?.openclawIdPrincipal?.peerKey}`;
-        client.internal = {
-          ...client.internal,
-          authenticatedControlUi: true,
-          operatorAccessAuthority: null,
-        };
-      }
-      const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
-      try {
-        const sessionKey = "agent:main:garden";
-        const createConversation = () =>
-          replaceSessionEntry(
-            { agentId: a.target.agentId, storePath: a.target.storePath, sessionKey },
-            { ...a.entry, sessionId: "garden" },
-          );
-        const payload = { kind: "agentTurn", message: "Check the garden", toolsAllow: [] };
-        const { id } = await dispatchGatewayRequestInProcess<{ id: string }>(
-          "cron.add",
-          {
-            name: "Garden",
-            enabled: action !== "resume",
-            schedule: { kind: "every", everyMs: 3_600_000 },
-            sessionTarget: "isolated",
-            ...(action === "reschedule" || action === "review" ? { sessionKey } : {}),
-            wakeMode: "now",
-            payload,
-            delivery: { mode: "none" },
-          },
-          {
-            client: action === "rename" ? b.client : a.client,
-            context,
-            hasCurrentClientAuthority: capture.isCurrent,
-          },
-        );
-        const read = async () => expectDefined(await cron.readJob(id), "saved job");
-        const update = (patch: unknown, expectedConfigRevision?: string, client = b.client) =>
-          dispatchGatewayRequestInProcess(
-            "cron.update",
-            { id, patch, expectedConfigRevision },
-            { client, context, hasCurrentClientAuthority: capture.isCurrent },
-          );
-        const initial = await read();
-        expect(initial.operatorSource?.source.snapshot.scopes).toEqual(["operator.admin"]);
-        if (action === "reschedule") {
-          await createConversation();
-        }
-        if (action === "resume") {
-          expect(initial.operatorSource?.source.agentId).toBe("main");
-          defaultAgentId = "ops";
-          await expect(
-            restoreCronOperatorSource({
-              job: initial,
-              context,
-              deliveryAttemptFence: null,
-              sourceGuard() {},
-            }),
-          ).rejects.toThrow(/definition or conversation changed/);
-        }
-        const control =
-          action === "resume"
-            ? { enabled: true }
-            : action === "rename"
-              ? { name: "Herbs" }
-              : { schedule: { kind: "every", everyMs: 7_200_000 } };
-        await update(control, resolveCronJobConfigRevision(initial), {
-          ...a.client,
-          connect: { ...a.client.connect, scopes: ["operator.write"] },
-          internal: { ...a.client.internal, controlUiAdmin: undefined },
-        });
-        const active = await read();
-        expect(active.enabled).toBe(true);
-        expect(active.sourceConversation).toBeUndefined();
-        expect(active.operatorSource?.source.agentId).toBe(defaultAgentId);
-        expect(active.schedule).toMatchObject(control.schedule ?? initial.schedule);
-        expect(active.name).toBe(control.name ?? initial.name);
-        expect(active.operatorSource?.source.snapshot).toMatchObject({
-          openclawIdPrincipal: original,
-          scopes: ["operator.write"],
-          controlUiAdmin: false,
-          automationAdmin: false,
-        });
-        if (action !== "review") {
-          return;
-        }
-        peers.delete(original.peerKey);
-        await update(
-          { enabled: true, payload, description: "Notes" },
-          resolveCronJobConfigRevision(active),
-        );
-        expect((await read()).operatorSource).toEqual(active.operatorSource);
-        await update({ enabled: false });
-        const saved = await read();
-        expect(saved.enabled).toBe(false);
-        await expect(update({ enabled: true })).rejects.toThrow(
-          /^This automation is paused.*Choose Edit to review and save/,
-        );
-        expect(await read()).toEqual(saved);
-        await update({ payload });
-        expect((await read()).operatorSource).toEqual(active.operatorSource);
-        await update({ payload, description: "New notes" }, resolveCronJobConfigRevision(saved));
-        const noted = await read();
-        expect(noted.operatorSource).toEqual(saved.operatorSource);
-        const review = () => update({ payload }, resolveCronJobConfigRevision(noted));
-        setOpenClawIdTunnelPrincipalLookup((key) => {
-          if (key === original.peerKey) {
-            throw new Error("Original device lookup unavailable");
-          }
-          return peers.get(key);
-        });
-        await expect(review()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
-        expect(await read()).toEqual(noted);
-        setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
-        await createConversation();
-        await review();
-        expect((await read()).sourceConversation).toBeUndefined();
-        await update({ enabled: true });
-        const resumed = await read();
-        expect(resumed.enabled).toBe(true);
-        const restored = await restoreCronOperatorSource({
-          job: resumed,
-          context,
-          deliveryAttemptFence: null,
-          sourceGuard() {},
-        });
-        try {
-          expect(restored?.authority.openclawIdPrincipal).toEqual(editor);
-          expect(restored?.authority.scopes).toEqual(["operator.write"]);
-          expect(restored?.authority.grant.owner).toBe(false);
-        } finally {
-          restored?.release();
-        }
-        const storePath = path.join(stateDir, "cron", "jobs.json");
-        const store = await loadCronStore(storePath);
-        const altered = expectDefined(store.jobs[0], "stored automation");
-        altered.payload = { ...payload, kind: "agentTurn", message: "Different instructions" };
-        await saveCronStore(storePath, store);
-        await update({ enabled: false });
-        const paused = await read();
-        expect(paused.enabled).toBe(false);
-        expect(paused.operatorSource).toEqual(resumed.operatorSource);
-        await expect(
-          update({ payload: paused.payload }, resolveCronJobConfigRevision(paused)),
-        ).rejects.toThrow(/^This automation changed.*Create a new one/);
-        expect(await read()).toEqual(paused);
-      } finally {
-        capture.release();
-        cron.stop();
-        await scheduler.stop();
-      }
-    },
-  );
-});
-
-it("seals watched-command executable edits to the editing device", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    const { original, editor, peers, context, a, b, scheduler, cron } =
-      await ownerDevices(stateDir);
-    const watch: CronSchedule = { kind: "on-exit", command: "original-command" };
-    const timer: CronSchedule = { kind: "every", everyMs: 3_600_000 };
-    const cases: { name: string; before: CronSchedule; after: CronSchedule; changed: boolean }[] = [
-      {
-        name: "command",
-        before: watch,
-        after: { ...watch, command: "edited-command" },
-        changed: true,
-      },
-      {
-        name: "working directory",
-        before: watch,
-        after: { ...watch, cwd: stateDir },
-        changed: true,
-      },
-      { name: "convert to watch", before: timer, after: watch, changed: true },
-      { name: "convert to timer", before: watch, after: timer, changed: true },
-      { name: "unchanged watch", before: watch, after: watch, changed: false },
-      {
-        name: "timer",
-        before: timer,
-        after: { kind: "every", everyMs: 7_200_000 },
-        changed: false,
-      },
-    ];
-    const jobs: { id: string; changed: boolean }[] = [];
-    try {
-      for (const row of cases) {
-        const job = await cron.add(
-          {
-            name: row.name,
-            agentId: "main",
-            enabled: false,
-            schedule: row.before,
-            sessionTarget: "isolated",
-            wakeMode: "now",
-            delivery: { mode: "none" },
-            payload: { kind: "agentTurn", message: "Record the result", toolsAllow: [] },
-          },
-          {
-            operatorSource: {
-              version: 1,
-              kind: "gateway",
-              agentId: "main",
-              sourceRunId: "original",
-              snapshot: a.snapshot,
-            },
-          },
-        );
-        await dispatchGatewayRequestInProcess(
-          "cron.update",
-          { id: job.id, patch: { schedule: row.after } },
-          { client: b.client, context, hasCurrentClientAuthority: () => peers.has(editor.peerKey) },
-        );
-        const saved = expectDefined(await cron.readJob(job.id), row.name);
-        expect(saved.operatorSource?.source.snapshot.openclawIdPrincipal?.peerKey, row.name).toBe(
-          row.changed ? editor.peerKey : original.peerKey,
-        );
-        jobs.push({ id: job.id, changed: row.changed });
-      }
-      peers.delete(editor.peerKey);
-      setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
-      for (const row of jobs) {
-        const job = expectDefined(await cron.readJob(row.id), "saved watch");
-        const restore = restoreCronOperatorSource({
-          job,
-          context,
-          deliveryAttemptFence: null,
-          sourceGuard() {},
-        });
-        if (row.changed) {
-          await expect(restore).rejects.toMatchObject({
-            cause: { refusal: "sign-in-ended" },
-          });
-        } else {
-          const admitted = await restore;
-          expect(admitted?.authority.openclawIdPrincipal?.peerKey).toBe(original.peerKey);
-          admitted?.release();
-        }
-      }
-    } finally {
-      cron.stop();
-      await scheduler.stop();
-    }
-  });
-});
-
-it.each([
-  { kind: "member", target: "isolated", reset: false, direct: false },
-  { kind: "owner", target: "isolated", reset: false, direct: false },
-  { kind: "member", target: "main", reset: false, direct: false },
-  { kind: "owner", target: "main", reset: false, direct: false },
-  { kind: "member", target: "isolated", reset: true, direct: false },
-  { kind: "member", target: "isolated", reset: false, direct: true },
-  { kind: "member", target: "isolated", reset: false, direct: true, directAdmin: true },
-  {
-    kind: "member",
-    target: "isolated",
-    reset: false,
-    direct: true,
-    directAdmin: true,
-    originalRevoked: true,
-  },
-  { kind: "member", target: "isolated", reset: false, direct: true, editor: "sibling" },
-  { kind: "owner", target: "isolated", reset: false, direct: true, editor: "sibling" },
-  {
-    kind: "member",
-    target: "isolated",
-    reset: false,
-    direct: true,
-    editor: "reapproved",
-    originalRevoked: true,
-  },
-] as const)(
-  "keeps OCID $kind condition authority (target=$target reset=$reset directEdit=$direct directAdmin=$directAdmin editor=$editor originalRevoked=$originalRevoked)",
-  async (scenario) => {
-    const { kind, target, reset, direct } = scenario;
-    const directAdmin = "directAdmin" in scenario && scenario.directAdmin;
-    const editor = "editor" in scenario ? scenario.editor : undefined;
-    const originalRevoked = "originalRevoked" in scenario && scenario.originalRevoked;
-    await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const config = {
-        gateway: { openclawId: { enabled: true }, roles: { definitions: MEMBER_ROLE_PRESETS } },
-        agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
-      };
-      setRuntimeConfigSnapshot(config);
-      const profile =
-        kind === "owner"
-          ? await ensureCanonicalGatewayOwnerProfile("Synthetic owner")
-          : await ensureCanonicalUserProfileForOpenClawIdIdentity({
-              accountId: "condition-member",
-              email: "condition-member@example.test",
-            });
-      if (kind === "member") {
-        await setCanonicalUserProfileRole(profile.id, "operator");
-      }
-      let principal: OpenClawIdTunnelPrincipal | undefined = {
-        ...(kind === "member"
-          ? { kind, accountId: "condition-member", role: "operator" as const }
-          : { kind }),
-        peerKey: `iroh:${"da".repeat(32)}`,
-        authority: { clawId: "condition-claw", rootPub: "condition-root", listedSeq: 1 },
-      };
-      const administrativeProfile = directAdmin
-        ? await ensureCanonicalGatewayOwnerProfile("Synthetic owner")
-        : undefined;
-      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      const original = principal;
-      const editingPeer: OpenClawIdTunnelPrincipal | undefined = directAdmin
-        ? {
-            kind: "owner",
-            peerKey: `iroh:${"ab".repeat(32)}`,
-            authority: {
-              clawId: "condition-claw",
-              rootPub: "condition-root",
-              listedSeq: 2,
-              ownerDevice: "administrative-device",
-            },
-          }
-        : editor
-          ? {
-              ...original,
-              peerKey: editor === "sibling" ? `iroh:${"ac".repeat(32)}` : original.peerKey,
-              authority: { ...original.authority!, listedSeq: 2 },
-            }
-          : undefined;
-      const lookup = (key: string) =>
-        principal?.peerKey === key
-          ? principal
-          : editingPeer?.peerKey === key
-            ? editingPeer
-            : undefined;
-      setOpenClawIdMemberAccountLookup((accountId) =>
-        [principal, editingPeer].some(
-          (peer) => peer?.kind === "member" && peer.accountId === accountId,
-        ),
-      );
-      setOpenClawIdTunnelPrincipalLookup(lookup);
-      const context = createContext([
-        [
-          "cron.update",
-          "operator.admin",
-          "cron",
-          expectDefined(cronHandlers["cron.update"], "native cron.update handler"),
-        ],
-      ]);
-      const fixture = await recoveryFixture(stateDir, profile.id, {
-        context,
-        config,
-        openclawIdPrincipal: principal,
-        scopes: kind === "owner" ? ["operator.admin"] : ["operator.write"],
-      });
-      fixture.context.getRuntimeConfig = () => config;
-      fixture.context.resolveGatewayContext = () => fixture.context;
-      const disposition = vi.fn();
-      const effect = vi.fn(async () => jsonResult({ observed: true }));
-      let observed: AdmittedRunOperatorAuthority | undefined;
-      let sender: ReturnType<typeof readScheduledSenderBit>;
-      const payload = vi.fn(async () => ({ status: "ok" as const }));
-      const runtime = createCronScriptRuntime({
-        config,
-        resolveGatewayContext: () => fixture.context,
-        prepareRuntime: async (request) => ({
-          context: { config, agentId: "main", sessionKey: "agent:main:cron:condition" },
-          scheduledToolPolicy: request.scheduledToolPolicy,
-          createTools: async (admitted) => {
-            observed = readAdmittedRunOperatorAuthority(admitted);
-            sender = readScheduledSenderBit(admitted);
-            return [
-              {
-                name: "probe",
-                label: "Probe",
-                description: "Record an effect",
-                parameters: { type: "object", properties: {} },
-                execute: effect,
-              },
-            ];
-          },
-        }),
-        runHeadless: async ({ ctx }) => {
-          const tools = new ToolSearchRuntime(ctx, resolveToolSearchConfig(ctx.runtimeConfig));
-          await tools.callValue("probe", {});
-          return { status: "completed", value: { fire: false }, output: [], toolCallCount: 1 };
-        },
-      });
-      const cron = new CronService({
-        storePath: path.join(stateDir, "cron", "jobs.json"),
-        scheduler: createTestGatewayScheduler(),
-        cronEnabled: true,
-        cronConfig: { triggers: { enabled: true } },
-        defaultAgentId: "main",
-        log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-        enqueueSystemEvent: () => {},
-        admitScheduledOccurrence: ({ job }) =>
-          admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
-        evaluateCronTrigger: runtime.evaluateTrigger,
-        runIsolatedAgentJob: payload,
-      });
-      fixture.context.cron = cron;
-      try {
-        const job = await cron.add(
-          {
-            name: "Original OCID condition",
-            agentId: "main",
-            enabled: true,
-            schedule: { kind: "every", everyMs: 3_600_000 },
-            sessionTarget: target,
-            wakeMode: "now",
-            payload: { kind: "agentTurn", message: "Must not run", toolsAllow: ["probe"] },
-            trigger: { script: "return {fire:false}" },
-            owner: { agentId: "main", sessionKey: fixture.target.sessionKey, accountId: "default" },
-          },
-          {
-            createdActor: { type: "human", source: "profile", id: profile.id },
-            ...(target === "isolated"
-              ? {
-                  sourceConversation: {
-                    sessionKey: fixture.target.sessionKey,
-                    sessionId: fixture.target.sessionId,
-                    lifecycleRevision: fixture.entry.lifecycleRevision,
-                  },
-                }
-              : {}),
-            operatorSource: {
-              version: 1,
-              kind: "gateway",
-              agentId: "main",
-              sourceRunId: "original-turn",
-              snapshot: fixture.snapshot,
-            },
-            scheduledToolPolicy: {
-              version: 1,
-              mode: "account",
-              ownerSessionKey: fixture.target.sessionKey,
-              ownerAccountId: "default",
-            },
-          },
-        );
-        expect(job.operatorSource).toBeDefined();
-        if (reset) {
-          await replaceSessionEntry(fixture.target, {
-            ...fixture.entry,
-            sessionId: "reset-conversation",
-            lifecycleRevision: "new-incarnation",
-          });
-        }
-        if (originalRevoked) {
-          principal = undefined;
-          setOpenClawIdTunnelPrincipalLookup(lookup);
-        }
-        if (direct) {
-          const client = createOperatorClient({
-            profileId: administrativeProfile?.id ?? profile.id,
-            scopes: directAdmin || kind === "owner" ? ["operator.admin"] : ["operator.write"],
-          });
-          client.internal = {
-            authenticatedOperator: true,
-            openclawIdPrincipal: editingPeer ?? principal,
-            operatorAccessAuthority: null,
-          };
-          client.authPolicy = captureGatewayAuthPolicy(config, {
-            role: "operator",
-            authMethod: "trusted-proxy",
-          });
-          await expect(
-            dispatchGatewayRequestInProcess(
-              "cron.update",
-              { id: job.id, patch: { schedule: { kind: "every", everyMs: 7_200_000 } } },
-              {
-                client,
-                context: fixture.context,
-                hasCurrentClientAuthority: () => (editingPeer ?? principal) !== undefined,
-              },
-            ),
-          ).resolves.toMatchObject({ id: job.id });
-          expect(cron.getJob(job.id)?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
-            fixture.snapshot.openclawIdPrincipal,
-          );
-          expect(cron.getJob(job.id)?.schedule).toMatchObject({
-            kind: "every",
-            everyMs: 7_200_000,
-          });
-        }
-        if (originalRevoked) {
-          await cron.run(job.id, "force", { onTriggerDisposition: disposition });
-          expect(disposition).toHaveBeenLastCalledWith("error");
-          expect(effect).not.toHaveBeenCalled();
-          return;
-        }
-        await cron.run(job.id, "force", { onTriggerDisposition: disposition });
-        expect(disposition).toHaveBeenLastCalledWith("dropped");
-        expect(effect).toHaveBeenCalledOnce();
-        expect(payload).not.toHaveBeenCalled();
-        principal = undefined;
-        setOpenClawIdTunnelPrincipalLookup(lookup);
-        await cron.run(job.id, "force", { onTriggerDisposition: disposition });
-        expect(disposition).toHaveBeenLastCalledWith("error");
-        expect(effect).toHaveBeenCalledOnce();
-        expect(payload).not.toHaveBeenCalled();
-        expect(observed?.openclawIdPrincipal).toEqual(fixture.snapshot.openclawIdPrincipal);
-        expect(sender).toEqual(
-          kind === "member" ? { senderIsOwner: false } : target === "main" ? undefined : {},
-        );
-      } finally {
-        cron.stop();
-        setOpenClawIdTunnelPrincipalLookup(undefined);
-      }
-    });
-  },
-);
 
 it.each(["member", "owner"] as const)(
   "keeps an admitted serialized OCID %s request while refusing stale source recovery",
@@ -711,14 +124,6 @@ it.each(["member", "owner"] as const)(
         });
         try {
           expectCurrent(restored.authority);
-          const scheduled = captureScheduledOperatorSource({
-            authority: restored.authority,
-            entry: fixture.entry,
-            agentId: fixture.target.agentId,
-            sessionKey: fixture.target.sessionKey,
-            sourceRunId: "original-ocid-turn",
-          });
-          expect(scheduled?.snapshot).toBeDefined();
           if (kind === "member") {
             expect(restored.authority.readCurrentRoleFacts?.().assignedRole).toBe("operator");
             expect(restored.authority.rolePolicy?.sessionAccessCap).toBe("write");
@@ -768,100 +173,6 @@ it.each(["member", "owner"] as const)(
     });
   },
 );
-
-it("keeps owner-only standing within the retained scope and fences control edits to it", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    setRuntimeConfigSnapshot({
-      gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } },
-    });
-    const device: OpenClawIdTunnelPrincipal = {
-      kind: "owner",
-      peerKey: `iroh:${"ce".repeat(32)}`,
-      authority: { clawId: "clamp-claw", rootPub: "clamp-root", listedSeq: 1 },
-    };
-    setOpenClawIdTunnelPrincipalLookup(() => device);
-    const context = createContext();
-    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
-    const fixture = (scopes: string[]) =>
-      recoveryFixture(stateDir, profile.id, { context, openclawIdPrincipal: device, scopes });
-    const broad = await fixture(["operator.admin"]);
-    const narrow = await fixture(["operator.write"]);
-    const handshake = broad.snapshot;
-    if (handshake.sourceIngress === "principal") {
-      throw new Error("expected a handshake source");
-    }
-    const source = (snapshot: typeof broad.snapshot) => ({
-      version: 1 as const,
-      kind: "gateway" as const,
-      agentId: "main",
-      sourceRunId: "turn",
-      snapshot,
-    });
-    const cron = new CronService({
-      storePath: path.join(stateDir, "cron", "jobs.json"),
-      scheduler: createTestGatewayScheduler(),
-      cronEnabled: true,
-      defaultAgentId: "main",
-      log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-      enqueueSystemEvent: () => {},
-      runIsolatedAgentJob: async () => ({ status: "ok" }),
-    });
-    context.cron = cron;
-    context.resolveGatewayContext = () => context;
-    try {
-      for (const [scopes, owner] of [
-        [["operator.admin"], true],
-        [["operator.write"], false],
-      ] as const) {
-        const restored = await restoreGatewayOperatorSource({
-          snapshot: { ...handshake, scopes: [...scopes], controlUiAdmin: true },
-          context,
-          assertCurrent: () => {},
-        });
-        try {
-          expect(restored.authority.grant.owner).toBe(owner);
-        } finally {
-          restored.release();
-        }
-      }
-      const job = await cron.add(
-        {
-          name: "standing ceiling",
-          enabled: true,
-          schedule: { kind: "every", everyMs: 3_600_000 },
-          sessionTarget: "isolated",
-          wakeMode: "next-heartbeat",
-          payload: { kind: "agentTurn", message: "Must not run" },
-        },
-        { operatorSource: source(narrow.snapshot) },
-      );
-      const control = retainCronControlSource({
-        job,
-        patch: { enabled: true },
-        capture: {
-          operatorSource: source({ ...handshake, controlUiAdmin: true }),
-          assertOperatorSourceCurrent: () => {},
-        },
-        context,
-      });
-      expect(control.operatorSource?.snapshot.scopes).not.toContain("operator.admin");
-      expect(control.operatorSource?.snapshot.controlUiAdmin).toBe(false);
-      expect(() => control.assertOperatorSourceCurrent?.()).not.toThrow();
-      await cron.update(
-        job.id,
-        { description: "narrowed elsewhere" },
-        {
-          operatorSource: source({ ...narrow.snapshot, scopes: ["operator.read"] }),
-          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
-        },
-      );
-      expect(() => control.assertOperatorSourceCurrent?.()).toThrow("standing scope changed");
-    } finally {
-      cron.stop();
-      setOpenClawIdTunnelPrincipalLookup(undefined);
-    }
-  });
-});
 
 it.each([
   { name: "OpenClaw ID browser", clientId: "openclaw-control-ui", bound: true, keeps: true },
@@ -924,7 +235,7 @@ it.each([
   },
 );
 
-it("previews only jobs bound to the linked claw and root without starting the scheduler", async () => {
+it("previews only jobs owned by OpenClaw ID people without starting the scheduler", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const claw = await linkedClaw();
     const scheduler = createTestGatewayScheduler();
@@ -938,28 +249,14 @@ it("previews only jobs bound to the linked claw and root without starting the sc
       runIsolatedAgentJob: async () => ({ status: "ok" }),
     });
     const { service } = serviceFor(claw.authority, undefined, undefined, {
-      scheduledWorkImpact: (lineage) => cron.openClawIdResetImpact(lineage),
+      scheduledWorkImpact: () => cron.openClawIdResetImpact(),
     });
     const impact = () => service.resetImpact("local_operator");
-    const rootPub = claw.authority.current()!.authority!.anchor.root_pub;
-    const snapshot = (id: string, root: string) =>
-      makeCronStreamOperatorSnapshot({
-        grant: { pluginId: "policy", grantId: "same-grant" },
-        openclawIdPrincipal: {
-          kind: "owner",
-          peerKey: `iroh:${"ab".repeat(32)}`,
-          authority: { clawId: id, rootPub: root, listedSeq: 1 },
-        },
-      });
-    const current = snapshot(claw.clawId, rootPub);
-    const source = (value: typeof current) =>
-      ({
-        version: 1,
-        kind: "gateway",
-        agentId: "main",
-        sourceRunId: "run",
-        snapshot: value,
-      }) as const;
+    const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const person = await ensureCanonicalUserProfileForEmail("local@example.test");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const saver = (profileId: string) => ({ saver: { profileId } });
+    const current = saver(owner.id);
     const timer: CronJobCreate = {
       name: claw.clawId,
       agentId: "main",
@@ -975,20 +272,12 @@ it("previews only jobs bound to the linked claw and root without starting the sc
       expect(await impact()).toMatchObject({ scheduledWork: null });
       expect(cron.getLoadedJobs()).toBeUndefined();
       await cron.add(timer);
-      await cron.add(timer, { operatorSource: source(snapshot("other", rootPub)) });
-      await cron.add(timer, { operatorSource: source(snapshot(claw.clawId, "old-root")) });
+      await cron.add(timer, saver(person.id));
       expect(await impact()).toMatchObject({ scheduledWork: { enabled: 0, disabled: 0 } });
-      const affected = await cron.add(
-        { ...timer, name: "unrelated" },
-        { operatorSource: source(current) },
-      );
-      await cron.add({ ...stream, enabled: false }, { streamOperatorSource: current });
-      await cron.add(stream, {
-        streamSandbox: makeCronStreamSandboxTarget({
-          operatorSource: { kind: "gateway", snapshot: current },
-        }),
-      });
-      await cron.add(stream, { operatorSource: source(current), streamOperatorSource: current });
+      const affected = await cron.add({ ...timer, name: "unrelated" }, current);
+      await cron.add({ ...stream, enabled: false }, current);
+      await cron.add(stream, { ...current, streamSandbox: makeCronStreamSandboxTarget() });
+      await cron.add(stream, current);
       const before = structuredClone(cron.getLoadedJobs());
       expect(await impact()).toMatchObject({ scheduledWork: { enabled: 3, disabled: 1 } });
       expect(cron.getLoadedJobs()).toEqual(before);
@@ -998,10 +287,6 @@ it("previews only jobs bound to the linked claw and root without starting the sc
       expect(await impact()).toMatchObject({ scheduledWork: null });
       await cron.readJob(affected.id);
       expect(await impact()).toMatchObject({ scheduledWork: { enabled: 2, disabled: 2 } });
-      await cron.add(stream, {
-        streamOperatorSource: { kind: "unavailable", reason: "no-source" },
-      });
-      expect(await impact()).toMatchObject({ scheduledWork: null });
     } finally {
       cron.stop();
       await scheduler.stop();
@@ -1009,7 +294,7 @@ it("previews only jobs bound to the linked claw and root without starting the sc
   });
 });
 
-it("suspends only the reset lineage, revokes grants and requires fresh authority after restart", async () => {
+it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh authority after restart", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const config = {
       gateway: { openclawId: { enabled: true }, roles: { definitions: MEMBER_ROLE_PRESETS } },
@@ -1076,13 +361,8 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       payload: { kind: "agentTurn", message: "keep", toolsAllow: [] },
       delivery: { mode: "none" },
     };
-    const source = {
-      kind: "gateway",
-      version: 1,
-      agentId: "main",
-      sourceRunId: "original",
-      snapshot: original.snapshot,
-    } as const;
+    const saver = { profileId: profile.id };
+    const person = await ensureCanonicalUserProfileForEmail("local@example.test");
     const stream: CronJobCreate = { ...timer, schedule: { kind: "stream", command: ["echo"] } };
     const mint = async (id: string) => {
       const job = expectDefined(await cron.readJob(id), "stored job");
@@ -1112,40 +392,18 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
     try {
       const local = await cron.add(timer);
       const other = await cron.add(timer, {
-        operatorSource: {
-          ...source,
-          snapshot: {
-            ...source.snapshot,
-            openclawIdPrincipal: {
-              ...owner,
-              authority: { ...lineage, clawId: "other", grantId: "other" },
-            },
-          },
-        },
+        saver: { ...saver, profileId: person.id },
       });
-      const job = await cron.add(
-        { ...timer, declarationKey: "reset-test" },
-        { operatorSource: source },
-      );
-      const disabled = await cron.add({ ...timer, enabled: false }, { operatorSource: source });
-      const firstMember = await recoveryFixture(stateDir, memberProfile.id, {
-        config,
-        context,
-        openclawIdPrincipal: formerMember,
-        scopes: ["operator.write"],
-      });
+      const job = await cron.add({ ...timer, declarationKey: "reset-test" }, { saver });
+      const disabled = await cron.add({ ...timer, enabled: false }, { saver });
       const member = await cron.add(timer, {
         createdActor: { type: "human", source: "profile", id: memberProfile.id },
-        operatorSource: { ...source, snapshot: firstMember.snapshot },
+        saver: { ...saver, profileId: memberProfile.id, scopeLimit: ["operator.write"] },
       });
-      const paused = await cron.add(
-        { ...stream, enabled: false },
-        { streamOperatorSource: source.snapshot },
-      );
+      const paused = await cron.add({ ...stream, enabled: false }, { saver });
       const sandbox = await cron.add(stream, {
-        streamSandbox: makeCronStreamSandboxTarget({
-          operatorSource: { kind: "gateway", snapshot: source.snapshot },
-        }),
+        saver,
+        streamSandbox: makeCronStreamSandboxTarget(),
       });
       await mint(job.id);
       await mint(local.id);
@@ -1195,14 +453,10 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         enabled: false,
         schedule: job.schedule,
         payload: job.payload,
-        operatorSource: job.operatorSource,
         openClawIdSuspension: { ...lineage, wasEnabled: true },
       });
       expect(cronJobReadView(suspended)).not.toHaveProperty("openClawIdSuspension");
       expect(cronJobReadView(suspended).reauthorizationRequired).toBe(true);
-      await expect(
-        restoreCronOperatorSource({ job, context, deliveryAttemptFence: null, sourceGuard() {} }),
-      ).rejects.toThrow();
       expect(await cron.readJob(paused.id)).toMatchObject({
         enabled: false,
         openClawIdSuspension: { wasEnabled: false },
@@ -1338,7 +592,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       const resumed = await cron.readJob(job.id);
       expect(resumed).toMatchObject({
         enabled: true,
-        operatorSource: { source: { snapshot: { openclawIdPrincipal: live } } },
+        ownerProfileId: profile.id,
       });
       expect(resumed).not.toHaveProperty("openClawIdSuspension");
       const suspendedStream = expectDefined(await cron.readJob(sandbox.id), "sandbox stream");
@@ -1379,9 +633,8 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       ).toEqual({ restored: [{ id: member.id, enabled: true }], skipped: [] });
       expect(await cron.readJob(member.id)).toMatchObject({
         enabled: true,
-        operatorSource: {
-          source: { snapshot: { profileId: memberProfile.id, openclawIdPrincipal: activeMember } },
-        },
+        ownerProfileId: memberProfile.id,
+        scopeLimit: ["operator.write"],
       });
       expect(await cron.readJob(paused.id)).toMatchObject({ enabled: false });
       expect(await listCronStandingGrants()).toEqual(grants);
@@ -1398,6 +651,8 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
     const entered = Promise.withResolvers<AbortSignal>();
     const finish = Promise.withResolvers<void>();
     const lineage = { clawId: "claw", rootPub: "retired" };
+    const { id: profileId } = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     const cron = new CronService({
       scheduler,
       storePath: path.join(stateDir, "cron", "jobs.json"),
@@ -1427,19 +682,7 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
           delivery: { mode: "none" },
         },
         {
-          operatorSource: {
-            version: 1,
-            kind: "gateway",
-            agentId: "main",
-            sourceRunId: "run",
-            snapshot: makeCronStreamOperatorSnapshot({
-              openclawIdPrincipal: {
-                kind: "owner",
-                peerKey: `iroh:${"12".repeat(32)}`,
-                authority: { ...lineage, listedSeq: 1 },
-              },
-            }),
-          },
+          saver: { profileId },
         },
       );
       const run = cron.run(job.id, "force");
@@ -1450,10 +693,8 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
         }),
       ]);
       if (action === "unlink") {
-        await cron.stopOpenClawIdRuns({ ...lineage, clawId: "other" });
-        expect(signal.aborted).toBe(false);
-        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 1 });
-        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 1 });
+        expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 1 });
+        expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 1 });
       } else {
         expect(await cron.suspendOpenClawIdJobs(lineage, () => {})).toEqual({
           enabled: 0,
@@ -1474,7 +715,7 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
       const saved = await cron.readJob(job.id);
       expect(saved?.enabled).toBe(false);
       if (action === "unlink") {
-        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 0 });
+        expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 0 });
         expect(saved?.openClawIdSuspension).toBeUndefined();
       } else {
         expect(saved?.openClawIdSuspension).toMatchObject({ wasEnabled: false });

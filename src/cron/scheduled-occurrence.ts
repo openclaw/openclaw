@@ -4,7 +4,10 @@ import type { OperationalRunInstanceRef } from "../agents/operational-run-instan
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
+import type {
+  ScheduledRequesterAccess,
+  ScheduledRequesterCeiling,
+} from "../gateway/scheduled-requester-ceiling.types.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
@@ -17,6 +20,7 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
   Readonly<{
     telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
     requesterCeiling?: ScheduledRequesterCeiling;
+    requesterAccess?: ScheduledRequesterAccess;
     assertCurrent: () => void;
     assertOwnerCurrent?: () => void;
   }>;

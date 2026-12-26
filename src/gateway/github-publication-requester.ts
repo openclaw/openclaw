@@ -19,6 +19,7 @@ import {
   matchesSessionParticipationTarget,
 } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readScheduledRequesterAccess } from "../cron/execution-context-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
@@ -278,31 +279,31 @@ export async function admitGitHubPublicationRequester(
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
-      const actor = authority
-        ? { kind: "operator" as const, profileId: authority.profileId }
+      const person = authority ?? readScheduledRequesterAccess(caller);
+      const actor = person
+        ? { kind: "operator" as const, profileId: person.profileId }
         : resolveGatewayOperatorRoleActor(request.client);
       const system =
         actor?.kind === "system" ||
         request.client?.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID;
       if (
-        (!authority && !system) ||
+        (!person && !system) ||
         request.client?.connect.role !== "operator" ||
-        (authority && authority.gatewayAccessGrant === undefined)
+        (person && person.gatewayAccessGrant === undefined)
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
       let grant: GitHubPublicationRequesterSnapshot["grant"] = null;
       let participation: GitHubPublicationRequesterSnapshot["participation"];
-      if (authority) {
-        assertIncognitoAccess(
-          { kind: "operator", profileId: authority.profileId },
-          authority.scopes,
-          [session.sessionKey, ceiling?.sessionKey],
-        );
-        identity = await prepareUserProfileIdentity(authority.profileId);
+      if (person) {
+        assertIncognitoAccess({ kind: "operator", profileId: person.profileId }, person.scopes, [
+          session.sessionKey,
+          ceiling?.sessionKey,
+        ]);
+        identity = await prepareUserProfileIdentity(person.profileId);
         releases.push(identity.release);
-        if (authority.gatewayAccessGrant) {
-          grant = { ...authority.gatewayAccessGrant, aliasBindingIds: identity.emailBindingIds };
+        if (person.gatewayAccessGrant) {
+          grant = { ...person.gatewayAccessGrant, aliasBindingIds: identity.emailBindingIds };
         }
         if (ceiling) {
           const { facts } = await readSession(session);
@@ -338,10 +339,8 @@ export async function admitGitHubPublicationRequester(
       snapshot = {
         version: 1,
         authenticationSource: principal?.kind === "member" ? "openclaw-id-member" : "non-member",
-        actor: authority
-          ? { kind: "operator", profileId: authority.profileId }
-          : { kind: "system" },
-        scopes: [...(authority?.scopes ?? request.client.connect.scopes ?? [])],
+        actor: person ? { kind: "operator", profileId: person.profileId } : { kind: "system" },
+        scopes: [...(person?.scopes ?? request.client.connect.scopes ?? [])],
         ...(principal ? { openclawIdPrincipal: principal } : {}),
         grant: grant && Object.freeze(grant),
         ...(participation ? { participation } : {}),

@@ -413,8 +413,12 @@ const NON_OWNER_SURFACE = {
 };
 
 it.each([
-  { name: "in-session main", target: "main", contextSenderBit: "null" },
-  { name: "in-session session:<key>", target: `session:${SESSION}`, contextSenderBit: "null" },
+  { name: "in-session main", target: "main", contextSenderBit: '{"senderIsOwner":false}' },
+  {
+    name: "in-session session:<key>",
+    target: `session:${SESSION}`,
+    contextSenderBit: '{"senderIsOwner":false}',
+  },
   { name: "child control", target: "isolated", contextSenderBit: '{"senderIsOwner":false}' },
 ] as const)(
   "a non-owner requester's $name run reaches the tool factory as a non-owner",

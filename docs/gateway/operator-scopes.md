@@ -180,7 +180,7 @@ Set `accessPolicyPlugin` to a plugin that must confirm each person's current acc
 
 ### Live reload
 
-Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Work already running continues. Reduced access applies from the person's next message or run.
+Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without restarting. Affected clients reconnect, and running work continues. Reduced access applies from the next message or run, except to [automations without roles](/automation/cron-jobs/managing-jobs#who-a-job-runs-as).
 
 ### Other people's sessions
 

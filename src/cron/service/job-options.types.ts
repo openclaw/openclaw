@@ -10,16 +10,18 @@ import type {
   CronToolsAllowProvenance,
 } from "../types.js";
 
+export type CronSaver = {
+  profileId: string;
+  scopeLimit?: string[];
+};
+
 export type CronAddOptions = {
   pluginCommand?: CronStoredJob["pluginCommand"];
   pluginCommandSourceDigest?: string;
-  operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
-  directGatewayCapture?: boolean;
-  operatorSourceExecutionRevision?: string;
+  saver?: CronSaver;
   inferenceBinding?: null;
   sourceConversation?: CronStoredJob["sourceConversation"];
   streamSandbox?: CronStoredJob["streamSandbox"];
-  streamOperatorSource?: CronStoredJob["streamOperatorSource"];
   skillLibrarySelections?: CronStoredJob["skillLibrarySelections"];
   matchesExisting?: (job: CronJob) => boolean;
   keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };

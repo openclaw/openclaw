@@ -46,15 +46,8 @@ export async function captureCronJobTurnTarget(params: {
   if (requester.kind === "unknown") {
     return await capture();
   }
-  if (requester.kind !== "operator-source") {
-    return await capture({ scheduledRequester: requester });
-  }
-  const { source } = requester;
-  if (
-    source.agentId !== agentId ||
-    (source.kind !== "gateway" && source.sessionKey !== sessionKey)
-  ) {
-    throw new Error("Automation operator source names another conversation");
-  }
-  return await capture({ operatorSource: source });
+  return await capture({
+    scheduledRequester: requester,
+    ...(params.purpose === "followup" ? { scheduledFollowup: true } : {}),
+  });
 }

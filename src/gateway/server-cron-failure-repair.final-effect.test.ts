@@ -6,17 +6,11 @@ import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.
 import { openEventToolHost } from "../auto-reply/reply/session-event.test-support.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
-import { persistDevicePairingStoreState } from "../infra/device-pairing-store.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
-import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
-import {
-  createOperatorRecoveryFixture,
-  pairedOperator,
-} from "./operator-run-recovery.test-support.js";
 import { createGatewayCronFailureRepair } from "./server-cron-notifications.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
@@ -24,7 +18,6 @@ import {
   installRequesterCronAuthorityTestHooks,
   SESSION,
   SESSION_ID,
-  stateDir,
 } from "./server-methods/requester-cron-authority.test-support.js";
 
 // mock-isolation: Synthetic model only; dispatch, admission, tool gates and cron handlers are real.
@@ -178,15 +171,13 @@ it.for(
   },
 );
 
-const operatorOutcomes = {
-  operator: { update: "ok", description: "fixed by repair" },
-  "non-admin-source": { update: "gated", description: "original" },
-  "device-revoked": { update: "not run", description: "original" },
-  "device-revoked-after-admission": { update: "ok", description: "fixed by repair" },
+const ownedOutcomes = {
+  "full rights": { update: "ok", description: "fixed by repair" },
+  "limited rights": { update: "gated", description: "original" },
 } as const;
 
-it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
-  "persists an operator-source repair's job update only while its source stays current: %s",
+it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
+  "repairs a person's job with its owner's %s",
   async (scenario) => {
     const config = {
       agents: { entries: { main: { model: "openai/gpt-4.1" } } },
@@ -194,16 +185,8 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
     } as OpenClawConfig;
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
-    const recovery = await createOperatorRecoveryFixture({
-      stateDir,
-      context,
-      config,
-      profileId: ensureProfileForEmail("repair-operator@example.test").id,
-      sessionKey: SESSION,
-      sessionId: SESSION_ID,
-      device: pairedOperator(),
-      ...(scenario === "non-admin-source" ? { scopes: ["operator.read", "operator.write"] } : {}),
-    });
+    const profileId = ensureProfileForEmail("repair-operator@example.test").id;
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
     const job = await context.cron.add(
       {
@@ -225,30 +208,12 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
           ownerAccountId: "default",
         },
         sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
-      },
-    );
-    await context.cron.update(
-      job.id,
-      {},
-      {
-        operatorSource: {
-          version: 1,
-          agentId: "main",
-          sessionKey: SESSION,
-          sessionId: SESSION_ID,
-          lifecycleRevision: recovery.entry.lifecycleRevision,
-          sourceRunId: "control-ui-created-job",
-          snapshot: recovery.snapshot,
+        saver: {
+          profileId,
+          ...(scenario === "limited rights" ? { scopeLimit: ["operator.write"] } : {}),
         },
-        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
-          context.cron.getJob(job.id)!,
-        ),
       },
     );
-    expect(context.cron.getJob(job.id)?.operatorSource).toBeDefined();
-    if (scenario === "device-revoked") {
-      persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId: {} }, stateDir, "both");
-    }
 
     let update = "not run";
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
@@ -256,9 +221,6 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
       const admit = admission.admit.bind(admission);
       const admitted = Object.assign(Object.create(Object.getPrototypeOf(admission)), admission, {
         admit: async (...args: Parameters<typeof admit>) => {
-          if (scenario === "device-revoked-after-admission") {
-            invalidateGatewayDeviceRevocation(context, pairedOperator().deviceId, "operator");
-          }
           const run = await admit(...args);
           bindGatewayContextResolver(run, () => context);
           return run;
@@ -292,13 +254,9 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
       sessionKey: SESSION,
       message: "Automation repair request from the scheduler, not a user message.",
     });
-    if (scenario === "device-revoked") {
-      await expect(repaired).rejects.toThrow();
-    } else {
-      await repaired;
-    }
+    await repaired;
 
     const stored = (await read()).find((candidate) => candidate.id === job.id);
-    expect({ update, description: stored?.description }).toEqual(operatorOutcomes[scenario]);
+    expect({ update, description: stored?.description }).toEqual(ownedOutcomes[scenario]);
   },
 );

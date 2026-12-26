@@ -28,7 +28,7 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 ## Operator Admission
 
 - `decideOperatorAdmission` takes prepared facts and committed config. Add new permission facts here. Only `decideTurnGrant` constructs `TurnGrant`. Apply reloads and role edits at next admission. Exclude provenance and turn kind.
-- Admit queued, replayed and recovered turns at start under the original authenticated source. Require the recorded durable policy grant if present. Supported legacy output without requester custody uses [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody).
+- Admit queued, replayed and recovered turns at start under the original authenticated source. Require the recorded durable policy grant if present. Scheduled runs are admitted at start under what the job owner may do then, not under a recorded sign-in. Supported legacy output without requester custody uses [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody).
 - Distinct operations use their own admission, approval or mutation owner. `captureGatewayOperatorContinuation` may narrow scopes under current policy without changing parent admission. Command permission writes bind physical store, session ID and lifecycle revision, including `null`.
 - Resolve command owners from verified sender, channel and account at ingress or admission. `resolveTurnToolSurface` gates owner-only execution. Tools read `grant.owner`.
 - Use `operatorRefusalText` or `OperatorRefusalError` with one next step per cause. Test equivalent source/target requests across entry points in `operator-admission.table.test.ts` and recovered exec in `owed-exec-requester.test.ts`.

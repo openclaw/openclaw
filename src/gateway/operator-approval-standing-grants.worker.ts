@@ -3,13 +3,13 @@ import { isDeepStrictEqual } from "node:util";
 import type { Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
-import { importLegacyCronMemberSources } from "../cron/store/member-source-role-import.js";
 import {
+  hashCronJobConfig,
   loadedCronStoreFromRows,
+  readJobWithSavedLogin,
   resolveCronJobGrantDefinitionGenerationFloor,
 } from "../cron/store/row-codec.js";
 import { readCronRunReceiptCurrentFactsInDatabase } from "../cron/store/run-receipt-read.js";
-import type { CronStoredJob } from "../cron/types.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -28,7 +28,6 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
-import type { LegacyOpenClawIdMemberRoleImport } from "./openclaw-id/member-source-role-import.js";
 import type {
   CronStandingGrantMintSpec,
   CronStandingGrantLookupInput,
@@ -89,63 +88,6 @@ function decodeDefinitionGeneration(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
 }
 
-export function migrateCronMemberSourceRoleStandingGrantReferences(
-  db: EngineConnection,
-  previous: CronStoredJob,
-  next: CronStoredJob,
-  generation: number,
-  input: LegacyOpenClawIdMemberRoleImport,
-): void {
-  if (
-    previous === next ||
-    !isDeepStrictEqual(next, importLegacyCronMemberSources(previous, input))
-  ) {
-    throw new Error("Cron member role import must preserve the entire approved job definition.");
-  }
-  migrateCronStandingGrantReferences(db, previous, next, generation);
-}
-
-function migrateCronStandingGrantReferences(
-  db: EngineConnection,
-  previous: CronStoredJob,
-  next: CronStoredJob,
-  generation: number,
-): void {
-  if (!tableExists(db, STANDING_GRANT_TABLE) || !tableExists(db, STANDING_GRANT_GENERATION_TABLE)) {
-    return;
-  }
-  const stateDb = getNodeSqliteKysely<StandingGrantDatabase>(db);
-  const migrated = executeSqliteQuerySync(
-    db,
-    stateDb
-      .updateTable(STANDING_GRANT_TABLE)
-      .set({ job_config_revision: resolveCronJobConfigRevision(next) })
-      .where("cron_job_id", "=", previous.id)
-      .where("job_config_revision", "=", resolveCronJobConfigRevision(previous))
-      .where("revoked_at_ms", "is", null)
-      .where((eb) => eb.or([eb("expires_at_ms", "is", null), eb("expires_at_ms", ">", Date.now())]))
-      .where(
-        "minted_by_approval_id",
-        "in",
-        stateDb
-          .selectFrom("operator_approvals")
-          .select("approval_id")
-          .where("status", "=", "allowed")
-          .where("decision", "=", "allow-always"),
-      )
-      .where(
-        "grant_id",
-        "in",
-        stateDb
-          .selectFrom(STANDING_GRANT_GENERATION_TABLE)
-          .select("grant_id")
-          .where("job_definition_generation", "=", generation),
-      )
-      .returningAll(),
-  );
-  operatorStandingGrantPublication.stagePostimages(db, migrated.rows);
-}
-
 export function mintCronStandingGrantLocked(
   database: OpenClawStateDatabase,
   params: CronStandingGrantMintSpec & {
@@ -185,7 +127,10 @@ export function mintCronStandingGrantLocked(
   ) {
     return;
   }
-  const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(job);
+  const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(
+    job,
+    readJobWithSavedLogin(jobRow) && jobRow.job_json,
+  );
   let jobDefinitionGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
   const projectionStale =
     jobRow.grant_definition_revision !== grantDefinitionRevision ||
@@ -295,9 +240,6 @@ export function lookupCronStandingGrantInDatabase(
     if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
       return { outcome: "expired" };
     }
-    if (grant.job_config_revision !== params.jobConfigRevision) {
-      return { outcome: "job-revision-changed" };
-    }
     const jobRows = executeSqliteQuerySync(
       db,
       stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", params.cronJobId).limit(2),
@@ -310,14 +252,20 @@ export function lookupCronStandingGrantInDatabase(
     if (!job) {
       return { outcome: "job-missing" };
     }
+    const jobRow = jobRows[0]!;
+    const saved = readJobWithSavedLogin(jobRow);
     if (
       job.openClawIdSuspension ||
-      resolveCronJobConfigRevision(job) !== grant.job_config_revision
+      resolveCronJobConfigRevision(job) !== params.jobConfigRevision ||
+      (grant.job_config_revision !== params.jobConfigRevision &&
+        (!saved || grant.job_config_revision !== hashCronJobConfig(saved)))
     ) {
       return { outcome: "job-revision-changed" };
     }
-    const jobRow = jobRows[0]!;
-    if (jobRow.grant_definition_revision !== resolveCronJobGrantDefinitionRevision(job)) {
+    if (
+      jobRow.grant_definition_revision !==
+      resolveCronJobGrantDefinitionRevision(job, saved && jobRow.job_json)
+    ) {
       return { outcome: "job-revision-changed" };
     }
     if (jobRow.grant_definition_updated_at !== jobRow.updated_at) {

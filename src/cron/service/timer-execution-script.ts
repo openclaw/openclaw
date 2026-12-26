@@ -1,6 +1,6 @@
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { resolveScheduledRequester } from "../execution-context.js";
-import { cronOperatorSourceRefusal } from "../operator-source-error.js";
+import { cronHostRefusal } from "../host-refusal.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import type { CronStoredJob } from "../types.js";
@@ -43,7 +43,7 @@ export async function executeScriptCronJob(
       abortSignal,
       executionIdentity: options?.executionIdentity,
     })
-    .catch((error: unknown) => cronOperatorSourceRefusal(error, job));
+    .catch(cronHostRefusal);
   if (!isCronActiveJobMarkerCurrent(options?.activeJobMarker)) {
     return {
       status: "error" as const,
@@ -118,8 +118,7 @@ export async function executeScriptCronJob(
       ) {
         return {
           status: "error" as const,
-          error:
-            "This automation has no saved sign-in for a follow-up. Recreate it from an authenticated request.",
+          error: "This automation has no owner for a follow-up. Assign it to a person first.",
         };
       }
       const wakeResult = await wake(state, {

@@ -1152,15 +1152,10 @@ it.for([
   "keeps deferred manual wakes separate from the receiving job: %s, %s",
   async ([kind, lifecycle], { onTestFinished, signal }) => {
     const { cronTestInput } = await import("../cron/service.fixture-builders.test-support.js");
-    const { resolveCronOperatorExecutionRevision } =
-      await import("../cron/service/jobs-tool-policy.js");
-    const { applyJobPatch } = await import("../cron/service/jobs.js");
     const { admitGatewayCronOccurrence, runGatewayCronSessionEvent } =
       await import("./server-cron-event-dispatch.js");
     const { setOpenClawIdTunnelPrincipalLookup } =
       await import("./openclaw-id/tunnel-principal.js");
-    const { captureScheduledOperatorSource } =
-      await import("../agents/operator-run-recovery-source.js");
     const { captureGatewayAuthPolicy } = await import("./auth-policy.js");
     const { prepareGatewayOperatorRunAuthority } = await import("./operator-run-authority.js");
     const { createRequestGatewayMethodRegistry } = await import("./server-methods.js");
@@ -1390,14 +1385,7 @@ it.for([
         context,
         sourceAuthority: null,
       }))!;
-      const ownerSource = captureScheduledOperatorSource({
-        authority: ownerAdmission.authority,
-        agentId: "main",
-        sourceRunId: "wake-owner-source",
-        independent: true,
-      });
       expect(ownerAdmission.authority.grant.owner).toBe(true);
-      expect(ownerSource).toBeDefined();
       const holdStarted = Promise.withResolvers<void>();
       const releaseHold = Promise.withResolvers<void>();
       const deferredReceipt =
@@ -1433,14 +1421,16 @@ it.for([
             const authority = readAdmittedRunOperatorAuthority(admittedRunContext);
             const tool = tools.find((candidate) => candidate.name === "gateway");
             const result = tool
-              ? await tool.execute("wake-role-change", {
-                  action: "users.setRole",
-                  profileId:
-                    marker === "WAKE-OWNER" || marker === "WAKE-OTHER"
-                      ? controlTarget.id
-                      : deferredTarget.id,
-                  role: "reader",
-                })
+              ? await tool
+                  .execute("wake-role-change", {
+                    action: "users.setRole",
+                    profileId:
+                      marker === "WAKE-OWNER" || marker === "WAKE-OTHER"
+                        ? controlTarget.id
+                        : deferredTarget.id,
+                    role: "reader",
+                  })
+                  .catch((error: unknown) => ({ error: String(error) }))
               : { absent: true };
             observed.push({
               marker: marker ?? "missing",
@@ -1465,7 +1455,7 @@ it.for([
           {
             createdActor: { type: "human", source: "profile", id: owner.id },
             scheduledToolPolicy: { version: 1, mode: "trusted" },
-            operatorSource: ownerSource,
+            saver: { profileId: owner.id },
           },
         );
         expect(adapter.resolveCronTarget()).toMatchObject(scope);
@@ -1475,7 +1465,10 @@ it.for([
           { inheritRequestScope: false },
         );
         expect(ownerControl).toMatchObject({ ok: true, ran: true });
-        expect(ensureProfileForEmail("owner-control@example.test").role).toBe("reader");
+        expect(observed.at(-1)).toMatchObject({ marker: "WAKE-OWNER", owner: true });
+        expect(JSON.stringify(observed.at(-1)?.result)).toContain(
+          "Profile roles require an authenticated Gateway operator",
+        );
         if (lifecycle === "pending-one-shot" || lifecycle === "failed-one-shot") {
           const patch = {
             schedule: { kind: "at" as const, at: new Date(now + 60_000).toISOString() },
@@ -1486,12 +1479,7 @@ it.for([
             },
             deleteAfterRun: true,
           };
-          const nextJob = structuredClone(job);
-          applyJobPatch(nextJob, patch, { defaultAgentId: "main", scheduleValidationNowMs: now });
-          await cron.update(job.id, patch, {
-            operatorSource: ownerSource,
-            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(nextJob),
-          });
+          await cron.update(job.id, patch);
           await cron.writeScratch(job.id, { content: "" });
         }
         const wake = async (mode: "now" | "next-heartbeat", text: string, requester = client) => {
@@ -1597,26 +1585,11 @@ it.for([
           const before = await store.entries();
           expect(before).toHaveLength(1);
           const schedule = { kind: "every" as const, everyMs: 120_000 };
-          const edited = structuredClone(failed);
-          applyJobPatch(
-            edited,
-            { schedule },
-            { defaultAgentId: "main", scheduleValidationNowMs: now },
-          );
           const mutation = await import("../cron/service/runtime-mutation.js");
           using _ = vi
             .spyOn(mutation, "runCronRuntimeMutation")
             .mockRejectedValueOnce(new Error("edit rejected"));
-          await expect(
-            cron.update(
-              job.id,
-              { schedule },
-              {
-                operatorSource: ownerSource,
-                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(edited),
-              },
-            ),
-          ).rejects.toThrow("edit rejected");
+          await expect(cron.update(job.id, { schedule })).rejects.toThrow("edit rejected");
           expect(await store.entries()).toEqual(before);
         }
         const running = withPluginRuntimeGatewayContextResolver(
@@ -1640,17 +1613,7 @@ it.for([
             await cron.remove(job.id);
           } else if (lifecycle === "pending-rescheduled") {
             const schedule = { kind: "every" as const, everyMs: 120_000 };
-            await cron.update(
-              job.id,
-              { schedule },
-              {
-                operatorSource: ownerSource,
-                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-                  ...job,
-                  schedule,
-                }),
-              },
-            );
+            await cron.update(job.id, { schedule });
           } else if (lifecycle === "pending-one-shot") {
             await withinTest(occurrenceSettling.promise, signal);
           }

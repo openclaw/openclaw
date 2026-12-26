@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -8,7 +7,7 @@ import type { CronJob, CronStoredJob } from "../types.js";
 
 export type CronReviewOffer = NonNullable<NonNullable<CronJob["state"]["review"]>["offer"]>;
 
-/** A successful automation run, still holding its authority for a follow-up review. */
+/** A successful automation run offered for a follow-up review. */
 export type CronCompletedRun = {
   job: CronStoredJob;
   cfg: OpenClawConfig;
@@ -17,8 +16,7 @@ export type CronCompletedRun = {
   agentSessionKey: string;
   /** Key the run history records this run under. */
   runSessionKey: string;
-  operatorAuthority: AdmittedRunOperatorAuthority | undefined;
-  release: () => void;
+  senderIsOwner: boolean;
 };
 
 /** One background review per agent per day. */

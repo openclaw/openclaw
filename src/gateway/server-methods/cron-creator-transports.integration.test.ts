@@ -1,7 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
-import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
+import {
+  createAdmittedRunOperatorAuthority,
+  getAdmittedRunDelegatedAuthority,
+} from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
@@ -339,8 +342,8 @@ it("edits the requester’s personal automations from any conversation without b
     saved.find((j) => j.id === original.id),
     "updated watch",
   );
-  expect(original.operatorSource?.source.snapshot.profileId).toBe(alice);
-  expect(updated.operatorSource?.source.snapshot.profileId).toBe(alice);
+  expect(original.ownerProfileId).toBe(alice);
+  expect(updated.scopeLimit).toEqual(["operator.write"]);
   await turn(bob, byBob, async (tools) => {
     await expect(
       tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: original.id }),
@@ -415,9 +418,7 @@ it("edits the requester’s personal automations from any conversation without b
     owner: original.owner,
     sourceConversation: original.sourceConversation,
   });
-  expect(privateEdit?.operatorSource?.source).toEqual(
-    cliJobs.find((j) => j.id === original.id)?.operatorSource?.source,
-  );
+  expect(privateEdit?.ownerProfileId).toBe(alice);
   const runHistory = sessionRow(
     { sessionKey: "agent:garden:cron:watch:run:history", sessionId: "history" },
     bob,
@@ -552,7 +553,7 @@ it("edits the requester’s personal automations from any conversation without b
     enabled: true,
     ownerProfileId: alice,
     owner: { agentId: "main", sessionKey: `agent:main:cron:${uiJob.id}` },
-    operatorSource: { source: { kind: "gateway", snapshot: { profileId: alice } } },
+    scopeLimit: ["operator.write"],
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
@@ -620,8 +621,7 @@ it("edits the requester’s personal automations from any conversation without b
     "reauthorized watch",
   );
   expect(active.enabled).toBe(true);
-  expect(active.ownerTransferPending).toBeUndefined();
-  expect(active.operatorSource?.source.snapshot.profileId).toBe(bob);
+  expect(active.ownerProfileId).toBe(bob);
   await turn(alice, byAlice, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",
@@ -638,20 +638,17 @@ it("edits the requester’s personal automations from any conversation without b
     schedule: { everyMs: 7200000 },
     ownerProfileId: bob,
   });
-  expect(rescheduled.operatorSource?.source).toEqual(active.operatorSource?.source);
+  expect(rescheduled.scopeLimit).toEqual(active.scopeLimit);
   await turn(alice, byBob, async (tools) => {
-    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-      action: "update",
-      jobId: original.id,
-      job: { payload: { kind: "agentTurn", message: "Creator edited after transfer" } },
-    });
+    await expect(
+      tools.invoke(AUTOMATIONS_TOOL_NAME, {
+        action: "update",
+        jobId: original.id,
+        job: { payload: { kind: "agentTurn", message: "Creator edited after transfer" } },
+      }),
+    ).rejects.toThrow(/owner or an administrator can change what it runs/);
   });
-  expect((await fixture.read()).find((j) => j.id === original.id)).toMatchObject({
-    enabled: false,
-    ownerProfileId: bob,
-    ownerTransferPending: true,
-    payload: { message: "Creator edited after transfer" },
-  });
+  expect((await fixture.read()).find((j) => j.id === original.id)).toEqual(rescheduled);
 });
 
 it.each([
@@ -751,7 +748,7 @@ it.each([
               } else {
                 expect(jobs[0]?.payload).not.toHaveProperty("toolsAllowIsDefault");
               }
-              expect(jobs[0]?.operatorSource?.source.snapshot.scopes).toEqual([scope]);
+              expect(jobs[0]?.scopeLimit).toEqual([scope]);
               if (!ocid) {
                 await addJob(tools, "Converted reminder", {
                   sessionTarget: "main",
@@ -771,12 +768,7 @@ it.each([
                   "converted reminder",
                 );
                 expect(converted.sourceConversation?.sessionKey).toBe(SESSION);
-                expect(converted.operatorSource?.source.snapshot.scopes).toEqual([scope]);
-              }
-              if (ocid) {
-                expect(jobs[0]?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
-                  principal,
-                );
+                expect(converted.scopeLimit).toEqual([scope]);
               }
             }),
             original.authority,
@@ -1148,3 +1140,79 @@ it.each(["admin", "caller", "non-admin"] as const)(
     }
   },
 );
+
+it("lets the owner edit from a chat what was last saved through the Gateway", async () => {
+  const owner = ensureProfileForEmail("automation-owner@example.test").id;
+  const client = createOperatorClient({ profileId: owner, scopes: ["operator.admin"] });
+  client.internal = { authenticatedOperator: true };
+  client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
+  const signedIn = expectDefined(
+    await prepareGatewayOperatorRunAuthority({
+      client,
+      context: fixture.context,
+      sourceAuthority: null,
+    }),
+    "Gateway sign-in",
+  );
+  const job = await cronService.add({
+    name: "Daily report",
+    enabled: true,
+    agentId: "main",
+    schedule: { kind: "every", everyMs: 60_000 },
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message: "Original prompt", toolsAllow: [] },
+    owner: { agentId: "main", sessionKey: "agent:main:telegram:group:1", accountId: "default" },
+    delivery: { mode: "none" },
+  });
+  await cronService.update(
+    job.id,
+    { description: "Saved through the Gateway" },
+    { saver: { profileId: owner } },
+  );
+  const runId = "chat-owner-edit";
+  const chatAuthority = createAdmittedRunOperatorAuthority({
+    ...signedIn.authority,
+    recoverySnapshot: undefined,
+  });
+  const creatorAdmission = resolveGatewayChatCronCreatorAuthorityAdmission({
+    runId,
+    resolvedSessionKey: SESSION,
+    client,
+    grant: chatAuthority.grant,
+    operatorAuthority: chatAuthority,
+    hasExplicitOrigin: false,
+    hasRestoredCronContinuation: false,
+    isIncognito: false,
+    isSystemGenerated: false,
+    turnKind: "main",
+    isDirectExternalUser: true,
+  });
+  try {
+    await inRun(
+      runId,
+      creatorAdmission,
+      boundTo(fixture, async (_identity, admitted, creator) => {
+        const tools = await createCreatorTransportTools({
+          transport: "embedded",
+          config,
+          admitted,
+          creator,
+          senderIsOwner: false,
+        });
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId: job.id,
+          job: { payload: { kind: "agentTurn", message: "Edited from the chat" } },
+        });
+      }),
+      chatAuthority,
+    );
+  } finally {
+    fixture.release.resolve();
+    signedIn.release();
+  }
+  expect(await fixture.read()).toMatchObject([
+    { id: job.id, enabled: true, payload: { message: "Edited from the chat" } },
+  ]);
+});

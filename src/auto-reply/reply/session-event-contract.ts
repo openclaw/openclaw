@@ -1,7 +1,4 @@
-import type {
-  AdmittedRunContext,
-  AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import type {
@@ -187,10 +184,6 @@ export type ScheduledSessionAutomation = {
     inheritDefaultFallbacksForAgentStringModel: boolean;
     sessionModelOverrideSource?: "auto" | "user";
   };
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  readmitOperator?: (
-    signal: AbortSignal,
-  ) => Promise<Pick<ScheduledSessionAutomation, "operatorAuthority">>;
   admissionSource: NonNullable<AdmittedRunContext["admissionSource"]>;
   executionIdentity?: import("../../cron/service/state.js").CronExecutionIdentityAdmission;
   deliveryAttemptFence?:

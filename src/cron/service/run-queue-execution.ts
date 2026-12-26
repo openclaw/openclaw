@@ -207,9 +207,6 @@ export async function launchCronRun(
     : (options.onExit?.payload?.(structuredClone(entry.job)) ??
       options.payload ??
       executionJob.payload);
-  if (options.payload) {
-    delete executionJob.operatorSource;
-  }
   if (options.delivery) {
     const configured = executionJob.delivery;
     executionJob.delivery = {

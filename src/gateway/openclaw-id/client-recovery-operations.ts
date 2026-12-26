@@ -64,7 +64,7 @@ export type ClientRecoveryTrustSource = {
   notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
 };
 
-export function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
+function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
   return { v: 2, clawId, generation };
 }
 
@@ -830,7 +830,7 @@ export function createClientRecoveryOperations(owner: {
         }
         const lineage = scheduleLineageOfBinding(trust.binding);
         const cron = owner.scheduler?.();
-        const inventory = cron?.openClawIdResetImpact?.(lineage);
+        const inventory = cron?.openClawIdResetImpact?.();
         if (
           !cron?.suspendOpenClawIdJobs ||
           !inventory ||
@@ -861,7 +861,7 @@ export function createClientRecoveryOperations(owner: {
         };
         await commit({ ...current, client_trust: next }, () => {
           assertOwner(cron, storeKey);
-          assertSame(cron.openClawIdResetImpact?.(lineage), inventory);
+          assertSame(cron.openClawIdResetImpact?.(), inventory);
           signed.signal.throwIfAborted();
           assertSame(plan === resetPlan, true);
           plan.guard();

@@ -3,10 +3,7 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { addSession, deleteSession, markExited } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
-import { countOpenClawIdJobs } from "../../cron/service/openclaw-id-impact.js";
 import { planCronJobMutation } from "../../cron/store/job-mutations.js";
-import { makeCronStreamOperatorSnapshot } from "../../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createExecRequestOwner } from "../../infra/exec-request-context.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -302,27 +299,9 @@ it("replays all predecessor effects after incomplete token revocation and fences
   expect(record).toEqual(before);
 });
 
-it("pauses only the v1 lineage across retries and restores with a fresh local source", async () => {
-  const { record, owner } = await fixture();
+it("pauses only the OpenClaw ID owner's jobs across retries and restores for its local owner", async () => {
+  const { record } = await fixture();
   const lineage = { clawId: record.claw_id, rootPub: record.authority!.anchor.root_pub };
-  const local = {
-    kind: "gateway",
-    version: 1,
-    agentId: "main",
-    sourceRunId: "local",
-    snapshot: makeCronStreamOperatorSnapshot({ localOperator: true }),
-  } as const;
-  const remote = {
-    ...local,
-    sourceRunId: "remote",
-    snapshot: makeCronStreamOperatorSnapshot({
-      openclawIdPrincipal: {
-        kind: "owner",
-        peerKey: owner,
-        authority: { ...lineage, listedSeq: 1 },
-      },
-    }),
-  };
   const timer: CronStoredJob = {
     id: "timer",
     name: "timer",
@@ -335,12 +314,12 @@ it("pauses only the v1 lineage across retries and restores with a fresh local so
     createdAtMs: 1,
     updatedAtMs: 1,
     state: {},
-    operatorSource: { source: remote, executionRevision: "old" },
+    ownerProfileId: "profile-ada",
   };
   const other = {
     ...timer,
     id: "other",
-    operatorSource: { source: local, executionRevision: "local" },
+    ownerProfileId: "profile-bob",
   };
   let jobs = [timer, { ...timer, id: "disabled", enabled: false }, other];
   const snapshot = { nowMs: 10, defaultAgentId: "main" };
@@ -348,12 +327,16 @@ it("pauses only the v1 lineage across retries and restores with a fresh local so
     getLoadedJobs: () => jobs,
     prepareStoreKey: async () => "original",
     getStoreKey: () => "original",
-    openClawIdResetImpact: (source) => countOpenClawIdJobs(jobs, source),
+    openClawIdResetImpact: () => ({ enabled: 1, disabled: 1 }),
     suspendOpenClawIdJobs: async (source, guard) => {
       guard();
       jobs = planCronJobMutation(
         { version: 1, jobs },
-        { kind: "suspend-openclaw-id", lineage: source },
+        {
+          kind: "suspend-openclaw-id",
+          lineage: source,
+          profileIds: new Set(["profile-ada"]),
+        },
         snapshot,
       ).next.jobs;
       return { enabled: 1, disabled: 1, stopRequested: 0 };
@@ -378,8 +361,7 @@ it("pauses only the v1 lineage across retries and restores with a fresh local so
         {
           id: job.id,
           revision: resolveCronJobConfigRevision(job),
-          operatorSource: local,
-          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
+          saver: { profileId: "profile-ada" },
         },
       ],
     },
@@ -389,6 +371,6 @@ it("pauses only the v1 lineage across retries and restores with a fresh local so
     restored: [{ id: job.id, enabled: true }],
     skipped: [],
   });
-  expect(restored.next.jobs[0]).toMatchObject({ enabled: true, operatorSource: { source: local } });
+  expect(restored.next.jobs[0]).toMatchObject({ enabled: true });
   expect(restored.next.jobs[0]?.openClawIdSuspension).toBeUndefined();
 });

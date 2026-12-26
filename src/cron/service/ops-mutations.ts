@@ -6,6 +6,10 @@ import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.
 import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
+  listResidentOpenClawIdProfileIds,
+  prepareUserProfileCatalog,
+} from "../../state/user-profile-list.js";
+import {
   type CronActiveJobMarker,
   noteActiveCronJobRemoval,
   onCronJobInactive,
@@ -86,6 +90,7 @@ export async function suspendOpenClawIdJobs(
   if (preparation) {
     await preparation;
   }
+  const profiles = await prepareUserProfileCatalog({ env: state.deps.env });
   const source = captureCronServiceMutationSource(state);
   const result = { enabled: 0, disabled: 0, stopRequested: 0 };
   const jobs = await locked(state, async () => {
@@ -97,13 +102,17 @@ export async function suspendOpenClawIdJobs(
     };
     check();
     source.assertCurrent();
+    const profileIds = listResidentOpenClawIdProfileIds({ env: state.deps.env });
+    if (!profileIds) {
+      throw new Error("User profile catalog is not ready");
+    }
     const affected: CronStoredJob[] = [];
     await persistCronJobMutation({
       state,
       source,
       method: "cron.update",
       assertCurrent: check,
-      jobMutation: { kind: "suspend-openclaw-id", lineage },
+      jobMutation: { kind: "suspend-openclaw-id", lineage, profileIds },
       jobMutationSnapshot: {
         nowMs: state.deps.nowMs(),
         scheduler: await captureCronSchedulerSnapshot(state),
@@ -132,7 +141,7 @@ export async function suspendOpenClawIdJobs(
       },
     });
     return affected;
-  });
+  }).finally(profiles.release);
   await Promise.all(
     jobs.map(async (job) => {
       await state.deps.stopSuspendedWatcher?.(job);
@@ -218,14 +227,12 @@ export async function add(
         pluginCommand: opts?.pluginCommand,
         pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,
         streamSandbox: opts?.streamSandbox,
-        streamOperatorSource: opts?.streamOperatorSource,
         enabledExplicit: opts?.enabledExplicit,
         keepDeclarationFor: opts?.keepDeclarationFor,
         systemOwned: opts?.systemOwned,
         createdActor: opts?.createdActor,
         sourceConversation: opts?.sourceConversation,
-        operatorSource: opts?.operatorSource,
-        directGatewayCapture: opts?.directGatewayCapture,
+        saver: opts?.saver,
         skillLibrarySelections: opts?.skillLibrarySelections,
         scheduledToolPolicy: opts?.scheduledToolPolicy,
         toolsAllowProvenance: opts?.toolsAllowProvenance,
@@ -412,10 +419,7 @@ async function updateLoadedJob(params: {
     patch,
     options: {
       streamSandbox: opts?.streamSandbox,
-      streamOperatorSource: opts?.streamOperatorSource,
-      operatorSource: opts?.operatorSource,
-      directGatewayCapture: opts?.directGatewayCapture,
-      operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
+      saver: opts?.saver,
       sourceConversation: opts?.sourceConversation,
       inferenceBinding: opts?.inferenceBinding,
       scheduledToolPolicy: opts?.scheduledToolPolicy,
@@ -425,9 +429,7 @@ async function updateLoadedJob(params: {
       watchedCommandExited: opts?.watchedCommandExited,
       offerOwnerProfileId: opts?.offerOwnerProfileId,
       expectedOfferedOwner: opts?.expectedOfferedOwner,
-      requireOwnerReauthorization: opts?.requireOwnerReauthorization,
       reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,
-      operatorSourceCaptured: opts?.operatorSourceCaptured,
       adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },

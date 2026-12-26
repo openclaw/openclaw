@@ -12,7 +12,7 @@ import {
   type ResetEvidence,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { matchesOpenClawIdJob } from "../../cron/service/openclaw-id-impact.js";
+import { selectOpenClawIdJobs } from "../../cron/service/openclaw-id-impact.js";
 import type {
   ClientTrust,
   DeliveryHead as Head,
@@ -67,9 +67,7 @@ function requireCurrent(value: unknown): asserts value {
 }
 function impact(trust: ClientTrust, source: ResetSource, cron: ResetScheduler, inputs: Inputs) {
   const listing = source.publication?.inputs(trust.binding);
-  const { clawId, generation } = trust.binding;
-  const lineage = { v: 2, clawId, generation } as const;
-  const counts = cron.openClawIdResetImpact?.(lineage);
+  const counts = cron.openClawIdResetImpact?.();
   const jobs = cron.getLoadedJobs?.();
   const storeKey = cron.getStoreKey?.();
   requireCurrent(
@@ -81,9 +79,11 @@ function impact(trust: ClientTrust, source: ResetSource, cron: ResetScheduler, i
       cron.suspendOpenClawIdJobs &&
       cron.prepareStoreKey,
   );
-  const affected = jobs
-    .filter((job) => matchesOpenClawIdJob(job, lineage))
-    .map(({ id, updatedAtMs, enabled }) => ({ id, updatedAtMs, enabled }));
+  const affected = selectOpenClawIdJobs(jobs)?.map(({ id, updatedAtMs, enabled }) => ({
+    id,
+    updatedAtMs,
+    enabled,
+  }));
   const { inviteIds, approvalIds, sessionIds } = inputs;
   requireCurrent(
     [inviteIds, approvalIds, sessionIds].every(
