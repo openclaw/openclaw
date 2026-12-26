@@ -979,7 +979,8 @@ an earlier warning can still be visible while the item is protected.
   `clawsweeper:needs-maintainer-review` or `clawsweeper:needs-product-decision`.
   Neither advisory label alone is a hold. Until publication, maintainers can
   use `no-stale`. The newer of the complete handoff and a request for information
-  or live reproduction determines who acts next. Ambiguous timing preserves the issue.
+  or live reproduction determines who acts next. A reporter request without a
+  complete handoff does not restart inactivity. Ambiguous timing preserves the issue.
 - **PRs:** Barnacle checks the current status against ClawSweeper's authenticated
   review for that PR and head. `status: 👀 ready for maintainer look` goes to
   review; `status: ⏳ waiting on maintainer` requires a blocked review;
@@ -994,11 +995,13 @@ an earlier warning can still be visible while the item is protected.
   repository and branch, and PR number when GitHub supplies it. Failed, queued,
   waiting and skipped runs do not establish an approval block. A completed,
   deliberately skipped run needs no execution proof. GitHub can update
-  a fork run in place when authorized. Barnacle uses the earliest job that
-  actually ran on [attempt one](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
-  as the latest possible time of authorization. This can include time spent
-  queued, but later retries cannot restart the clock. Missing execution evidence
-  preserves the PR rather than guessing when authorization ended.
+  a fork run in place or start a new attempt after approval. Barnacle reads
+  [jobs by attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
+  in order, skipping empty attempts. The first verified execution bounds the
+  approval wait. This can include queue time, but later retries cannot restart
+  the clock. Missing execution evidence preserves the PR. Scheduled scans check
+  PRs for approval waits at seven days even when the normal warning window is
+  longer.
 
 The summary shows the items inspected in **this scan**, oldest first, with one
 row per item. After seven days a reminder is due; after fourteen days the row

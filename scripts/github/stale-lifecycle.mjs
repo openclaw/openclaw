@@ -230,6 +230,9 @@ function labelHandoff(snapshot, witnesses) {
   const [status] = active;
   const applied = labelTime(snapshot, active, "labeled");
   const routing = pr.head ? [] : ISSUE_HANDOFFS.filter((name) => labels.includes(name));
+  if (!pr.head && !routing.length) {
+    return { released };
+  }
   const since = Math.max(applied, labelTime(snapshot, routing, "labeled"));
   if (active.length !== 1 || !applied || !since || removed > applied) {
     return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
@@ -256,9 +259,6 @@ function labelHandoff(snapshot, witnesses) {
     }
   }
   if (!pr.head) {
-    if (!routing.length) {
-      return { released };
-    }
     return {
       since,
       task: labels.includes("clawsweeper:needs-product-decision") ? "product decision" : "review",
@@ -782,8 +782,8 @@ export async function runStaleLifecycle({
         if (cheapProtection(item, "stale")) {
           return false;
         }
-        const handoff = labelsOf(item).some((name) => PR_HANDOFFS.includes(name));
-        return now() >= time(item.created_at) + (handoff ? 7 : policyFor(item).inactiveDays) * DAY;
+        const canWait = item.kind === "pull-request" || labelsOf(item).includes(WAITING);
+        return now() >= time(item.created_at) + (canWait ? 7 : policyFor(item).inactiveDays) * DAY;
       });
   const slice = selectScanSlice(candidates, checkpoint, exact ? targets.length : detailLimit);
   const decisions = [];

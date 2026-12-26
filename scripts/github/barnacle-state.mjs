@@ -508,39 +508,52 @@ export function ciHandoff({ pr, workflowRuns }) {
   return {};
 }
 
-async function firstAttemptStart(io, run) {
-  if (!Number.isSafeInteger(run.id) || run.id <= 0) {
+async function firstExecutionStart(io, run) {
+  const attempts = run.run_attempt ?? 1;
+  if (!Number.isSafeInteger(run.id) || run.id <= 0 || !Number.isSafeInteger(attempts)) {
     return 0;
   }
-  let jobs;
-  try {
-    jobs = await io.pages(
-      io.github.rest.actions.listJobsForWorkflowRunAttempt,
-      { run_id: run.id, attempt_number: 1 },
-      "jobs",
-    );
-  } catch (error) {
-    if (error.status === 404) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let jobs;
+    try {
+      jobs = await io.pages(
+        io.github.rest.actions.listJobsForWorkflowRunAttempt,
+        { run_id: run.id, attempt_number: attempt },
+        "jobs",
+      );
+    } catch (error) {
+      if (error.status === 404) {
+        return 0;
+      }
+      throw error;
+    }
+    if (
+      jobs.some(
+        (job) =>
+          job.run_id !== run.id ||
+          (job.run_attempt !== undefined && job.run_attempt !== attempt) ||
+          job.head_sha !== run.head_sha,
+      )
+    ) {
       return 0;
     }
-    throw error;
+    const starts = jobs
+      .filter(
+        (job) =>
+          time(job.started_at) >= time(run.created_at) &&
+          job.steps?.some(
+            (step) =>
+              step.status === "completed" &&
+              ["success", "failure"].includes(step.conclusion) &&
+              time(step.started_at) >= time(job.started_at),
+          ),
+      )
+      .map((job) => time(job.started_at));
+    if (starts.length) {
+      return Math.min(...starts);
+    }
   }
-  const starts = jobs
-    .filter(
-      (job) =>
-        job.run_id === run.id &&
-        (job.run_attempt === undefined || job.run_attempt === 1) &&
-        job.head_sha === run.head_sha &&
-        time(job.started_at) >= time(run.created_at) &&
-        job.steps?.some(
-          (step) =>
-            step.status === "completed" &&
-            ["success", "failure"].includes(step.conclusion) &&
-            time(step.started_at) >= time(job.started_at),
-        ),
-    )
-    .map((job) => time(job.started_at));
-  return starts.length ? Math.min(...starts) : 0;
+  return 0;
 }
 
 export async function snapshotOf(
@@ -662,7 +675,7 @@ export async function snapshotOf(
     editHistory.activityProtection = "unknown-activity-identity";
   }
   const ci = inspectChecks ? ciHandoff({ pr, workflowRuns }) : {};
-  const firstStartedAt = ci.forkRun ? await firstAttemptStart(io, ci.forkRun) : 0;
+  const firstStartedAt = ci.forkRun ? await firstExecutionStart(io, ci.forkRun) : 0;
   const reviewWriters = inspectChecks ? await changeRequestWriters(io, pr, reviews) : undefined;
   const { data: observed } = await get();
   const unstable =

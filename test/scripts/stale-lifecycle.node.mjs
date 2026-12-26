@@ -451,6 +451,18 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.state.comments, seed.comments);
     h.state.timeline[1].created_at = "2026-09-04T00:00:00Z";
     assert.deepEqual((await audit()).violations, []);
+    const reporterOnly = structuredClone(h.state);
+    reporterOnly.pr.labels = ["bug", WAITING, "clawsweeper:needs-info"];
+    reporterOnly.timeline = [
+      statusEvent(WAITING, WARNING),
+      statusEvent("clawsweeper:needs-info", RECENT),
+      { event: "closed", created_at: closed, actor: bot },
+    ];
+    const legacy = harness(reporterOnly);
+    legacy.options.github.rest.issues.listForRepo = async () => ({ data: [legacy.state.pr] });
+    assert.deepEqual((await auditRecentBugClosures(legacy.options)).violations, []);
+    assert.deepEqual(legacy.state.comments, seed.comments);
+    assert.deepEqual(legacy.writes, []);
     h.state.timeline.unshift(statusEvent("clawsweeper:needs-maintainer-review", OLD));
     h.state.pr.labels.push("clawsweeper:needs-maintainer-review");
     await assert.rejects(audit(), /premature/);
@@ -691,6 +703,10 @@ describe("Barnacle maintainer handoffs", () => {
       statusEvent(route, "2026-10-13T00:00:00Z", "unlabeled"),
     );
     assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-20T00:00:00.000Z");
+    seed.pr.labels = [WAITING, "clawsweeper:needs-info"];
+    seed.timeline.pop();
+    seed.timeline.push(statusEvent("clawsweeper:needs-info", RECENT));
+    assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-20T00:00:00.000Z");
   });
 
   it("routes a week-old bug handoff before the normal 30-day inactivity scan", async () => {
@@ -775,6 +791,57 @@ describe("Barnacle maintainer handoffs", () => {
     };
     return { ...h, run, job, reads };
   }
+
+  it("finds the first executing attempt after approval and ignores later retries", async () => {
+    const h = forkRun(RECENT);
+    h.run.run_attempt = 1;
+    h.run.conclusion = "action_required";
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).task, "authorize CI");
+    assert.deepEqual(h.reads, []);
+    const list = h.options.github.rest.actions.listJobsForWorkflowRunAttempt;
+    h.options.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
+      const response = await list(params);
+      return params.attempt_number === 1 ? { data: { jobs: [], total_count: 0 } } : response;
+    };
+    Object.assign(h.run, { run_attempt: 2, conclusion: "failure" });
+    Object.assign(h.job, { run_attempt: 2, conclusion: "failure" });
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    Object.assign(h.run, { run_attempt: 3, updated_at: "2026-10-14T11:59:00Z" });
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.deepEqual(h.reads, [
+      [900, 1],
+      [900, 2],
+      [900, 1],
+      [900, 2],
+    ]);
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("includes CI-only waits at one and two weeks without shortening maintainer inactivity", async () => {
+    const h = forkRun(RECENT);
+    const start = NOW - 7 * DAY;
+    h.state.pr.created_at = new Date(start).toISOString();
+    h.state.pr.labels = ["maintainer"];
+    h.state.comments = [];
+    Object.assign(h.run, { created_at: h.state.pr.created_at, conclusion: "action_required" });
+    const scan = (at, targets) =>
+      runStaleLifecycle({ ...h.options, targets, now: () => at, dryRun: false });
+    for (const [at, priority] of [
+      [NOW, "remind"],
+      [NOW + 7 * DAY, "escalate"],
+    ]) {
+      const scheduled = await scan(at, []);
+      assert.deepEqual(scheduled.maintainerQueue, (await scan(at, [10])).maintainerQueue);
+      assert.equal(scheduled.maintainerQueue[0]?.priority, priority);
+    }
+    h.run.conclusion = "skipped";
+    assert.equal(
+      (await scan(NOW, [])).decisions[0].eligibleAt,
+      new Date(start + 30 * DAY).toISOString(),
+    );
+    assert.deepEqual(h.writes, []);
+  });
 
   it("does not invalidate an expired warning when the same fork run is retried", async () => {
     const h = forkRun("2026-07-02T00:05:00Z");
