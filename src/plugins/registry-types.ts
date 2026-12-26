@@ -108,6 +108,8 @@ export type PluginHttpRouteRegistration = {
 };
 
 export type PluginChannelRegistration = PluginRegistrationOwner & {
+  channelId?: string;
+  channelAliases?: readonly string[];
   plugin: AnyChannelPlugin;
   borrowedRuntimeRecord?: PluginRecord;
   resolveChannelRuntime?: () => PluginRuntime["channel"];
