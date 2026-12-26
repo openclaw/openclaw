@@ -9,7 +9,10 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
-import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import {
+  invalidateChatMetadataForSessionEvent,
+  invalidateChatMetadataStore,
+} from "../../lib/chat/chat-metadata-cache.ts";
 import {
   beginChatMetadataPublication,
   revalidateChatMetadata,
@@ -2145,6 +2148,90 @@ describe("refreshChatMetadata", () => {
         held.resolve(profile);
         stop();
         retireChatMetadataRequests(state);
+        state.sessions.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(
+    (["automatic", "picker"] as const).flatMap((owner) =>
+      [false, true].map((retire) => ({ owner, retire })),
+    ),
+  )(
+    "replaces invalidated worker policy while the $owner catalog is pending (retire=$retire)",
+    async ({ owner, retire }) => {
+      vi.useFakeTimers();
+      const catalog = createDeferred<{ models: [] }>();
+      const previous = createDeferred<{ metadata: { requiredWorkerInferenceProfileId: string } }>();
+      const replacement = createDeferred<{
+        metadata: { requiredWorkerInferenceProfileId: string };
+      }>();
+      const signals: AbortSignal[] = [];
+      let catalogs = 0;
+      const request = createGatewayRequestMock(async (method, _params, options) => {
+        if (method === "models.list") {
+          if (++catalogs === 1) {
+            return { models: [] };
+          }
+          if (owner === "picker" && catalogs === 2) {
+            throw new Error("Catalog unavailable");
+          }
+          return catalog.promise;
+        }
+        if (method !== "chat.startup") {
+          return {};
+        }
+        expect.assert(options?.signal);
+        signals.push(options.signal);
+        return signals.length === 1 ? previous.promise : replacement.promise;
+      });
+      const state = createMetadataState(request);
+      const client = state.client!;
+      Object.assign(client, {
+        hello: { features: { capabilities: ["chat-startup-commands-on-demand"] } },
+      });
+      try {
+        await refreshChatMetadata(state, { startup: true });
+        invalidateChatMetadataStore(client);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(signals).toHaveLength(1);
+        const picker = owner === "picker" ? refreshChatModelCatalogOnDemand(state) : undefined;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(catalogs).toBe(owner === "picker" ? 3 : 2);
+        expect(state.chatModelsLoading).toBe(true);
+        expect(signals[0]?.aborted).toBe(false);
+        invalidateChatMetadataForSessionEvent(
+          client,
+          { sessionKey: state.sessionKey, agentId: "work", reason: "reset" },
+          {},
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(signals[0]?.aborted).toBe(true);
+        expect(signals).toHaveLength(2);
+        if (owner === "picker") {
+          expect(catalogs).toBe(3);
+        }
+        if (retire) {
+          retireChatMetadataRequests(state);
+        }
+        expect(signals[1]?.aborted).toBe(retire);
+        replacement.resolve({ metadata: { requiredWorkerInferenceProfileId: "coding" } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe(retire ? undefined : "coding");
+        previous.resolve({ metadata: { requiredWorkerInferenceProfileId: "obsolete" } });
+        catalog.resolve({ models: [] });
+        await picker;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe(retire ? undefined : "coding");
+        expect(signals).toHaveLength(2);
+        expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
+        expect(requestCalls(request, "commands.list")).toHaveLength(0);
+      } finally {
+        retireChatMetadataRequests(state);
+        replacement.resolve({ metadata: { requiredWorkerInferenceProfileId: "coding" } });
+        previous.resolve({ metadata: { requiredWorkerInferenceProfileId: "obsolete" } });
+        catalog.resolve({ models: [] });
         state.sessions.dispose();
         vi.useRealTimers();
       }

@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createStore } from "solid-js";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import * as chunkLoader from "../../../app/stale-chunk-reload.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import * as toast from "../../../lib/toast.ts";
 import { useFakeClock as fakeTimers } from "../../../test-helpers/fake-clock.ts";
@@ -488,6 +489,66 @@ describe("chat attachment read failures", () => {
       } else {
         expect(onAttachmentsChange).not.toHaveBeenCalled();
       }
+    },
+  );
+
+  it.each(["complete", "abort", "remove", "timeout", "failure"] as const)(
+    "keeps the resize module wait separate from PNG processing: %s",
+    async (outcome) => {
+      fakeTimers();
+      const download = createDeferred();
+      vi.spyOn(chunkLoader, "retryControlUiImport").mockImplementationOnce(async (load) => {
+        await download.promise;
+        return load();
+      });
+      const started = createDeferred<ResizeWorker>();
+      const created = mockResizeWorker((worker) => started.resolve(worker));
+      const h = readFixture();
+      const pending = vi.fn(h.props.onPendingReadsChange);
+      const destination = vi.fn(h.props.onAttachmentsChange);
+      h.paste([resizePngFixture()], { onPendingReadsChange: pending });
+      const { reads } = h;
+      expect(reads.pendingReads).toBe(1);
+      if (outcome === "complete") {
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(reads.pendingReads).toBe(1);
+        reads.retarget(
+          { ...h.props, onAttachmentsChange: destination, onPendingReadsChange: pending },
+          () => {},
+        );
+        download.resolve();
+        const worker = await started.promise;
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(worker.terminate).not.toHaveBeenCalled();
+        StubFileReader.heldNames.add("large.png");
+        worker.complete();
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(reads.pendingReads).toBe(1);
+        expectDefined(StubFileReader.heldReads.shift(), "prepared file read")();
+        await h.done.promise;
+        expect(destination).toHaveBeenCalledOnce();
+        expect(h.names()).toEqual(["large.png"]);
+        expect(worker.terminate).toHaveBeenCalledOnce();
+      } else {
+        if (outcome === "abort") {
+          reads.abortReads();
+        } else if (outcome === "remove") {
+          reads.remove(expectDefined(reads.project([])[0], "pending image"));
+        } else if (outcome === "timeout") {
+          await vi.advanceTimersByTimeAsync(30_001);
+        } else {
+          download.reject(new Error("Resize module unavailable"));
+          await h.done.promise;
+        }
+        expect(reads.pendingReads).toBe(0);
+        download.resolve();
+        await vi.dynamicImportSettled();
+        expect(created).not.toHaveBeenCalled();
+        expect(h.props.onAttachmentsChange).not.toHaveBeenCalled();
+        expect(reads.failureCount).toBe(outcome === "timeout" || outcome === "failure" ? 1 : 0);
+      }
+      expect(pending.mock.calls).toEqual([[1], [-1]]);
     },
   );
 

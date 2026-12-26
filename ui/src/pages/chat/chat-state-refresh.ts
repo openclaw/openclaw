@@ -285,9 +285,6 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
             applyCachedChatModelCatalog(host, binding);
           }
           binding.sessionFactsInvalidated ||= update.refreshSessionFacts;
-          if (update.scope === "session" && binding.catalogRequest) {
-            return;
-          }
           void refreshChatMetadata(host);
           return;
         }
@@ -336,8 +333,18 @@ export async function refreshChatMetadata(
   const commandsDeferred =
     isGatewayCapabilityAdvertised(binding.client, "chat-startup-commands-on-demand") &&
     !readChatSessionCommands(host);
+  await Promise.allSettled([
+    refreshChatCatalog(host, binding, options?.startup || commandsDeferred === true),
+    commandsDeferred && binding.workerProfileInvalidated && refreshWorkerProfile(binding),
+  ]);
+}
+
+function refreshChatCatalog(host: ChatPageHost, binding: ChatMetadataBinding, startup: boolean) {
+  if (binding.sessionRefreshPending && binding.catalogRequest) {
+    return undefined;
+  }
   const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
-    kind: options?.startup || commandsDeferred ? "startup" : undefined,
+    kind: startup ? "startup" : undefined,
   });
   const freshCatalog = applyChatModelCatalogSnapshot(host);
   if (binding.refreshPending?.refresh === refresh) {
@@ -379,11 +386,7 @@ export async function refreshChatMetadata(
         host.chatModelsLoading = false;
       }
     });
-  const workerProfile =
-    commandsDeferred && binding.workerProfileInvalidated
-      ? refreshWorkerProfile(host, binding, refresh)
-      : refresh.completed;
-  const promise = Promise.allSettled([workerProfile, catalog]).then(() => {
+  const promise = Promise.allSettled([refresh.completed, catalog]).then(() => {
     if (binding.refreshPending?.refresh === refresh) {
       binding.refreshPending = undefined;
     }
@@ -392,51 +395,38 @@ export async function refreshChatMetadata(
   return promise;
 }
 
-function refreshWorkerProfile(
-  host: ChatPageHost,
-  binding: ChatMetadataBinding,
-  refresh: ChatMetadataRefresh,
-) {
+function refreshWorkerProfile(binding: ChatMetadataBinding) {
   if (binding.workerProfileRequest) {
     return binding.workerProfileRequest.promise;
   }
   const controller = new AbortController();
-  const promise = refresh.completed
-    .then(async () => {
-      if (
-        controller.signal.aborted ||
-        !binding.isCurrent() ||
-        !binding.workerProfileInvalidated ||
-        host.chatMetadataIsPresented?.() === false
-      ) {
-        return;
-      }
-      const publication = beginChatMetadataPublication(binding.client, binding.scope);
-      const version = binding.version;
-      const isCurrent = () =>
-        !controller.signal.aborted &&
-        binding.isCurrent() &&
-        binding.version === version &&
-        binding.workerProfileInvalidated === true &&
-        publication.isCurrent();
-      const { metadata } = await retryChatHistoryRead({
-        method: "chat.startup",
-        controller,
-        isCurrent,
-        request: (signal) =>
-          binding.client.request<ChatHistoryResult>(
-            "chat.startup",
-            {
-              ...binding.scope,
-              knownState: {},
-              limit: 1,
-              maxBytes: 1024,
-              maxChars: 1,
-              toolResultMaxChars: 1,
-            },
-            { signal },
-          ),
-      });
+  const publication = beginChatMetadataPublication(binding.client, binding.scope);
+  const version = binding.version;
+  const isCurrent = () =>
+    !controller.signal.aborted &&
+    binding.isCurrent() &&
+    binding.version === version &&
+    binding.workerProfileInvalidated === true &&
+    publication.isCurrent();
+  const promise = retryChatHistoryRead({
+    method: "chat.startup",
+    controller,
+    isCurrent,
+    request: (signal) =>
+      binding.client.request<ChatHistoryResult>(
+        "chat.startup",
+        {
+          ...binding.scope,
+          knownState: {},
+          limit: 1,
+          maxBytes: 1024,
+          maxChars: 1,
+          toolResultMaxChars: 1,
+        },
+        { signal },
+      ),
+  })
+    .then(({ metadata }) => {
       if (metadata && isCurrent()) {
         publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
       }
