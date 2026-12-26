@@ -181,7 +181,13 @@ export class TranscriptReadingPosition {
         retainAnchor = anchor.rowKey;
       }
     }
-    return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
+    const command = this.host.offsetState.scrollCommand;
+    const revealed = command?.target === "message-offset" ? command.anchor?.rowKey : null;
+    return extractTranscriptRange(readerRange, indexes, [
+      this.focusedRowKey,
+      retainAnchor,
+      revealed ?? null,
+    ]);
   }
 
   get ownsReader(): boolean {
