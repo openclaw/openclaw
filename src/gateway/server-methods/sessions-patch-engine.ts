@@ -432,6 +432,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           admission === "admitted" || group.length === 1 ? "prepare" : "ordered",
                         catalog: catalogPreparation,
                         projection: {
+                          requestId: params.requestId,
                           cfg,
                           creation,
                           existingEntry,

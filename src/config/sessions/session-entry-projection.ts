@@ -115,7 +115,11 @@ function stripPrivateSessionEntryFields(
   delete projected.thinkingLevelSelection;
   delete projected.compactionCheckpoints;
   if (entry.modelFallback) {
-    const { prevThinkingLevelSelection: _privateSelection, ...modelFallback } = entry.modelFallback;
+    const {
+      prevThinkingLevelSelection: _privateSelection,
+      firstPatchRequestId: _requestId,
+      ...modelFallback
+    } = entry.modelFallback;
     projected.modelFallback = modelFallback;
   } else {
     delete projected.modelFallback;

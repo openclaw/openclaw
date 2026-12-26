@@ -2,7 +2,11 @@ import "../gateway/server-methods/sessions-mutations.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import * as configRuntime from "../config/config.js";
-import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createRequestGatewayMethodRegistry } from "../gateway/server-methods.js";
@@ -36,8 +40,11 @@ import type { AgentHarness } from "./harness/types.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as preparedCatalog from "./prepared-model-catalog.js";
+import { createAgentPatchedSessionModelRunGuard } from "./session-model-auto-revert.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { callInProcessGatewayTool } from "./tools/in-process-gateway.js";
 import { createSessionStatusTool } from "./tools/session-status-tool.js";
+import { createSessionsTool } from "./tools/sessions-tool.js";
 
 const runtime = vi.hoisted(() => ({
   prepare: vi.fn<typeof import("./model-runtime-choice.js").preparePublishedModelRuntimeChoice>(),
@@ -60,7 +67,7 @@ function modelEntry(id: string): ModelCatalogEntry {
     ...(id === "native" ? { nativeRuntime: "status-native" } : {}),
   };
 }
-const catalog = ["default", "chosen", "native"].map(modelEntry);
+const catalog = ["default", "chosen", "native", "a", "b", "c", "d"].map(modelEntry);
 const nativeHarness: AgentHarness = {
   id: "status-native",
   label: "Status native fixture",
@@ -76,7 +83,10 @@ let state: OpenClawTestState;
 let cfg: OpenClawConfig;
 let nextSession = 0;
 
-function modelConfig(policy = false): OpenClawConfig {
+function modelConfig(
+  policy = false,
+  modelSelectionScope: "global" | "session" = "global",
+): OpenClawConfig {
   const primary = policy ? "blocked" : "default";
   const fallback = policy ? "allowed" : "chosen";
   const entries = policy ? [primary, fallback].map(modelEntry) : catalog;
@@ -92,7 +102,7 @@ function modelConfig(policy = false): OpenClawConfig {
           ]),
         ),
         ...(policy ? { modelPolicy: { allow: ["fixture/*"] } } : {}),
-        modelSelectionScope: "global",
+        modelSelectionScope,
         sandbox: { mode: "off", sessionToolsVisibility: "all" },
       },
     },
@@ -200,13 +210,15 @@ async function fixture(
       },
       run,
     );
-  const execute = (params: { model: string; sessionKey?: string }) =>
+  const withGateway = <T>(run: () => Promise<T>) =>
     withPluginRuntimeGatewayRequestScope(gatewayScope, () =>
       withOperatorToolGatewayAuthority(
         { scopes: ["operator.admin"], operatorRoleActor: { kind: "system" } },
-        () => withCaller(() => tool.execute("status-selection", params)),
+        () => withCaller(run),
       ),
     );
+  const execute = (params: { model: string; sessionKey?: string }) =>
+    withGateway(() => tool.execute("status-selection", params));
   return {
     scope,
     context,
@@ -214,6 +226,7 @@ async function fixture(
     tool,
     gatewayScope,
     withCaller,
+    withGateway,
     read: () => expectDefined(loadSessionEntry(scope), "status session"),
     retireGateway: () => {
       current = false;
@@ -227,6 +240,115 @@ async function fixture(
     },
   };
 }
+
+async function pendingModelSwitch(initialModel = "fixture/b") {
+  cfg = modelConfig(false, "session");
+  configRuntime.setRuntimeConfigSnapshot(cfg);
+  const target = await fixture();
+  const { sessionKey } = target.scope;
+  const sessions = createSessionsTool({
+    config: cfg,
+    agentSessionKey: sessionKey,
+    senderIsOwner: true,
+  });
+  const patch = async (model: string) => {
+    const result = await target.withGateway(() =>
+      sessions.execute("patch", { action: "patch", model }),
+    );
+    expect(result.details).toMatchObject({ status: "updated", sessionKey });
+  };
+  const direct = (model: string) =>
+    target.withGateway(() =>
+      callInProcessGatewayTool("sessions.patch", { key: sessionKey, model }),
+    );
+  const guard = () =>
+    createAgentPatchedSessionModelRunGuard({
+      cfg,
+      ...target.scope,
+      storePath: undefined,
+      onError(error) {
+        throw error;
+      },
+    });
+  await target.select("fixture/a", true);
+  await patch(initialModel);
+  const { sessionId, modelFallback } = target.read();
+  expect(modelFallback).toMatchObject({ source: "agent-patch", prevModel: "a" });
+  const transcript = () => loadTranscriptEvents({ ...target.scope, sessionId });
+  return { ...target, patch, direct, guard, transcript, b: await guard() };
+}
+
+it.each([
+  ["gateway", "fixture/c"],
+  ["gateway", "default"],
+  ["standalone", "fixture/c"],
+  ["standalone", "default"],
+])("keeps the %s status selection %s when the previous model fails", async (mode, model) => {
+  const target = await pendingModelSwitch();
+  const select = (choice: string) =>
+    mode === "gateway"
+      ? target.execute({ model: choice })
+      : target.tool.execute("standalone", { model: choice });
+  const pending = target.read();
+  expect((await select("fixture/b")).details).toMatchObject({ changedModel: false });
+  expect(target.read()).toEqual(pending);
+  expect((await select(model)).details).toMatchObject({ changedModel: true });
+  const selected = target.read();
+  expect(selected.modelOverride).toBe(model === "default" ? undefined : "c");
+  const events = await target.transcript();
+  await target.b.fail(new Error("missing B"), "model_not_found");
+  expect(target.read()).toEqual(selected);
+  expect(await target.transcript()).toEqual(events);
+  expect(selected.modelFallback).toBeUndefined();
+});
+
+it("keeps a new profile for B when the original profile fails", async () => {
+  const target = await pendingModelSwitch("fixture/b@fixture:first");
+  const pending = target.read();
+  expect(pending.authProfileOverride).toBe("fixture:first");
+  await target.select("fixture/b@fixture:first", false);
+  expect(target.read()).toEqual(pending);
+  await target.select("fixture/b@fixture:second", true);
+  const selected = target.read();
+  expect(selected).toMatchObject({ modelOverride: "b", authProfileOverride: "fixture:second" });
+  const events = await target.transcript();
+  await target.b.fail(new Error("first profile failed"), "auth");
+  expect(target.read()).toEqual(selected);
+  expect(await target.transcript()).toEqual(events);
+  expect(selected.modelFallback).toBeUndefined();
+});
+
+it("keeps a second switch to B pending when the first fails at the same timestamp", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const target = await pendingModelSwitch();
+  const first = target.read();
+  await target.direct("fixture/c");
+  await target.patch("fixture/b");
+  const second = target.read();
+  expect(second.modelFallback).toMatchObject({ prevModel: "c", ts: first.modelFallback?.ts });
+  await target.b.fail(new Error("first B missing"), "model_not_found");
+  expect(target.read()).toEqual(second);
+  expect(await target.transcript()).toEqual([]);
+});
+
+it.each(["a", "c", null])(
+  "rolls D back to the last valid choice after B succeeds late (direct: %s)",
+  async (direct) => {
+    const target = await pendingModelSwitch();
+    if (direct) {
+      await target.direct(`fixture/${direct}`);
+      expect(target.read().modelFallback).toBeUndefined();
+    }
+    await target.patch("fixture/d");
+    expect(target.read().modelFallback?.prevModel).toBe(direct ?? "a");
+    await target.b.finish(true);
+    const afterB = target.read();
+    const d = await target.guard();
+    await d.fail(new Error("missing D"), "model_not_found");
+    expect(target.read().modelOverride).toBe(direct ?? "b");
+    expect(afterB.modelFallback?.prevModel).toBe(direct ?? "b");
+  },
+);
 
 it.each([false, true])(
   "keeps scoped selections session-only without duplicate patch effects (placeholder=%s)",

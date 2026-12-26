@@ -106,6 +106,7 @@ import { applySessionsPatchSubagentPolicy } from "./sessions-patch-subagent-poli
 import { resolveSessionPatchThinkingProfile } from "./sessions-patch-thinking.js";
 
 type SessionPatchProjectionParams = {
+  requestId?: string;
   cfg: OpenClawConfig;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
@@ -521,6 +522,7 @@ function* projectSessionPatchSteps(
         : previousModel &&
           createAgentPatchedSessionModelFallback({
             ...previousModel,
+            firstPatchRequestId: params.requestId,
             entry: { ...next, fastMode: existing?.fastMode },
             ts: now,
           })

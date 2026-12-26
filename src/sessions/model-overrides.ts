@@ -131,10 +131,13 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "authProfileOverrideCompactionCount") || updated;
   }
 
-  if (updated) {
-    if ((selectionUpdated || profileUpdated) && params.markLiveSwitchPending) {
+  if (selectionUpdated || profileUpdated) {
+    delete entry.modelFallback;
+    if (params.markLiveSwitchPending) {
       entry.liveModelSwitchPending = true;
     }
+  }
+  if (updated) {
     delete entry.fallbackNotice;
     entry.updatedAt = Date.now();
   }

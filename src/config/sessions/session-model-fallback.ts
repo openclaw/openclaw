@@ -29,7 +29,12 @@ export type AgentPatchedSessionModelFallback = {
   source: "agent-patch";
 };
 
+export type PendingSessionModelFallback = AgentPatchedSessionModelFallback & {
+  firstPatchRequestId?: string;
+};
+
 export function createAgentPatchedSessionModelFallback(params: {
+  firstPatchRequestId?: string;
   model: string;
   provider: string;
   entry: SessionPreferences & {
@@ -45,7 +50,7 @@ export function createAgentPatchedSessionModelFallback(params: {
     authProfileOverrideCompactionCount?: number;
   };
   ts: number;
-}): AgentPatchedSessionModelFallback {
+}): PendingSessionModelFallback {
   const { entry } = params;
   return {
     prevModel: params.model,
@@ -72,6 +77,7 @@ export function createAgentPatchedSessionModelFallback(params: {
     ...(entry.contextWindow ? { prevContextWindow: entry.contextWindow } : {}),
     ...(entry.thinkingLevel ? { prevThinkingLevel: entry.thinkingLevel } : {}),
     prevFastMode: entry.fastMode ?? null,
+    ...(params.firstPatchRequestId ? { firstPatchRequestId: params.firstPatchRequestId } : {}),
     ts: params.ts,
     source: "agent-patch",
   };
@@ -80,7 +86,7 @@ export function createAgentPatchedSessionModelFallback(params: {
 // Mark explicit preference edits with the pending switch that observed them.
 // Speed belongs to the selected route and must roll back with its model.
 function copyPreferences(
-  target: AgentPatchedSessionModelFallback,
+  target: PendingSessionModelFallback,
   source: SessionPreferences,
   revision: (field: keyof SessionPreferences) => number | undefined,
 ) {
@@ -103,7 +109,7 @@ function copyPreferences(
 }
 
 export function realignModelFallbackPreferences(
-  entry: SessionPreferences & { modelFallback?: AgentPatchedSessionModelFallback },
+  entry: SessionPreferences & { modelFallback?: PendingSessionModelFallback },
   fields: readonly string[],
 ) {
   const marker = entry.modelFallback;
@@ -119,10 +125,10 @@ export function realignModelFallbackPreferences(
 const MAX_PENDING_SPEEDS = 16;
 
 export function advancePendingModelFallback(
-  marker: AgentPatchedSessionModelFallback,
+  marker: PendingSessionModelFallback,
   outgoing: FastMode | undefined,
   now: number,
-): AgentPatchedSessionModelFallback {
+): PendingSessionModelFallback {
   return {
     ...marker,
     outgoingSpeeds: [
@@ -135,7 +141,7 @@ export function advancePendingModelFallback(
 
 export function promoteValidatedModelFallback(
   validated: AgentPatchedSessionModelFallback,
-  marker: AgentPatchedSessionModelFallback,
+  marker: PendingSessionModelFallback,
 ) {
   // A late success can promote its model, never erase edits since that switch.
   const speeds = marker.outgoingSpeeds;
@@ -144,6 +150,7 @@ export function promoteValidatedModelFallback(
   return copyPreferences(
     {
       ...validated,
+      ...(marker.firstPatchRequestId ? { firstPatchRequestId: marker.firstPatchRequestId } : {}),
       ts: marker.ts,
       lastValidatedPatchTs: validated.ts,
       // An evicted switch must not resurrect a superseded fast-mode override.

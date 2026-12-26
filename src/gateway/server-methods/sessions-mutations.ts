@@ -180,6 +180,7 @@ function createSessionPatchHandler(
         void preparingOperator.catch(() => {});
       }
       const executed = await executeSessionPatchMutations({
+        requestId: options.req.id,
         client,
         context,
         signal,
