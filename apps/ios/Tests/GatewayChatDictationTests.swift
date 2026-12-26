@@ -129,7 +129,7 @@ struct GatewayChatDictationTests {
                 return Data()
             })
         let capture = GatewayChatDictation()
-        await #expect(throws: ChatDictationRelay.Failure.unavailable) {
+        let failure = await #expect(throws: ChatDictationRelay.Failure.self) {
             try await capture.run(transport: transport, key: "test") {
                 Task { @MainActor in
                     #expect(capture.phase == .listening)
@@ -141,6 +141,8 @@ struct GatewayChatDictationTests {
                 }
             }
         }
+        let expected = String(localized: "Dictation interrupted. Check your microphone and try again.")
+        #expect(failure?.localizedDescription == expected)
         #expect(!capture.blocksPlayback)
     }
 

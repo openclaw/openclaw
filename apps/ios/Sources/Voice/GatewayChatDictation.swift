@@ -147,7 +147,7 @@ final class GatewayChatDictation {
                 let time = ProcessInfo.processInfo.systemUptime
                 Task { @MainActor [weak self, rms = frame.rms] in self?.meter.update(rms: rms, at: time) }
             },
-            onFailure: { [weak self] _ in self?.fail(.unavailable) })
+            onFailure: { [weak self] _ in self?.fail(.interrupted) })
     }
 
     func run(gateway: GatewayNodeSession, key: String) async throws -> String {
@@ -239,7 +239,7 @@ final class GatewayChatDictation {
         try self.check()
         self.capture.observeInputLoss { [weak self] in
             guard let self, self.phase == .listening else { return }
-            self.fail(.unavailable)
+            self.fail(.interrupted)
         }
         self.phase = .listening
         let limit = Task {

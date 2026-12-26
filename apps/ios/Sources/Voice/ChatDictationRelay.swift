@@ -42,7 +42,7 @@ struct ChatDictationRelay {
     }
 
     enum Failure: LocalizedError {
-        case microphone, unavailable, refused, tooLong, empty, timeout
+        case microphone, interrupted, unavailable, refused, tooLong, empty, timeout
 
         static func relayError(_ message: String?) -> Self {
             if let message = message?.lowercased(),
@@ -61,6 +61,7 @@ struct ChatDictationRelay {
         var errorDescription: String? {
             switch self {
             case .microphone: String(localized: "Enable OpenClaw in Settings → Privacy & Security → Microphone.")
+            case .interrupted: String(localized: "Dictation interrupted. Check your microphone and try again.")
             case .unavailable: String(localized: "Gateway dictation failed. Check your connection and try again.")
             case .refused: String(
                     localized: "Gateway dictation is unavailable. Choose System (Apple Speech) in Voice & Talk.")

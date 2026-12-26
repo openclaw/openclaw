@@ -2218,6 +2218,7 @@
     {"path":"apps/ios/Sources/Model/WatchReplyCoordinator.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.13a835c61c382115","source":"The Gateway delivery target changed. Review this message on iPhone."},
     {"path":"apps/ios/Sources/Model/WatchReplyCoordinator.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3c38f5ea6beb32ba","source":"The Gateway returned an unexpected delivery result. Check Chat on iPhone."},
     {"path":"apps/ios/Sources/Model/WatchReplyCoordinator.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e7ebc9a0e2bfcec4","source":"Watch delivery could not be saved. Open Apple Watch settings to review it."},
+    {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3c2f2ae473c7cdcf","source":"Dictation interrupted. Check your microphone and try again."},
     {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9f83734e96a83298","source":"Enable OpenClaw in Settings → Privacy & Security → Microphone."},
     {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f98f170b7ba8b065","source":"Gateway audio limit reached. Try a shorter recording."},
     {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f986a0102508dc02","source":"Gateway dictation failed. Check your connection and try again."},
