@@ -26,6 +26,7 @@ import {
   createApplicationContextProvider,
   createNavigationPreferencesFixture,
 } from "../test-helpers/application-context.ts";
+import { emptySidebarAttentionStore } from "../test-helpers/application-context-fixtures.ts";
 import { allMutationObserverOptions } from "../test-helpers/dom-probe.ts";
 import { settleLitElements } from "../test-helpers/lit-settle.ts";
 import "../components/app-sidebar.tsx";
@@ -138,6 +139,7 @@ function createPairingShell(params: {
       setScope: vi.fn(),
       subscribe: () => () => undefined,
     },
+    sidebarAttention: emptySidebarAttentionStore,
   } as unknown as ApplicationContext;
   const shell = createShellOwner();
   shell.runtime = {
