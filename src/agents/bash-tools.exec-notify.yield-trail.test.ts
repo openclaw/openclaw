@@ -82,6 +82,12 @@ it.each([
     expected: "first-cli-turn",
   },
   {
+    label: "keeps the command from a wake that continues a different turn",
+    secondRun: "other-cli-wake",
+    resumes: "other-cli-turn",
+    expected: "first-cli-turn",
+  },
+  {
     label: "hands the command to the turn that continues the first wait",
     secondRun: "first-cli-wake",
     resumes: "first-cli-turn",
