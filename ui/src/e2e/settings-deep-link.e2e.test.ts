@@ -13,6 +13,7 @@ import { configPageForSection } from "../pages/config/config-sections.ts";
 import { waitForControlUiInitialRoster } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   defaultControlUiFeatureMethods,
+  waitForControlUiRoute,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -436,27 +437,47 @@ suite.define(() => {
       let rows = 0;
       for (const path of new Set(paths)) {
         await page.goto(`${suite.server.baseUrl}${path.slice(1)}`);
-        await page
-          .locator("main .settings-page, main .settings-row")
-          .first()
-          .waitFor({ timeout: 4000 })
-          .catch(() => {});
-        await page.waitForTimeout(400);
-        const result = await page.evaluate((selector) => {
-          const found = [...document.querySelectorAll<HTMLElement>(`main :is(${selector})`)];
-          const ids = found.filter((row) => row.id).map((row) => row.id);
-          return {
-            count: found.length,
-            ids,
-            unnamed: found
-              .filter((row) => !row.id && !row.hasAttribute("data-settings-info"))
-              .map(
-                (row) =>
-                  row.querySelector(".settings-row__title")?.textContent?.trim() ?? row.className,
-              ),
-            duplicates: [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))],
-          };
-        }, SETTINGS_ROW_SELECTOR);
+        if (path === pathForRoute("devices") || path === pathForRoute("custodian")) {
+          await waitForControlUiRoute(page, {
+            pathname: path,
+            routeId: path === pathForRoute("devices") ? "devices" : "custodian",
+          });
+        } else {
+          await page
+            .locator("main .settings-page, main .settings-row")
+            .first()
+            .waitFor({ timeout: 4000 });
+        }
+        // Read the rows in the same browser turn that checks for loading placeholders.
+        const snapshot = await page.waitForFunction(
+          (selector) => {
+            if (
+              document.querySelector(
+                "main :is(.settings-loading-skeleton, .settings-loading-skeleton__row, .config-loading, .config-content[aria-busy=true])",
+              )
+            ) {
+              return false;
+            }
+            const found = [...document.querySelectorAll<HTMLElement>(`main :is(${selector})`)];
+            const ids = found.filter((row) => row.id).map((row) => row.id);
+            return {
+              count: found.length,
+              ids,
+              unnamed: found
+                .filter((row) => !row.id && !row.hasAttribute("data-settings-info"))
+                .map(
+                  (row) =>
+                    row.querySelector(".settings-row__title")?.textContent?.trim() ?? row.className,
+                ),
+              duplicates: [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))],
+            };
+          },
+          SETTINGS_ROW_SELECTOR,
+          { timeout: 4000 },
+        );
+        const result = await snapshot.jsonValue();
+        await snapshot.dispose();
+        expect.assert(result);
         rows += result.count;
         for (const id of result.ids) {
           if (findControlUiSetting(id)) {
