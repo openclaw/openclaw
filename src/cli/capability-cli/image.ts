@@ -173,6 +173,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               outputIndex: index,
               outputCount: result.images.length,
               subdir: "generated",
+              noClobberDerived: true,
             })),
           );
           const outputs = await Promise.all(
