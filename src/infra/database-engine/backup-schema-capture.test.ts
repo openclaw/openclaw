@@ -3202,6 +3202,25 @@ it.skipIf(!connection).each(["before-cleanup", "between-stores"] as const)(
       };
       if (interruption === "before-cleanup") {
         await interruptPublication();
+        const runtime = createTestRuntime();
+        const refused = await backupPostgresCleanupCommand(
+          runtime,
+          { dryRun: true, remove: ids, json: true },
+          state.env,
+        );
+        expect(refused).toMatchObject({
+          dryRun: true,
+          complete: false,
+          removedBytes: 0,
+          error: expect.stringContaining("#interrupted-state-restore"),
+          copies: ids.map((captureId) => ({
+            captureId,
+            status: "not-attempted",
+            reason: "interrupted-state-restore",
+            nextStep: expect.stringContaining("Keep that directory"),
+          })),
+        });
+        expect(runtime.exit).toHaveBeenCalledWith(1);
       }
       const prune = databaseBackup.prunePostgresSchemaCaptures;
       const completed: string[] = [];

@@ -560,11 +560,11 @@ export async function backupPostgresCleanupCommand(
       const block = selection.postgres?.serverRecoveryCaptures
         ? await recoveryBlock(env)
         : undefined;
-      if (authority && block) {
+      if (block && (authority || block.reason === "interrupted-state-restore")) {
         return {
           stateDir,
           excludedStores: [],
-          dryRun: false,
+          dryRun: !authority,
           complete: false,
           error: block.nextStep,
           reclaimableBytes: 0,
