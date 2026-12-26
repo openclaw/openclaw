@@ -539,18 +539,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         if (pinChanged) {
           return "Gateway runtime selection changed; refreshing the install.";
         }
-        // A working shell link can disappear before the next service start.
-        // Only refresh a managed launcher when the probe selected a different executable.
-        if (
-          recordedRuntime?.status === "supported" &&
-          recordedRuntime.runtime === "node" &&
-          recordedRuntime.path !== recordedPath &&
-          !existingServiceCommand?.foreignServiceAccount &&
-          !hasGatewayServiceLauncherOverride(existingServiceCommand) &&
-          resolveServiceInvocation(currentCommand.programArguments)?.kind === "gateway"
-        ) {
-          return "Gateway service uses a temporary Node path; refreshing the install.";
-        }
         const currentEntrypoint = resolveServiceEntrypoint(currentCommand);
         if (currentEntrypoint && (await isDisposableEntrypoint(currentEntrypoint))) {
           return "Gateway service runs from a temporary npx or pnpm dlx copy that can be deleted; refreshing the install.";
@@ -558,6 +546,21 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         const getPlannedInstall = createLazyPromise(() =>
           buildInstallPlan({ warn: () => undefined }),
         );
+        if (
+          recordedRuntime?.status === "supported" &&
+          recordedRuntime.runtime === "node" &&
+          recordedRuntime.path !== recordedPath &&
+          !existingServiceCommand?.foreignServiceAccount &&
+          !hasGatewayServiceLauncherOverride(existingServiceCommand)
+        ) {
+          // A shell link can disappear before restart. Only repair it automatically if
+          // replacing the executable alone reproduces our launcher, including its arguments.
+          const planned = await getPlannedInstall();
+          const repaired = currentCommand.programArguments.with(0, recordedRuntime.path);
+          if (repaired.join("\u0000") === planned.programArguments.join("\u0000")) {
+            return "Gateway service uses a temporary Node path; refreshing the install.";
+          }
+        }
         const currentAllowsUnconfigured =
           currentCommand.programArguments.includes("--allow-unconfigured");
         if (currentAllowsUnconfigured || allowUnconfigured) {

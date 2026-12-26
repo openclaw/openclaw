@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveGatewayProgramArguments } from "../../daemon/program-args.js";
 import { buildServiceEnvironment } from "../../daemon/service-env.js";
 import type {
   GatewayService,
@@ -356,11 +357,28 @@ describe("runDaemonInstall integration", () => {
     expect(await savedPort()).toBeUndefined();
   });
 
-  async function refreshSystemdNode(oldNode: string, force = true) {
+  async function createSystemdLauncher(node: string) {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const entry = path.join(tempHome, "dist", "index.js");
     await fs.mkdir(path.dirname(entry), { recursive: true });
     await fs.writeFile(entry, "");
+    process.argv = [process.execPath, entry];
+    const { programArguments } = await resolveGatewayProgramArguments({
+      runtime: "node",
+      runtimePath: node,
+      port: 18789,
+      cliEntrypoint: entry,
+    });
+    expect(programArguments).toContain(entry);
+    const command: GatewayServiceCommandConfig = installedCommand(
+      programArguments,
+      buildServiceEnvironment({ env: process.env, port: 18789, execPath: node }),
+    );
+    return { entry, command };
+  }
+
+  async function refreshSystemdNode(oldNode: string, force = true) {
+    const { entry, command } = await createSystemdLauncher(oldNode);
     const definitionPath = path.join(tempHome, "gateway.service");
     const readDefinition = async (): Promise<GatewayServiceCommandConfig> => {
       const unit = await fs.readFile(definitionPath, "utf8");
@@ -374,13 +392,7 @@ describe("runDaemonInstall integration", () => {
         environment: parseSystemdInlineEnvironment(unit),
       };
     };
-    await fs.writeFile(
-      definitionPath,
-      buildSystemdUnit({
-        programArguments: [oldNode, entry, "gateway"],
-        environment: buildServiceEnvironment({ env: process.env, port: 18789, execPath: oldNode }),
-      }),
-    );
+    await fs.writeFile(definitionPath, buildSystemdUnit(command));
     serviceMock.isLoaded.mockResolvedValue(true);
     serviceMock.readCommand.mockImplementation(readDefinition);
     serviceMock.install.mockImplementationOnce(async (plan) => {
@@ -389,7 +401,6 @@ describe("runDaemonInstall integration", () => {
       }
       await fs.writeFile(definitionPath, buildSystemdUnit(plan));
     });
-    process.argv = [process.execPath, entry];
     await runDaemonInstall({ json: true, force });
     expect(serviceMock.install).toHaveBeenCalledOnce();
     const repaired = await readDefinition();
@@ -442,22 +453,23 @@ describe("runDaemonInstall integration", () => {
     },
   );
 
-  it.each(["foreign account", "launcher override", "custom script"])(
+  it.each(["foreign account", "launcher override", "custom script", "custom argument"])(
     "leaves a temporary Node path under a %s alone on ordinary install",
     async (owner) => {
       const { shellNode } = await createFnmNode();
-      const command: GatewayServiceCommandConfig = installedCommand(
-        [shellNode, path.join(tempHome, "dist", "index.js"), "gateway"],
-        buildServiceEnvironment({ env: process.env, port: 18789, execPath: shellNode }),
-      );
+      const { entry, command } = await createSystemdLauncher(shellNode);
       if (owner === "foreign account") {
         command.foreignServiceAccount = "other";
       } else if (owner === "launcher override") {
         command.managedDefinition = { ...command };
         command.managedOverrides = { launcher: "command" };
         command.programArguments = ["custom", "gateway"];
+      } else if (owner === "custom script") {
+        command.programArguments = command.programArguments.map((arg) =>
+          arg === entry ? path.join(tempHome, "custom.js") : arg,
+        );
       } else {
-        command.programArguments = [shellNode, path.join(tempHome, "custom.js")];
+        command.programArguments.push("--verbose");
       }
       serviceMock.isLoaded.mockResolvedValue(true);
       serviceMock.readCommand.mockResolvedValue(command);
