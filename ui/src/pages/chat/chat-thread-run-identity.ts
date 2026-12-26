@@ -5,6 +5,7 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatItem, ChatStreamSegment } from "../../lib/chat/chat-types.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import {
   insertionIndexesForBounds,
@@ -312,6 +313,7 @@ export function applyPersistedToolInvocationBounds(
           item.kind === "message" &&
           asRecord(item.message)?.provider === "claude-cli" &&
           readSessionMessageIdentity(item.message)?.isImported &&
+          readSessionMessageIdentity(item.message)?.role === "assistant" &&
           extractToolMessageRefs(item.message).some(
             (saved) => saved.id === ref.id && (!saved.runId || saved.runId === ref.runId),
           ),
@@ -319,7 +321,10 @@ export function applyPersistedToolInvocationBounds(
     const [saved] = imports;
     if (imports.length === 1 && saved) {
       const index = items.indexOf(saved);
-      tool.bounds = { afterKey: items[index - 1]?.key, beforeKey: saved.key };
+      tool.bounds =
+        saved.kind === "message" && extractText(saved.message)?.trim()
+          ? { afterKey: saved.key, beforeKey: items[index + 1]?.key }
+          : { afterKey: items[index - 1]?.key, beforeKey: saved.key };
     }
   }
 }
