@@ -507,7 +507,8 @@ extension OpenClawChatSQLiteTranscriptCache {
     /// cannot leave both a queued message and the draft that produced it.
     func enqueueCommand(
         _ command: OpenClawChatOutboxCommand,
-        consumingComposerDraft consumption: OpenClawChatComposerDraftConsumption?) async -> Bool
+        consumingComposerDraft consumption: OpenClawChatComposerDraftConsumption?,
+        replacingOnDeviceTurn turnID: String? = nil) async -> Bool
     {
         let scope = OpenClawChatSendOwnership.Scope(
             sessionKey: command.deliverySessionKey, agentID: command.agentID, routingContract: command.routingContract)
@@ -540,6 +541,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                           commandBytes: attachmentByteCount,
                           queuedBytes: queuedBytes)
                 else { return false }
+                if let turnID {
+                    try Self.deleteOnDeviceTurn(turnID, in: db, gatewayID: gatewayID)
+                    guard db.changesCount > 0 else { return false }
+                }
                 let scope = OpenClawChatOutboxScope(
                     sessionKey: command.sessionKey,
                     agentID: command.agentID)
@@ -660,6 +665,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     public func claimNextCommand() async -> OpenClawChatOutboxCommand? {
         guard !self.isRetired else { return nil }
         let gatewayID = self.gatewayID
+        let hold = self.databases.onDeviceHold
         do {
             let result = try await databases.stateQueue.write { db -> (
                 OpenClawChatOutboxCommand?,
@@ -685,9 +691,15 @@ extension OpenClawChatSQLiteTranscriptCache {
                           WHERE c.gateway_id = ? AND c.status = 'queued'
                             AND s.switch_pending_since IS NULL
                             AND COALESCE(s.needs_reconciliation, 1) = 0
-                          ORDER BY created_at, enqueue_sequence LIMIT 1
+                            AND NOT EXISTS (
+                              SELECT 1 FROM outbox_commands held
+                              WHERE held.gateway_id = c.gateway_id AND held.client_uuid = ?
+                                AND held.delivery_session_key = c.delivery_session_key AND held.agent_id = c.agent_id
+                                AND (held.created_at, held.enqueue_sequence) <= (c.created_at, c.enqueue_sequence)
+                            )
+                          ORDER BY c.created_at, c.enqueue_sequence LIMIT 1
                           """,
-                          arguments: [gatewayID])
+                          arguments: [gatewayID, hold.commandID(gatewayID: gatewayID) ?? ""])
                 else { return (nil, expiredScopes) }
                 let id: String = row["client_uuid"]
                 try db.execute(

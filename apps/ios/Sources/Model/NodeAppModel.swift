@@ -1529,6 +1529,7 @@ final class NodeAppModel {
         let target = OpenClawChatLaunchSnapshot.Target(
             sessionKey: self.chatSessionKey, agentID: self.chatDeliveryAgentId)
         guard target == snapshot.target else { return }
+        if let turns = snapshot.onDeviceTurns { self.chatPresentation.onDeviceAnswers.restore(turns) }
         self.chatPresentation.sync(appModel: self, restoring: snapshot.transcript)
     }
 

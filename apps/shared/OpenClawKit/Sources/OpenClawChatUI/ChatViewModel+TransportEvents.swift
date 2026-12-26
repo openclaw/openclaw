@@ -235,6 +235,9 @@ extension OpenClawChatViewModel {
     }
 
     private func handleSessionsChangedEvent(_ change: OpenClawChatSessionsChangedEvent) -> Task<Void, Never>? {
+        if ["delete", "reset", "new"].contains(change.reason), let key = change.sessionKey {
+            self.deleteOnDeviceTurns(sessionKey: key, agentID: change.agentId)
+        }
         // Broad subscribers see every agent's canonical global row. Gate
         // ownership before the shared-key projection can replace local state.
         let eventSessionKey = change.sessionKey ?? change.session?.key

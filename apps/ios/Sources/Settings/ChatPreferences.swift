@@ -3,6 +3,7 @@ import OpenClawChatUI
 enum ChatPreferences {
     static let showAssistantTraceKey = IOSChatPreferences.showsAssistantTraceKey
     static let wrapCodeLinesKey = "openclaw.chat.wrapCodeLines"
+    static let answersOnDeviceKey = "openclaw.chat.answersOnDevice"
     static let followUpModeKey = "openclaw.chat.followUpMode"
     /// The desktop's View switches, one each (web settings-contract.ts `chatShowThinking`,
     /// `chatShowToolCalls`, `chatPersistCommentary`; all on by default). The Gateway's

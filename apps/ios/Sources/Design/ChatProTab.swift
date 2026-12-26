@@ -35,6 +35,7 @@ struct ChatProTab: View {
     @Environment(GatewayConnectionController.self) private var gatewayController
     @StoredPreference(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
     @StoredPreference(ChatPreferences.followUpModeKey) private var followUpMode = ""
+    @StoredPreference(ChatPreferences.answersOnDeviceKey) private var answersOnDevice = false
     @StoredPreference(ChatPreferences.showAssistantTraceKey)
     private var showsAssistantTrace = true
     @StoredPreference(ChatPreferences.showsReasoningKey) private var showsReasoning: Bool?
@@ -848,6 +849,9 @@ struct ChatProTab: View {
                 .environment(\.openClawChatEndPull, self.endPull)
                 .onChange(of: self.followUpMode, initial: true) { _, mode in
                     viewModel.defaultFollowUpMode = OpenClawChatQueueMode(rawValue: mode)
+                }
+                .onChange(of: self.answersOnDevice, initial: true) { _, isEnabled in
+                    owner.onDeviceAnswers.isEnabled = isEnabled
                 }
                 .openClawChatComposerPanels(viewModel: viewModel)
                 .modifier(ChatConnectionStrip(strip: viewModel.statusStrip, input: self.connectionStripInput))

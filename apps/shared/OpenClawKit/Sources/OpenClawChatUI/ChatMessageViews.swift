@@ -639,7 +639,8 @@ struct ChatMessageBubble: View, @MainActor Equatable {
         // Comparing closure identity would defeat the gate because ChatView rebuilds them each pass.
         guard self.styleValue(lhs.style) == self.styleValue(rhs.style) else { return false }
         #if os(iOS)
-        guard lhs.userBubbleAccessories?.send?.phase == rhs.userBubbleAccessories?.send?.phase else { return false }
+        guard lhs.userBubbleAccessories?.send?.identity == rhs.userBubbleAccessories?.send?.identity
+        else { return false }
         #endif
         return lhs.message == rhs.message &&
             lhs.liveToolCalls == rhs.liveToolCalls &&

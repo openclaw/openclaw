@@ -240,4 +240,31 @@ extension OpenClawClientDatabases {
             try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN reply_to_id TEXT")
         }
     }
+
+    static func registerOnDeviceTurnsMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("client-state-on-device-turns-v13") { db in
+            try db.execute(sql: """
+            CREATE TABLE on_device_turns(
+                gateway_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                session_key TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                question TEXT NOT NULL,
+                reply_to_id TEXT,
+                answer TEXT NOT NULL,
+                asked_at REAL NOT NULL,
+                after_message_id TEXT NOT NULL,
+                read_whole_chat INTEGER NOT NULL,
+                PRIMARY KEY(gateway_id, id)
+            ) STRICT;
+            CREATE INDEX on_device_turns_chat ON on_device_turns(gateway_id, session_key, asked_at);
+            CREATE TRIGGER on_device_turns_forget
+            AFTER UPDATE OF cleanup_phase ON forgotten_gateways
+            WHEN NEW.cleanup_phase = 2 AND NEW.gateway_id IS NOT NULL
+            BEGIN
+                DELETE FROM on_device_turns WHERE gateway_id = NEW.gateway_id;
+            END;
+            """)
+        }
+    }
 }
