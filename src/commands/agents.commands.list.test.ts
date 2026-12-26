@@ -320,7 +320,8 @@ const feishuRepair: ReturnType<
   pluginId: "feishu",
   label: "Feishu",
   installSpec: "@openclaw/feishu",
-  installCommand: "openclaw plugins install @openclaw/feishu",
+  installTarget: "npm:@openclaw/feishu",
+  installCommand: "openclaw plugins install npm:@openclaw/feishu",
   doctorFixCommand: "openclaw doctor --fix",
   repairHint,
 };

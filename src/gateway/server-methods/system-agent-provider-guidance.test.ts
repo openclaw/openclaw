@@ -31,7 +31,7 @@ describe("openclaw.chat provider setup guidance", () => {
     expect(response.ok).toBe(true);
     expect(response.payload).toMatchObject({
       action: "none",
-      reply: expect.stringContaining("Settings → Models → Connect provider"),
+      reply: expect.stringContaining("Settings → Models and select Connect"),
     });
     expect(response.payload).not.toHaveProperty("handoff");
     expect(response.payload).not.toHaveProperty("approval");

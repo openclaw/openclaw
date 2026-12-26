@@ -5,11 +5,14 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import * as cliRunner from "../agents/cli-runner.js";
+import { extractToolResultText } from "../agents/embedded-agent-tool-results.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
+import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import * as configModule from "../config/config.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import type { CliSessionBinding } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   cleanupSystemAgentSession,
   createSystemAgentSession,
@@ -169,6 +172,135 @@ afterEach(() => {
 });
 
 describe("runSystemAgentTurn", () => {
+  it.each(["embedded", "cli"])(
+    "hands unnamed setup to the host but keeps named help as a read in %s turns",
+    async (route) => {
+      const { session } = await createVerifiedSession(
+        defaultConfig(route === "cli" ? "claude-cli/claude-opus-4-8@claude-cli:ops" : undefined),
+      );
+      try {
+        for (const provider of ["fireworks", undefined]) {
+          const args = { action: "configure_model_provider", provider };
+          if (route === "cli") {
+            mockCliRunner().mockImplementationOnce(async ({ runId }) => {
+              const tool = createSystemAgentTool({ surface: "gateway" });
+              const result = extractToolResultText(await tool.execute("setup", args));
+              emitAgentEvent({
+                runId: expectDefined(runId, "missing CLI run id"),
+                stream: "tool",
+                data: { phase: "result", name: "mcp__openclaw", args, result },
+              });
+              return cliResult();
+            });
+          } else {
+            mocks.runEmbeddedAgent.mockImplementationOnce(async ({ systemAgentTool }) => {
+              const tool = createSystemAgentTool(expectDefined(systemAgentTool, "missing tool"));
+              await tool.execute("setup", args);
+              return { meta: { durationMs: 0, finalAssistantVisibleText: "ready" } };
+            });
+          }
+          const reply = await runSystemAgentTurn(turnParams(session));
+          expect(reply?.text).toBe("ready");
+          expect(reply?.directive).toEqual(provider ? undefined : { kind: "model-setup" });
+        }
+      } finally {
+        await cleanupSystemAgentSession(session);
+      }
+    },
+  );
+
+  it.each(["embedded", "cli"])(
+    "separates config errors and credential refusals in %s turns",
+    async (route) => {
+      const { session } = await createVerifiedSession(
+        defaultConfig(route === "cli" ? "claude-cli/claude-opus-4-8@claude-cli:ops" : undefined),
+      );
+      const port = { action: "config_set", path: "gateway.port", value: "19001" };
+      const missing = { action: port.action, path: port.path };
+      const preview = { ...port, value: "19001 --dry-run" };
+      const privateId = "providers/test/key";
+      const credential = {
+        ...preview,
+        path: "models.providers.fireworks.apiKey",
+        value: `--ref-source exec --ref-id ${privateId}`,
+      };
+      const saved = {
+        action: "config_set_ref",
+        path: credential.path,
+        ref: { source: "store", provider: "default", id: "SAVED_KEY" },
+      };
+      type Edit = typeof port | typeof saved | typeof missing;
+      const turn = async (invalid: Edit, correction: Edit | undefined, text: string) => {
+        if (route === "cli") {
+          mockCliRunner().mockImplementationOnce(async ({ runId }) => {
+            const result = (args: Edit, message: string) =>
+              emitAgentEvent({
+                runId: expectDefined(runId, "missing CLI run id"),
+                stream: "tool",
+                data: { phase: "result", name: "mcp__openclaw", args, result: message },
+              });
+            result(invalid, "error: invalid config input");
+            if (correction) {
+              result(correction, "needs-approval: proposed change");
+            }
+            return cliResult(undefined, text);
+          });
+        } else {
+          mocks.runEmbeddedAgent.mockImplementationOnce(async ({ systemAgentTool }) => {
+            const tool = createSystemAgentTool(expectDefined(systemAgentTool, "missing tool"));
+            await expect(tool.execute("invalid", invalid)).rejects.toThrow(
+              "ref" in invalid
+                ? "needs a valid"
+                : "value" in invalid
+                  ? "without CLI flags"
+                  : '"value" is required',
+            );
+            if (correction) {
+              await tool.execute("corrected", correction);
+            }
+            return { meta: { durationMs: 0, finalAssistantVisibleText: text } };
+          });
+        }
+        return (await runSystemAgentTurn(turnParams(session, "Propose a config change")))?.text;
+      };
+      try {
+        const question = "Which port should I use?";
+        expect(await turn(missing, undefined, question)).toBe(question);
+        expect(session.proposalRef.current).toBeUndefined();
+        const refused = await turn(preview, undefined, "I changed the port.");
+        expect(refused).toContain("without CLI flags");
+        expect(refused).not.toMatch(/credential|sign-in/u);
+        expect(session.proposalRef.current).toBeUndefined();
+        const corrected = "The port change is ready to review.";
+        expect(await turn(preview, port, corrected)).toBe(corrected);
+        expect(session.proposalRef.operation).toMatchObject({
+          kind: "config-set",
+          path: port.path,
+        });
+        expect(await turn(preview, undefined, "I changed the port.")).toContain(
+          "without CLI flags",
+        );
+        const rejected = await turn(credential, port, privateId);
+        expect(rejected).toContain("configure model provider");
+        expect(rejected).not.toContain(privateId);
+        session.proposalRef.current = undefined;
+        session.proposalRef.operation = undefined;
+        const invalid = { ...saved, ref: { ...saved.ref, id: privateId } };
+        const pending = await turn(invalid, saved, privateId);
+        expect(session.proposalRef.operation).toMatchObject({
+          kind: "config-set-ref",
+          path: saved.path,
+          id: saved.ref.id,
+        });
+        expect(pending).toContain("pending approval");
+        expect(pending).not.toContain(privateId);
+        expect(await turn(invalid, undefined, privateId)).toContain("configure model provider");
+      } finally {
+        await cleanupSystemAgentSession(session);
+      }
+    },
+  );
+
   it("keeps every turn on the verified profile and clears continuity on route drift", async () => {
     const verifiedConfig = {
       agents: {

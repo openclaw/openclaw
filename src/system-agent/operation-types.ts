@@ -61,6 +61,7 @@ export type SystemAgentOperation =
   | { kind: "gateway-restart" }
   | { kind: "agents" }
   | { kind: "models" }
+  | { kind: "model-setup"; provider?: string; workspace?: string }
   | { kind: "plugin-list" }
   | { kind: "plugin-search"; query: string }
   | {
@@ -91,7 +92,6 @@ export type SystemAgentOperatorProposal = {
 };
 
 export type SystemAgentNavigationOperation =
-  | { kind: "model-setup"; workspace?: string }
   | { kind: "model-accounts" }
   | { kind: "channel-setup"; channel: string }
   | { kind: "skills-setup" }
@@ -114,7 +114,6 @@ export function isSystemAgentNavigationOperation(
     case "search-setup":
     case "gateway-config-setup":
     case "memory-import":
-    case "model-setup":
     case "model-accounts":
     case "open-setup":
     case "open-tui":

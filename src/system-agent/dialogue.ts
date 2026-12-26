@@ -4,6 +4,10 @@ import type { SystemAgentTurnDirective } from "./agent-turn.js";
 import type { SystemAgentAssistantPlan } from "./assistant.js";
 import type { SystemAgentChatReply } from "./chat-wizard-host.js";
 import {
+  describeSystemAgentConfigApproval,
+  formatSystemAgentConfigApprovalRefusal,
+} from "./config-redaction.js";
+import {
   SystemAgentInferenceUnavailableError,
   isSystemAgentInferenceUnavailableError,
 } from "./inference-error.js";
@@ -99,14 +103,21 @@ export async function resolveSystemAgentOperation(
   }
   const planned = parseSystemAgentOperation(plan.command);
   if (planned.kind === "none") {
+    if (isInvalidConfigSetOperation(planned)) {
+      return planned;
+    }
     throw new SystemAgentInferenceUnavailableError("planner");
+  }
+  const review = describeSystemAgentConfigApproval(planned);
+  if (review && "unavailable" in review) {
+    return { kind: "none", message: formatSystemAgentConfigApprovalRefusal(planned, review.retry) };
   }
   const modelLabel = plan.modelLabel ?? overview.defaultModel ?? "configured model";
   runtime.log(`[openclaw] planner: ${modelLabel}`);
-  if (plan.reply) {
+  if (plan.reply && !review) {
     runtime.log(plan.reply);
   }
-  runtime.log(`[openclaw] interpreted: ${plan.command}`);
+  runtime.log(`[openclaw] interpreted: ${review?.description ?? plan.command}`);
   return planned;
 }
 

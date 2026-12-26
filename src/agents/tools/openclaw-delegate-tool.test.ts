@@ -82,6 +82,16 @@ function delegate(options: Options = {}) {
   return tool ?? expect.fail("expected OpenClaw delegation tool");
 }
 
+it("shows the requesting agent how to connect a provider without asking for a key", () => {
+  const { description } = delegate();
+  expect(description).toContain("configure model provider <id>");
+  expect(description).toContain(
+    "config set-ref models.providers.<id>.apiKey <source> <ref-id> provider <alias>",
+  );
+  expect(description).toContain("masked entry");
+  expect(description).toContain("Never request or echo keys");
+});
+
 it("returns the sign-in link only after the Gateway applies the committed server", async () => {
   const cfg = {};
   const committed = {

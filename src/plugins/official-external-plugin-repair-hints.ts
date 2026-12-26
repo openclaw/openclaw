@@ -17,6 +17,7 @@ export type OfficialExternalPluginRepairHint = {
   channelId?: string;
   label: string;
   installSpec: string;
+  installTarget: string;
   installCommand: string;
   doctorFixCommand: string;
   repairHint: string;
@@ -82,6 +83,7 @@ function buildOfficialExternalPluginRepairHint(
     ...(channelId ? { channelId } : {}),
     label,
     installSpec,
+    installTarget,
     installCommand,
     doctorFixCommand,
     repairHint: `Install the official external plugin with: ${installCommand}, or run: ${doctorFixCommand}.`,

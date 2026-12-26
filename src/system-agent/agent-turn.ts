@@ -9,6 +9,7 @@ import { normalizeCliModel } from "../agents/cli-runner/helpers.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent.js";
 import { SessionManager } from "../agents/sessions/index.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
+import type { SystemAgentToolDirectiveRef } from "../agents/tools/system-agent-tool.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { CliSessionBinding } from "../config/sessions.js";
 import { CommandLane } from "../process/lanes.js";
@@ -157,7 +158,7 @@ function resolveSystemAgentCliToolAvailability(
 async function mirrorSystemAgentToolStateFromEvents(params: {
   runId: string;
   proposalRef: SystemAgentProposalRef;
-  directiveRef: { current?: SystemAgentTurnDirective };
+  directiveRef: SystemAgentToolDirectiveRef;
 }): Promise<() => void> {
   const [
     { onAgentEventForRun },
@@ -181,7 +182,11 @@ async function mirrorSystemAgentToolStateFromEvents(params: {
         ? (evt.data.args as Record<string, unknown>)
         : {};
     const resultText = extractToolResultText(evt.data.result) ?? "";
-    const transition = resolveSystemAgentProposalTransition({ args, resultText });
+    const transition = resolveSystemAgentProposalTransition({
+      args,
+      resultText,
+      directiveRef: params.directiveRef,
+    });
     if (transition) {
       params.proposalRef.current = transition.proposal;
       params.proposalRef.operation = transition.operation;
@@ -261,7 +266,7 @@ export async function runSystemAgentTurn(
     terminalReplyExpectation: "result-required" as const,
     disableTrajectory: true,
   };
-  const directiveRef: { current?: SystemAgentTurnDirective } = {};
+  const directiveRef: SystemAgentToolDirectiveRef = {};
   const systemAgentTool = {
     agentId: plan.agentId,
     surface: params.surface,
@@ -353,8 +358,18 @@ export async function runSystemAgentTurn(
     if (!text) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
+    let reply = text;
+    if (directiveRef.rejectedConfig?.credential === "corrected" && !directiveRef.current) {
+      reply = "The corrected change is pending approval. Review it before saving.";
+    } else if (directiveRef.rejectedConfig?.credential) {
+      reply =
+        "A credential request could not be proposed. Check any pending change before retrying. Use `configure model provider <id>` for sign-in or `config set-ref` for a saved key. Keep keys out of chat.";
+    } else if (directiveRef.rejectedConfig) {
+      reply =
+        "The configuration change could not be proposed. Use `config set <path> <value>` for one change at a time, without CLI flags.";
+    }
     return {
-      text,
+      text: reply,
       ...(directiveRef.current ? { directive: directiveRef.current } : {}),
     };
   } catch (error) {
