@@ -222,7 +222,10 @@ describe("authenticated request mutation custody", () => {
       const capture = async (id: string) => {
         await dispatch(id);
         expect(harness.send).toHaveBeenLastCalledWith(
-          expect.objectContaining({ type: "res", id, ok: true }),
+          expect.objectContaining({ type: "res", id, ok: true, payload: { accepted: true } }),
+          undefined,
+          "test.model-ceiling",
+          false,
         );
         return expectDefined(captures.at(-1), "accepted request capture").authority;
       };

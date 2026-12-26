@@ -489,9 +489,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 method: req.method,
               });
               const refuse = () => close(1008, "repeated unauthorized calls");
-              if (client.socket.background) {
-                client.socket.background.afterPending(refuse);
-              } else {
+              if (!client.socket.background?.drainForClose("refusal", refuse)) {
                 queueMicrotask(refuse);
               }
             }

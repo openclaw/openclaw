@@ -43,7 +43,6 @@ type LiveTextGroup = {
 type ClientDelivery = {
   socket: GatewayConnectionTransport;
   lastEventSeq?: number;
-  pendingSessionRows: number;
   retired: boolean;
   inFlight: number;
   draining: boolean;
@@ -64,7 +63,6 @@ export function createGatewayLiveTextDelivery(params: {
     if (!state) {
       state = {
         socket: client.socket,
-        pendingSessionRows: 0,
         retired: false,
         inFlight: 0,
         draining: false,

@@ -218,7 +218,7 @@ it("requests a small first dashboard page with expandable tool output", async ()
         initialHistory: {
           limit: 8,
           knownState: {},
-          maxBytes: 262144,
+          maxBytes: 6_144,
           toolResultMaxChars: 512,
         },
       }),
@@ -342,7 +342,7 @@ it.each(["before", "after"])(
           key: "agent:main:warm",
           initialHistory: {
             limit: 80,
-            maxBytes: 262144,
+            maxBytes: 6_144,
             toolResultMaxChars: 2000,
             cursor: "warm-cursor",
             knownState: { commands: "commands-1" },

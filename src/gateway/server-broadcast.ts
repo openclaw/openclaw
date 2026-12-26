@@ -55,7 +55,6 @@ import type { SessionMessageSubscriberRegistry } from "./server-chat-state.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
 import type { GatewayClientRegistry } from "./server/client-registry.js";
 import { closeGatewayTransportWithGrace } from "./server/connection-transport-close.js";
-import { isLiveChatEvent } from "./server/operator-write-queue.js";
 import { invalidateGatewayPolicyClient } from "./server/ws-policy-close.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import { prepareSessionEventMetrics } from "./session-event-metrics.js";
@@ -327,6 +326,14 @@ export function createGatewayBroadcaster(params: {
       payload.phase === "waiting_for_model";
     const isUpdateShutdown =
       event === "shutdown" && isPlainEventPayload(payload) && Object.hasOwn(payload, "updateRunId");
+    const deferNotice =
+      !isTargeted &&
+      !live &&
+      !agentId &&
+      sessionKeys.length === 0 &&
+      (event === "tick" ||
+        event === "gateway.suspension" ||
+        (event === "shutdown" && !isUpdateShutdown));
     let sessionReadContext: boolean | undefined;
     const hasSessionReadContext = () =>
       (sessionReadContext ??=
@@ -455,8 +462,11 @@ export function createGatewayBroadcaster(params: {
       }
       const nextSeq = (state.lastEventSeq ?? 0) + 1;
       const bufferedAmount = delivery.bufferedBytes(state);
-      if (bufferedAmount > MAX_BUFFERED_BYTES) {
-        if (!reportedSlowPayloadClients.has(c)) {
+      if (
+        bufferedAmount > MAX_BUFFERED_BYTES ||
+        (opts?.dropIfSlow && state.socket.background?.full)
+      ) {
+        if (bufferedAmount > MAX_BUFFERED_BYTES && !reportedSlowPayloadClients.has(c)) {
           reportedSlowPayloadClients.add(c);
           logRejectedLargePayload({
             surface: "gateway.ws.outbound_buffer",
@@ -721,27 +731,18 @@ export function createGatewayBroadcaster(params: {
         }
       };
       const background = state.socket.background;
-      const orderedRow = Boolean(delivered);
-      if (background && (!isLiveChatEvent(event) || (orderedRow && state.pendingSessionRows))) {
+      if (background && deferNotice && !projectSession) {
         if (
-          !background.enqueue({
-            bytes: frame.byteLength,
-            shutdown: event === "shutdown",
-            write: () => {
-              if (orderedRow) {
-                state.pendingSessionRows--;
-              }
-              write();
-            },
-          })
+          !background.enqueue({ bytes: frame.byteLength, shutdown: event === "shutdown", write })
         ) {
           deliveryLost(c);
+          if (opts?.dropIfSlow) {
+            state.lastEventSeq = nextSeq;
+            continue;
+          }
           delivery.retireDelivery(state);
           closeGatewayTransportWithGrace(state.socket, 1008, "slow consumer");
           continue;
-        }
-        if (orderedRow) {
-          state.pendingSessionRows++;
         }
       } else {
         write();

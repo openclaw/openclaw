@@ -559,7 +559,12 @@ describe("steering input custody", () => {
           }),
           reconnectedClient,
         );
-        expect(dispatch.send).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+        expect(dispatch.send).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "reconnected-input", ok: true }),
+          undefined,
+          "chat.send",
+          false,
+        );
         if (accepted) {
           await steeringAccepted.waitBefore(
             followupDispatched.promise,

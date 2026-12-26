@@ -60,7 +60,9 @@ vi.mock("../../infra/device-pairing-node.js", () => ({
   recordPairedNodeDisconnection: recordDisconnect,
 }));
 // mock-isolation: Observe presence lifecycle without shared process presence state.
-vi.mock("../../infra/system-presence.js", () => ({
+vi.mock("../../infra/system-presence.js", async (importOriginal) => ({
+  getSystemPresenceKey: (await importOriginal<typeof import("../../infra/system-presence.js")>())
+    .getSystemPresenceKey,
   commitPresence: vi.fn(),
   touchPresence,
   upsertPresence,
@@ -93,7 +95,12 @@ const nativeOperatorConnect: Client["connect"] = {
   ...operatorConnect,
   client: { ...operatorConnect.client, id: "openclaw-ios" },
 };
-const readableOperator = { ...operatorConnect, role: "operator", scopes: ["operator.read"] };
+const readableOperator = {
+  ...operatorConnect,
+  role: "operator",
+  scopes: ["operator.read"],
+  caps: ["chat-subscription-tail-v1"],
+};
 function device(id: string): NonNullable<Client["connect"]["device"]> {
   return {
     id,
@@ -256,8 +263,8 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     await waitForDiagnosticEventsDrained();
     const events = observations.filter((event) => event.type === "gateway.ws.event");
     expect(events.map(({ event, count }) => ({ event, count }))).toEqual([
-      { event: "tick", count: 3 },
       { event: "other", count: 1 },
+      { event: "tick", count: 3 },
     ]);
     const firstFrame = first.socket.send.mock.calls.find(([frame]) =>
       String(frame).includes('"event":"tick"'),
@@ -265,7 +272,7 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     const lastFrame = first.socket.send.mock.lastCall![0];
     const byteLength = (frame: typeof firstFrame) =>
       typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
-    expect(events[0]!.bytes).toBe(2 * byteLength(firstFrame) + byteLength(lastFrame));
+    expect(events[1]!.bytes).toBe(2 * byteLength(firstFrame) + byteLength(lastFrame));
     expect(JSON.stringify(events)).not.toMatch(/private-dynamic-name|private-content|connId/);
     expect(operatorCounts()).toEqual([2]);
     observations.length = 0;
@@ -624,6 +631,162 @@ it.each(["direct", "preauth"])("bounds %s shutdown", async (delivery) => {
   );
 });
 
+it.each([
+  { id: "openclaw-control-ui", caps: [] },
+  { id: "cli", caps: ["chat-subscription-tail-v1"] },
+  { id: "openclaw-ios", caps: ["chat-subscription-tail-v1"] },
+  { id: "openclaw-browser-copilot", caps: ["chat-subscription-tail-v1"] },
+] as const)(
+  "keeps original write order for $id without browser chat scheduling",
+  async ({ id, caps }) => {
+    const handler = await connectWs();
+    const client = registerClient(handler, socket, {
+      connect: { ...readableOperator, client: { ...operatorConnect.client, id }, caps: [...caps] },
+    });
+    socket.send.mockClear();
+    handler.send({ ...responseFrame, id: "first" }, undefined, "health");
+    handler.send({ ...responseFrame, id: "second" }, undefined, "chat.send");
+    expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)).id)).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(client.socket.background).toBeUndefined();
+    socket.emit("close", 1000, Buffer.alloc(0));
+  },
+);
+
+it("hands scoped publications to the socket in order while their admission is current", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, {
+    connect: { ...readableOperator, scopes: ["operator.admin"] },
+  });
+  socket.send.mockClear();
+  let admitted = true;
+  const handed: unknown[] = [];
+  socket.send.mockImplementation((frame) => {
+    const { event, seq } = JSON.parse(String(frame));
+    handed.push([event, seq, admitted]);
+  });
+  const { broadcast, broadcastToConnIds } = createBroadcaster({
+    clients,
+    canReceiveSessionEvent: () => admitted,
+    prepareSessionEventProjection: (event, payload) =>
+      event === "sessions.changed" || event === "session.message"
+        ? () => ({ payload, delivered: () => handed.push(["delivered", event, admitted]) })
+        : undefined,
+  });
+  const key = "agent:main:shared";
+  const target = new Set([client.connId]);
+  const publish = () => {
+    broadcast("sessions.changed", { key }, { sessionKeys: [key] });
+    broadcast("session.message", { key }, { sessionKeys: [key] });
+    broadcastToConnIds("exec.approval.requested", {}, target, {
+      sessionKeys: [key],
+      participationApprovalRecipient: () => admitted,
+    });
+  };
+  broadcast("tick", {});
+  publish();
+  broadcastToConnIds("tick", {}, target);
+  broadcast("tick", {}, { sessionKeys: [key] });
+  admitted = false;
+  publish();
+  await yieldImmediate();
+  expect(handed).toEqual([
+    ["sessions.changed", 1, true],
+    ["delivered", "sessions.changed", true],
+    ["session.message", 2, true],
+    ["delivered", "session.message", true],
+    ["exec.approval.requested", 3, true],
+    ["tick", 4, true],
+    ["tick", 5, true],
+    ["tick", 6, false],
+  ]);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("submits a routine held settings reply without arming a close deadline", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  socket.bufferedAmount = 128 * 1024;
+  handler.send({ ...responseFrame, id: "background" }, undefined, "health");
+  const policy = registerGatewayPolicyResponse("config.patch", client, vi.fn())!;
+  policy.hold();
+  handler.send(responseFrame, undefined, "config.patch", policy.pending);
+  policy.finish();
+  vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS + 8);
+  expect(socket.terminate).not.toHaveBeenCalled();
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toEqual(responseFrame);
+  socket.bufferedAmount = 0;
+  vi.advanceTimersByTime(8);
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("drops best-effort presence at frame capacity and keeps the socket usable", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, {
+    connect: { ...readableOperator, caps: [...readableOperator.caps, "presence-deltas"] },
+  });
+  socket.send.mockClear();
+  const lost = vi.fn();
+  const { broadcast } = createBroadcaster({
+    clients,
+    onSessionDeliveryLost: lost,
+    preparePresenceProjection: (presence) => () => presence,
+  });
+  const presence = (version: number) =>
+    broadcast(
+      "presence",
+      { presence: [] },
+      { dropIfSlow: true, stateVersion: { presence: version } },
+    );
+  presence(1);
+  await yieldImmediate();
+  expect(client.presenceSnapshot?.version).toBe(1);
+  for (let i = 0; i < 2048; i++) {
+    handler.send(responseFrame, undefined, "health");
+  }
+  presence(2);
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(socket.terminate).not.toHaveBeenCalled();
+  expect(lost).toHaveBeenCalledExactlyOnceWith(client);
+  expect(client.presenceSnapshot).toBeUndefined();
+  expect(socket.send).toHaveBeenCalledOnce();
+  handler.send({ ...responseFrame, id: "stop" }, undefined, "chat.abort");
+  broadcast("chat", { state: "final" });
+  expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)))).toMatchObject([
+    { event: "presence", seq: 1 },
+    { id: "stop" },
+    { event: "chat", seq: 3 },
+  ]);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("records a sequence gap without closing when a queued tick would exceed the byte cap", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  const lost = vi.fn();
+  const { broadcast } = createBroadcaster({ clients, onSessionDeliveryLost: lost });
+  socket.bufferedAmount = MAX_BUFFERED_BYTES - 1;
+  broadcast("tick", { ts: 1 }, { dropIfSlow: true });
+  expect(lost).toHaveBeenCalledExactlyOnceWith(client);
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(socket.send).not.toHaveBeenCalled();
+  socket.bufferedAmount = 0;
+  broadcast("chat", { state: "final" });
+  expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toMatchObject({
+    event: "chat",
+    seq: 2,
+  });
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
 it("writes only owned interactive replies and live chat before queued traffic", async () => {
   const handler = await connectWs();
   const client = registerClient(handler, socket, { connect: readableOperator });
@@ -698,35 +861,36 @@ it("cancels pending writes on close and reports asynchronous transport errors", 
   socket.emit("close", 1006, Buffer.from("closed"));
 });
 
-it("submits a held policy reply in the last queue slot before closing", async () => {
-  socket = makeSocket({ closeEmits: true });
-  const handler = await connectWs();
-  const client = registerClient(handler, socket, { connect: readableOperator });
-  socket.send.mockClear();
-  const policy = registerGatewayPolicyResponse("config.patch", client, vi.fn())!;
-  policy.hold();
-  for (let i = 0; i < 2047; i++) {
-    handler.send(responseFrame, undefined, "health");
-  }
-  invalidateGatewayPolicyClient(client, {
-    reason: "policy changed",
-    code: 4001,
-    message: "policy changed",
-  });
-  const held = { ...responseFrame, id: "held" };
-  expect(handler.send(held, undefined, "config.patch", policy.pending).kind).toBe("sent");
-  const closed = once(socket, "close");
-  policy.finish();
-  expect(socket.close).not.toHaveBeenCalled();
-  await closed;
-  expect(socket.send).toHaveBeenCalledOnce();
-  expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toEqual(held);
-  expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "policy changed");
-  expect(socket.send.mock.invocationCallOrder[0]).toBeLessThan(
-    socket.close.mock.invocationCallOrder[0]!,
-  );
-  expect(client.socket.bufferedAmount).toBe(0);
-});
+it.each([2047, 2048])(
+  "submits a held policy reply ahead of %i queued writes before closing",
+  async (count) => {
+    socket = makeSocket({ closeEmits: true });
+    const handler = await connectWs();
+    const client = registerClient(handler, socket, { connect: readableOperator });
+    socket.send.mockClear();
+    const policy = registerGatewayPolicyResponse("config.patch", client, vi.fn())!;
+    policy.hold();
+    for (let i = 0; i < count; i++) {
+      handler.send(responseFrame, undefined, "health");
+    }
+    invalidateGatewayPolicyClient(client, {
+      reason: "policy changed",
+      code: 4001,
+      message: "policy changed",
+    });
+    const held = { ...responseFrame, id: "held" };
+    expect(handler.send(held, undefined, "config.patch", policy.pending).kind).toBe("sent");
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(socket.send).toHaveBeenCalledOnce();
+    policy.finish();
+    expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toEqual(held);
+    expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "policy changed");
+    expect(socket.send.mock.invocationCallOrder[0]).toBeLessThan(
+      socket.close.mock.invocationCallOrder[0]!,
+    );
+    expect(client.socket.bufferedAmount).toBe(0);
+  },
+);
 
 it.each(["drain", "disconnect", "send failure"])(
   "settles callbacks at their accepted writes on %s",
@@ -744,10 +908,14 @@ it.each(["drain", "disconnect", "send failure"])(
         "health",
       );
     send("first");
-    queue.afterPending(() => seen.push("a"));
-    queue.afterPending(() => seen.push("b"));
     send("second");
-    queue.afterPending(() => seen.push("c"));
+    expect(
+      queue.drainForClose("refusal", () => {
+        seen.push("close");
+        handler.close(1008, "repeated unauthorized calls");
+      }),
+    ).toBe(true);
+    expect(handler.send(responseFrame, undefined, "chat.send").kind).toBe("unavailable");
     if (outcome === "disconnect") {
       socket.emit("close", 1006, Buffer.alloc(0));
     } else if (outcome === "send failure") {
@@ -757,7 +925,11 @@ it.each(["drain", "disconnect", "send failure"])(
     }
     await yieldImmediate();
     const suffix = outcome === "drain" ? "" : " failed";
-    expect(seen).toEqual(["first" + suffix, "a", "b", "second" + suffix, "c"]);
+    expect(seen).toEqual([
+      "first" + suffix,
+      "second" + suffix,
+      ...(outcome === "drain" ? ["close"] : []),
+    ]);
     expect(client.socket.bufferedAmount).toBe(0);
     if (outcome !== "disconnect") {
       socket.emit("close", 1000, Buffer.alloc(0));
@@ -765,22 +937,31 @@ it.each(["drain", "disconnect", "send failure"])(
   },
 );
 
-it("bounds close callbacks without taking payload slots and retires their deadlines", async () => {
+it("uses one close deadline at capacity without taking a payload slot", async () => {
   const handler = await connectWs();
   const client = registerClient(handler, socket, { connect: readableOperator });
   const queue = client.socket.background!;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const finish = vi.fn();
-  handler.send(responseFrame, undefined, "health");
+  const settled = vi.fn();
+  socket.bufferedAmount = 128 * 1024;
   for (let i = 0; i < 2048; i++) {
-    queue.afterPending(finish);
+    handler.send(responseFrame, () => settled, "health");
   }
-  expect(finish).not.toHaveBeenCalled();
-  expect(handler.send(responseFrame, undefined, "health").kind).toBe("sent");
-  queue.afterPending(finish);
+  expect(queue.full).toBe(true);
+  expect(queue.drainForClose("refusal", finish)).toBe(true);
+  vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS - 1);
+  expect(socket.terminate).not.toHaveBeenCalled();
+  expect(queue.drainForClose("refusal", finish)).toBe(true);
+  expect(vi.getTimerCount()).toBe(2);
+  vi.advanceTimersByTime(1);
   expect(socket.terminate).toHaveBeenCalledOnce();
-  expect(finish).toHaveBeenCalledTimes(2049);
+  expect(finish).not.toHaveBeenCalled();
+  expect(settled).toHaveBeenCalledTimes(2048);
   expect(vi.getTimerCount()).toBe(0);
+  expect(queue.bytes).toBe(0);
+  expect(client.socket.bufferedAmount).toBe(socket.bufferedAmount);
+  socket.bufferedAmount = 0;
   expect(client.socket.bufferedAmount).toBe(0);
   socket.emit("close", 1006, Buffer.alloc(0));
 });
@@ -794,7 +975,7 @@ it("retires queued data on invalidation but finishes the held writer before clos
   handler.send({ ...responseFrame, id: "held" }, undefined, "config.patch", true);
   client.invalidated = true;
   handler.send({ type: "event", event: "models.snapshot" });
-  client.socket.background!.afterPending(() => handler.close(4001, "policy changed"));
+  handler.close(4001, "policy changed");
   await yieldImmediate();
   expect(failed).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
   expect(socket.send).toHaveBeenCalledOnce();
@@ -831,7 +1012,7 @@ it("pauses background traffic under socket pressure and settles it on disconnect
   expect(done).toHaveBeenLastCalledWith(expect.any(Error));
 });
 
-it("retires a policy close barrier even if the socket never drains", async () => {
+it("submits a held response before a real policy close even if the socket never drains", async () => {
   const handler = await connectWs();
   const client = registerClient(handler, socket, { connect: readableOperator });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -840,14 +1021,18 @@ it("retires a policy close barrier even if the socket never drains", async () =>
   socket.bufferedAmount = 128 * 1024;
   handler.send(responseFrame, () => done, "config.patch", true);
   client.invalidated = true;
-  client.socket.background!.afterPending(() => handler.close(4001, "policy changed"));
+  handler.close(4001, "policy changed");
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(socket.send.mock.invocationCallOrder[0]).toBeLessThan(
+    socket.close.mock.invocationCallOrder[0]!,
+  );
   vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS);
   expect(socket.terminate).toHaveBeenCalledOnce();
-  expect(done).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+  expect(done).toHaveBeenCalledExactlyOnceWith();
   socket.bufferedAmount = 0;
   vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS);
   expect(client.socket.bufferedAmount).toBe(0);
-  expect(socket.send).not.toHaveBeenCalled();
+  expect(socket.send).toHaveBeenCalledOnce();
 });
 
 it("paces background batches without starving them behind live replies", async () => {

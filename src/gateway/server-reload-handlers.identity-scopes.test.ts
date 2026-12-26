@@ -211,7 +211,10 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
           client,
         );
         expect(dispatch.send).toHaveBeenLastCalledWith(
-          expect.objectContaining({ ok: true, payload: { accepted: true } }),
+          expect.objectContaining({ id: "scope-policy", ok: true, payload: { accepted: true } }),
+          undefined,
+          "wake",
+          false,
         );
         const original = captures.at(-1);
         assert(original);

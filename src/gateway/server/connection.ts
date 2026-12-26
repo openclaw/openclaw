@@ -39,7 +39,7 @@ import type {
   GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "./connection-transport.js";
-import { isInteractiveReply, isLiveChatEvent } from "./operator-write-queue.js";
+import { isInteractiveReply } from "./operator-write-queue.js";
 import { sanitizeWsLogValue, stringMetaValue } from "./ws-connection-diagnostics.js";
 import { HandshakeAuthLogLimiter } from "./ws-connection/handshake-auth-log-limiter.js";
 import { attachGatewayWsMessageHandlerOnDemand } from "./ws-connection/message-handler-loader.js";
@@ -273,7 +273,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   const releaseConnection = connectionWork.registerConnection(() => {
     const finish = () =>
       closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
-    if (!closed && !client?.invalidated && socket.background?.drainShutdown(finish)) {
+    if (!closed && !client?.invalidated && socket.background?.drainForClose("restart", finish)) {
       connectionController.abort();
       return;
     }
@@ -341,7 +341,9 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       };
       if (
         !socket.background ||
-        (event !== undefined ? isLiveChatEvent(event) : isInteractiveReply(method))
+        heldPolicyResponse ||
+        event !== undefined ||
+        isInteractiveReply(method)
       ) {
         write();
       } else if (!socket.background.enqueue({ bytes, write, failed: onWritten })) {

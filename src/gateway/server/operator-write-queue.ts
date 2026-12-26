@@ -8,14 +8,9 @@ const interactiveMethods = new Set([
   "chat.history",
   "health.ping",
 ]);
-const liveEvents = new Set(["chat", "agent", "session.message", "session.tool"]);
 
 export function isInteractiveReply(method: string | undefined) {
   return method !== undefined && interactiveMethods.has(method);
-}
-
-export function isLiveChatEvent(event: string) {
-  return liveEvents.has(event);
 }
 
 type Write = {
@@ -23,7 +18,6 @@ type Write = {
   write: () => void;
   failed?: (error: Error) => void;
   shutdown?: boolean;
-  after?: Array<() => void>;
 };
 const MAX_QUEUE_FRAMES = 2048;
 const MAX_BATCH_BYTES = 64 * 1024;
@@ -31,12 +25,10 @@ const MAX_BATCH_FRAMES = 16;
 
 export function createOperatorWriteQueue(buffered: () => number, terminate: () => void) {
   const pending = new Set<Write>();
-  let tail: Write | undefined;
-  let waiters = 0;
   let bytes = 0;
   let stopped = false;
   let notice: Write | undefined;
-  let shutdown: { close: () => void; deadline: NodeJS.Timeout } | undefined;
+  let closing: { close: () => void; deadline: NodeJS.Timeout } | undefined;
   let immediate: NodeJS.Immediate | undefined;
   let timer: NodeJS.Timeout | undefined;
   const schedule = () => {
@@ -58,23 +50,15 @@ export function createOperatorWriteQueue(buffered: () => number, terminate: () =
         break;
       }
       pending.delete(item);
-      if (item === tail) {
-        tail = undefined;
-      }
       if (item === notice) {
         notice = undefined;
       }
       bytes -= item.bytes;
       remaining -= item.bytes;
-      let failed = false;
       try {
         item.write();
       } catch (cause) {
-        failed = true;
         item.failed?.(cause instanceof Error ? cause : new Error("WebSocket send failed"));
-      }
-      item.after?.forEach((finish) => finish());
-      if (failed) {
         terminate();
         break;
       }
@@ -84,34 +68,36 @@ export function createOperatorWriteQueue(buffered: () => number, terminate: () =
     if (pending.size) {
       schedule();
     } else {
-      shutdown?.close();
+      closing?.close();
     }
   };
   return {
+    get full() {
+      return pending.size >= MAX_QUEUE_FRAMES;
+    },
     get bytes() {
       return bytes;
     },
     get draining() {
-      return shutdown !== undefined;
+      return closing !== undefined;
     },
-    drainShutdown(close: () => void) {
-      if (!notice || stopped) {
+    drainForClose(reason: "restart" | "refusal", close: () => void) {
+      if (stopped || !pending.size || (reason === "restart" && !notice)) {
         return false;
       }
-      shutdown = { close, deadline: setTimeout(terminate, WEBSOCKET_CLOSE_GRACE_MS) };
+      closing ??= { close, deadline: setTimeout(terminate, WEBSOCKET_CLOSE_GRACE_MS) };
       return true;
     },
     enqueue(item: Write) {
       if (
         stopped ||
-        shutdown ||
+        closing ||
         pending.size >= MAX_QUEUE_FRAMES ||
         bytes + buffered() + item.bytes > MAX_BUFFERED_BYTES
       ) {
         return false;
       }
       pending.add(item);
-      tail = item;
       if (item.shutdown) {
         notice = item;
       }
@@ -121,40 +107,20 @@ export function createOperatorWriteQueue(buffered: () => number, terminate: () =
       }
       return true;
     },
-    afterPending(settle: () => void) {
-      if (!tail) {
-        settle();
-        return;
-      }
-      if (waiters >= MAX_QUEUE_FRAMES) {
-        terminate();
-        settle();
-        return;
-      }
-      waiters++;
-      const deadline = setTimeout(terminate, WEBSOCKET_CLOSE_GRACE_MS);
-      (tail.after ??= []).push(() => {
-        waiters--;
-        clearTimeout(deadline);
-        settle();
-      });
-    },
     stop() {
       if (stopped) {
         return;
       }
       stopped = true;
-      clearTimeout(shutdown?.deadline);
-      shutdown = undefined;
+      clearTimeout(closing?.deadline);
+      closing = undefined;
       notice = undefined;
       clearImmediate(immediate);
       clearTimeout(timer);
       const error = new Error("WebSocket closed before write");
       bytes = 0;
-      tail = undefined;
       for (const item of pending) {
         item.failed?.(error);
-        item.after?.forEach((finish) => finish());
       }
       pending.clear();
     },

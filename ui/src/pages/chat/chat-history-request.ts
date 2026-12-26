@@ -214,8 +214,8 @@ export function requestSharedHistory(
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }
-      const opening = initial?.result.ok
-        ? (initial.result.payload as ChatHistoryResponse)
+      const opening: ChatHistoryResponse | undefined = initial?.result.ok
+        ? asOptionalRecord(initial.result.payload)
         : undefined;
       const page = opening && !isHistoryCursor(opening) ? opening : undefined;
       const rows = page?.messages;
