@@ -196,13 +196,18 @@ export function readJobWithSavedLogin(
         ? { ...config, ownerTransferPending }
         : config,
   }));
-  const { payload, streamSandbox } = stored;
-  const operatorScript = isRecord(payload) && payload.kind === "operatorScript";
+  const operatorScript = isRecord(stored.payload) && stored.payload.kind === "operatorScript";
   return (job && {
     ...job,
     ...(operatorScript ? { requiresOperatorSource: true } : {}),
-    ...(streamSandbox ? { streamSandbox } : {}),
+    ...(stored.streamSandbox ? { streamSandbox: stored.streamSandbox } : {}),
   }) as CronStoredJob | null;
+}
+
+export function resolveRowGrantDefinitionRevision(row: CronJobRow, job: CronStoredJob): string {
+  return readJobWithSavedLogin(row)
+    ? hashStoredGrantDefinition(JSON.parse(row.job_json))
+    : resolveCronJobGrantDefinitionRevision(job);
 }
 
 export function hashCronJobConfig(projected: CronStoredJob): string {
@@ -478,7 +483,7 @@ export function upsertCronJobRow(
     existingRow?.grant_definition_revision &&
     existingDefinitionRevision === values.grant_definition_revision &&
     existingRow.grant_definition_revision ===
-      (saved ? hashStoredGrantDefinition(existingJobJson!) : existingDefinitionRevision) &&
+      resolveRowGrantDefinitionRevision(existingRow, existingJob!) &&
     existingRow.grant_definition_updated_at === existingRow.updated_at
       ? {
           jobJson: existingRow.job_json,
