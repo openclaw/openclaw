@@ -76,7 +76,8 @@ describe("matrix doctor text dm.allowFrom", () => {
     "   ",
     "@alice:example.org/path",
     "@alice:example.org:badport",
-  ])("names other text: %s", (text) => {
+    222,
+  ])("names any other single value: %j", (text) => {
     const result = repair(text);
     expect(result.config.channels?.matrix).toEqual({
       dm: dm(text),
