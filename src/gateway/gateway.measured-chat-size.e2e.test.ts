@@ -36,7 +36,6 @@ Reflect.set(globalThis, "measuredChatSizeTest", hooks);
 let agentDefaults: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]> = {};
 let pluginDir = "";
 let measured = 1_000;
-let rejectsAbove = Infinity;
 let withEngine = false;
 let route = { provider: "", model: "" };
 
@@ -85,12 +84,6 @@ const chat = createChatFixture("measured-chat-size", {
     }
     requests.push("answer");
     answers.push(body);
-    if (body.length > rejectsAbove) {
-      response.writeHead(400, { "content-type": "application/json" });
-      const message = "Your input exceeds the context window of this model.";
-      response.end(JSON.stringify({ error: { code: "context_length_exceeded", message } }));
-      return undefined;
-    }
     write(response, "Short answer.");
     return undefined;
   },
@@ -196,7 +189,6 @@ const writeAgentSettings = async () => {
 
 beforeEach(async () => {
   withEngine = false;
-  rejectsAbove = Infinity;
   hooks.assemble = undefined;
   requests.length = 0;
   answers.length = 0;
@@ -270,6 +262,30 @@ it.each([
   180_000,
 );
 
+it("uses the measured size after several replies and a restart", async () => {
+  await start();
+  const key = "agent:main:several-replies";
+  measured = 5_000;
+  await send(key, "First");
+  await seedHistory(key, 10, {
+    ...route,
+    usage: {
+      ...createZeroUsageFixture(),
+      input: 150_000,
+      totalTokens: 150_000,
+      contextUsage: { state: "available", promptTokens: 150_000, totalTokens: 150_000 },
+    },
+  });
+  measured = 150_000;
+  await send(key, "Second");
+  await send(key, "Third");
+  await waitForSessionMaintenance(key);
+  await chat.restart();
+  requests.length = 0;
+  await send(key, "Fourth");
+  expect(requests).toEqual(["answer"]);
+}, 180_000);
+
 it("measures the chat again when a restart brings older messages back", async () => {
   await start();
   const sessionKey = "agent:main:telegram:direct:1001";
@@ -313,30 +329,25 @@ it("summarizes in front once a context engine restores the whole chat", async ()
 }, 180_000);
 
 it.each([
-  { change: "removes its plugin", next: () => undefined, expected: ["summary", "answer"] },
-  {
-    change: "only deselects it",
-    next: () => plugins("short-view"),
-    expected: ["answer", "summary", "answer"],
-  },
+  { change: "removes its plugin", next: () => undefined },
+  { change: "only deselects it", next: () => plugins("short-view") },
 ])(
-  "recovers a chat that a context engine shortened when a restart $change",
-  async (removal) => {
+  "measures a chat that a context engine shortened when a restart $change",
+  async ({ next }) => {
     await startWithEngine();
     const key = "agent:main:engine-removed";
     measured = 5_000;
     await send(key, "First");
-    const messageLength = await seedHistory(key, 10);
+    await seedHistory(key, 10);
     hooks.assemble = vi.fn((messages: AgentMessage[]) => messages.slice(-2));
     await send(key, "Second");
     await waitForSessionMaintenance(key);
     expect(hooks.assemble).toHaveBeenCalled();
     expect(requests).toEqual(["answer", "answer"]);
-    await chat.restart({ plugins: removal.next() });
-    rejectsAbove = messageLength * 10;
+    await chat.restart({ plugins: next() });
     requests.length = 0;
     await send(key, "Third");
-    expect(requests).toEqual(removal.expected);
+    expect(requests).toEqual(["summary", "answer"]);
     expect(answers.at(-1)).toContain("Third");
     expect(compactions(key)).toBe(1);
   },
