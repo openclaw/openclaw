@@ -8,6 +8,7 @@ import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -131,8 +132,9 @@ suite.define(() => {
       const thread = panel.locator(".chat-thread");
       const scrollTop = () => thread.evaluate((element) => element.scrollTop);
       await draft.fill("Home draft");
-      const latest = await scrollTop();
       await thread.hover();
+      await waitForTranscriptScrollIdle(thread);
+      const latest = await scrollTop();
       await page.mouse.wheel(0, -2000);
       await expect.poll(scrollTop).toBe(latest - 2000);
       await draft.focus();
