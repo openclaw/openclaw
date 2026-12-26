@@ -1,11 +1,19 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { getTranscriptMessageRole } from "../agents/embedded-agent-runner/message-visibility.js";
+import {
+  getTranscriptMessageRole,
+  isIntermediateAssistantTranscriptMessage,
+} from "../agents/embedded-agent-runner/message-visibility.js";
+import { isToolCallContentType } from "../chat/tool-content.js";
 import {
   emitAgentEventForOwner,
   emitAgentEventForRunContext,
   readAgentAssistantSource,
   type AgentEventRuntimePayload,
 } from "../infra/agent-events.js";
+import {
+  readAutomationDisplayState,
+  readSameChatAutomationCompletionKey,
+} from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
@@ -22,6 +30,35 @@ type PendingPublication = {
   delta?: () => void;
   terminal?: () => void;
 };
+
+function isHiddenSameChatScheduledFinalAssistantMessage(message: unknown, runId: string): boolean {
+  const record = asNullableRecord(message);
+  if (
+    !record ||
+    record.role !== "assistant" ||
+    record.display !== false ||
+    readAutomationDisplayState(runId) !== "checking" ||
+    !readSameChatAutomationCompletionKey(runId)
+  ) {
+    return false;
+  }
+  if (
+    record.stopReason === "error" ||
+    record.stopReason === "aborted" ||
+    record.stopReason === "toolUse" ||
+    record.endTurn === false ||
+    isIntermediateAssistantTranscriptMessage(record)
+  ) {
+    return false;
+  }
+  return !(
+    Array.isArray(record.content) &&
+    record.content.some((block) => {
+      const type = asNullableRecord(block)?.type;
+      return isToolCallContentType(type) || type === "functionCall";
+    })
+  );
+}
 
 export function createChatTranscriptPublication(params: {
   chatRunState: ChatRunState;
@@ -144,6 +181,9 @@ export function createChatTranscriptPublication(params: {
             chatRunState.runs.get(clientRunId)?.assistantItems?.get(itemId)?.publishThinkingReceipt;
           publish?.(event.messageId, event.sessionKey, event.sessionId);
         }
+      }
+      if (isHiddenSameChatScheduledFinalAssistantMessage(event.message, sourceRunId)) {
+        return;
       }
       if (
         (!source && itemIds.length === 0) ||

@@ -65,6 +65,19 @@ export function readAutomationDisplayState(
   return "checking";
 }
 
+export function readSameChatAutomationCompletionKey(runId: string | undefined): string | undefined {
+  const invocations = runId ? getAgentRunContext(runId)?.cronRunsByJobId : undefined;
+  if (!invocations?.size) {
+    return undefined;
+  }
+  for (const invocation of invocations.values()) {
+    if (invocation.sameChatCompletionIdempotencyKey) {
+      return invocation.sameChatCompletionIdempotencyKey;
+    }
+  }
+  return undefined;
+}
+
 export function hasMeaningfulAutomationResult(runId: string | undefined): boolean {
   const invocations = runId ? getAgentRunContext(runId)?.cronRunsByJobId : undefined;
   return [...(invocations?.values() ?? [])].some(
