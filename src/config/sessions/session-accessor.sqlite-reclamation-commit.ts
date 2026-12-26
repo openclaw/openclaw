@@ -21,6 +21,8 @@ export function createSqliteReclamationCommitGate(): SharedArrayBuffer {
 
 export class SqliteReclamationRequestRefusedError extends Error {}
 
+export class SqliteReclamationCommitNotPendingError extends Error {}
+
 export async function withSqliteReclamationAuthorization<T>(
   buffer: SharedArrayBuffer,
   database: EngineConnection | string,
@@ -47,7 +49,9 @@ export async function withSqliteReclamationAuthorization<T>(
           throw new Error("SQLite session reclamation commit checkpoint expired");
         }
         if (Atomics.compareExchange(shared, 0, REQUESTED, COMMITTING) !== REQUESTED) {
-          throw new Error("SQLite session reclamation commit checkpoint expired");
+          throw new SqliteReclamationCommitNotPendingError(
+            "SQLite session reclamation commit checkpoint expired",
+          );
         }
         Atomics.notify(shared, 0);
       });

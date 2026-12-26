@@ -38,6 +38,7 @@ import type { SqliteSessionReclamationAdmissionDiagnostics } from "./session-acc
 import {
   createSqliteReclamationCommitGate,
   revokeSqliteReclamationCommit,
+  SqliteReclamationCommitNotPendingError,
 } from "./session-accessor.sqlite-reclamation-commit.js";
 import {
   observeSqliteMutationWorkerEnd,
@@ -232,6 +233,12 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     let validation: OpenClawAgentDatabaseValidation | undefined;
     let workerError: Error | undefined;
     let transportError: Error | undefined;
+    // A queued commit request can outlive the worker's wait. Its failed gate transition
+    // is secondary to the worker's actual failure. Keep genuine owner refusals first.
+    const requestFailure = () =>
+      workerError instanceof SqliteReclamationCommitNotPendingError
+        ? (transportError ?? workerError)
+        : (workerError ?? transportError);
     let admission:
       | {
           released: Deferred;
@@ -245,7 +252,7 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     const terminate = () => {
       void terminateSqliteMutationWorker(transport).catch((failure: unknown) => {
         workerError = new AggregateError(
-          [workerError ?? transportError, failure].filter((error) => error !== undefined),
+          [requestFailure(), failure].filter((error) => error !== undefined),
           "SQLite mutation Worker termination failed",
           { cause: failure },
         );
@@ -272,9 +279,7 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
       settlement.resolve({
         kind: "unknown",
         error:
-          workerError ??
-          transportError ??
-          new Error("SQLite reclamation ended without a settlement receipt"),
+          requestFailure() ?? new Error("SQLite reclamation ended without a settlement receipt"),
       });
       if (admission) {
         admission.diagnostics.releaseCause = code === undefined ? "worker-release" : "worker-exit";
@@ -286,7 +291,7 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
       worker.off("messageerror", messageError);
       void Promise.all(admissionTasks)
         .then(() => {
-          const failure = workerError ?? transportError ?? params.getFailure?.();
+          const failure = requestFailure() ?? params.getFailure?.();
           if (failure) {
             reject(settledRefusal ? new SqliteMutationWorkerSettledRefusal(failure) : failure);
           } else if (code !== undefined && code !== 0) {
