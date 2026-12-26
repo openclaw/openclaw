@@ -1,6 +1,7 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAbortError } from "../../infra/abort-signal.js";
+import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import {
   computeSandboxBrowserRuntimeHash,
@@ -37,6 +38,15 @@ function describeDockerFailure(causes: unknown[]): string | undefined {
   }
   return causes.some(isAbortError)
     ? "Docker did not answer in time, so the Gateway cannot check for a sandbox browser. Reopen Desktop to retry."
+    : undefined;
+}
+
+function describeMountSourceFailure(error: unknown): string | undefined {
+  if (isMissingPathError(error)) {
+    return "A folder that the sandbox browser uses is missing on the Gateway, so Desktop cannot show the browser. Restore the folder, or ask the Gateway administrator to do it, then reopen Desktop. The Gateway log names it after `sandbox browser lookup failed`.";
+  }
+  return hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")
+    ? "The Gateway has no permission to read a folder that the sandbox browser uses, so Desktop cannot show the browser. Give the Gateway's user access to the folder, or ask the Gateway administrator to do it, then reopen Desktop. The Gateway log names it after `sandbox browser lookup failed`."
     : undefined;
 }
 
@@ -98,11 +108,6 @@ export async function readSandboxBrowserObserverTarget(params: {
       includeObserverDetails: true,
       signal,
     });
-    if (state.exists && state.paused) {
-      throw new SandboxBrowserLookupError(
-        "The sandbox browser is paused. Reopen Desktop when it runs again.",
-      );
-    }
     if (
       !state.exists ||
       !state.running ||
@@ -114,6 +119,11 @@ export async function readSandboxBrowserObserverTarget(params: {
     if (!endpoint) {
       throw new SandboxBrowserLookupError(
         "Desktop can show the sandbox browser only when the Gateway reaches Docker through a local Unix socket. The Gateway's Docker host or context names another kind of endpoint. Run the Gateway on the Docker host with a local Docker socket, then reopen Desktop.",
+      );
+    }
+    if (state.paused) {
+      throw new SandboxBrowserLookupError(
+        "The sandbox browser is paused. Reopen Desktop when it runs again.",
       );
     }
     const docker = resolveSandboxBrowserDockerCreateConfig({
@@ -135,6 +145,9 @@ export async function readSandboxBrowserObserverTarget(params: {
       workdir: cfg.docker.workdir,
       binds: docker.binds,
       tmpfs: docker.tmpfs,
+    }).catch((error: unknown) => {
+      const reason = describeMountSourceFailure(error);
+      throw reason ? new SandboxBrowserLookupError(reason, { cause: error }) : error;
     });
     const startedBy = state.labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL];
     const creatorWorkspaceDirs =

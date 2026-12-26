@@ -372,13 +372,20 @@ it("discovers and observes an existing sandbox browser through the session opera
     await expectOffered();
     attached = true;
     execute.mockImplementation(inspectDocker);
-    vi.spyOn(mountPlan, "prepareSandboxMountPlan").mockRejectedValueOnce(
-      Object.assign(new Error("example path is missing"), { code: "ENOENT" }),
-    );
-    await expectOffered();
-    expect(context.logGateway.warn).toHaveBeenLastCalledWith(
-      expect.stringContaining("example path is missing"),
-    );
+    const prepareMounts = vi.spyOn(mountPlan, "prepareSandboxMountPlan");
+    for (const [code, reason] of [
+      ["ENOENT", "is missing on the Gateway"],
+      ["EACCES", "has no permission to read a folder"],
+      ["EIO", "The cause is in the Gateway log"],
+    ] as const) {
+      const failure = Object.assign(new Error(`${code}: example path`), { code });
+      prepareMounts.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+      await expectOffered();
+      expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(code));
+      vi.mocked(context.logGateway.warn).mockClear();
+      await expectObserveRefused(reason);
+      expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(code));
+    }
     await withEnvAsync(
       { DOCKER_CONTEXT: undefined, DOCKER_HOST: "ssh://docker.example.test" },
       async () => {
@@ -392,7 +399,16 @@ it("discovers and observes an existing sandbox browser through the session opera
     inspect.State.Paused = true;
     await expectOffered();
     await expectObserveRefused("is paused");
-    inspect.State.Paused = false;
+    for (const label of ["openclaw.sandboxBrowser", "openclaw.sessionKey"]) {
+      const own = inspect.Labels[label]!;
+      inspect.Labels[label] = "example";
+      for (const paused of [true, false]) {
+        inspect.State.Paused = paused;
+        await expectWorkerStatusWithoutSandbox();
+        await expectObserveRefused("No sandbox browser runs for this session");
+      }
+      inspect.Labels[label] = own;
+    }
     let current = true;
     execute.mockImplementation(async (engine, args, options) => {
       if (args[0] === "inspect") {
