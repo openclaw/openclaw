@@ -22,6 +22,7 @@ import type { MatrixSnapshotStateRuntime } from "../crypto-state-store.js";
 import { awaitMatrixStartupWithAbort, throwIfMatrixStartupAborted } from "../startup-abort.js";
 import type { MatrixSyncState } from "../sync-state.js";
 import { bootstrapMatrixClientCrypto } from "./client-crypto-bootstrap.js";
+import { disableHeadlessMatrixRtc } from "./client-headless-rtc.js";
 import {
   resolveMatrixLocalTimeoutMs,
   type MatrixOwnDeviceInfo,
@@ -254,6 +255,7 @@ export abstract class MatrixClientBase {
         VerificationMethod.Reciprocate,
       ],
     });
+    disableHeadlessMatrixRtc(this.client);
     const decryptEventIfNeeded = this.client.decryptEventIfNeeded.bind(this.client);
     this.client.decryptEventIfNeeded = (event, options) => {
       this.captureRequestAuthority()?.();
