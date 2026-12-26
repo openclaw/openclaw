@@ -13,6 +13,9 @@ afterEach(() => {
   owners.splice(0).forEach((owner) => owner.dispose());
 });
 
+const isNew = (entry: SidebarInboxEntry, record: ReadonlySet<string> | null | undefined) =>
+  record ? isNewInboxEntry(entry, record) : undefined;
+
 function mention(id: string, sessionKey?: string): SidebarInboxEntry {
   return {
     type: "mention",
@@ -90,13 +93,13 @@ it("hides a request after a visit and across a reload, and counts the next one",
   const newRequest = mention("second");
 
   const { owner: desktop } = await seenProfile.open();
-  expect(isNewInboxEntry(seenRequest, desktop.record)).toBe(true);
+  expect(isNew(seenRequest, desktop.record)).toBe(true);
   desktop.markSeen([seenRequest]);
   await waitForFast(() => expect(seenProfile.stored()).toBeDefined());
 
   const { owner: afterReload } = await seenProfile.open();
   expect(
-    [seenRequest, newRequest].map((entry) => isNewInboxEntry(entry, afterReload.record)),
+    [seenRequest, newRequest].map((entry) => isNew(entry, afterReload.record)),
   ).toEqual([false, true]);
 });
 
@@ -106,15 +109,15 @@ it("drops a visit whose save was cut off by a reconnect and saves the next visit
   const { owner, reconnect } = await seenProfile.open();
   seenProfile.state.holdSaves = true;
   owner.markSeen([request]);
-  expect(isNewInboxEntry(request, owner.record)).toBe(false);
+  expect(isNew(request, owner.record)).toBe(false);
   await waitForFast(() => expect(seenProfile.saves()).toBe(1));
 
   reconnect();
-  await waitForFast(() => expect(isNewInboxEntry(request, owner.record)).toBe(true));
+  await waitForFast(() => expect(isNew(request, owner.record)).toBe(true));
   seenProfile.state.holdSaves = false;
   owner.markSeen([request]);
   await waitForFast(() => expect(seenProfile.saves()).toBe(2));
-  expect(isNewInboxEntry(request, owner.record)).toBe(false);
+  expect(isNew(request, owner.record)).toBe(false);
   seenProfile.release();
 });
 
@@ -134,12 +137,12 @@ it("keeps Incognito marks while a same-profile reconnect resolves the profile", 
   const seenProfile = profile();
   const { owner, harness, reconnect } = await seenProfile.open();
   owner.markSeen([privateMention]);
-  expect(isNewInboxEntry(privateMention, owner.record)).toBe(false);
+  expect(isNew(privateMention, owner.record)).toBe(false);
   const selfUser = harness.gateway.snapshot.selfUser;
 
   reconnect({ selfUser: undefined });
   harness.update({ selfUser });
   await waitForFast(() => expect(seenProfile.reads()).toBe(2));
-  expect(isNewInboxEntry(privateMention, owner.record)).toBe(false);
+  expect(isNew(privateMention, owner.record)).toBe(false);
   expect(seenProfile.stored()).toBeUndefined();
 });
