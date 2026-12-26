@@ -29,15 +29,12 @@ export type MarkdownSplitSpans = {
 
 const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
-const TOP_LEVEL_INDENT_RE = /^ {0,3}$/;
-const ADJACENT_CLOSER_RE = /^[^\S\r\n]*\r?\n(?:[ \t]*\r?\n)* {0,3}(`{3,}|~{3,})[ \t]*(?=\r?\n|$)/;
 const JOINS_PRECEDING_PARAGRAPH_RE =
   /^((?: {0,3}> ?)*) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
 
 export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
   const lines = new Map<number, ContainerLine>();
   const fencedCode = new WeakMap<MarkdownCode, boolean>();
-  const closedFenceStarts = new Set<number>();
   const scanIndent = createIndentScanner(markdown, lines);
   const tree = fromMarkdown(markdown.replace(BYTE_ORDER_MARK_RE, " "), {
     mdastExtensions: [
@@ -50,12 +47,7 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
           codeFencedFence() {
             const node = this.stack.findLast((entry) => entry.type === "code");
             if (node) {
-              const hasCloser = fencedCode.has(node);
-              fencedCode.set(node, hasCloser);
-              const start = node.position?.start.offset;
-              if (hasCloser && start !== undefined) {
-                closedFenceStarts.add(start);
-              }
+              fencedCode.set(node, fencedCode.has(node));
             }
           },
         },
@@ -68,14 +60,10 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
   for (let node = pending.pop(); node; node = pending.pop()) {
     if (node.type === "listItem") {
       const start = node.position?.start.offset ?? 0;
-      listItems.push({ start, end: findContentEnd(markdown, node) });
+      listItems.push({ start, end: findContentEnd(markdown, node, fencedCode) });
     }
     if (node.type === "code") {
-      const hasCloser = fencedCode.get(node);
-      const fence =
-        hasCloser === undefined
-          ? undefined
-          : readNestedFence(markdown, node, lines, hasCloser, closedFenceStarts);
+      const fence = readNestedFence(markdown, node, lines, fencedCode);
       if (fence) {
         nestedFences.push(fence);
       }
@@ -138,33 +126,17 @@ function readNestedFence(
   markdown: string,
   node: MarkdownCode,
   lines: Map<number, ContainerLine>,
-  hasCloser: boolean,
-  closedFenceStarts: ReadonlySet<number>,
+  fencedCode: WeakMap<MarkdownCode, boolean>,
 ): MarkdownSplitFence | undefined {
+  const hasCloser = fencedCode.get(node);
   const { start, end } = node.position ?? {};
   const line = lines.get(start?.line ?? 0);
   const [opening, marker] = FENCE_OPENING_RE.exec(markdown.slice(start?.offset, end?.offset)) ?? [];
-  if (!line?.containers.length || !opening || !marker) {
+  if (hasCloser === undefined || !line?.containers.length || !opening || !marker) {
     return undefined;
   }
-  const contentEnd = findContentEnd(markdown, node);
+  const contentEnd = findContentEnd(markdown, node, fencedCode);
   const endsWithContainer = !hasCloser;
-  const isTopLevelIndent = TOP_LEVEL_INDENT_RE.test(markdown.slice(line.start, start?.offset));
-  const adjacent =
-    endsWithContainer && isTopLevelIndent
-      ? ADJACENT_CLOSER_RE.exec(markdown.slice(contentEnd))
-      : null;
-  const adjacentMarker = adjacent?.[1];
-  if (
-    adjacent &&
-    adjacentMarker?.startsWith(marker) &&
-    !closedFenceStarts.has(contentEnd + adjacent[0].indexOf(adjacentMarker))
-  ) {
-    return undefined;
-  }
-  const trailingCodeSpace = endsWithContainer
-    ? (markdown.slice(contentEnd).match(/^[^\r\n]*/)?.[0].length ?? 0)
-    : 0;
   const indent = blankMarkers(line.containers) + " ".repeat(line.ownIndent);
   // Moved out of a list, code keeps the indent of its fence if one of its lines
   // would close the fence without it.
@@ -180,7 +152,7 @@ function readNestedFence(
   }
   return {
     start: line.start,
-    end: contentEnd + trailingCodeSpace,
+    end: contentEnd,
     openLine: indent + opening,
     marker,
     indent,
@@ -236,11 +208,18 @@ export function findListContinuationEdits(
     const closeFence = resolveOpenFenceEnd(fence, start);
     if (fence && closeFence !== undefined && fence.end > start) {
       const lastCodeCharacter = fence.end - 1;
-      edits.push({
-        start: lastCodeCharacter,
-        end: fence.end,
-        text: `${markdown.slice(lastCodeCharacter, fence.end)}\n${closeFence}`,
-      });
+      const indentEdit = edits.find(
+        (edit) => edit.start <= lastCodeCharacter && edit.end === fence.end,
+      );
+      if (indentEdit) {
+        indentEdit.text += `\n${closeFence}`;
+      } else {
+        edits.push({
+          start: lastCodeCharacter,
+          end: fence.end,
+          text: `${markdown.slice(lastCodeCharacter, fence.end)}\n${closeFence}`,
+        });
+      }
       continue;
     }
     if (nextLine <= start || nextLine >= end) {
@@ -278,7 +257,11 @@ function resolveParagraphEnd(nextLine: string): string | undefined {
   return JOINS_PRECEDING_PARAGRAPH_RE.exec(nextLine)?.[1]?.trimEnd();
 }
 
-function findContentEnd(markdown: string, node: MarkdownNode): number {
+function findContentEnd(
+  markdown: string,
+  node: MarkdownNode,
+  fencedCode: WeakMap<MarkdownCode, boolean>,
+): number {
   let last = node;
   while (["blockquote", "list", "listItem"].includes(last.type) && "children" in last) {
     const child = last.children.at(-1);
@@ -287,7 +270,12 @@ function findContentEnd(markdown: string, node: MarkdownNode): number {
     }
     last = child;
   }
-  return markdown.slice(0, last.position?.end.offset).trimEnd().length;
+  const end = last.position?.end.offset ?? markdown.length;
+  if (last.type === "code" && fencedCode.get(last) === false) {
+    const lineEnding = markdown.slice(Math.max(0, end - 2), end).match(/(?:\r\n?|\n)$/)?.[0];
+    return end - (lineEnding?.length ?? 0);
+  }
+  return markdown.slice(0, end).trimEnd().length;
 }
 
 function findFirstEndAfter(spans: readonly SourceSpan[], offset: number): number {

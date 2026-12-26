@@ -264,9 +264,9 @@ describe("chunkMarkdownText", () => {
       ],
     ],
     [
-      "a list item with its closing fence outside",
+      "a list item followed by a separate unindented fence",
       "- Run:\n\n  ```sh\n  if ready; then\n    echo go\n  fi\n```\n\nThen check.",
-      ["- Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n\nThen check."],
+      ["- Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n```\n\nThen check."],
     ],
     [
       "a list item that ends when its content dedents after a blank line",
@@ -339,14 +339,28 @@ describe("chunkMarkdownText", () => {
     },
   );
 
-  it("keeps an adjacent complete standalone fence outside the list fence", () => {
-    const tail = "```\necho other\n```";
-    const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n\n${tail}`;
-    const chunks = chunkMarkdownText(text, 4_000);
+  it.each(["\n```", ""])(
+    "keeps a standalone fence alongside an unclosed list fence (%j ending)",
+    (ending) => {
+      const tail = "```\necho other" + ending;
+      const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n\n${tail}`;
+      const chunks = chunkMarkdownText(text, 4_000);
 
-    expect(chunks.at(-1)).toContain(`\n\`\`\`\n\n${tail}`);
-    expectFencesBalanced(chunks, 4_000);
-  });
+      expect(chunks.at(-1)).toContain(`\n\`\`\`\n\n${tail}`);
+      expectFencesBalanced(ending ? chunks : chunks.slice(0, -1), 4_000);
+    },
+  );
+
+  it.each(["\u00a0", ""])(
+    "preserves a whitespace-only line at the end of detached code (%j)",
+    (space) => {
+      const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    ${space}\n11. Done`;
+      const chunks = chunkMarkdownText(text, 4_000);
+
+      expect(chunks.at(-1)).toContain(`\n${space}\n\`\`\`\n11. Done`);
+      expectFencesBalanced(chunks, 4_000);
+    },
+  );
 
   it("treats backticks followed by a nonbreaking space as code inside a list fence", () => {
     const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    \`\`\`\u00a0\n11. Done`;
