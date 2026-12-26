@@ -155,6 +155,7 @@ internal fun SessionsScreen(
       recentFirst = recentFirst,
       nowMs = sessionStatusNowMs,
       personalPins = personalPins,
+      searchQuery = searchState.query,
     )
   val windowWake by viewModel.sessionWindowWake.collectAsState()
   val nextWake = SessionSnooze.nextWake(searchState.entries, sessionStatusNowMs, windowWake)
@@ -1124,26 +1125,48 @@ internal fun resolveSessionBrowserEntries(
   recentFirst: Boolean,
   nowMs: Long = System.currentTimeMillis(),
   personalPins: Boolean = false,
+  searchQuery: String = "",
 ): List<ChatSessionEntry> {
+  val searching = searchQuery.isNotBlank()
   val filtered =
     when (filter) {
-      SessionFilter.Recent -> entries.filter { isSessionVisibleInNavigation(it, currentSessionKey, nowMs) }
+      SessionFilter.Recent -> {
+        entries.filter { session ->
+          isSessionVisibleInNavigation(session, currentSessionKey, nowMs) ||
+            (searching && session.archived != true && !session.isSnoozed(nowMs) && isActiveMemorySessionKey(session.key))
+        }
+      }
 
-      SessionFilter.Current -> entries.filter { it.key == currentSessionKey && !it.isSnoozed(nowMs) }
+      SessionFilter.Current -> {
+        entries.filter { it.key == currentSessionKey && !it.isSnoozed(nowMs) }
+      }
 
-      SessionFilter.Snoozed -> entries.filter { it.archived != true && it.isSnoozed(nowMs) }
+      SessionFilter.Snoozed -> {
+        entries.filter { it.archived != true && it.isSnoozed(nowMs) }
+      }
 
-      SessionFilter.Automations -> entries.filter { it.archived != true && isAutomationSession(it) }
+      SessionFilter.Automations -> {
+        entries.filter { it.archived != true && isAutomationSession(it) }
+      }
 
       // Gate on the entry's own archived flag so a pre-toggle active list can
       // never render with archived-only actions while a refetch is in flight.
-      SessionFilter.Archived -> entries.filter { it.archived == true }
+      SessionFilter.Archived -> {
+        entries.filter { it.archived == true }
+      }
     }
   val byActivity = compareBy<ChatSessionEntry> { it.lastActivityAt ?: it.updatedAtMs ?: 0L }
   return filtered.sortedForSessionSections(personalPins, if (recentFirst) byActivity.reversed() else byActivity)
 }
 
 private val cronSessionDisplayKey = Regex("^(?:cron:|agent::*[^:]+:+cron:+[^:])")
+private val activeMemorySessionDisplayKey = Regex("^agent:[^:]+:(?:.+:)?active-memory:[a-f0-9]{12}$")
+
+internal fun isActiveMemorySessionKey(key: String): Boolean {
+  val normalized = key.trim()
+  return normalized.getOrNull(normalized.length - 13) == ':' &&
+    activeMemorySessionDisplayKey.matches(normalized.lowercase())
+}
 
 // Keep the native adapter aligned with src/shared/session-list-visibility.ts and
 // the selected-session exception in ui/src/lib/sessions/navigation.ts.
@@ -1177,7 +1200,14 @@ internal fun canSnoozeSession(session: ChatSessionEntry): Boolean {
 }
 
 private fun isAutomationSession(session: ChatSessionEntry): Boolean {
-  if (cronSessionDisplayKey.containsMatchIn(session.key.trim().lowercase()) || session.createdActorType == "system") return true
+  val key = session.key.trim().lowercase()
+  if (
+    cronSessionDisplayKey.containsMatchIn(key) ||
+    isActiveMemorySessionKey(key) ||
+    session.createdActorType == "system"
+  ) {
+    return true
+  }
   return (session.createdVia == "run" || session.createdVia == "internal") &&
     session.createdActorType != "human" &&
     session.label.isNullOrBlank() &&

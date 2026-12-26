@@ -63,6 +63,7 @@ import {
   SessionMutationPreemptTimeoutError,
 } from "../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
+import { supportsLocalSessionDiffBaseline } from "../sessions/session-diff-baseline.js";
 import {
   handleSessionStateSessionDeleted,
   handleSessionStateSessionReset,
@@ -329,7 +330,7 @@ async function performPreparedGatewaySessionReset({
         waitingInputs: "cancel",
         reason: createAgentRunDirectAbortError("reset"),
         shouldPreempt: () => resetPreparationError === undefined,
-        stopChildren: async (applyParentStop) => {
+        stopChildren: async (applyParentStop, onSaveWait) => {
           const cleanup = await prepareSessionResetCleanupGuard({
             agentId: resetTarget.target.agentId,
             storePath: resetTarget.storePath,
@@ -342,8 +343,10 @@ async function performPreparedGatewaySessionReset({
               cfg: resetTarget.cfg,
               sessionKey: resetTarget.target.canonicalKey,
               agentId: resetTarget.target.agentId,
+              storePath: resetTarget.storePath,
               assertCurrent: cleanup.assertCurrent,
               beforeKill: applyParentStop,
+              onSaveWait,
             });
           } finally {
             cleanup.release();
@@ -775,13 +778,6 @@ async function performPreparedGatewaySessionReset({
                 : params.clearExecBinding
                   ? undefined
                   : currentEntry?.execCwd,
-              ...(params.armSessionDiffBaselineCapture &&
-              !nextExecNode &&
-              !currentEntry?.deviceFolder
-                ? {
-                    sessionDiffBaselineCapture: createSessionDiffBaselineCaptureClaim(),
-                  }
-                : {}),
               responseUsage: currentEntry?.responseUsage,
               ...preserveResetSessionPresentation(currentEntry),
               ...resetPreservedSelection,
@@ -815,6 +811,13 @@ async function performPreparedGatewaySessionReset({
               totalTokensFresh: true,
               totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
             };
+            if (
+              params.armSessionDiffBaselineCapture &&
+              !nextEntry.deviceFolder &&
+              supportsLocalSessionDiffBaseline(nextEntry)
+            ) {
+              nextEntry.sessionDiffBaselineCapture = createSessionDiffBaselineCaptureClaim();
+            }
             applySessionPermissionSelection(
               nextEntry,
               nextEntry.permissionMode,

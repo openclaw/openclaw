@@ -11,22 +11,27 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleSessionMatches,
+  visibleDeliverySessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
+  areStoredUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   readDeliveredQueuedChatSendForRun,
   readQueuedMessageById,
   removeDeliveredQueuedChatSendForRun,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
@@ -48,10 +53,21 @@ export function chatOfflineQueueStorageError(): string {
   return t("chat.queue.storageFailed");
 }
 
+export function chatQueueCleanupError(): string {
+  return t("chat.queue.cleanupFailed");
+}
+
+export function chatQueueVerificationError(): string {
+  return t("chat.queue.verificationFailed");
+}
+
 export function formatChatQueueAdmissionError(
   result: Exclude<ChatQueueAdmissionResult, "admitted">,
   editing: boolean,
 ): string {
+  if (result === "unverified") {
+    return t("chat.queue.admissionUnverified");
+  }
   if (result === "source-changed") {
     return t("chat.queue.editSourceChanged");
   }
@@ -76,7 +92,7 @@ export function acceptsChatAmbientContext(
   return !intent && !message.startsWith("/") && !message.startsWith("!");
 }
 
-export function requiresChatInputConsumption(item: ChatQueueItem): boolean {
+function requiresChatInputConsumption(item: ChatQueueItem): boolean {
   return !item.intent && !item.localCommandName && !item.text.trimStart().startsWith("/");
 }
 
@@ -85,13 +101,22 @@ export function chatSendAdmissionHoldReason(
   sessionKey: string,
   agentId?: string,
 ): string | null {
+  return readChatSendAdmissionHoldReason(host, sessionKey, agentId, chatProviderReviewRow);
+}
+
+function readChatSendAdmissionHoldReason(
+  host: ChatHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  readRow: typeof chatProviderReviewRow | typeof storedChatProviderReviewRow,
+): string | null {
   if (sessionKey === host.sessionKey && host.isRouteSessionPending?.()) {
     return t("chat.thread.loading");
   }
   if (isExpiredIncognitoSession(host, sessionKey)) {
     return t("chat.incognitoExpiredTitle");
   }
-  const sendDisabledReason = chatProviderReviewRow(host, sessionKey, agentId)?.sendDisabledReason;
+  const sendDisabledReason = readRow(host, sessionKey, agentId)?.sendDisabledReason;
   if (sendDisabledReason) {
     return sendDisabledReason;
   }
@@ -111,7 +136,24 @@ export function chatSendHoldReason(
   );
 }
 
-function chatConnectionPendingReason(host: Pick<ChatHost, "client" | "connected">): string | null {
+export function storedChatSendHoldReason(
+  host: ChatHost,
+  sessionKey: string,
+  initialTurnPending = false,
+  agentId?: string,
+): string | null {
+  return (
+    (host.gatewayWorkPaused ? t("chat.queue.states.waitingForReconnect") : null) ??
+    readChatSendAdmissionHoldReason(host, sessionKey, agentId, storedChatProviderReviewRow) ??
+    (initialTurnPending || host.hasPendingStoredInitialTurn?.(sessionKey)
+      ? t("chat.queue.initialTurnPending")
+      : null)
+  );
+}
+
+export function chatConnectionPendingReason(
+  host: Pick<ChatHost, "client" | "connected">,
+): string | null {
   return host.client &&
     !host.client.recoveryScopeReady &&
     (host.connected || !readOfflineStorageScope(host))
@@ -139,6 +181,7 @@ function preserveDeliveredUserTurn(
   if (submission?.kind !== "delivered" || !submission.pending) {
     return;
   }
+  // Delivery keys retain stored custody; the submission targets the actual Gateway conversation.
   const { sessionKey, agentId, message } = submission;
   if (visibleSessionMatches(state, sessionKey, agentId)) {
     if (
@@ -164,19 +207,38 @@ function preserveDeliveredUserTurn(
   }
 }
 
-type DeliveredTurnRetirement = "retired" | "retained" | "stale";
+type DeliveredTurnRetirement = "retired" | "retained" | "stale" | "storage-failed";
 
 export function retireDeliveredQueuedUserTurn(
   host: ChatHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-  options?: { retainUntilConsumed?: boolean; inputConsumed?: boolean },
+  options?: {
+    retainUntilConsumed?: boolean;
+    inputConsumed?: boolean;
+    routingSessionKey?: string;
+    storageMode?: "durable" | "memory";
+  },
 ): DeliveredTurnRetirement | Promise<DeliveredTurnRetirement> {
   const client = host.client;
   const owner = client ?? host;
   const submissions = host.chatSubmissions;
   const deliveryKey = chatOutboxDeliveryKey(host, scope, runId);
-  const stored = readDeliveredQueuedChatSendForRun(host, runId, scope);
+  // A memory-only send has explicit custody; its consumed ACK must not depend on
+  // unrelated durable storage being readable.
+  const stored =
+    options?.storageMode === "memory"
+      ? null
+      : readDeliveredQueuedChatSendForRun(host, runId, scope);
+  if (stored === "storage-failed") {
+    return stored;
+  }
+  const routingSessionKey =
+    options?.routingSessionKey ??
+    stored?.routingSessionKey ??
+    submissions.readDelivered(deliveryKey, owner)?.sessionKey;
+  const sessionKey = routingSessionKey ?? stored?.sessionKey ?? scope.sessionKey;
+  retainReconnectReply(host, runId, scope, routingSessionKey, stored?.sessionId);
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
     clearConsumedSendStatus(remembered);
@@ -184,14 +246,12 @@ export function retireDeliveredQueuedUserTurn(
       remembered.pending = false;
     }
     if (
-      visibleSessionMatches(host, scope.sessionKey, scope.agentId) &&
+      visibleSessionMatches(host, sessionKey, scope.agentId) &&
       (!stored?.sessionId || stored.sessionId === host.currentSessionId)
     ) {
       retireChatSubmissionDisplay(host, new Set([runId]), { awaitTranscriptReceipt: true });
     }
-    return !stored || removeDeliveredQueuedChatSendForRun(host, runId, scope)
-      ? "retired"
-      : "retained";
+    return !stored ? "retired" : removeDeliveredQueuedChatSendForRun(host, runId, scope);
   }
   if (!stored) {
     preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
@@ -212,6 +272,9 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const current = currentItem();
+    if (current === "storage-failed") {
+      return current;
+    }
     if (!current) {
       preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
       return readQueuedMessageById(host, stored.id) ? "stale" : "retired";
@@ -225,7 +288,7 @@ export function retireDeliveredQueuedUserTurn(
       deliveryKey,
       requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
-      sessionKey: stored.sessionKey ?? scope.sessionKey,
+      sessionKey,
       agentId: stored.agentId,
       sessionId: stored.sessionId,
       pendingRunId: stored.sendRunId,
@@ -238,12 +301,18 @@ export function retireDeliveredQueuedUserTurn(
     });
     preserveDeliveredUserTurn(host, submission);
     const beforeRemoval = currentItem();
+    if (beforeRemoval === "storage-failed") {
+      return beforeRemoval;
+    }
     if (!isCurrent() || !beforeRemoval || !sameQueuedDeliveryVersion(beforeRemoval, stored)) {
       return "stale";
     }
-    return !options?.retainUntilConsumed && removeDeliveredQueuedChatSendForRun(host, runId, scope)
-      ? "retired"
-      : "retained";
+    // Decide from the same verified row used for retirement, never a caller's
+    // separate read that may have failed or observed a different version.
+    if (options?.retainUntilConsumed && requiresChatInputConsumption(stored)) {
+      return "retained";
+    }
+    return removeDeliveredQueuedChatSendForRun(host, runId, scope);
   };
   const live = readQueuedMessageById(host, stored.id);
   const source =
@@ -280,6 +349,9 @@ export function retireDeliveredQueuedUserTurn(
       }
     }
     const current = currentItem();
+    if (current === "storage-failed") {
+      return current;
+    }
     if (!current) {
       return readQueuedMessageById(host, stored.id) ? "stale" : "retired";
     }
@@ -287,18 +359,32 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const reason = result.status === "failed" ? result.reason : "missing";
-    updateQueuedMessage(host, stored.id, (item) =>
-      failOutboxPayload(
-        { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
-        reason,
-      ),
+    let persistenceFailed = false;
+    const retained = updateQueuedMessage(
+      host,
+      stored.id,
+      (item) =>
+        failOutboxPayload(
+          { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
+          reason,
+        ),
+      (outcome) => {
+        persistenceFailed = outcome === "failed" || outcome === "unverified";
+      },
     );
-    return "retained";
+    return retained ? "retained" : persistenceFailed ? "storage-failed" : "stale";
   });
 }
 
+export function reportChatQueueStorageFailure(
+  ...args: Parameters<typeof surfaceChatDeliveryFailure>
+): "storage-failed" {
+  surfaceChatDeliveryFailure(...args);
+  return "storage-failed";
+}
+
 export function surfaceChatDeliveryFailure(
-  host: Parameters<typeof visibleSessionMatches>[0] & {
+  host: Parameters<typeof visibleDeliverySessionMatches>[0] & {
     lastError?: string | null;
     chatError?: string | null;
     sessionsResult?: SessionsListResult | null;
@@ -306,26 +392,38 @@ export function surfaceChatDeliveryFailure(
   sessionKey: string,
   agentId: string | undefined,
   error: string,
-  options: { inline?: boolean } = {},
+  options: { inline?: boolean; routingSessionKey?: string; presentationSessionKey?: string } = {},
 ): void {
   const message = formatUiError(error);
-  if (visibleSessionMatches(host, sessionKey, agentId)) {
+  const route = options.routingSessionKey ?? sessionKey;
+  if (
+    visibleDeliverySessionMatches(
+      host,
+      { sessionKey, agentId },
+      options.routingSessionKey,
+      options.presentationSessionKey,
+    )
+  ) {
     host.lastError = options.inline ? null : message;
     host.chatError = options.inline ? null : message;
     return;
   }
   const scopedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
+  const keysMatch =
+    options.routingSessionKey === undefined
+      ? areStoredUiSessionKeysEquivalent
+      : areUiSessionKeysEquivalent;
   const row = host.sessionsResult?.sessions.find(
     (session) =>
-      areUiSessionKeysEquivalent(session.key, sessionKey) &&
-      (!isUiGlobalSessionKey(sessionKey) ||
+      keysMatch(session.key, route) &&
+      (!isUiGlobalSessionKey(route) ||
         !scopedAgentId ||
         (session.agentId !== undefined && normalizeAgentId(session.agentId) === scopedAgentId)),
   );
   showToast({
     placement: "top-right",
     severity: "error",
-    message: `${resolveSessionDisplayName(sessionKey, row)}: ${message}`,
+    message: `${resolveSessionDisplayName(route, row)}: ${message}`,
   });
 }
 

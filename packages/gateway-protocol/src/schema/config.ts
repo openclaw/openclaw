@@ -182,15 +182,37 @@ const UpdateImmutableInstallSchema = closedObject({
   ),
 });
 
+const UpdateHostInstallSchema = closedObject({
+  kind: Type.Literal("host"),
+  owner: Type.Optional(
+    closedObject({
+      schemaVersion: Type.Literal(1),
+      owner: stringLiteralUnion([
+        "macos-app",
+        "desktop-app",
+        "container-image",
+        "immutable-deployer",
+      ]),
+      displayName: Type.String({ pattern: "\\S" }),
+      updateHint: Type.String({ pattern: "\\S" }),
+    }),
+  ),
+  git: Type.Optional(Type.Never()),
+  immutable: Type.Optional(Type.Never()),
+});
+
 export const UpdateScheduleStateSchema = closedObject({
   channel: NonEmptyString,
   autoEnabled: Type.Boolean(),
   install: Type.Optional(
-    closedObject({
-      kind: stringLiteralUnion(["package", "git", "immutable", "unknown"]),
-      git: Type.Optional(GitUpdateStatusSchema),
-      immutable: Type.Optional(UpdateImmutableInstallSchema),
-    }),
+    Type.Union([
+      closedObject({
+        kind: stringLiteralUnion(["package", "git", "immutable", "unknown"]),
+        git: Type.Optional(GitUpdateStatusSchema),
+        immutable: Type.Optional(UpdateImmutableInstallSchema),
+      }),
+      UpdateHostInstallSchema,
+    ]),
   ),
   target: Type.Optional(
     Type.Union([

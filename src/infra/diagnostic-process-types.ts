@@ -63,6 +63,20 @@ export type DiagnosticRuntimeMeasurementFields =
       workerSlot?: number;
     };
 
+type PostgresStatementTiming = {
+  operation: string;
+  store: string;
+  startedAt: number;
+  durationMs: number;
+  outcome: "ok" | "error";
+};
+
+export type PostgresStatementBatch = {
+  failed?: true;
+  statements: PostgresStatementTiming[];
+  dropped: number;
+};
+
 export type DiagnosticWorkerRequestFields = {
   type: "worker.request";
   kind: WorkerRequestKind;
@@ -89,10 +103,17 @@ export type DiagnosticWorkerRequestFields = {
       | "executeFinished"
       | "serialized"
       | "replied"
-      | "replyReceived",
+      | "replyReceived"
+      | "walCheckpointOverlapMs"
+      | "walCheckpointMs"
+      | "admissionWaitMs"
+      | "lockWaitMs"
+      | "commitMs"
+      | "nativeCommitMs",
       number
     >
   >;
+  lockHolderOperation?: string;
 };
 
 export type DiagnosticAsyncQueueDroppedFields = {

@@ -47,6 +47,28 @@ it.each<[string, CaptureOptions, boolean, number?, ("proxy" | "transport")?]>([
   }
 });
 
+it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+  "keeps %s adaptive during tool clearing with stored off",
+  async (id) => {
+    for await (const { payload } of capturePaths({
+      model: { id },
+      reasoning: "off",
+      toolChoice: { type: "tool", name: "lookup" },
+      cacheTtlPruning: {},
+      temperature: 0.2,
+    })) {
+      expect(payload).toMatchObject({
+        thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+        output_config: { effort: "low" },
+        tool_choice: { type: "auto" },
+        context_management: { edits: [clearingEdit()] },
+      });
+      expect(payload).not.toHaveProperty("temperature");
+      expect(payload.thinking).not.toHaveProperty("budget_tokens");
+    }
+  },
+);
+
 it("omits context management and tool selection when neither was requested", async () => {
   for await (const { payload, headers } of capturePaths()) {
     expect(payload).not.toHaveProperty("context_management");
@@ -244,6 +266,10 @@ it.each([
 });
 
 it.each([
+  { source: "claude-opus-5-6", target: "claude-opus-5-6", preserve: true },
+  { source: "claude-sonnet-5-6", target: "claude-sonnet-5-6", preserve: true },
+  { source: "claude-opus-5-5", target: "claude-opus-5-6", preserve: false },
+  { source: "claude-sonnet-5-6", target: "claude-opus-5-6", preserve: false },
   { source: "claude-haiku-5-5", target: "claude-haiku-5-5", preserve: true },
   { source: "claude-haiku-5-5", target: "claude-haiku-4-5", preserve: false },
   { source: "claude-haiku-4-5", target: "claude-haiku-5-5", preserve: true },

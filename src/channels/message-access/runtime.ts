@@ -2,6 +2,7 @@ import {
   normalizeStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { resolveLinkedRoleDmAccess } from "../../gateway/channel-operator-authority.js";
 import { prepareChannelSenderAdmission } from "../../gateway/operator-admission.js";
 import { wrapCurrentPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
@@ -206,7 +207,8 @@ async function resolveChannelMessageIngressForOwner(
   const adapter = createIdentityAdapter(params.identity);
   const subject = createIdentitySubject(params.identity, params.subject);
   const routeFacts = [...routeFactsFromDescriptors(params.route), ...(params.routeFacts ?? [])];
-  const storeAllowFrom = await readChannelIngressStoreAllowFrom({ ...params, channelId });
+  const storeRead = readChannelIngressStoreAllowFrom({ ...params, channelId });
+  const storeAllowFrom = await storeRead.catch(() => []);
   const rawAllowFrom = normalizeStringEntries(params.allowFrom ?? []);
   const rawStoreAllowFrom = normalizeStringEntries(storeAllowFrom);
   const rawGroupAllowFrom = normalizeStringEntries(params.groupAllowFrom ?? []);
@@ -261,6 +263,29 @@ async function resolveChannelMessageIngressForOwner(
     ...params.policy,
     ...(params.command !== undefined ? { command: params.command } : {}),
   };
+  const primary = subject.identifiers[0];
+  const verifiedPrincipal =
+    primary?.authentication === "verified" && primary.kind === "stable-id" && primary.value
+      ? { channelId, accountId: params.accountId ?? DEFAULT_ACCOUNT_ID, senderId: primary.value }
+      : undefined;
+  const roleConfig =
+    channelId === "discord" &&
+    !isGroup &&
+    params.event.kind === "message" &&
+    params.event.authMode === "inbound" &&
+    (policy.dmPolicy === "pairing" || policy.dmPolicy === "allowlist") &&
+    params.subject.aliases?.participantKind === "user" &&
+    ownerIsCurrent()
+      ? participantGatewayContext?.getRuntimeConfig()
+      : undefined;
+  const roleSender =
+    verifiedPrincipal &&
+    roleConfig &&
+    (await resolveLinkedRoleDmAccess(roleConfig, verifiedPrincipal)) &&
+    ownerIsCurrent() &&
+    participantGatewayContext?.getRuntimeConfig() === roleConfig
+      ? verifiedPrincipal.senderId
+      : undefined;
   const state = await resolveChannelIngressState({
     channelId,
     accountId: params.accountId,
@@ -273,7 +298,7 @@ async function resolveChannelMessageIngressForOwner(
     mentionFacts: params.mentionFacts,
     event: params.event,
     allowlists: {
-      dm: rawAllowFrom,
+      dm: roleSender ? [...rawAllowFrom, roleSender] : rawAllowFrom,
       group: rawEffective.effectiveGroupAllowFrom,
       pairingStore: rawStoreAllowFrom,
       commandOwner: commandOwnerAllowFrom({
@@ -289,6 +314,9 @@ async function resolveChannelMessageIngressForOwner(
     },
   });
   const ingress = decideChannelIngress(state, policy);
+  if (ingress.decision === "pairing") {
+    await storeRead;
+  }
   const matchedEntry = params.accessGroupMatchedAllowFromEntry ?? params.subject.stableId;
   const matchedAccessGroupEntry = matchedEntry == null ? null : String(matchedEntry);
   const effectiveAllowFrom = appendAccessGroupMatchedEntry({
@@ -370,16 +398,6 @@ async function resolveChannelMessageIngressForOwner(
     ownerIsCurrent() &&
     ingress.admission === "dispatch"
   ) {
-    const verifiedPrincipal =
-      subject.identifiers[0]?.authentication === "verified" &&
-      subject.identifiers[0]?.kind === "stable-id" &&
-      subject.identifiers[0]?.value
-        ? {
-            channelId,
-            accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
-            senderId: subject.identifiers[0].value,
-          }
-        : undefined;
     const gateway = participantGatewayContext;
     const sender = verifiedPrincipal
       ? ({ ...verifiedPrincipal, authentication: "verified" } as const)

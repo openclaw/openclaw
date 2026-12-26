@@ -93,7 +93,6 @@ it("serves readiness without foreground agent integrity checks for retained lega
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   retireSqliteDatabaseAdmissionForPath(agentPath);
-  await fs.rm(`${agentPath}.seal`, { force: true });
   const sourcePath = resolveExecApprovalsPath(state.env);
   const legacy = JSON.stringify(
     {
@@ -207,7 +206,6 @@ it("imports a legacy session at Gateway startup without integrity verification",
   await closeOpenClawStateDatabaseAsync();
   await upgradeStateOnGatewayStart(state.env, () => true);
   retireSqliteDatabaseAdmissionForPath(agentPath);
-  await fs.rm(`${agentPath}.seal`, { force: true });
   await fs.copyFile(agentPath, `${agentPath}.test-copy`);
   await fs.rename(`${agentPath}.test-copy`, agentPath);
   const store = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runExclusiveSessionStoreWrite } from "../../config/sessions/store-writer.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
@@ -58,24 +59,20 @@ it.for(["other session", "same session"])(
     const sessionKey = "agent:main:dashboard:acceptance-marker";
     const replayKey = replay === "same session" ? sessionKey : "agent:main:dashboard:recovery";
     const scope = `agent-admission-replay-${replay}.sqlite`;
-    const replayEntered = createDeferred();
-    const releaseReplay = createDeferred();
+    const replayGate = createEnteredGate();
     const replayAdmission = beginSessionEffect({
       scope,
       identities: [replayKey],
       storeWriterIdentities: [replayKey],
       signal,
-      assertAllowed: async () => {
-        replayEntered.resolve();
-        await releaseReplay.promise;
-      },
+      assertAllowed: replayGate.wait,
     });
     readEntry.mockReset().mockResolvedValue({ entry: { sessionId: "marker", updatedAt: 1 } });
     const runId = `marker-${replay}`;
     const { controller } = admission(sessionKey, runId, "marker");
     let marker: Promise<void> | undefined;
     try {
-      await withinTest(replayEntered.promise, signal);
+      await withinTest(replayGate.entered, signal);
       marker = controller.acquire(scope);
       if (replay === "same session") {
         await withinTest(
@@ -91,7 +88,7 @@ it.for(["other session", "same session"])(
         expect(readEntry).toHaveBeenCalledOnce();
       }
     } finally {
-      releaseReplay.resolve();
+      replayGate.release();
       await Promise.allSettled([
         replayAdmission.then((lease) => lease.release()),
         ...(marker ? [marker] : []),

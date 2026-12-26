@@ -576,7 +576,6 @@ describe("diagnostics command", () => {
     expect(result?.reply?.text).toBe(
       "Diagnostics are sensitive. Owner approval is pending on the private route.",
     );
-    expect(result?.reply?.text).not.toContain("codex-thread-1");
     expect(privateReplies).toHaveLength(0);
     expect(execCalls).toHaveLength(1);
     const { defaults } = requireExecCall(execCalls);
@@ -645,9 +644,6 @@ describe("diagnostics command", () => {
       );
 
       expect(result?.reply?.text).toBe(acknowledgement);
-      expect(result?.reply?.text).not.toContain("codex-thread-1");
-      expect(result?.reply?.text).not.toContain("session-1");
-      expect(result?.reply?.text).not.toContain("OpenAI servers");
       expect(privateReplies).toHaveLength(1);
       expect(privateReplies[0]?.targets).toEqual([
         { channel: "telegram", to: "owner-dm", accountId: "account-1" },
@@ -677,9 +673,6 @@ describe("diagnostics command", () => {
     expect(result?.reply?.text).toBe(
       "Diagnostics are sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
     );
-    expect(result?.reply?.text).not.toContain("sent the diagnostics");
-    expect(result?.reply?.text).not.toContain("/private/diagnostics.zip");
-    expect(result?.reply?.text).not.toContain("openclaw gateway");
     expect(privateReplies).toEqual([
       {
         targets: [{ channel: "telegram", to: "owner-dm" }],

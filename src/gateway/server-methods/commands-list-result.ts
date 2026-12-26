@@ -22,7 +22,6 @@ import {
 } from "../../auto-reply/commands-registry.js";
 import type { CommandArgChoice } from "../../auto-reply/commands-registry.types.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   getPluginCommandEntrySpecs,
@@ -33,7 +32,7 @@ import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-comma
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 
 export async function buildCommandsListResult(params: {
-  sessionEntry?: SessionEntry;
+  sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
   sessionKey?: string;
   cfg: OpenClawConfig;
   agentId: string;

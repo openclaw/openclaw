@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { controlNextRecoverySleep } from "../../../test/helpers/infra/delivery-recovery.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -63,7 +64,7 @@ describe("outbound recovery account isolation", () => {
         { channel: "demo-channel-c", to: "#ch", payloads: [{ text: "c" }] },
         tmpDir(),
       );
-      const firstSend = createDeferredCore();
+      const firstSend = createTestCheckpoint();
       const deliver = vi.fn<DeliverFn>().mockImplementation(async () => {
         firstSend.resolve();
         return [];
@@ -84,7 +85,7 @@ describe("outbound recovery account isolation", () => {
         );
         pacingStarted = true;
         expect(wait).toBe(1);
-        await awaitGateBeforeSettlement(firstSend.promise, recovery, "first replay did not send");
+        await firstSend.waitBefore(recovery, "first replay did not send");
         expect(deliver).toHaveBeenCalledOnce();
       } finally {
         if (pacingStarted) {
@@ -121,7 +122,7 @@ describe("outbound recovery account isolation", () => {
         tmpDir(),
       );
     const firstId = await enqueue("first");
-    const firstStarted = createDeferredCore();
+    const firstStarted = createTestCheckpoint();
     const releaseFirst = createDeferredCore();
     const sent: string[] = [];
     const deliver: DeliverFn = async (params) => {
@@ -136,10 +137,7 @@ describe("outbound recovery account isolation", () => {
     const options = { cfg: {}, stateDir: tmpDir(), log: createRecoveryLog(), deliver };
     const startup = recoverPendingDeliveries(options);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(firstStarted.promise, startup, "first send did not start"),
-        signal,
-      );
+      await firstStarted.waitBefore(startup, "first send did not start", signal);
       const nextId = await enqueue("next", "a");
       await enqueue("independent", "b");
       await withinTest(

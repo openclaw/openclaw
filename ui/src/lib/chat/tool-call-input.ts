@@ -1,10 +1,23 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { execNodeLabel } from "../../../../src/agents/tool-display-call.js";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
+import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
+
+registerEnglishCatalog(registerChatToolLabelsEnglish);
+
+export function execTargetLabel(args: unknown, details: unknown) {
+  return asOptionalRecord(details)?.host === "gateway"
+    ? t("chat.toolCards.localExecution")
+    : execNodeLabel(asOptionalRecord(details)?.nodeId ?? asOptionalRecord(args)?.node);
+}
 
 export type ToolCallKind = "command" | "read" | "edit" | "write" | "search" | "fetch" | "generic";
 
+const EXEC_TOOL_NAMES = new Set(["exec", "node_exec", "gateway_exec"]);
 export const COMMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "bash",
-  "exec",
+  ...EXEC_TOOL_NAMES,
   "shell",
   "run_command",
   "run_terminal_cmd",
@@ -71,6 +84,7 @@ export function resolveToolCallInput(name: string, args: Record<string, unknown>
     ? readNonBlankString(args?.command)?.trim().toLowerCase()
     : undefined;
   return {
+    exec: EXEC_TOOL_NAMES.has(key),
     editorCommand,
     kind: resolveToolCallKind(key, args, editorCommand),
     pattern:

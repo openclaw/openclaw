@@ -16,6 +16,7 @@ import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.j
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
@@ -200,8 +201,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     harness.mockRunCronFallbackPassthrough();
     await useRealOutcome();
     const text = "No tool ran for that call. Check the request and try again.";
-    const refusal =
-      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    const refusal = PROVIDER_REFUSAL_NOTICE;
     harness.runEmbeddedAgentMock.mockResolvedValueOnce({
       payloads: [{ text, isError: true }],
       meta: {
@@ -446,9 +446,13 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     });
   });
 
-  it.each(["codex-prompt", "assistant-payload"] as const)(
-    "preserves finalized %s rate_limit classification and notice cause",
-    async (kind) => {
+  it.each([
+    { kind: "codex-prompt", hadPotentialSideEffects: true },
+    { kind: "codex-prompt", hadPotentialSideEffects: false },
+    { kind: "assistant-payload", hadPotentialSideEffects: true },
+  ])(
+    "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
+    async ({ kind, hadPotentialSideEffects }) => {
       await useRealOutcome();
       const ctx = { provider: "openai", model: "gpt-5.4" };
       const codexErr =
@@ -481,12 +485,16 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         ...(payloads && { payloadsWithToolMedia: payloads }),
         attemptOverrides: {
           ...(codexErr && { terminal: { kind: "failed", source: "prompt", error: codexErr } }),
-          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+          replayMetadata: { hadPotentialSideEffects, replaySafe: false },
         },
       });
       expectComplete(resolved);
+      expect(resolved.result.meta.error?.fallbackSafe).toBe(false);
       mockAgentRun(resolved.result);
-      const res = await runTurn();
+      const onPotentialSideEffects = vi.fn();
+      const res = await runTurn({ onPotentialSideEffects });
+      expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
+      expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
       expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
       expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
       expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(

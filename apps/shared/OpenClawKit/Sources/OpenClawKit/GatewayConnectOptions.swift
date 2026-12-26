@@ -6,6 +6,7 @@ public enum OpenClawGatewayClientCapability {
     public static let chatVideoUpload = "chat-video-upload"
     public static let inlineWidgets = "inline-widgets"
     public static let modelSelectionPolicy = "model-selection-policy"
+    public static let sessionEditorAttachmentWarnings = "session-editor-attachment-warnings"
     public static let personalSessionPins = "personal-session-pins"
     public static let ultrafast = "ultrafast"
     public static let usageRefreshing = "usage-refreshing"

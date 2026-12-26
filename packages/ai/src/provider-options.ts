@@ -165,8 +165,26 @@ export interface AnthropicOptions extends StreamOptions, AnthropicContextManagem
   thinkingDisplay?: AnthropicThinkingDisplay;
   interleavedThinking?: boolean;
   toolChoice?: "auto" | "any" | "none" | { type: "tool"; name: string };
+  /**
+   * Builds the SDK client for providers that need another Anthropic SDK class or auth
+   * (for example Vertex or Bedrock Mantle). Core passes its guarded model fetch, so
+   * requests keep proxy, SSRF and redirect policy plus model-fetch tracing.
+   */
+  createClient?: (options: AnthropicClientFactoryOptions) => Anthropic | Promise<Anthropic>;
+  /**
+   * @deprecated Use `createClient`. A prebuilt client bypasses the guarded model fetch
+   * (proxy, SSRF and redirect policy). Kept only so already-published provider plugins
+   * keep working; removed once @openclaw/anthropic-vertex-provider and
+   * @openclaw/amazon-bedrock-mantle-provider ship with `createClient`.
+   */
   client?: Anthropic;
 }
+
+type AnthropicClientFactoryOptions = {
+  baseURL: string;
+  fetch: typeof globalThis.fetch | undefined;
+  maxRetries: 0;
+};
 
 export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   topP?: number;

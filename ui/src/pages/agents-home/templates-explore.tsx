@@ -34,7 +34,6 @@ import { PluginsHubHeader } from "../plugins/plugins-hub-header.tsx";
 import { pluginsHubPanel } from "../plugins/plugins-hub.ts";
 import { preloadTemplateArtwork, TemplateArtwork } from "./template-artwork.tsx";
 import { TemplateUpload } from "./template-upload.tsx";
-import type { TemplateAddFailure } from "./templates-add-agent.ts";
 import "../../styles/templates-catalog.css";
 import "../../styles/carapace-control-ui.css";
 import "../../styles/plugins.css";
@@ -86,7 +85,6 @@ type TemplateAddProps = {
 function TemplateCard(
   props: TemplateAddProps & {
     entry: TemplateCatalogEntry;
-    addError?: string;
     onAdd: (entry: TemplateCatalogEntry) => void;
     onSelect?: (entry: TemplateCatalogEntry) => void;
   },
@@ -145,11 +143,6 @@ function TemplateCard(
             </button>
           </div>
         </div>
-        <Show when={props.addError}>
-          <p class="agents-home__template-error" role="alert">
-            {props.addError}
-          </p>
-        </Show>
       </div>
     </article>
   );
@@ -211,8 +204,7 @@ function TemplateCatalogSkeleton(props: { overview: boolean }) {
 
 export function TemplatesExplore(
   props: TemplateAddProps & {
-    onAdd: (entry: TemplateCatalogEntry, shelf: string) => void;
-    addFailure?: Pick<TemplateAddFailure, "entry" | "message" | "catalogShelf"> | null;
+    onAdd: (entry: TemplateCatalogEntry) => void;
     onSelect?: (entry: TemplateCatalogEntry) => void;
     selection: Readonly<TemplatesExploreSelection>;
     onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
@@ -449,45 +441,6 @@ export function TemplatesExplore(
                       }
                     })();
                   });
-                  const failureShelf = createMemo(
-                    () => {
-                      const failure = props.addFailure;
-                      if (!failure) {
-                        return undefined;
-                      }
-                      if (!overview) {
-                        return "results";
-                      }
-                      const matches = (entry: TemplateCatalogEntry) =>
-                        entry.packageName === failure.entry.packageName;
-                      const catalog = result();
-                      let first = catalog.featured.some(matches) ? "featured" : undefined;
-                      if (first && failure.catalogShelf === first) {
-                        return first;
-                      }
-                      for (const {
-                        category: [shelf],
-                        entries,
-                      } of catalog.sections) {
-                        if (entries.some(matches)) {
-                          if (shelf === failure.catalogShelf) {
-                            return shelf;
-                          }
-                          first ??= shelf;
-                        }
-                      }
-                      return first;
-                    },
-                    { lazy: true },
-                  );
-                  const addError = (entry: TemplateCatalogEntry, shelf: string) => {
-                    const failure = props.addFailure;
-                    return failure &&
-                      entry.packageName === failure.entry.packageName &&
-                      shelf === failureShelf()
-                      ? failure.message
-                      : undefined;
-                  };
                   return (
                     <Errored
                       fallback={(error) => (
@@ -528,10 +481,9 @@ export function TemplatesExplore(
                                   <TemplateCard
                                     entry={entry()}
                                     onSelect={openOverviewCard}
-                                    onAdd={(item) => props.onAdd(item, "featured")}
+                                    onAdd={props.onAdd}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
-                                    addError={addError(entry(), "featured")}
                                   />
                                 )}
                               </For>
@@ -571,10 +523,9 @@ export function TemplatesExplore(
                                       <TemplateCard
                                         entry={entry()}
                                         onSelect={openOverviewCard}
-                                        onAdd={(item) => props.onAdd(item, section().category[0])}
+                                        onAdd={props.onAdd}
                                         addingPackageName={props.addingPackageName}
                                         addDisabled={props.addDisabled}
-                                        addError={addError(entry(), section().category[0])}
                                       />
                                     )}
                                   </For>
@@ -602,10 +553,9 @@ export function TemplatesExplore(
                                   <TemplateCard
                                     entry={entry()}
                                     onSelect={props.onSelect}
-                                    onAdd={(item) => props.onAdd(item, "results")}
+                                    onAdd={props.onAdd}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
-                                    addError={addError(entry(), "results")}
                                   />
                                 )}
                               </For>

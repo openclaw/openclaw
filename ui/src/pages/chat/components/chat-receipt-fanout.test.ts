@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { updateLinkReaderDisplay } from "../../../components/markdown-link-display.ts";
 import { extractText } from "../../../lib/chat/message-extract.ts";
 import type { ChatDisplayFacts, ChatRowDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
@@ -12,11 +12,10 @@ import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
   transcriptMessage as msg,
   requireElement as required,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 const click = (root: ParentNode, selector: string) => required(root, selector).click();
 const selectedSession = (props: ReturnType<typeof threadProps>) => ({
@@ -38,8 +37,7 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
   transcript.start();
   return { container, rerender: update };
 }
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 describe("receipt fanout", () => {
   it("keeps unrelated tool rows idle and discards through the current owner", async () => {
     const firstDiscard = vi.fn();

@@ -4,6 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { resolveStateDir } from "../config/paths.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { isWSL } from "../infra/wsl.js";
 import { EXEC_CGROUP_CONTROLLERS } from "../process/linux-exec-cgroup-controllers.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 import {
@@ -395,9 +396,12 @@ export async function auditSystemdUnit(
       hostTimeout > 0 &&
       hostTimeout < SYSTEMD_DEFAULT_STOP_TIMEOUT_MS
     ) {
+      const wslAdvice = (await isWSL())
+        ? " On WSL 2.6.2+, also set initTimeout under [boot] in /etc/wsl.conf to match TimeoutStopSec in milliseconds (default 10000). Windows may stop the VM sooner."
+        : "";
       issues.push({
         code: SYSTEMD_SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,
-        message: `Host shutdown or reboot limits the Gateway drain to ${hostTimeout / 1_000}s; set TimeoutStopSec=90 or longer in /etc/systemd/system/${managerUnit}.d/zz-openclaw-stop-timeout.conf (330 preserves the full drain). Reinstalling the Gateway cannot change this host setting.`,
+        message: `Host shutdown or reboot limits the Gateway drain to ${hostTimeout / 1_000}s; set TimeoutStopSec=90 or longer in /etc/systemd/system/${managerUnit}.d/zz-openclaw-stop-timeout.conf (330 preserves the full drain).${wslAdvice} Reinstalling the Gateway cannot change this host setting.`,
         detail: `${managerUnit}: ${hostTimeout / 1_000}s (system manager)`,
         level: "recommended",
         repair: "host",

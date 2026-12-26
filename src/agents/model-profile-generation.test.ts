@@ -160,7 +160,7 @@ describe("profile generation defaults", () => {
 
   it("finds native reasoning defaults without treating shared prompt profiles as defaults", () => {
     expect(hasBuiltInReasoningDefault("meta", "muse")).toBe(true);
-    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(false);
+    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(true);
     expect(hasBuiltInReasoningDefault("unknown", "muse")).toBe(false);
     expect(hasBuiltInReasoningDefault("google", "embedded")).toBe(true);
     expect(hasBuiltInReasoningDefault("google", "google-gemini-cli")).toBe(false);

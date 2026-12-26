@@ -86,7 +86,7 @@ private actor UnreadPatchGate {
     }
 }
 
-private final class UnreadTestTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class UnreadTestTransport: @unchecked Sendable, ChatTransportStub {
     private let state: UnreadTestTransportState
     private let sessions: [OpenClawChatSessionEntry]
     private let respectsListLimit: Bool
@@ -181,16 +181,8 @@ private final class UnreadTestTransport: @unchecked Sendable, OpenClawChatTransp
         }
     }
 
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
     func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
         []
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 
     func unreadPatchAttempts() async -> [(String, Bool)] {
@@ -415,13 +407,9 @@ struct ChatViewModelUnreadTests {
 
     @Test func `reconnect preserves canonical rows while retiring reads and pending edits`() async throws {
         let transport = SidebarUnreadReceiptTransport(roster: self.sidebarRoster, acknowledgement: nil)
-        let suite = "ChatViewModelUnreadTests.Reconnect.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread", transport: transport, webConversation: OpenClawWebConversation(),
-            activeAgentId: "main", modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.Reconnect")
+        let vm = fixture.model(transport, webConversation: OpenClawWebConversation())
+        defer { fixture.close(vm) }
         let rows = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: self.sidebarRoster).sessions
         vm.sessions = rows
         vm.enableSidebarData()
@@ -455,13 +443,9 @@ struct ChatViewModelUnreadTests {
         """#.utf8)
         let gate = UnreadPatchGate()
         let transport = SidebarUnreadReceiptTransport(roster: roster, acknowledgement: nil, patchGate: gate)
-        let suite = "ChatViewModelUnreadTests.SidebarOptimistic.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let viewModel = OpenClawChatViewModel(
-            sessionKey: "agent:main:main", transport: transport, activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { viewModel.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.SidebarOptimistic")
+        let viewModel = fixture.model(transport, sessionKey: "agent:main:main")
+        defer { fixture.close(viewModel) }
         if conversationRosterContainsRow {
             viewModel.sessions = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: roster).sessions
         }
@@ -496,15 +480,9 @@ struct ChatViewModelUnreadTests {
         """#.utf8)
         let gate = UnreadPatchGate()
         let transport = SidebarUnreadReceiptTransport(roster: roster, acknowledgement: nil, patchGate: gate)
-        let suite = "ChatViewModelUnreadTests.Consumers.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.Consumers")
+        let vm = fixture.model(transport)
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         await vm.fetchSessions(limit: 200)
         let owner = try #require(vm.sidebarData)
@@ -576,15 +554,9 @@ struct ChatViewModelUnreadTests {
           "updatedAt":20,"headline":"Working","health":"on-track"}}]}
         """#.utf8)
         let transport = SidebarUnreadReceiptTransport(roster: roster, acknowledgement: nil)
-        let suite = "ChatViewModelUnreadTests.OwnerNavigation.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let vm = OpenClawChatViewModel(
-            sessionKey: "global",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.OwnerNavigation")
+        let vm = fixture.model(transport, sessionKey: "global")
+        defer { fixture.close(vm) }
         vm.sessions = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: roster).sessions
         vm.enableSidebarData()
         vm.syncActiveAgentId("other")
@@ -597,15 +569,9 @@ struct ChatViewModelUnreadTests {
     @Test func `retired metadata read retries before publishing readiness and its roster`() async throws {
         let gate = UnreadPatchGate()
         let transport = SidebarUnreadReceiptTransport(roster: self.sidebarRoster, acknowledgement: nil, listGate: gate)
-        let suite = "ChatViewModelUnreadTests.RetiredMetadata.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.RetiredMetadata")
+        let vm = fixture.model(transport)
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         let read = Task { await vm.fetchSessions(limit: 200) }
         await transport.waitForList()
@@ -628,15 +594,9 @@ struct ChatViewModelUnreadTests {
                      {"key":"agent:main:other","agentId":"main","sessionId":"other","label":"New fact","updatedAt":20}]}
         """#.utf8)
         let transport = SidebarUnreadReceiptTransport(roster: incoming, acknowledgement: nil, listGate: gate)
-        let suite = "ChatViewModelUnreadTests.MembershipRefresh.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.MembershipRefresh")
+        let vm = fixture.model(transport)
+        defer { fixture.close(vm) }
         vm.sessions = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(#"""
         {"sessions":[{"key":"agent:main:thread","agentId":"main","sessionId":"thread","model":"before","updatedAt":10},
                      {"key":"agent:main:removed","agentId":"main","sessionId":"removed"},
@@ -668,15 +628,9 @@ struct ChatViewModelUnreadTests {
         """#.utf8)
         let gate = UnreadPatchGate()
         let transport = SidebarUnreadReceiptTransport(roster: rows, acknowledgement: ack, patchGate: gate)
-        let suite = "ChatViewModelUnreadTests.SettingsAcknowledgement.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.SettingsAcknowledgement")
+        let vm = fixture.model(transport)
+        defer { fixture.close(vm) }
         let original = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: rows).sessions
         vm.sessions = original
         vm.enableSidebarData()
@@ -704,13 +658,9 @@ struct ChatViewModelUnreadTests {
             acknowledgement: receiptSessionID.map {
                 self.readAcknowledgement(sessionID: $0, markedUnread: canonicalUnread)
             })
-        let suite = "ChatViewModelUnreadTests.Receipt.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let viewModel = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread", transport: transport, activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { viewModel.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.Receipt")
+        let viewModel = fixture.model(transport)
+        defer { fixture.close(viewModel) }
         let roster = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: self.sidebarRoster)
         viewModel.sessions = roster.sessions
         viewModel.hasAppliedLiveHistory = true
@@ -743,13 +693,9 @@ struct ChatViewModelUnreadTests {
         let transport = SidebarUnreadReceiptTransport(
             roster: self.sidebarRoster, acknowledgement: self.readAcknowledgement(sessionID: "original"),
             patchGate: gate)
-        let suite = "ChatViewModelUnreadTests.NewerReceipt.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let viewModel = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread", transport: transport, activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { viewModel.detachTransport() }
+        let fixture = try SidebarModelFixture("ChatViewModelUnreadTests.NewerReceipt")
+        let viewModel = fixture.model(transport)
+        defer { fixture.close(viewModel) }
         let roster = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: self.sidebarRoster)
         viewModel.sessions = roster.sessions
         viewModel.hasAppliedLiveHistory = true
@@ -1206,24 +1152,7 @@ struct ChatViewModelUnreadTests {
     {
         OpenClawChatSessionEntry(
             key: key,
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
             updatedAt: updatedAt,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil,
             pinned: pinned,
             unread: unread,
             markedUnreadAt: markedUnreadAt,

@@ -87,8 +87,8 @@ it.each([
   expect(() => selectStores({}, { [option]: value })).toThrow(`--${option} must not be blank`);
 });
 
-it.each(["客服", "---", "🚀"] as const)(
-  "rejects unrepresentable --agent (%j) instead of falling back to main",
+it.each(["客服", "---", "🚀", "work 中文"] as const)(
+  "rejects unrepresentable or partially rewritten --agent (%j) instead of targeting a different agent",
   (invalidAgent) => {
     const root = tempDirs.make("unrepresentable-agent-");
     const env = { OPENCLAW_STATE_DIR: root };

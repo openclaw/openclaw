@@ -77,6 +77,7 @@ import {
 import {
   configWriteCommittedSnapshot,
   configWritePostCommitRollback,
+  configWriteSecretMigration,
   type ConfigWriteInputBasis,
   type ConfigWriteOptions,
   type InternalConfigWriteResult,
@@ -512,7 +513,7 @@ export async function writeConfigFileFromContext(
       configPath: publicationPath,
       dirMode: stateRootDirectoryMode(path.dirname(publicationPath), stateDirectory.path),
       content: json,
-      previousRaw: snapshot.raw,
+      previousRaw: configWriteSecretMigration in options ? null : snapshot.raw,
       warn: (message) => (options.skipOutputLogs ? undefined : deps.logger.warn(message)),
       fsModule: writeGuard.fileSystem,
       assertCurrent: writeGuard.assertCurrent,

@@ -3,8 +3,6 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { vi } from "vitest";
 import * as internalSessions from "../agents/internal-session-effects.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
-import type { AgentRunSessionTarget } from "../agents/run-session-target.types.js";
-import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -13,7 +11,7 @@ export function companionRuntimeConfig(
   cfg: OpenClawConfig,
   workspaceDir: string,
   provider = "companion-fixture",
-  models = ["main", "utility"],
+  models = ["main"],
 ): OpenClawConfig {
   return {
     ...cfg,
@@ -22,8 +20,8 @@ export function companionRuntimeConfig(
       defaults: {
         ...cfg.agents?.defaults,
         workspace: workspaceDir,
-        model: cfg.agents?.defaults?.model ?? `${provider}/${models[0]}`,
-        utilityModel: `${provider}/${models[1]}`,
+        // Gateway test harnesses default to a model this fixture does not register.
+        model: `${provider}/${models[0]}`,
       },
     },
     models: {
@@ -61,17 +59,8 @@ export async function publishCompanionRuntime(
   await refreshPreparedModelRuntimeSnapshots(cfg, {
     gatewayLifecycle: true,
     catalogMode: "static",
+    allowGatewaySubagentBinding: true,
   });
-}
-
-export async function readCompanionSeed(target: AgentRunSessionTarget | undefined) {
-  const { agentId, sessionId, sessionKey, storePath } = target ?? {};
-  if (!agentId || !sessionId || !sessionKey || !storePath) {
-    throw new Error("Expected a complete native internal companion session target");
-  }
-  return (
-    await SessionManager.openAsync({ agentId, sessionId, sessionKey, storePath })
-  ).buildSessionContext().messages;
 }
 
 export function observeCompanionCleanup() {

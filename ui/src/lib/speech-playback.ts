@@ -6,6 +6,7 @@ import { listen } from "./reactive/listener.ts";
 
 const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
 
+const pendingPlayback = new WeakMap<GatewayBrowserClient, GatewaySpeechPlayback>();
 const activePlayback = new WeakMap<GatewayBrowserClient, GatewaySpeechPlayback>();
 
 export function resolveSpeechTextLimit(config: unknown): number {
@@ -24,9 +25,28 @@ export class GatewaySpeechPlayback {
   private superseded: (() => void) | undefined;
   private cancel: (() => void) | undefined;
 
+  reserve(client: GatewayBrowserClient, superseded: () => void): void {
+    this.clearPending(client);
+    this.client = client;
+    this.superseded = superseded;
+    pendingPlayback.set(client, this);
+    this.prepare();
+  }
+
+  private clearPending(client: GatewayBrowserClient): void {
+    const pending = pendingPlayback.get(client);
+    pendingPlayback.delete(client);
+    if (pending && pending !== this) {
+      pending.superseded?.();
+    }
+  }
+
   prepare(client?: GatewayBrowserClient, superseded?: () => void): HTMLAudioElement {
     if (client) {
       const previous = activePlayback.get(client);
+      if (previous !== this || pendingPlayback.get(client) === this) {
+        this.clearPending(client);
+      }
       if (previous !== this) {
         const onSuperseded = previous?.superseded;
         previous?.stop();
@@ -72,6 +92,9 @@ export class GatewaySpeechPlayback {
 
   stop(): void {
     this.cancelPlayback();
+    if (this.client && pendingPlayback.get(this.client) === this) {
+      pendingPlayback.delete(this.client);
+    }
     if (this.client && activePlayback.get(this.client) === this) {
       activePlayback.delete(this.client);
     }

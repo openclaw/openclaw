@@ -5,7 +5,10 @@ import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports"
 import type { StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { requestBody } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
+import {
+  requestBody,
+  sseResponse,
+} from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
 import { providerResponse } from "../embedded-agent-runner.wire.test-support.js";
 import {
   createAssistant,
@@ -13,7 +16,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
-import { CHECKPOINT_INSTRUCTION_MARKER } from "../sessions/compaction/checkpoint.js";
+import * as checkpointRuntime from "../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
@@ -42,12 +45,37 @@ let prepared: Awaited<ReturnType<typeof fixture.prepareSession>>;
 registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
+  // mock-isolation: Keep the real session and runner on the same CheckpointSummaryError class across the harness reset.
+  vi.doMock("../sessions/compaction/checkpoint.js", () => checkpointRuntime);
   compact = (await loadCompactHooksHarness()).compactEmbeddedAgentSessionDirect;
   storePath = await fixture.prepare();
 });
 beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
+
+type CheckpointFailure = {
+  message?: string;
+  trace?: string;
+  param?: string;
+  code?: string | number;
+  attempts?: {
+    status?: number;
+    details?: string | (CheckpointFailure & { error?: CheckpointFailure });
+  }[];
+  type?: string;
+  status?: number;
+  response?: { status: number };
+  streamCode?: string;
+};
+type RetryCase = {
+  first?: CheckpointFailure;
+  second: CheckpointFailure;
+  sameBody?: boolean;
+  outcome: "blocked" | "recovered" | "no retry" | "next offer";
+};
+const effortFailure = { message: "Unsupported reasoning_effort. Supported values are: low." };
+const summaryFailure = { message: "Reasoning is required.", param: "reasoning.summary" };
 
 async function compactWithSentTools(
   trigger: "manual" | "overflow",
@@ -57,10 +85,12 @@ async function compactWithSentTools(
     supportsTools,
     bootstrapWorkspaceDir,
     failOver = false,
+    rejection,
     checkpoint = "current",
   }: {
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
+    rejection?: RetryCase;
     disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
@@ -70,6 +100,8 @@ async function compactWithSentTools(
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");
+  const nextOffer = rejection?.outcome === "next offer";
+  const levels = nextOffer ? ["low", "medium", "high"] : ["low", "high"];
   const model = {
     ...testModel,
     provider: "openai",
@@ -77,6 +109,13 @@ async function compactWithSentTools(
     baseUrl: "https://api.openai.com/v1",
     contextWindow: failOver ? 8_000 : 32_768,
     maxTokens: 1_024,
+    ...(rejection
+      ? {
+          reasoning: true,
+          compactionThinkingDefault: "high" as const,
+          compat: { thinkingLevels: levels, supportedReasoningEfforts: levels },
+        }
+      : {}),
   };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
@@ -116,19 +155,49 @@ async function compactWithSentTools(
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
   vi.mocked(createAgentSession).mockImplementation(
-    ({ model: activeModel, customTools, callableToolNames }) =>
-      createTestSession({
+    ({
+      model: activeModel,
+      customTools,
+      callableToolNames,
+      thinkingLevel,
+      rejectedCompactionRequests,
+    }) => {
+      if (rejection) {
+        settingsManager.setDefaultThinkingLevel(thinkingLevel);
+      }
+      return createTestSession({
         model: activeModel,
         customTools,
         callableToolNames,
         sessionManager: manager,
         settingsManager,
-      }),
+        rejectedCompactionRequests,
+      });
+    },
   );
   const summary = "The code word is copper. Eight source documents were acknowledged.";
   const requests: Request[] = [];
   const captureFetch: typeof fetch = async (input, init) => {
     requests.push(new Request(input, init));
+    if (rejection && requests.length <= 2) {
+      const {
+        status = 400,
+        streamCode,
+        ...error
+      }: CheckpointFailure = requests.length === 1
+        ? (rejection.first ?? effortFailure)
+        : rejection.second;
+      if (streamCode) {
+        return sseResponse([
+          {
+            type: "response.failed",
+            response: { error: { code: streamCode, ...error }, output: [] },
+          },
+        ]);
+      }
+      const type = status === 429 ? "rate_limit_error" : "invalid_request_error";
+      return Response.json({ error: { type, ...error } }, { status });
+    }
     return providerResponse({
       api: "openai-responses",
       model: model.id,
@@ -143,9 +212,22 @@ async function compactWithSentTools(
     buildModelFetch: () => captureFetch,
   });
   const transport = createOpenAIResponsesTransportStreamFn();
+  const alternateBodies = rejection && !rejection.sameBody;
+  let coldIndex = 0;
   const summaryStream = vi.fn<StreamFn>((activeModel, context, options) =>
     runWithAiTransportHost(host, () =>
-      transport(activeModel, context, { ...options, apiKey: "sk-test" }),
+      transport(
+        activeModel,
+        alternateBodies ? { ...context, systemPrompt: coldIndex++ % 2 ? "B" : "A" } : context,
+        {
+          ...options,
+          // A payload override collapses medium onto high, but may leave low usable.
+          ...(rejection && !(nextOffer && options?.reasoning === "low")
+            ? { reasoning: "high" }
+            : {}),
+          apiKey: "synthetic",
+        },
+      ),
     ),
   );
   vi.mocked(resolveEmbeddedAgentStream).mockReturnValue({
@@ -231,6 +313,57 @@ async function compactWithSentTools(
     tokenBudget: 512,
   });
 
+  if (rejection) {
+    const recovered = rejection.outcome === "recovered" || nextOffer;
+    expect(
+      summaryStream.mock.calls.map((call) => call[2]?.reasoning),
+      result.reason,
+    ).toEqual(
+      nextOffer
+        ? ["high", "high", "medium", "medium", "low"]
+        : rejection.outcome === "no retry"
+          ? ["high", "high"]
+          : ["high", "high", "low", "low"],
+    );
+    if (rejection.first === summaryFailure && rejection.second === effortFailure) {
+      expect(result.reason).toContain("Unsupported reasoning_effort");
+      expect(result.reason).not.toContain("Reasoning is required.");
+    }
+    expect(requests).toHaveLength(recovered ? 3 : 2);
+    expect(result, result.reason).toMatchObject({ ok: recovered, compacted: recovered });
+    const [body, second, third] = await Promise.all(
+      requests.map(async (request) =>
+        requestBody({ headers: request.headers, body: await request.arrayBuffer() }),
+      ),
+    );
+    expect(body).toMatchObject({ reasoning: { effort: "high" } });
+    if (alternateBodies) {
+      expect(second).toMatchObject({ reasoning: { effort: "high" } });
+      expect(second).not.toEqual(body);
+      if (recovered) {
+        expect(third).toEqual(second);
+      }
+    } else {
+      expect(second).toEqual(body);
+      if (nextOffer) {
+        expect(third).toMatchObject({ reasoning: { effort: "low" } });
+      }
+    }
+    expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(
+      recovered ? 1 : 0,
+    );
+    if (recovered) {
+      expect(manager.buildSessionContext().messages[0]).toMatchObject({
+        role: "compactionSummary",
+        summary: expect.stringContaining(summary),
+      });
+    }
+    return {
+      details: result.result?.details,
+      messages: manager.buildSessionContext().messages,
+      body,
+    };
+  }
   expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
   expect(summaryStream).toHaveBeenCalledOnce();
   expect(requests).toHaveLength(1);
@@ -255,7 +388,12 @@ async function compactWithSentTools(
   const instruction: unknown = Array.isArray(body.input) ? body.input.at(-1) : undefined;
   expect(instruction).toMatchObject({
     role: "user",
-    content: [{ type: "input_text", text: expect.stringContaining(CHECKPOINT_INSTRUCTION_MARKER) }],
+    content: [
+      {
+        type: "input_text",
+        text: expect.stringContaining(checkpointRuntime.CHECKPOINT_INSTRUCTION_MARKER),
+      },
+    ],
   });
   expect(manager.getEntries().slice(0, history.length)).toEqual(history);
   expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
@@ -267,6 +405,465 @@ async function compactWithSentTools(
   expect(messages.at(-1)).toEqual(lastMessage);
   return { details: result.result?.details, messages, body };
 }
+
+const structuredEffort = {
+  message: "Unsupported value. Supported values are: low.",
+  param: "reasoning.effort",
+};
+// The provider projection keeps a longer message than its 500-character body.
+const longEffortFailure = { message: effortFailure.message + " " + "x".repeat(510) };
+const multipleOffers = {
+  ...structuredEffort,
+  message: "Unsupported value. Supported values are: medium, low.",
+};
+it.each([
+  [
+    "next offer",
+    { first: multipleOffers, second: multipleOffers, sameBody: true, outcome: "next offer" },
+  ],
+  [
+    "separate offers for the same body",
+    {
+      first: { ...structuredEffort, message: "Unsupported value. Supported values are: medium." },
+      second: structuredEffort,
+      sameBody: true,
+      outcome: "next offer",
+    },
+  ],
+  ["same body", { sameBody: true, second: effortFailure, outcome: "blocked" }],
+  ["distinct bodies", { second: effortFailure, outcome: "blocked" }],
+  [
+    "unavailable offer",
+    {
+      second: { message: "Unsupported reasoning_effort. Supported values are: max." },
+      outcome: "blocked",
+    },
+  ],
+  ["no offer", { second: { message: "Unsupported reasoning effort." }, outcome: "blocked" }],
+  [
+    "unsupported parameter",
+    { second: { message: "Unsupported parameter: 'reasoning_effort'." }, outcome: "blocked" },
+  ],
+  ["structured offer", { first: structuredEffort, second: structuredEffort, outcome: "blocked" }],
+  [
+    "structured invalid effort",
+    { second: { message: "Invalid value", param: "reasoning_effort" }, outcome: "blocked" },
+  ],
+  [
+    "a typed effort rejection without an offer",
+    {
+      second: {
+        status: 422,
+        param: "reasoning.effort",
+        code: "invalid_value",
+        message: "The request could not be processed.",
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "a proxy effort rejection with only the field and code",
+    {
+      second: {
+        message: "No successful routes.",
+        attempts: [
+          { status: 422, details: { error: { param: "reasoning.effort", code: "invalid_value" } } },
+        ],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "wrong field",
+    { second: { message: "Invalid value", param: "service_tier" }, outcome: "recovered" },
+  ],
+  [
+    "rate limit",
+    {
+      second: { status: 429, message: "Rate limit exceeded for high reasoning effort" },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "rate limit with a field and offer",
+    { second: { status: 429, ...structuredEffort }, outcome: "recovered" },
+  ],
+  [
+    "structured server failure",
+    { second: { ...structuredEffort, code: "server_error" }, outcome: "recovered" },
+  ],
+  [
+    "structured overload",
+    { second: { ...structuredEffort, type: "overloaded_error" }, outcome: "recovered" },
+  ],
+  [
+    "server code with truncated body",
+    { second: { ...longEffortFailure, code: "server_error" }, outcome: "recovered" },
+  ],
+  [
+    "numeric upstream failure with truncated body",
+    { second: { ...longEffortFailure, code: 503 }, outcome: "recovered" },
+  ],
+  [
+    "numeric code in the final proxy attempt",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "authentication failure in the final proxy attempt",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [
+          {
+            status: 401,
+            details: { error: { message: "Invalid API key. Requested reasoning_effort: high." } },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "status in the final proxy attempt",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 503, details: { error: structuredEffort } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "nested 503 behind a verbose proxy trace",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          {
+            status: 400,
+            details: {
+              error: {
+                message: "Invalid reasoning_effort",
+                trace: "x".repeat(600),
+                attempts: [
+                  { status: 503, details: { error: { message: "Invalid reasoning_effort" } } },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "long proxy history ending in a transient failure",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          { status: 503, details: { error: structuredEffort } },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "upstream code inside a verbose final failure without a status",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ details: { error: { message: "x".repeat(600), code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "upstream failure larger than the preview",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 503, details: { error: { message: "x".repeat(600) } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "a matching failure reports a 503 outside the rendered JSON",
+    {
+      second: {
+        message: JSON.stringify({
+          attempts: [{ status: 400, details: "Invalid reasoning_effort" }],
+        }),
+        response: { status: 503 },
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "a matching final attempt supplies the missing 503 code",
+    {
+      second: {
+        message: JSON.stringify({
+          attempts: [{ status: 422, details: { error: structuredEffort } }],
+        }),
+        attempts: [{ status: 422, details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "a 503 beside the nested validation code on the last attempt",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [
+          {
+            details: {
+              code: 503,
+              error: { message: "Invalid value", param: "reasoning.effort", code: "invalid_value" },
+            },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "a matching 503 conflicts with the displayed validation code",
+    {
+      second: {
+        message: JSON.stringify({
+          attempts: [
+            { status: 422, details: { error: { ...structuredEffort, code: "invalid_value" } } },
+          ],
+        }),
+        attempts: [{ status: 422, details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "a rejected service tier only mentions effort",
+    {
+      second: {
+        message: "Invalid service tier with reasoning effort high. Summaries are optional.",
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "the selected account error only describes the requested effort",
+    {
+      second: {
+        message: "Proxy failed",
+        attempts: [
+          {
+            details: {
+              code: "invalid_api_key",
+              message: "Invalid API key. Requested reasoning_effort: high.",
+            },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "an earlier account error does not mask the final effort rejection",
+    {
+      second: {
+        message: "Proxy failed",
+        attempts: [
+          { details: { code: "invalid_api_key", message: "Invalid API key." } },
+          { status: 400, details: "Invalid reasoning_effort" },
+        ],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "SDK displays the full proxy body after a transient failure",
+    {
+      second: { attempts: [{ status: 503, details: "Invalid reasoning_effort" }] },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "SDK displays the full proxy body after a validation failure",
+    {
+      second: { attempts: [{ status: 400, details: "Invalid reasoning_effort" }] },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "verbose proxy wrapper with a transient final status",
+    {
+      second: {
+        ...effortFailure,
+        trace: "x".repeat(600),
+        attempts: [{ status: 503, details: "Invalid reasoning_effort" }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "status prefix on a final text detail",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [{ details: "503 Invalid reasoning_effort" }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "final proxy status with plain text",
+    {
+      second: {
+        message: "Invalid reasoning_effort",
+        attempts: [{ status: 503, details: "Service unavailable" }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "final proxy status with only a provider code",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 429, details: { error: { code: "rate_limit_exceeded" } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "long proxy history ending in a status alone",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          { status: 429 },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "long proxy history ending in a flat summary rejection",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          { status: 400, details: summaryFailure },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "long proxy history ending in an effort rejection",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [
+          { status: 503, details: { error: { message: "x".repeat(600) } } },
+          { status: 400, details: { error: structuredEffort } },
+        ],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "proxy validation masking an upstream response failure",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          {
+            details: {
+              status: 400,
+              response: { status: 503 },
+              message: "Invalid reasoning_effort",
+            },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "proxy status with a numeric upstream error",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 400, details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "proxy label with an upstream effort rejection",
+    {
+      second: {
+        message: "All target providers failed.",
+        code: "server_error",
+        attempts: [{ status: 400, details: { error: structuredEffort } }],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "earlier transient proxy attempt",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 503, details: { error: { message: "busy" } } },
+          { status: 400, details: { error: structuredEffort } },
+        ],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "overload type with truncated body",
+    { second: { ...longEffortFailure, type: "overloaded_error" }, outcome: "recovered" },
+  ],
+  [
+    "server failure after HTTP success",
+    {
+      second: {
+        streamCode: "server_error",
+        message: "503 Unsupported reasoning_effort. Supported values are: low.",
+      },
+      outcome: "recovered",
+    },
+  ],
+  ["busy", { second: { message: "busy" }, outcome: "recovered" }],
+  [
+    "summary only",
+    { first: summaryFailure, second: summaryFailure, sameBody: true, outcome: "no retry" },
+  ],
+  [
+    "summary then effort",
+    { first: summaryFailure, second: effortFailure, sameBody: true, outcome: "blocked" },
+  ],
+] satisfies [string, RetryCase][])(
+  "retries only cold bodies without an effort rejection (%s)",
+  async (_, rejection) => {
+    await compactWithSentTools("manual", { rejection });
+  },
+);
 
 it.each(["manual", "overflow"] as const)(
   "uses the agent's context and only project instructions on %s",

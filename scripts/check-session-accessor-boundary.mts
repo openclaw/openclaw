@@ -210,7 +210,6 @@ const migratedMemoryHostSessionCorpusFiles = new Set([
 const memoryHostSessionCorpusFunctionNames = new Set([
   "listSessionTranscriptCorpusEntriesForAgentSync",
   "listSessionTranscriptCorpusEntriesForAgent",
-  "loadDreamingNarrativeTranscriptPathSetForAgent",
   "loadSessionTranscriptClassificationForAgent",
   "listSessionFilesForAgent",
 ]);

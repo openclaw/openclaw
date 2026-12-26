@@ -430,6 +430,7 @@ describe("renderChatComposer controls", () => {
       [{}, t("chat.runControls.send")],
       [activeRun({ followUpMode: "interrupt" }), t("chat.runControls.send")],
       [activeRun({ connected: false }), t("chat.runControls.queue")],
+      [activeRun({ canSteerNow: false }), t("chat.runControls.queue")],
       [
         activeRun({ followUpMode: "steer", suggestionComposer: true, sendShortcut: undefined }),
         t("chat.sessionSuggestions.suggest"),

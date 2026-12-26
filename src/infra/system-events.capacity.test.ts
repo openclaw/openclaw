@@ -6,7 +6,10 @@ import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
+  adoptSelectedSystemEventEntries,
+  claimSystemEventTurn,
   consumeSelectedSystemEventEntries,
+  drainSystemEventEntries,
   enqueueAutomationSystemEvent,
   enqueueRequiredSystemEventEntry,
   prepareAutomationSystemEvents,
@@ -95,13 +98,122 @@ it("reports the sources in the full pool separately from the refused source", as
       expect(accepted).toBe(false);
       await flushLogger();
       const warning = await readFile(file, "utf8");
-      expect(JSON.parse(warning)["1"]).toEqual({
-        sessionKey,
+      expect(JSON.parse(warning)["1"]).toMatchObject({
+        traceId: expect.any(String),
+        sessionKeyHash: expect.stringMatching(/^sha256:[a-f0-9]{12}$/),
+        contextKeyHash: expect.stringMatching(/^sha256:[a-f0-9]{12}$/),
+        outcome: "refused_full",
         pool: "passive",
+        depth: 20,
+        capacity: 20,
+        oldestAgeMs: expect.any(Number),
         refusedSource: "slack:pin",
         queuedSources: { "slack:reaction": 18, "slack:message": 1, unknown: 1 },
       });
       expect(warning).not.toContain("qa-id");
+      expect(warning).not.toContain(sessionKey);
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+});
+
+it("correlates repeated refusals with a single wake pool drain without logging private data", async () => {
+  await withTestDir({ prefix: "system-event-drain-" }, async (dir) => {
+    const file = path.join(dir, "events.log");
+    const sessionKey = "agent:main:private-example";
+    const send = (index: number, replace = false) =>
+      enqueueRequiredSystemEventEntry(
+        `private-message-${index}-${replace}`,
+        {
+          sessionKey,
+          contextKey: `exec:private-task-${index}`,
+          deliveryContext: { channel: "slack", to: "private-destination" },
+          replace,
+        },
+        index === 20 ? { occurrenceId: "private-attempt" } : undefined,
+      );
+    setLoggerOverride({ level: "info", consoleLevel: "silent", file });
+    try {
+      for (let index = 0; index < 20; index++) {
+        expect(send(index)).not.toBeNull();
+      }
+      for (let index = 0; index < 100; index++) {
+        expect(() => send(20)).toThrow("queue is full");
+      }
+      expect(send(0)).toBeNull();
+      expect(send(0, true)).not.toBeNull();
+      const first = peekSystemEventEntries(sessionKey).slice(0, 1);
+      expect(adoptSelectedSystemEventEntries(sessionKey, first)).toEqual(first);
+      const retry = send(20);
+      expect(retry).not.toBeNull();
+      const drained = drainSystemEventEntries(sessionKey);
+      expect(drained).toHaveLength(20);
+      expect(new Set(drained.map((event) => event.id)).size).toBe(20);
+      expect(drained).toContainEqual(retry);
+      expect(drainSystemEventEntries(sessionKey)).toEqual([]);
+      await flushLogger();
+      const raw = await readFile(file, "utf8");
+      expect(raw).not.toContain("private-");
+      const logs = raw
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line)["1"]);
+      expect(logs).toHaveLength(2);
+      expect(logs[0]).toMatchObject({
+        traceId: expect.any(String),
+        pool: "wake",
+        firstRefusedIdHash: expect.stringMatching(/^sha256:[a-f0-9]{32}$/),
+        refusedSource: "exec",
+        queuedSources: { exec: 20 },
+        depth: 20,
+        deliveryHash: expect.stringMatching(/^sha256:/),
+      });
+      expect(logs[1]).toMatchObject({
+        traceId: logs[0].traceId,
+        pool: "wake",
+        depth: 0,
+        firstRefusedIdHash: logs[0].firstRefusedIdHash,
+        firstRefusedIdDeparture: "drained",
+        accepted: 22,
+        duplicate: 1,
+        refused: 100,
+        refusedSources: { exec: 100 },
+        terminal: { replaced: 1, adopted: 1, drained: 20, retired: 0, cancelled: 0 },
+      });
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+});
+
+it("distinguishes explicit turn cancellation from ordinary consumption", async () => {
+  await withTestDir({ prefix: "system-event-cancel-" }, async (dir) => {
+    const file = path.join(dir, "events.log");
+    const sessionKey = "agent:main:cancel";
+    setLoggerOverride({ level: "info", consoleLevel: "silent", file });
+    try {
+      for (let i = 0; i < 20; i++) {
+        enqueueRequiredSystemEventEntry(`Event ${i}`, { sessionKey });
+      }
+      expect(() => enqueueRequiredSystemEventEntry("Full", { sessionKey })).toThrow(
+        "queue is full",
+      );
+      const entries = peekSystemEventEntries(sessionKey);
+      const cancel = vi.fn();
+      const owner = claimSystemEventTurn(sessionKey, entries.slice(0, 1), cancel);
+      expect(owner?.cancel()).toBe(true);
+      expect(owner?.cancel()).toBe(false);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      consumeSelectedSystemEventEntries(sessionKey, entries.slice(1, 2));
+      expect(drainSystemEventEntries(sessionKey)).toEqual(entries.slice(2));
+      await flushLogger();
+      const lines = (await readFile(file, "utf8")).trim().split("\n");
+      expect(JSON.parse(lines.at(-1)!)["1"].terminal).toMatchObject({
+        cancelled: 1,
+        retired: 1,
+        drained: 18,
+      });
     } finally {
       setLoggerOverride(null);
     }
@@ -124,6 +236,32 @@ it("bounds passive notices separately from the turn-owned occurrences that resum
   );
   expect(texts(sessionKey)).toHaveLength(40);
 });
+
+it.each(["wake", "passive"] as const)(
+  "requires a free %s slot when only the other pool holds the replacement target",
+  (pool) => {
+    const sessionKey = "agent:main:replacement";
+    const target = { sessionKey, contextKey: "exec:target" };
+    const enqueue = pool === "wake" ? enqueueRequiredSystemEventEntry : enqueueSystemEventEntry;
+    const other = pool === "wake" ? enqueueSystemEventEntry : enqueueRequiredSystemEventEntry;
+    const original = other("Original", target);
+    expect(original).not.toBeNull();
+    for (let i = 0; i < 20; i++) {
+      expect(enqueue(`Pending ${i}`, { sessionKey, contextKey: `exec:${i}` })).not.toBeNull();
+    }
+    const pending = peekSystemEventEntries(sessionKey);
+    const replace = () => enqueue("Updated", { ...target, replace: true });
+    if (pool === "wake") {
+      expect(replace).toThrow("queue is full");
+    } else {
+      expect(replace()).toBeNull();
+    }
+    expect(peekSystemEventEntries(sessionKey)).toEqual(pending);
+    expect(consumeSelectedSystemEventEntries(sessionKey, pending.slice(1, 2))).toHaveLength(1);
+    expect(replace()).not.toBeNull();
+    expect(texts(sessionKey)).toEqual([...pending.slice(2).map(({ text }) => text), "Updated"]);
+  },
+);
 
 it("coalesces deferred duplicates only within the same selected scheduled slot", async () => {
   const sessionKey = "agent:main:scheduled-slots";

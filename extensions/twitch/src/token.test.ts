@@ -7,7 +7,6 @@ describe("token", () => {
   const originalAccessToken = process.env.OPENCLAW_TWITCH_ACCESS_TOKEN;
 
   const mockSimplifiedConfig = makeTwitchChannelTestConfig({
-    username: "testbot",
     accessToken: "oauth:config-token",
   }) as unknown as OpenClawConfig;
 
@@ -32,7 +31,6 @@ describe("token", () => {
       process.env.OPENCLAW_TWITCH_ACCESS_TOKEN = "oauth:env-token";
 
       const configWithEmptyToken = makeTwitchChannelTestConfig({
-        username: "testbot",
         accessToken: "",
       }) as unknown as OpenClawConfig;
 
@@ -47,7 +45,6 @@ describe("token", () => {
       const configWithoutToken = makeTwitchChannelTestConfig({
         accounts: {
           secondary: {
-            username: "secondary",
             accessToken: "",
           },
         },

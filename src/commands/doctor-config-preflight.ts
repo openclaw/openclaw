@@ -2,6 +2,7 @@ import { closeSync, existsSync, openSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
+import { createConfigIO } from "../config/io.js";
 import {
   inheritLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
@@ -188,7 +189,11 @@ async function runDoctorConfigPreflightOperation(
           if (projected && !isDeepStrictEqual(projected, source.sourceConfig)) {
             return planAutomaticConfigRepair(configSnapshot, {
               config: projected,
-              changes: [...(modelMetadata?.changes ?? []), ...migrated.changes],
+              changes: [
+                ...(modelMetadata?.changes ?? []),
+                ...migrated.changes,
+                ...migrated.warnings,
+              ],
               pendingStateMigration: true,
             });
           }
@@ -255,6 +260,12 @@ async function runDoctorConfigPreflightOperation(
     invalidConfigNote: options.invalidConfigNote,
     activeRepair: activeConfigRepair !== null,
   });
+  const configIo = createConfigIO({ configPath: snapshot.path });
+  const notice =
+    options.invocationPurpose === "doctor" && (await configIo.readConfigShrinkNotice(snapshot));
+  if (notice) {
+    note(notice, "Config");
+  }
   let baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};
   let automaticConfigRepair = await planAdmittedConfigRepair(snapshot, activeConfigRepair);
   if (options.doctorOnlyStateMigrations === true && stateDirMigrations) {
@@ -523,13 +534,13 @@ async function runDoctorConfigPreflightOperation(
   if (automaticHeartbeatRepair && !cronStoreSelectionUnresolved) {
     const { commitAutomaticHeartbeatRepair } =
       await import("./doctor-automatic-heartbeat-repair.js");
-    const changes = await measurePreflightStep("automatic-heartbeat-config-repair", () =>
+    const migration = await measurePreflightStep("automatic-heartbeat-config-repair", () =>
       pluginMetadata.run({ config: snapshot.sourceConfig }, () =>
         commitAutomaticHeartbeatRepair(automaticHeartbeatRepair, snapshot),
       ),
     );
-    noteDoctorMigrationResult({ changes, warnings: [] });
-    configChanged ||= changes.length > 0;
+    noteDoctorMigrationResult(migration);
+    configChanged = true;
     configSnapshotRead = await readConfigSnapshotForPreflight(false);
     snapshot = configSnapshotRead.snapshot;
     baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};

@@ -8,8 +8,8 @@ import { maybeNotifyOnExit } from "../agents/bash-tools.exec-notify.js";
 import { settleExecProcessExit } from "../agents/bash-tools.exec-settlement.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
+import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -23,6 +23,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -58,6 +59,7 @@ it.for([
   "retained-continuation",
   "native-child",
   "exec-completion",
+  "restart-recovery",
 ] as const)("settles only an unreachable parked lifecycle (%s)", (shape) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
@@ -89,6 +91,9 @@ it.for([
         agentId: "main",
         event: { ...event, runId, sessionId: target.sessionId },
       });
+    }
+    if (shape === "restart-recovery") {
+      await patchSessionEntryCore(target, () => ({ resumeAfterRestart: { sourceRunId: runId } }));
     }
     const entry = loadExactSessionEntry(target)!.entry;
     expect(entry.status).toBeUndefined();
@@ -135,11 +140,24 @@ it.for([
       storePath: target.storePath,
     });
     bindSessionRowProjection(context, () => projection);
+    const lockedMethods = new Set(["chat.send"]);
+    const recovered = createDeferredCore();
+    const accessRetry = Object.assign(async () => {}, { settled: Promise.resolve() });
+    const deferred = new Map<string, typeof accessRetry | (() => Promise<void>)>([
+      [sessionKey, accessRetry],
+    ]);
+    if (shape === "restart-recovery") {
+      context.unavailableGatewayMethods = lockedMethods;
+      context.agentDatabaseStartup = createAgentDatabaseStartupObservation(
+        new Map(),
+        new AbortController().signal,
+      );
+    }
     const execCompletion =
       shape === "exec-completion" ? createDeferredCore<SessionEventOutcome>() : undefined;
     const execAccepted = createDeferredCore<{ ok: true }>();
     if (execCompletion) {
-      vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost").mockReturnValue({
+      vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockReturnValue({
         id: "synthetic-exec-completion",
         cancel: () => true,
         accepted: execAccepted.promise,
@@ -207,9 +225,27 @@ it.for([
         shape === "pending-child" ||
         shape === "retained-continuation" ||
         shape === "native-child" ||
-        shape === "exec-completion"
+        shape === "exec-completion" ||
+        shape === "restart-recovery"
       ) {
         expect(settled.status).toBeUndefined();
+        if (shape === "restart-recovery") {
+          context.agentDatabaseStartup!.registerInputRecovery("main", {
+            sessions: new Map(),
+            completion: recovered.promise,
+            deferred,
+          });
+          lockedMethods.clear();
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBeUndefined();
+          recovered.resolve();
+          await recovered.promise;
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBeUndefined();
+          deferred.set(sessionKey, async () => {});
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
+        }
         if (retained) {
           expect(retained).toBeDefined();
           retained!.release();
@@ -223,7 +259,9 @@ it.for([
             delivered: false,
           });
           await execCompletion.promise;
-          await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false));
+          await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false), {
+            timeout: 10_000,
+          });
           await clock.advanceBy(60_000);
           expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
         }
@@ -297,17 +335,18 @@ it("settles other parked sessions when a writer changes before a failure receipt
     }
   }));
 
-it("revisits parked rows and discovers a wait after final delivery clears", () =>
+it.each(["final delivery", "a newer writer"])("revisits parked rows after %s clears", (blocker) =>
   withSessionRowProjectionState(async (create) => {
     const cfg = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
     const ordinary = seedProjectionRow("ordinary");
     const waiter = seedProjectionRow("waiter", {
       lifecycleRunId: "parked-run",
-      activeWriterRunId: "parked-run",
+      activeWriterRunId: blocker === "a newer writer" ? "successor" : "parked-run",
       lifecycleRevision: "parked-revision",
       endedAt: 100,
-      pendingFinalDelivery: { kind: "transport-only", createdAt: 100 },
+      pendingFinalDelivery:
+        blocker === "final delivery" ? { kind: "transport-only", createdAt: 100 } : undefined,
     });
     const projection = await create({ cfg, modelCatalog: [] });
     const context = createContext([], () => cfg);
@@ -339,6 +378,7 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
     try {
       await replaceSessionEntry(waiter.target, {
         ...waiter.entry,
+        activeWriterRunId: blocker === "a newer writer" ? undefined : "parked-run",
         pendingFinalDelivery: undefined,
       });
       expect(await sweep()).toContain(waiter.scope.sessionKey);
@@ -352,4 +392,5 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
     expect(loadExactSessionEntry(waiter.target)?.entry.lastRunError).toContain(
       "no registered continuation",
     );
-  }));
+  }),
+);

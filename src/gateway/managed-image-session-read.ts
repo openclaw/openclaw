@@ -23,6 +23,7 @@ export async function withManagedImageSessionRead<T>(
     stateDir: string;
     assertCurrent: () => void;
     unavailable?: T;
+    propagateReadError?: (error: unknown) => boolean;
   },
   consume: (scope: SessionTranscriptReadScope, assertCurrent: () => void) => Promise<T>,
 ): Promise<T | null> {
@@ -75,6 +76,14 @@ export async function withManagedImageSessionRead<T>(
       )) ?? null
     );
   }
+  const canReturnUnavailable = (error: unknown) =>
+    params.unavailable !== undefined && !params.propagateReadError?.(error);
+  const onEntryReadError = (error: unknown) => {
+    if (canReturnUnavailable(error)) {
+      return undefined;
+    }
+    throw error;
+  };
   const { candidates, ...prepared } = prepareSessionStoreTargetInventory(cfg, [agentId], env);
   const inventoryRead = prepareSessionStoreTargetInventoryRead({ ...prepared, candidates });
   const assertSelectionCurrent = () => {
@@ -126,7 +135,7 @@ export async function withManagedImageSessionRead<T>(
           } catch (error) {
             assertCurrent();
             if (
-              params.unavailable !== undefined ||
+              canReturnUnavailable(error) ||
               extractErrorCode(error) === "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED" ||
               (error instanceof SessionMetadataUnavailableError &&
                 error.reason === "schema-missing")
@@ -144,12 +153,7 @@ export async function withManagedImageSessionRead<T>(
           }
           let entry = exact.entries[0]?.entry;
           if (!entry) {
-            const read = await reader.readEntryResult({ scope }).catch((error: unknown) => {
-              if (params.unavailable !== undefined) {
-                return undefined;
-              }
-              throw error;
-            });
+            const read = await reader.readEntryResult({ scope }).catch(onEntryReadError);
             assertCurrent();
             if (!read?.ok) {
               return params.unavailable ?? null;
@@ -191,12 +195,7 @@ export async function withManagedImageSessionRead<T>(
               storePath: database.path,
               env: prepared.env,
             };
-            const read = await reader!.readEntryResult({ scope }).catch((error: unknown) => {
-              if (params.unavailable !== undefined) {
-                return undefined;
-              }
-              throw error;
-            });
+            const read = await reader!.readEntryResult({ scope }).catch(onEntryReadError);
             const assertFallbackCurrent = () => {
               assertCurrent();
               reader!.assertCurrent();

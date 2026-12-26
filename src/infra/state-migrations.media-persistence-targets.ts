@@ -6,7 +6,10 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { readAgentDatabaseCorruption } from "../state/agent-database-admission.js";
+import {
+  isAgentDatabaseCorruptionLatched,
+  readAgentDatabaseCorruption,
+} from "../state/agent-database-admission.js";
 import { createAgentDatabaseDeletionClassifier } from "../state/agent-deletion-discovery.js";
 import { readAgentDatabaseDeletionSnapshot } from "../state/agent-deletion-journal.read.js";
 import type { AgentDeletionJournalDisposition } from "../state/agent-deletion-journal.types.js";
@@ -324,7 +327,7 @@ export function discoverAgentDatabaseMigrationTargets(params: {
     );
   }
   const admitted = (list: AgentDatabaseMigrationTarget[]) =>
-    list.filter((target) => !readAgentDatabaseCorruption(target.path));
+    list.filter((target) => !isAgentDatabaseCorruptionLatched(target.path));
   return {
     get targets() {
       return admitted(targets);

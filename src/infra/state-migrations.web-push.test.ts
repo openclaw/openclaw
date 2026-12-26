@@ -15,7 +15,6 @@ import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import {
   hashWebPushEndpoint,
-  listWebPushSubscriptions,
   readPersistedVapidKeyPair,
   DEFAULT_WEB_PUSH_VAPID_SUBJECT,
   type VapidKeyPair,
@@ -26,6 +25,7 @@ import {
   WEB_PUSH_VAPID_STATE_KEY,
   type WebPushDatabase,
 } from "./push-web-store.records.js";
+import { listWebPushSubscriptions } from "./push-web-store.test-support.js";
 import {
   detectLegacyStateMigrations,
   runLegacyStateMigrations,

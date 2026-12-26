@@ -7,6 +7,7 @@ import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-ru
 import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -96,14 +97,6 @@ const accessor = await installOperatorRunFixture("scheduled-operator@example.tes
     .mockReset()
     .mockImplementation((params) => runEmbeddedAgentMock(params));
 });
-
-const toolConstructionPlan = {
-  includeBaseCodingTools: false,
-  includeShellTools: false,
-  includeChannelTools: false,
-  includeOpenClawTools: true,
-  includePluginTools: false,
-};
 
 it.each([
   "operator",
@@ -561,7 +554,7 @@ it.each([
         const tools = applyEmbeddedToolGrant(
           await createOpenClawCodingToolsAsync({
             ...toolDefaults,
-            toolConstructionPlan: { ...toolConstructionPlan },
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             config: params.config,
             sessionKey: targetKey,
             sessionId: params.sessionId,
@@ -817,7 +810,7 @@ it.each([
                         const tools = await createOpenClawCodingToolsAsync({
                           ...toolDefaults,
                           ...foreignSession,
-                          toolConstructionPlan: { ...toolConstructionPlan },
+                          toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                           runId: "owner-inspects-foreign-pr",
                           operationalRunInstance: admitted.operationalRunInstance,
                           senderIsOwner: true,

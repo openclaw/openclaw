@@ -18,7 +18,10 @@ import type {
 } from "../config/sessions/session-entry-read-source.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { assertSessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
-import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
+import {
+  prepareSessionStorePointInventory,
+  prepareSessionStoreTargetInventoryRead,
+} from "../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -65,6 +68,9 @@ export type GatewaySessionEntryReadPlan = {
 export async function resolveGatewaySessionStoreTargetInWorker(
   params: GatewaySessionStoreLookupParams & {
     assertActive?: () => void;
+    /** One session a request waits on. Store listings and child entries stay bulk. */
+    pointRead?: true;
+    reuseAdmittedStore?: true;
     signal?: AbortSignal;
     onSelected?: (target: GatewaySessionStoreTargetWithStore) => void;
   },
@@ -186,24 +192,31 @@ async function prepareGatewaySessionStoreReadInWorker(
     ...(parsedAgent && parsedAgent !== agentId ? [parsedAgent] : []),
   ];
   const { candidates, ...inventory } = {
-    ...(
-      await prepareSessionStoreCandidatesInWorker(
-        {
-          config: params.cfg,
-          agentIds,
-          env: { ...(params.env ?? process.env) },
-          captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
-        },
-        undefined,
-        params.signal,
-      )
-    ).inventory!,
+    ...(await prepareSessionStorePointInventory(
+      {
+        config: params.cfg,
+        agentIds,
+        env: { ...(params.env ?? process.env) },
+        captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
+      },
+      {
+        reuseAdmittedStore: params.reuseAdmittedStore,
+        pointRead: params.pointRead,
+        signal: params.signal,
+      },
+    )),
     ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
   };
   const readCustody = retainPlan
     ? candidates.map((candidate) => ({ sourcePath: candidate.path, candidates: [candidate] }))
     : undefined;
-  const inventoryRead = prepareSessionStoreTargetInventoryRead({ ...inventory, candidates });
+  const inventoryRead = prepareSessionStoreTargetInventoryRead(
+    { ...inventory, candidates },
+    undefined,
+    undefined,
+    undefined,
+    params.pointRead,
+  );
   const captured = new Map<
     GatewaySessionStoreRead,
     {
@@ -283,6 +296,7 @@ async function prepareGatewaySessionStoreReadInWorker(
             snapshotFields:
               typeof read.options.projection === "object" ? read.options.projection : undefined,
             env: inventory.env,
+            pointRead: params.pointRead,
           })),
           (loaded) => {
             assertCurrent();

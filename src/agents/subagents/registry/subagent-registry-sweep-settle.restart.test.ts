@@ -203,9 +203,16 @@ it("recovers only the stopped run's saved answer, even after a later turn", () =
       };
       await manager.appendMessageAsync(message);
     }
-    for (const runId of ["completed", "interrupted", "checkpoint"]) {
+    for (const [runId, collect] of [
+      ["completed", false],
+      ["completed", true],
+      ["interrupted", false],
+      ["checkpoint", false],
+    ] as const) {
       const entry = restoredRunningRow({
         runId,
+        collect,
+        expectsCompletionMessage: !collect,
         execution: { status: "running", transcriptTarget: scope },
       });
       const { complete, settled } = settle(entry);
@@ -297,6 +304,7 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: entry.runId,
         entry,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(false);
@@ -329,6 +337,7 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: restored.runId,
         entry: restored,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(false);
@@ -345,6 +354,7 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: restored.runId,
         entry: restored,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(true);

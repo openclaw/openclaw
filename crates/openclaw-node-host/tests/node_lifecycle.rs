@@ -1,12 +1,15 @@
+mod support;
+
 use ed25519_dalek::{Signer, SigningKey};
-use futures_util::{SinkExt, StreamExt};
+
+use futures_util::StreamExt;
 use openclaw_gateway_client::protocol::PROTOCOL_VERSION;
 use openclaw_node_host::{
     ClientError, ClientErrorClass, CommandRuntime, ConnectAuth, IdentityError,
     LifecycleDisconnectReason, LifecycleEvent, NodeClient, NodeClientConfig, NodeConnectOptions,
     NodeLifecycle, ReconnectPolicy,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -14,8 +17,8 @@ use std::{
     },
     time::Duration,
 };
-use tokio::net::TcpListener;
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use support::{accept_node_connect, loopback_listener, send_json};
+use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
 async fn lifecycle_reacquires_each_attempt_delivers_token_and_stops_cleanly() {
@@ -102,19 +105,10 @@ async fn lifecycle_reacquires_each_attempt_delivers_token_and_stops_cleanly() {
 }
 
 async fn gateway_fixture() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"fresh-nonce","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
+        let (mut socket, connect) =
+            accept_node_connect(&listener, "fresh-nonce", 1_700_000_000_123_u64).await;
         assert_eq!(connect["params"]["auth"]["token"], "fresh-token-2");
         send_json(
             &mut socket,
@@ -165,22 +159,4 @@ fn expected_events() -> Vec<LifecycleEvent> {
             drained: true,
         },
     ]
-}
-
-async fn send_json<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>, value: Value)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    socket
-        .send(Message::Text(value.to_string().into()))
-        .await
-        .unwrap();
-}
-
-async fn receive_json<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>) -> Value
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let message = socket.next().await.unwrap().unwrap();
-    serde_json::from_str(message.into_text().unwrap().as_str()).unwrap()
 }

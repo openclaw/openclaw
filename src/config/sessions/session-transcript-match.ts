@@ -1,5 +1,8 @@
 import path from "node:path";
-import type { SessionTranscriptEventMatch } from "../../sessions/transcript-visible-record.js";
+import {
+  matchesCurrentBranchOnly,
+  type SessionTranscriptEventMatch,
+} from "../../sessions/transcript-visible-record.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type {
@@ -60,7 +63,7 @@ export async function findTranscriptEvent(
       );
     } catch (error) {
       if (
-        selection.kind === "canvas-widget" &&
+        matchesCurrentBranchOnly(selection) &&
         isSessionTranscriptProjectionUnavailableError(error)
       ) {
         const { startSessionTranscriptIndexReconcile } =

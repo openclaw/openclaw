@@ -10,7 +10,10 @@ import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import { FailoverError } from "./failover-error.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import { assertModelFallbackTranscriptContinuable } from "./model-fallback-transcript-continuation.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "./model-fallback.types.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  PROVIDER_REFUSAL_FAILOVER_CODE,
+} from "./model-fallback.types.js";
 
 const runIds: string[] = [];
 afterEach(() => {
@@ -94,6 +97,7 @@ it.each([
     await expect(result).rejects.toMatchObject({
       name: "TranscriptContinuationUnsupportedError",
       code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+      cause: expect.objectContaining({ reason: "rate_limit" }),
     });
   } else {
     await expect(result).resolves.toMatchObject({
@@ -114,6 +118,35 @@ it.each([
     });
   }
   expect(run.mock.calls.map(([provider]) => provider)).toEqual(["openai", "anthropic", "google"]);
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps the provider refusal when no backup can continue the transcript", async () => {
+  const runId = registerRun(true);
+  const dispatch = vi.fn();
+  await expect(
+    runWithModelFallback({
+      cfg: undefined,
+      provider: "openai",
+      model: "primary",
+      fallbacksOverride: ["anthropic/cli-backup"],
+      manifestPlugins: [],
+      skipAuthProfileRuntime: true,
+      run: async (provider: string) => {
+        if (provider === "anthropic") {
+          await runCliFallback(runId, dispatch);
+        }
+        return "refused";
+      },
+      classifyResult: () => ({
+        message: "refused by the provider safety filter",
+        reason: "unknown",
+        code: PROVIDER_REFUSAL_FAILOVER_CODE,
+        preserveResultOnExhaustion: true,
+        preserveResultPriority: 100,
+      }),
+    }),
+  ).resolves.toMatchObject({ outcome: "exhausted", provider: "openai", result: "refused" });
   expect(dispatch).not.toHaveBeenCalled();
 });
 

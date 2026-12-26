@@ -33,6 +33,7 @@ export function buildCronFailureRepairBrief(params: {
   runAtMs: number;
   previousFailureAlert?: CronFailureNotificationDelivery;
   terminal?: boolean;
+  checkIds?: string[];
 }): string {
   const { job } = params;
   const error = [params.errorReason ? `cause: ${params.errorReason}` : "", params.error?.trim()]
@@ -50,9 +51,11 @@ export function buildCronFailureRepairBrief(params: {
   );
   return [
     `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
-    params.terminal
-      ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). The user was not alerted; you are their notice.`
-      : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. The user was not alerted.`,
+    params.checkIds
+      ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. ${params.terminal ? "It will not run again. " : ""}Preserve completed work and checkpoints. Only the broken checks need repair.`
+      : params.terminal
+        ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). The user was not alerted; you are their notice.`
+        : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. The user was not alerted.`,
     ...(params.previousFailureAlert
       ? [
           formatCronFailureAlertDeliveryNote(
@@ -68,6 +71,9 @@ export function buildCronFailureRepairBrief(params: {
       maxChars: REPAIR_DEFINITION_MAX_CHARS,
       truncationMarker: " [truncated]",
     }),
+    ...(params.checkIds
+      ? [wrapPromptDataBlock({ label: "Broken checks", text: params.checkIds.join(", ") })]
+      : []),
     wrapPromptDataBlock({
       label: "Last error",
       text: error || "No error text recorded.",
@@ -84,7 +90,7 @@ export function buildCronFailureRepairBrief(params: {
         ]
       : [
           `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
-          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}. The user is not told; if the next run fails too, the scheduler alerts them.`,
+          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}.${params.checkIds ? "" : " The user is not told; if the next run fails too, the scheduler alerts them."}`,
           "3. Otherwise: tell the user in one or two plain sentences what is broken and exactly what you need from them. Do not paste the raw error.",
           "This is the only repair request for this failure streak.",
         ]),

@@ -21,7 +21,6 @@ describe("resolveSidebarSessionSubtitle", () => {
     const params = {
       session: { ...workSession(), hasActiveRun: true, activeRunIds: ["run-1"] },
       hasDisplay: false,
-      displaySubtitle: undefined,
       sidebarLiveActivity: true,
       showPreview: true,
       narrationLine: "Earlier assistant narration",
@@ -192,10 +191,8 @@ describe("resolveSidebarSessionRowSubtitle", () => {
           sidebarAgentsMode,
           sessionsShowPreview,
           sidebarLiveActivity: true,
-          sidebarTools: new Map(),
+          narration: null,
           sessionProjection: { resolveSubtitle: resolveSidebarSessionSubtitle },
-          sidebarNarrationLines: new Map(),
-          sidebarObserverDigests: new Map(),
         },
         row,
       ).subtitle;
