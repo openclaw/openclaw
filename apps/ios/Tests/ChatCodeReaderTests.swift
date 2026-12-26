@@ -78,6 +78,7 @@ private struct ReaderProbeView: View {
 }
 
 @MainActor
+@Suite(.testWaitLimit)
 struct ChatBlockReaderTests {
     private func block(_ code: String, isComplete: Bool, language: String = "json") -> ChatCodeBlock {
         ChatCodeBlock(language: language, code: code, isComplete: isComplete)
@@ -163,6 +164,62 @@ struct ChatBlockReaderTests {
             errorMessage: nil)))
         try await TestWait.state("finished code reached the reader") { reader.item?.block.isComplete == true }
         #expect(reader.item?.block.code == "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}")
+    }
+
+    @Test func `an open block keeps the text of a stopped reply and ignores the next one`() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
+        defer { model.detachTransport() }
+        func write(_ text: String, run: String, _ seq: Int) {
+            model.handleTransportEvent(.agent(.init(runId: run, seq: seq, stream: "assistant", ts: seq, data: [
+                "itemId": .init("cli-assistant:\(run)"), "text": .init(text),
+            ])))
+            model.flushPendingStreamingAssistantDisplay()
+        }
+        func send(_ state: String, _ text: String? = nil, run: String) {
+            model.handleTransportEvent(.chat(.init(
+                runId: run,
+                sessionKey: "main",
+                state: state,
+                message: text.map { .init(["role": "assistant", "content": $0]) },
+                errorMessage: nil)))
+        }
+        let start = "```json\n{\n  \"a\": 1,"
+        send("delta", run: "stopped")
+        write(start, run: "stopped", 2)
+
+        let probe = ReaderProbe()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ReaderProbeView(probe: probe)
+            .modifier(ChatBlockReaderPresenter(viewModel: model)))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await TestWait.state("reader ready") { probe.reader != nil }
+        let reader = try #require(probe.reader)
+        reader.open(
+            self.block("{\n  \"a\": 1,", isComplete: false),
+            from: .init(reply: .init(row: .live, isLatest: true), index: 0),
+            isShort: false)
+        try await TestWait.state("code opened") { window.rootViewController?.presentedViewController != nil }
+
+        send("aborted", start + "\n  \"b\": 2,", run: "stopped")
+        try await TestWait.state("stopped code reached the reader") {
+            reader.item?.block.code.hasSuffix("2,") == true
+        }
+        let stopped = start + "\n  \"b\": 2,\n  \"c\": 3,"
+        send("aborted", stopped, run: "stopped")
+        try await TestWait.state("later text of the same row reached the reader") {
+            reader.item?.block.code.hasSuffix("3,") == true
+        }
+
+        send("delta", run: "next")
+        write(stopped + "\n  \"d\": 4,", run: "next", 2)
+        try await Task.sleep(for: .milliseconds(50))
+        send("final", stopped + "\n  \"d\": 4\n}\n```", run: "next")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.messages.last?.workRunID == "next")
+        #expect(reader.item?.block.code == "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3,")
     }
 
     @Test func `an open sheet follows its own block, not one that starts the same`() {
