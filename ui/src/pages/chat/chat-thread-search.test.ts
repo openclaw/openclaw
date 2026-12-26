@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
@@ -216,4 +216,30 @@ it("searches recovered Markdown with the document rendering budget", () => {
       },
     }),
   ).toHaveLength(1);
+});
+
+describe("recovered command output saved before this wording", () => {
+  const recovered = {
+    role: "custom",
+    customType: "legacy-owed-exec-result:input-1",
+    content:
+      "Command output recovered after restart. The original requester could not be restored, so this output was saved without starting another turn.\n\nExec completed (amber-at, code 0, 4m):\n[build] compiled module_17.ts in 51ms",
+    display: true,
+    timestamp: 1_000,
+  };
+  const noticeTexts = (searchQuery: string) =>
+    buildItems({ searchOpen: true, messages: [recovered], searchQuery }).flatMap((item) =>
+      item.kind === "notice" ? [item.text] : [],
+    );
+
+  it.each(["original requester", "compiled module_17.ts"])(
+    "keeps the notice when Find matches its displayed text: %s",
+    (query) => {
+      expect(noticeTexts(query)).toEqual([expect.stringContaining(query)]);
+    },
+  );
+
+  it("drops the notice when Find matches nothing it shows", () => {
+    expect(noticeTexts("no reply was started")).toEqual([]);
+  });
 });

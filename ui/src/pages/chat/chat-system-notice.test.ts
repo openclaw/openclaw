@@ -470,7 +470,7 @@ it("collapses command output recovered after a restart and keeps it literal", ()
       {
         role: "custom",
         customType: "legacy-owed-exec-result:input-1",
-        content: `Command output recovered after restart. The original requester could not be restored, so this output was saved without starting another turn.\n\n${output}`,
+        content: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n${output}`,
         display: true,
         timestamp: 3000,
       },
@@ -482,7 +482,7 @@ it("collapses command output recovered after a restart and keeps it literal", ()
       kind: "notice",
       label: "Command output recovered after restart",
       collapsedBody: true,
-      text: `The agent didn’t see this output, and no reply was started.\n\n\`\`\`\`text\n${output}\n\`\`\`\``,
+      text: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n\`\`\`\`text\n${output}\n\`\`\`\``,
     },
   ]);
 });

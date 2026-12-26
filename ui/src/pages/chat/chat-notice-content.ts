@@ -115,12 +115,14 @@ function skippedFileNames(text: string) {
 }
 
 function recoveredCommandOutput(text: string): Notice {
-  const intro = "Command output recovered after restart.";
-  const output = text.startsWith(intro) ? text.slice(text.indexOf("\n\n") + 2) : text;
+  const split = text.startsWith("Command output recovered after restart.")
+    ? text.indexOf("\n\n")
+    : -1;
+  const output = formatFencedCodeBlock(split < 0 ? text : text.slice(split + 2), "text");
   return {
     icon: "terminal",
     label: t("chat.systemNotice.recoveredOutput"),
-    text: `${t("chat.systemNotice.recoveredOutputUnseen")}\n\n${formatFencedCodeBlock(output, "text")}`,
+    text: split < 0 ? output : `${text.slice(0, split)}\n\n${output}`,
     collapsedBody: true,
   };
 }

@@ -66,7 +66,6 @@ const catalog = {
       accessChanged:
         "This model doesn’t support the previous access level. OpenClaw switched to {level}.",
       recoveredOutput: "Command output recovered after restart",
-      recoveredOutputUnseen: "The agent didn’t see this output, and no reply was started.",
       recentLabel: "Only recent messages were available",
       recent: "Your full history is saved. Older messages weren’t included in this reply.",
       busy: "Some connected tools are busy. Try your request again in a moment.",
