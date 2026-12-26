@@ -102,6 +102,7 @@ jobs:
 
       - &checkout_harness
         name: Checkout trusted artifact harness
+        if: github.repository != inputs.workflow_repository || inputs.ref != inputs.workflow_sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.workflow_repository }}
@@ -110,13 +111,25 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           # The native artifact entrypoint imports the shared private-plugin policy.
-          sparse-checkout: |
+          sparse-checkout: &harness_paths |
             /.github/actions/setup-playwright-chromium/
             /.github/actions/setup-playwright-webkit/
             /package.json
             /scripts/
             /src/shared/non-packaged-plugin-dirs.ts
           sparse-checkout-cone-mode: false
+      - &materialize_harness
+        name: Materialize trusted artifact harness
+        if: github.repository == inputs.workflow_repository && inputs.ref == inputs.workflow_sha
+        shell: bash
+        env:
+          HARNESS_PATHS: *harness_paths
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$OPENCLAW_TOOLING_SHA"
+          mkdir .release-harness
+          mapfile -t paths < <(printf '%s' "$HARNESS_PATHS")
+          git archive "$OPENCLAW_TOOLING_SHA" -- "${paths[@]#/}" | tar -xf - -C .release-harness
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:
@@ -167,6 +180,7 @@ jobs:
     steps:
       - *checkout_target
       - *checkout_harness
+      - *materialize_harness
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:
