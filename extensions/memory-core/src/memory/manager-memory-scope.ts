@@ -9,6 +9,32 @@ import {
 
 const isSourceScanError = (error: unknown) =>
   error instanceof Error && error.name === "MemorySourceScanError";
+const SCOPE_DISCOVERY_TIMEOUT_MS = 5_000;
+
+export function isMemoryScopeDiscoveryTimeout(error: unknown): boolean {
+  return error instanceof Error && error.name === "MemoryScopeDiscoveryTimeoutError";
+}
+
+async function listWithinDeadline<T>(run: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      run(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error("memory scope discovery timed out");
+          error.name = "MemoryScopeDiscoveryTimeoutError";
+          reject(error);
+        }, SCOPE_DISCOVERY_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 export async function createMemoryScopeMatcher(params: {
   workspaceDir: string;
@@ -20,19 +46,24 @@ export async function createMemoryScopeMatcher(params: {
 }): Promise<(indexedPath: string, size?: number) => boolean> {
   const { workspaceDir, settings } = params;
   const key = (relPath: string) => (process.platform === "win32" ? relPath.toLowerCase() : relPath);
-  const list = (extraPaths: typeof settings.extraPaths) =>
-    (params.files?.listFiles ?? listMemoryFiles)(
-      workspaceDir,
-      extraPaths,
-      settings.multimodal,
-      undefined,
-      settings.excludePaths,
+  const list = (extraPaths: typeof settings.extraPaths): Promise<string[]> =>
+    listWithinDeadline<string[]>(() =>
+      (params.files?.listFiles ?? listMemoryFiles)(
+        workspaceDir,
+        extraPaths,
+        settings.multimodal,
+        undefined,
+        settings.excludePaths,
+      ),
     );
   let listed: string[];
   try {
     listed = await list(settings.extraPaths);
   } catch (error) {
-    if (!settings.extraPaths.length || !isSourceScanError(error)) {
+    if (
+      !settings.extraPaths.length ||
+      !(isSourceScanError(error) || isMemoryScopeDiscoveryTimeout(error))
+    ) {
       throw error;
     }
     const folders = await runWithConcurrency(
@@ -41,7 +72,7 @@ export async function createMemoryScopeMatcher(params: {
         try {
           return await list([entry]);
         } catch (folderError) {
-          if (isSourceScanError(folderError)) {
+          if (isSourceScanError(folderError) || isMemoryScopeDiscoveryTimeout(folderError)) {
             return null;
           }
           throw folderError;

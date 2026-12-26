@@ -51,9 +51,6 @@ import type { MemorySyncOutcome } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
 
 const log = createSubsystemLogger("memory");
-// A local watcher that never reports readiness (for example a watch root the OS will not
-// let us observe) must not hold every default memory search hostage. Wait this long, then
-// keep serving the published index and let the watcher report readiness whenever it can.
 const MEMORY_WATCHER_READY_TIMEOUT_MS = 5_000;
 
 async function waitForMemoryWatcherReady(

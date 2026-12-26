@@ -17,7 +17,7 @@ import {
   runMemoryRecallMetadata,
   runMemoryVectorFallback,
 } from "./manager-cpu-worker-runtime.js";
-import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
+import { createMemoryScopeMatcher, isMemoryScopeDiscoveryTimeout } from "./manager-memory-scope.js";
 import { MemoryProviderLifecycle } from "./manager-provider-lifecycle.js";
 import { isScopeOnlyMismatch } from "./manager-reindex-state.js";
 import type { MemoryRecallData, MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
@@ -162,6 +162,14 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           settings: this.settings,
           files: this.memoryFiles,
           signal: this.cliSignal,
+        }).catch((error: unknown) => {
+          if (!isMemoryScopeDiscoveryTimeout(error)) {
+            throw error;
+          }
+          log.warn(
+            "memory search: scope discovery timed out; returning only verified results (none available)",
+          );
+          return () => false;
         });
         rows = rows.filter((row) => inScope(row.path));
       }

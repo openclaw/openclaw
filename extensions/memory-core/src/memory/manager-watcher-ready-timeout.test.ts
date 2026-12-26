@@ -7,9 +7,16 @@ import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { MemoryIndexManager } from "./manager.js";
 
+type WatcherOptions = {
+  onDirty?: () => void;
+  onChange?: () => Promise<unknown> | undefined;
+  runInBackgroundContext: <T>(run: () => T) => T;
+};
+
 const watcherState = vi.hoisted(() => ({
   warn: vi.fn(),
   pending: [] as Array<() => void>,
+  options: [] as WatcherOptions[],
   closed: 0,
 }));
 
@@ -31,6 +38,9 @@ vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (origina
 // root (for example a macOS TCC-protected extra path) leaves a real worker silent.
 vi.mock("./local-file-watcher.js", () => ({
   LocalMemoryFileWatcher: class {
+    constructor(options: WatcherOptions) {
+      watcherState.options.push(options);
+    }
     start(): Promise<void> {
       return new Promise<void>((resolve) => {
         watcherState.pending.push(resolve);
@@ -53,6 +63,7 @@ describe("memory watcher readiness timeout", () => {
   beforeEach(async () => {
     watcherState.warn.mockReset();
     watcherState.pending.length = 0;
+    watcherState.options.length = 0;
     watcherState.closed = 0;
     state = await createOpenClawTestState({ label: "memory-watcher-ready-timeout" });
     await fs.mkdir(path.join(state.workspaceDir, "memory"));
@@ -81,45 +92,69 @@ describe("memory watcher readiness timeout", () => {
     };
   }
 
-  it("serves the published index after a bounded wait when the watcher never reports ready", async () => {
+  async function openManagerWithReadyWatcher(): Promise<MemoryIndexManager> {
+    const opening = MemoryIndexManager.get({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg: cfg(),
+      agentId: "main",
+    });
+    await vi.waitFor(() => expect(watcherState.pending).toHaveLength(1), { timeout: 10_000 });
+    watcherState.pending.shift()!();
+    return await opening;
+  }
+
+  it("serves a published index after the bounded wait and delivers edits after late readiness", async () => {
+    const seeded = await openManagerWithReadyWatcher();
+    manager = seeded;
+    await fs.writeFile(
+      path.join(state.workspaceDir, "memory", "note.md"),
+      "Friday deploy at noon.",
+    );
+    await seeded.sync({ reason: "initial" });
+    await seeded.close();
+    manager = null;
+    watcherState.warn.mockReset();
+
     const startedAt = Date.now();
     manager = await MemoryIndexManager.get({
       runInBackgroundContext: runInMemoryTestBackgroundContext,
       cfg: cfg(),
       agentId: "main",
     });
-    expect(manager).not.toBeNull();
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_000);
     expect(watcherState.pending).toHaveLength(1);
-    expect(manager!.status().dirty).toBe(true);
+    expect(manager.status().dirty).toBe(true);
     expect(watcherState.warn).toHaveBeenCalledWith(
       expect.stringContaining("did not report ready within 5000ms"),
     );
-    expect(watcherState.warn).toHaveBeenCalledWith(expect.stringContaining(state.path("extra")));
-
-    const content = "Late watcher still serves the published index.";
-    await fs.writeFile(path.join(state.workspaceDir, "memory", "note.md"), content);
-    await manager!.sync({ reason: "initial" });
-    expect(await manager!.search("published index", { minScore: 0 })).toEqual([
-      expect.objectContaining({ snippet: content }),
+    expect(watcherState.warn.mock.calls.join(" ")).not.toContain(state.path("extra"));
+    expect(await manager.search("Friday deploy", { minScore: 0 })).toEqual([
+      expect.objectContaining({ snippet: "Friday deploy at noon." }),
     ]);
-    // Readiness that arrives after the wait still resolves the original start promise.
-    watcherState.pending[0]!();
+
+    watcherState.pending.shift()!();
+    await fs.writeFile(
+      path.join(state.workspaceDir, "memory", "later.md"),
+      "Tuesday rollout follows the late edit.",
+    );
+    const options = watcherState.options.at(-1)!;
+    options.runInBackgroundContext(() => {
+      options.onDirty?.();
+      return options.onChange?.();
+    });
+    await vi.waitFor(
+      async () => {
+        expect(await manager!.search("Tuesday rollout", { minScore: 0 })).toEqual([
+          expect.objectContaining({ snippet: "Tuesday rollout follows the late edit." }),
+        ]);
+      },
+      { timeout: 20_000 },
+    );
   });
 
   it("does not warn when the watcher reports ready in time", async () => {
     const startedAt = Date.now();
-    const opening = MemoryIndexManager.get({
-      runInBackgroundContext: runInMemoryTestBackgroundContext,
-      cfg: cfg(),
-      agentId: "main",
-    }).then((opened) => {
-      manager = opened;
-      return opened;
-    });
-    await vi.waitFor(() => expect(watcherState.pending).toHaveLength(1), { timeout: 10_000 });
-    watcherState.pending[0]!();
-    await opening;
+    manager = await openManagerWithReadyWatcher();
     expect(Date.now() - startedAt).toBeLessThan(4_000);
     expect(watcherState.warn).not.toHaveBeenCalled();
   });

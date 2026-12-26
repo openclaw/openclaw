@@ -24,7 +24,7 @@ import {
   isMemoryEmbeddingOperationError,
 } from "./manager-embedding-errors.js";
 import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
-import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
+import { createMemoryScopeMatcher, isMemoryScopeDiscoveryTimeout } from "./manager-memory-scope.js";
 import {
   canRepairIndexConfiguration,
   isScopeOnlyMismatch,
@@ -470,6 +470,14 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           settings: this.settings,
           files: this.memoryFiles,
           signal: opts?.signal,
+        }).catch((error: unknown) => {
+          if (!isMemoryScopeDiscoveryTimeout(error)) {
+            throw error;
+          }
+          log.warn(
+            "memory search: scope discovery timed out; returning only verified results (none available)",
+          );
+          return () => false;
         });
         const rows = await database.readSourceState({ source: "memory" });
         assertReadOwner();

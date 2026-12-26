@@ -85,3 +85,53 @@ it("keeps indexed notes in scope when one configured folder cannot be listed", a
   ).rejects.toThrow(/abort/i);
   expect(listFiles).toHaveBeenCalledTimes(1);
 });
+
+it("keeps readable folders in scope when one folder's listing stalls", async () => {
+  vi.useFakeTimers();
+  try {
+    const workspaceDir = path.resolve("memory-scope-workspace");
+    const listFiles = vi.fn((_workspace: string, extraPaths?: unknown[]) => {
+      if (extraPaths?.includes("stalled")) {
+        return new Promise<string[]>(() => {});
+      }
+      return Promise.resolve([
+        path.join(workspaceDir, "memory/day.md"),
+        ...(extraPaths?.includes("notes") ? [path.join(workspaceDir, "notes/one.md")] : []),
+      ]);
+    });
+    const pending = createMemoryScopeMatcher({
+      workspaceDir,
+      settings: { extraPaths: ["notes", "stalled"], multimodal: images },
+      files: { listFiles },
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const inScope = await pending;
+    expect(inScope("memory/day.md")).toBe(true);
+    expect(inScope("notes/one.md")).toBe(true);
+    expect(inScope("stalled/one.md")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("rejects with a scope discovery timeout when the workspace listing stalls", async () => {
+  vi.useFakeTimers();
+  try {
+    const workspaceDir = path.resolve("memory-scope-workspace");
+    const listFiles = vi.fn(() => new Promise<string[]>(() => {}));
+    const pending = expect(
+      createMemoryScopeMatcher({
+        workspaceDir,
+        settings: { extraPaths: ["notes", "stalled"], multimodal: images },
+        files: { listFiles },
+      }),
+    ).rejects.toMatchObject({ name: "MemoryScopeDiscoveryTimeoutError" });
+    for (let turn = 0; turn < 4; turn++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    await pending;
+  } finally {
+    vi.useRealTimers();
+  }
+});
