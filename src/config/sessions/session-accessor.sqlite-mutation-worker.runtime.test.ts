@@ -61,6 +61,7 @@ vi.mock("../../state/openclaw-agent-db-lifecycle.js", () => ({
 vi.mock("../../state/openclaw-agent-db-validation-cache.js", () => ({
   getOpenClawAgentDatabaseValidation: () => undefined,
 }));
+// mock-isolation: Observe worker close settlement without opening a real SQLite database.
 vi.mock("../../state/openclaw-agent-db.js", () => {
   const database = { db: { isOpen: true, isTransaction: false } };
   return {
