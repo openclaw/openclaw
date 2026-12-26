@@ -70,6 +70,8 @@ The list shows event IDs, failure reasons, attempts, and ages. `--json` also pri
 
 `list` returns at most 100 events by default. If `openclaw health` reports more failures for that account, an event you are looking for may be missing; raise `--limit` to include it. The limit applies to text and JSON output.
 
+Both commands accept bundled channel IDs regardless of case and resolve aliases such as `imsg` and `teams`. Other ingress plugin IDs keep their supplied spelling and case.
+
 Fix the cause, then queue the event again:
 
 ```bash
