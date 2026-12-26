@@ -196,6 +196,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./voicewake-routing.js").then((module) => module.voicewakeRoutingHandlers),
   voicewake: () => import("./voicewake.js").then((module) => module.voicewakeHandlers),
   web: () => import("./web.js").then((module) => module.webHandlers),
+  "setup-discovery": () =>
+    import("./setup-discovery.js").then((module) => module.setupDiscoveryHandlers),
   "system-agent": () => import("./system-agent.js").then((module) => module.systemAgentHandlers),
   "system-agent-approvals": () =>
     import("./system-agent-approvals.js").then((module) => module.systemAgentApprovalHandlers),

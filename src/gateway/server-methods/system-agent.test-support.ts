@@ -20,6 +20,7 @@ import {
   createSystemAgentPluginMetadataTestSnapshot,
   type SystemAgentPluginMetadataTestSnapshot,
 } from "../../system-agent/system-agent.test-helpers.js";
+import { setupDiscoveryHandlers } from "./setup-discovery.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import {
   greetingMocks,
@@ -32,7 +33,6 @@ import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 export {
   inferenceFallbackMocks,
-  setupInferenceDetectionMocks,
   setupInferenceMocks,
   transcriptStoreMocks,
 } from "./system-agent.mocks.test-support.js";
@@ -62,7 +62,7 @@ let pluginMetadataSnapshot: SystemAgentPluginMetadataTestSnapshot | undefined;
 
 export function systemAgentHandler(method: keyof typeof systemAgentHandlers) {
   const handler = expectDefined(
-    systemAgentHandlers[method],
+    systemAgentHandlers[method] ?? setupDiscoveryHandlers[method],
     `systemAgentHandlers["${method}"] invariant`,
   );
   return (...args: Parameters<typeof handler>) =>

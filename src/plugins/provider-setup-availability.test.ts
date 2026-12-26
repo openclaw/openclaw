@@ -1,9 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { detectAvailableSetupProviderIds } from "./provider-setup-availability.js";
+import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
+import { getPluginCache } from "./plugin-cache.js";
+import { createEmptyPluginMetadataSnapshot } from "./plugin-metadata-empty.test-support.js";
+import {
+  detectAvailableSetupProviderIds,
+  probeSetupProviderChoices,
+} from "./provider-setup-availability.js";
 
-const loadManifestMetadataSnapshot = vi.hoisted(() =>
-  vi.fn(() => ({ manifestRegistry: { plugins: [] } })),
-);
+const loadManifestMetadataSnapshot = vi.hoisted(() => vi.fn());
 const resolveManifestProviderAuthChoices = vi.hoisted(() => vi.fn());
 const enablePluginInConfig = vi.hoisted(() => vi.fn());
 const enablePluginWithCapabilityConsent = vi.hoisted(() => vi.fn());
@@ -20,6 +24,7 @@ vi.mock("./providers.runtime.js", () => ({ resolvePluginProvidersCore }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  loadManifestMetadataSnapshot.mockReturnValue(createEmptyPluginMetadataSnapshot());
   resolveManifestProviderAuthChoices.mockReturnValue([
     {
       pluginId: "ollama",
@@ -40,6 +45,31 @@ it("does not execute a discovery runtime that needs capability consent", async (
   await expect(detectAvailableSetupProviderIds({ config })).resolves.toEqual(new Set());
   expect(resolvePluginProvidersCore).not.toHaveBeenCalled();
   expect(config.plugins.entries.ollama.enabled).toBe(false);
+});
+
+it("keeps each discovery callback in its own inventory and operation cache", async () => {
+  const outerCache = getPluginCache();
+  const outerSnapshot = getCurrentPluginMetadataSnapshot();
+  async function checkScope(workspaceDir: string, nested?: () => Promise<void>) {
+    const metadataSnapshot = createEmptyPluginMetadataSnapshot(workspaceDir);
+    const parent = getPluginCache();
+    const results = await probeSetupProviderChoices(
+      { config: {}, choices: resolveManifestProviderAuthChoices(), metadataSnapshot, workspaceDir },
+      async () => {
+        const cache = getPluginCache();
+        expect(cache).not.toBe(parent);
+        await nested?.();
+        expect(getPluginCache()).toBe(cache);
+        expect(getCurrentPluginMetadataSnapshot({ workspaceDir })).toBe(metadataSnapshot);
+        expect(getCurrentPluginMetadataSnapshot({ workspaceDir: "other" })).toBeUndefined();
+        return workspaceDir;
+      },
+    );
+    expect(results).toEqual([workspaceDir]);
+  }
+  await checkScope("first", () => checkScope("second"));
+  expect(getPluginCache()).toBe(outerCache);
+  expect(getCurrentPluginMetadataSnapshot()).toBe(outerSnapshot);
 });
 
 it("omits a setup choice whose runtime provider is missing", async () => {
