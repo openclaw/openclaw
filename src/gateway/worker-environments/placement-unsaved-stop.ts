@@ -91,10 +91,6 @@ export async function discardUnsavedDeviceWorkspace(
     ) {
       return undefined;
     }
-    const reclaimed = await releaseUnsavedPlacement(deps, placement.sessionId);
-    await environments.reclaim(placement.environmentId).catch((error: unknown) => {
-      log.warn(`Device worker cleanup will retry: ${boundedWorkerError(error)}`);
-    });
     await recovery
       .reportFailure(boundedWorkerError(params.error), {
         directory: placement.remoteWorkspaceDir,
@@ -103,6 +99,10 @@ export async function discardUnsavedDeviceWorkspace(
       .catch((error: unknown) => {
         log.warn(`Unsaved workspace notice failed: ${boundedWorkerError(error)}`);
       });
+    const reclaimed = await releaseUnsavedPlacement(deps, placement.sessionId);
+    await environments.reclaim(placement.environmentId).catch((error: unknown) => {
+      log.warn(`Device worker cleanup will retry: ${boundedWorkerError(error)}`);
+    });
     return reclaimed;
   });
 }

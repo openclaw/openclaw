@@ -320,22 +320,6 @@ describe("Windows-selected quiescence controller contracts", () => {
     await f.owner.close();
   });
 
-  it("replaces a lock left by a crashed Gateway, but not one from the running Gateway", async () => {
-    const f = fixture();
-    const next = { ...acquire, nonce: "b".repeat(32) };
-    f.owner.gatewayBootId = "boot-one";
-    await f.execute(acquire);
-    await expect(f.execute(next)).rejects.toThrow("lease is already active");
-
-    f.owner.gatewayBootId = "boot-two";
-    await expect(f.execute(next)).resolves.toBe("quiesced " + next.nonce + "\n");
-    await expect(f.execute(renew)).rejects.toThrow("no longer active");
-    await expect(f.execute(acquire)).rejects.toThrow("lease is already active");
-
-    await f.execute({ ...release, nonce: next.nonce });
-    await f.owner.close();
-  });
-
   it("joins exact-nonce standalone recovery cleanup before releasing dead-helper custody", async () => {
     const f = fixture();
     const cleanupGate = createEnteredGate();

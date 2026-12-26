@@ -13,15 +13,13 @@ import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import type { WorkerTunnelManager } from "./tunnel.js";
+import { waitForPendingWorkerResult } from "./worker-turn-admission.js";
 import { gitInit } from "./workspace-recovery.test-support.js";
 
 support.setupWorkerEnvironmentServiceSuite();
 
-async function pairedDevice(
-  options: { offline?: boolean; executionMode?: "remote-exec" | "worker-turn" } = {},
-) {
+async function pairedDevice(options: { offline?: boolean } = {}) {
   const { stateDb: database, store, root } = support.testState;
-  const executionMode = options.executionMode ?? "remote-exec";
   await gitInit(root);
   const placements = createWorkerSessionPlacementStore({ database });
   const harness = await createHarness(database, placements, {
@@ -38,7 +36,7 @@ async function pairedDevice(
     environmentId,
     providerId: "device",
     profileId: "device:node-1",
-    profileSnapshot: { settings: { deviceId: "node-1" }, executionMode },
+    profileSnapshot: { settings: { deviceId: "node-1" }, executionMode: "remote-exec" },
     provisionOperationId: `provision:${environmentId}`,
   });
   await store.transition({ environmentId, from: "requested", to: "provisioning" });
@@ -63,7 +61,7 @@ async function pairedDevice(
   const active = await seedActivePlacement(placements, {
     environmentId,
     ownerEpoch: attached.ownerEpoch,
-    executionMode,
+    executionMode: "remote-exec",
   });
   if (active.state !== "active") {
     throw new Error("Expected active placement");
@@ -138,27 +136,42 @@ it.each([{ offline: false }, { offline: true }])(
   },
 );
 
-it.each([
-  { executionMode: "remote-exec", restarted: true },
-  { executionMode: "worker-turn", restarted: false },
-] as const)(
-  "stops a chat whose turn left a save the offline device cannot finish ($executionMode, restarted: $restarted)",
-  async ({ executionMode, restarted }) => {
-    const device = await pairedDevice({ offline: true, executionMode });
-    const { harness, placements, active } = device;
-    const claim = await placements.claimTurn(placementClaim(active, "unfinished-turn"));
-    await placements.markWorkspaceResultPending(claim);
-    await placements.handoffWorkspaceResultRecovery(claim);
-    if (restarted) {
-      await placements.clearLocalTurnClaimsAfterRestartAsync();
-    }
+async function leaveSaveFromBeforeRestart({ placements, active }: PairedDevice) {
+  const claim = await placements.claimTurn(placementClaim(active, "unfinished-turn"));
+  await placements.markWorkspaceResultPending(claim);
+  await placements.handoffWorkspaceResultRecovery(claim);
+  await placements.clearLocalTurnClaimsAfterRestartAsync();
+}
 
-    await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
+it("stops a chat whose save from before a restart the offline device cannot finish", async () => {
+  const device = await pairedDevice({ offline: true });
+  await leaveSaveFromBeforeRestart(device);
 
-    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expectFilesDiscarded(device);
-  },
-);
+  await expect(device.harness.service.reclaim(REQUEST)).resolves.toMatchObject({
+    state: "reclaimed",
+  });
+
+  expect(await device.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  expectFilesDiscarded(device);
+});
+
+it("lets the next message run when a save from before a restart cannot finish", async () => {
+  const device = await pairedDevice();
+  await leaveSaveFromBeforeRestart(device);
+
+  await waitForPendingWorkerResult({
+    placements: device.placements,
+    environments: device.service,
+    sessionId: REQUEST.sessionId,
+  });
+
+  expect(await device.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  expect(device.placements.get(REQUEST.sessionId)).toMatchObject({
+    state: "active",
+    turnClaim: null,
+  });
+  expectFilesStay(device);
+});
 
 it("keeps the files of an idle chat that cannot be saved until someone stops it", async () => {
   const device = await pairedDevice();

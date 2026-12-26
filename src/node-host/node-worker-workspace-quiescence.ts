@@ -48,7 +48,6 @@ type LeaseContext = {
 type Lease = {
   key: string;
   nonce: string;
-  gatewayBootId?: string;
   context: LeaseContext;
   child: ChildProcess;
   identity?: NodeWorkerProcessIdentity;
@@ -68,7 +67,6 @@ type Lease = {
 };
 
 export class NodeWorkerWorkspaceQuiescence {
-  gatewayBootId?: string;
   private readonly leases = new Map<string, Lease>();
   private idle?: Lease;
   private readonly controls = new Map<Promise<void>, number>();
@@ -107,9 +105,7 @@ export class NodeWorkerWorkspaceQuiescence {
       if (
         lease &&
         lease.nonce !== operation.nonce &&
-        (lease.exited ||
-          (!lease.acknowledged && lease.acquisitionWaiters === 0) ||
-          (lease.gatewayBootId && lease.gatewayBootId !== this.gatewayBootId))
+        (lease.exited || (!lease.acknowledged && lease.acquisitionWaiters === 0))
       ) {
         await observe(this.release(lease));
         lease = this.leases.get(key);
@@ -249,7 +245,6 @@ export class NodeWorkerWorkspaceQuiescence {
       key,
       context,
       nonce: operation.nonce,
-      gatewayBootId: this.gatewayBootId,
       child,
       identity: idle?.identity,
       done: idle?.done ?? done.promise,

@@ -23,6 +23,7 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { abandonUnsavedDeviceResult } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
@@ -95,6 +96,15 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         if (current.state === "draining") {
           return current;
         }
+        await abandonUnsavedDeviceResult({
+          placements,
+          environments,
+          sessionId: current.sessionId,
+          assertCurrent: () => {
+            assertCurrent?.();
+            beforeDrain?.assertCurrent?.();
+          },
+        });
         let draining: WorkerDispatchPlacement;
         try {
           draining = await placements.startDrain(

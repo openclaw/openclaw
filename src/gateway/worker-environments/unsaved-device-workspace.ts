@@ -72,3 +72,32 @@ export async function hasAppliedWorkspaceSave(
 ): Promise<boolean> {
   return Boolean((await placements.loadWorkspaceReconciliation(pending))?.appliedManifestRef);
 }
+
+export async function abandonUnsavedDeviceResult(params: {
+  placements: Pick<
+    WorkerSessionPlacementStore,
+    "readProjection" | "loadWorkspaceReconciliation" | "abandonWorkspaceResult"
+  >;
+  environments: { get: (environmentId: string) => WorkerEnvironmentRecord | undefined };
+  sessionId: string;
+  assertCurrent?: () => void;
+}): Promise<boolean> {
+  const facts = await params.placements.readProjection([params.sessionId], { current: true });
+  const placement = facts.placements.get(params.sessionId);
+  const pending = facts.pendingResults.get(params.sessionId);
+  if (
+    !pending ||
+    placement?.state !== "active" ||
+    placement.turnClaim ||
+    !holdsUnsavedDeviceWorkspace(
+      params.environments.get(placement.environmentId),
+      placement,
+      pending,
+    ) ||
+    (await hasAppliedWorkspaceSave(params.placements, pending))
+  ) {
+    return false;
+  }
+  await params.placements.abandonWorkspaceResult(pending, params.assertCurrent);
+  return true;
+}

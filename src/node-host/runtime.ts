@@ -726,11 +726,8 @@ export async function prepareNodeHostRuntime(params?: {
         localAgentSessionConfig: () =>
           resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
-        updateGatewayConnection(connection?: NodeWorkerTransferGateway & { bootId?: string }) {
+        updateGatewayConnection(connection?: typeof gatewayConnection) {
           gatewayConnection = connection;
-          if (connection && workerWorkspace) {
-            workerWorkspace.quiescence.gatewayBootId = connection.bootId;
-          }
         },
         close(): Promise<void> {
           if (closePromise) {

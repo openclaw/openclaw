@@ -171,11 +171,7 @@ export function workerDisappearanceError(
 export async function reportPendingWorkspaceResultFailure(params: {
   placements: Pick<
     WorkerDispatchPlacementStore,
-    | "readProjection"
-    | "loadWorkspaceReconciliation"
-    | "failWorkspaceResultAndReleaseTurn"
-    | "abandonWorkspaceResult"
-    | "cancelWorkspaceResultAndReleaseTurn"
+    "readProjection" | "loadWorkspaceReconciliation" | "failWorkspaceResultAndReleaseTurn"
   >;
   environments: Pick<WorkerDispatchEnvironmentService, "get">;
   pending: WorkerWorkspacePendingResult;
@@ -212,7 +208,6 @@ export async function reportPendingWorkspaceResultFailure(params: {
     : error;
   const unsaved =
     !reject &&
-    placement.state === "active" &&
     !facts.moves.has(pending.sessionId) &&
     holdsUnsavedDeviceWorkspace(environments.get(placement.environmentId), placement, pending) &&
     !(await hasAppliedWorkspaceSave(placements, pending));
@@ -224,17 +219,6 @@ export async function reportPendingWorkspaceResultFailure(params: {
   } finally {
     if (reject) {
       await placements.failWorkspaceResultAndReleaseTurn(pending, failure, recovery.assertCurrent);
-    } else if (unsaved) {
-      const claim = projectPlacementTurnClaim(placement);
-      if (!claim) {
-        await placements.abandonWorkspaceResult(pending, recovery.assertCurrent);
-      } else if (claim.claimId === pending.claimId) {
-        await placements.cancelWorkspaceResultAndReleaseTurn(
-          claim,
-          { reason: "save-failed" },
-          recovery.assertCurrent,
-        );
-      }
     }
   }
 }
