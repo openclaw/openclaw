@@ -413,6 +413,34 @@ describe("native inference context", () => {
     }
   });
 
+  it("charges the sampled context to the snapshot budget after a continuation", async () => {
+    const context = createCodexInferenceContext(() => {});
+    onTestFinished(() => context.close());
+    const { signal } = new AbortController();
+    const assertCurrent = () => {};
+    const dispatch = createCodexInferenceDispatch({ context, assertCurrent });
+    const text = "x".repeat(256 * 1024);
+    for (let index = 0; index < 65; index += 1) {
+      const threadId = `thread-${index}`;
+      const parent = await context.register({ threadId, text, signal, assertCurrent });
+      for (const extra of [{}, { previous_response_id: "r1" }]) {
+        const bytes = Buffer.from(
+          JSON.stringify({ ...request(threadId, parent.generation), ...extra }),
+        );
+        (await dispatch.prepare(bytes, "/responses", {}, signal, "websocket")).release();
+      }
+      (await context.register({ threadId, text: "newer", signal, assertCurrent })).release();
+    }
+    const forkedText = async (sourceThreadId: string) => {
+      const fork = await forkContext(context, { sourceThreadId });
+      const { body } = context.prepare({ ...request("fork", fork.generation), input: [] });
+      fork.release();
+      return body.input;
+    };
+    expect(await forkedText("thread-64")).toEqual([contextMessage(text)]);
+    expect(await forkedText("thread-0")).toEqual([contextMessage("newer")]);
+  });
+
   it("keeps inherited declarations charged across successive continuations", async () => {
     const { context, register, prepare } = fixture();
     const parent = await register("private");
@@ -481,10 +509,11 @@ describe("native inference context", () => {
     const item = (content: string): JsonObject => ({ type: "message", role: "user", content });
     const base = item("native base");
     const added = (text: string): JsonObject => contextMessage(text);
-    const wireFixture = async (text: string) => {
+    const prewarm = { request_kind: "prewarm", [CODEX_INFERENCE_GENERATION_KEY]: null };
+    const wireFixture = async (text: string, unregistered = false) => {
       const { context, register } = fixture();
       const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
-      let registration = await register(text);
+      let registration = await register(text, unregistered ? "other" : "root");
       const send = async (
         input: JsonObject[] | string,
         extra: JsonObject = {},
@@ -540,67 +569,42 @@ describe("native inference context", () => {
       expect(await send([item("x")], { previous_response_id: "r4" })).toEqual([item("x")]);
     });
 
-    it("sends context after an unadmitted prewarm and keeps that position", async () => {
-      const { send, nextTurn } = await wireFixture("A");
-      const prewarm = { request_kind: "prewarm", [CODEX_INFERENCE_GENERATION_KEY]: null };
-      await send([base, item("old")]);
-      await nextTurn("A");
-      const restored = [base, item("old"), item("answer")];
-      expect(await send(restored, { generate: false }, prewarm)).toEqual(restored);
-      expect(await send([item("new")], { previous_response_id: "warm" })).toEqual([
-        added("A"),
-        item("new"),
-      ]);
-      expect(await send([item("tool")], { previous_response_id: "r1" })).toEqual([item("tool")]);
-      expect(await send([...restored, item("new"), item("tool")])).toEqual([
-        ...restored,
-        added("A"),
-        item("new"),
-        item("tool"),
-      ]);
-    });
-
-    it("refuses compaction that would continue a chain carrying context", async () => {
-      const { send } = await wireFixture("A");
-      const compaction = { request_kind: "compaction" };
-      const trigger = item("compact");
-      await send([base]);
-      await expect(
-        send([trigger], { previous_response_id: "r1" }, compaction),
-      ).rejects.toBeInstanceOf(CodexInferenceReplayError);
-      expect(await send([base, trigger], {}, compaction)).toEqual([base, trigger]);
-    });
-
-    it("appends context to a fork when the sampled position is unknown", async () => {
-      const { context, send } = await wireFixture("A");
-      await send([item("one")], { previous_response_id: "warm" });
-      const fork = await forkContext(context);
-      const input = [base, item("one"), item("side question")];
-      expect(await send(input, {}, {}, "fork", fork.generation)).toEqual([...input, added("A")]);
-    });
-
-    it.each([
-      { continued: false, registered: "A", minimum: "1.0" },
-      { continued: false, registered: "B", minimum: "1" },
-      { continued: true, registered: "B", minimum: "1.0" },
-    ])(
-      "forks the sampled context at its sampled position (%j)",
-      async ({ continued, registered, minimum }) => {
-        const { context, send, nextTurn } = await wireFixture("A");
-        const declaration = `{"type":"additional_tools","tools":[{"minimum":${minimum}}]}`;
-        const encoded = (input: JsonObject[]) =>
-          `[${declaration},${JSON.stringify(input).slice(1)}`;
-        await send(encoded([base]));
-        if (continued) {
-          await send([item("tool")], { previous_response_id: "r1" });
+    it.each(["before", "after"])(
+      "replays the first request in full when prewarm runs %s registration",
+      async (order) => {
+        const { context, send, nextTurn } = await wireFixture("A", order === "before");
+        const history = [base, item("old")];
+        await send(history, { generate: false }, prewarm);
+        if (order === "before") {
+          await nextTurn("A");
         }
-        await nextTurn(registered);
+        await expect(send([item("new")], { previous_response_id: "warm" })).rejects.toBeInstanceOf(
+          CodexInferenceReplayError,
+        );
+        const first = [...history, item("new")];
+        expect(await send(first)).toEqual([...first, added("A")]);
+        await send([item("tool")], { previous_response_id: "r1" });
+        const next = [...first, added("A"), item("tool"), item("later")];
+        expect(await send([...first, item("tool"), item("later")])).toEqual(next);
         const fork = await forkContext(context);
-        const rebuilt = [JSON.parse(declaration), base, item("tool"), item("side question")];
-        const sent = await send(rebuilt, {}, {}, "fork", fork.generation);
-        expect(sent).toEqual([...rebuilt.slice(0, 2), added("A"), ...rebuilt.slice(2)]);
+        const question = [...first, item("tool"), item("later"), item("side question")];
+        expect(await send(question, {}, {}, "fork", fork.generation)).toEqual([
+          ...next,
+          item("side question"),
+        ]);
       },
     );
+
+    it("does not mistake an earlier turn's chain for a resumed thread's prewarm", async () => {
+      const { send, nextTurn } = await wireFixture("A");
+      const history = [base, item("old")];
+      await send(history);
+      await send(history, { generate: false }, prewarm);
+      await nextTurn("A");
+      await expect(send([item("new")], { previous_response_id: "warm" })).rejects.toBeInstanceOf(
+        CodexInferenceReplayError,
+      );
+    });
 
     it("reuses the parent's sent prefix in a fork, also after a continuation", async () => {
       const { context, send } = await wireFixture("A");

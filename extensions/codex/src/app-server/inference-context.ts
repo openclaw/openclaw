@@ -21,13 +21,8 @@ const JSON_ARRAY_START = "[".charCodeAt(0);
 export type CodexInferenceStreamParams = Parameters<
   NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>
 >[0]["streamParams"];
-type ContextPlacement = {
-  text?: string;
-  offset: number;
-  index?: number;
-  digest: string;
-  sent: boolean;
-};
+type ContextPlacement = { textDigest: string; prefixDigest: string; offset: number; index: number };
+type SampledContext = { text: string; index: number };
 type PlacementOwner = { placement?: ContextPlacement };
 type PreparedPrefix = PlacementOwner & { text: string };
 type CarriedBytes = Partial<Record<(typeof RETAINED_FIELDS)[number], number>>;
@@ -45,7 +40,7 @@ const retained = defineCodexBuildState("openclaw.codexPreparedRequests", () => (
       bytes: number;
       carriedBytes?: CarriedBytes;
       raw?: RawSnapshot;
-      placement?: ContextPlacement;
+      context?: SampledContext;
     }
   >(),
   bytes: 0,
@@ -67,7 +62,7 @@ function retainRequest(
   body: JsonObject,
   wireBytes: number,
   projection?: RequestProjection,
-  placement?: ContextPlacement,
+  context?: SampledContext,
 ) {
   const continuation = body.previous_response_id != null;
   const previous = continuation ? retained.requests.get(prefix) : undefined;
@@ -79,7 +74,7 @@ function retainRequest(
   const snapshot: JsonObject = {};
   let raw: RawSnapshot | undefined;
   let carriedBytes: CarriedBytes | undefined;
-  let bytes = wireBytes;
+  let bytes = wireBytes + (context?.text.length ?? 0) * 2;
   let retainsWire = false;
   let decodedBytes = 0;
   for (const key of RETAINED_FIELDS) {
@@ -133,7 +128,7 @@ function retainRequest(
   while (retained.bytes + bytes > MAX_RETAINED_REQUEST_BYTES) {
     forgetRequest(retained.requests.keys().next().value);
   }
-  retained.requests.set(prefix, { body: snapshot, bytes, carriedBytes, raw, placement });
+  retained.requests.set(prefix, { body: snapshot, bytes, carriedBytes, raw, context });
   retained.bytes += bytes;
 }
 
@@ -143,56 +138,26 @@ const contextItem = (text: string): JsonObject => ({
   content: [{ type: "input_text", text }],
 });
 
-type NativeInput = { raw: Buffer; count: number };
-
-function readNativeInput(body: JsonObject, projection?: RequestProjection): NativeInput {
-  const raw = projection
-    ? projection.readField("input")
-    : body.input !== undefined && Buffer.from(JSON.stringify(body.input));
-  const count = projection?.inputCount ?? (Array.isArray(body.input) ? body.input.length : 0);
-  return { raw: raw || Buffer.from("[]"), count };
-}
-
-const digestInput = (raw: Buffer, offset: number) =>
-  createHash("sha256").update(raw.subarray(0, offset)).digest("base64url");
-
-function endPlacement({ raw, count }: NativeInput): ContextPlacement {
-  const offset = raw.length - 1;
-  return { offset, index: count, digest: digestInput(raw, offset), sent: false };
-}
+const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("base64url");
 
 function placeContext(
-  owner: PlacementOwner,
-  text: string,
-  readInput: () => NativeInput,
-  continuation: boolean,
-): ContextPlacement | undefined {
-  const placed = owner.placement;
-  if (continuation && placed?.sent) {
-    if (placed.text === text) {
-      return undefined;
-    }
-    throw new CodexInferenceReplayError();
+  placed: ContextPlacement | undefined,
+  textDigest: string,
+  count: number,
+  raw?: Buffer,
+): ContextPlacement {
+  if (
+    placed?.index &&
+    placed.textDigest === textDigest &&
+    raw &&
+    placed.offset < raw.length &&
+    digest(raw.subarray(0, placed.offset)) === placed.prefixDigest
+  ) {
+    return placed;
   }
-  if (!text) {
-    owner.placement = undefined;
-    return undefined;
-  }
-  if (continuation) {
-    owner.placement = { offset: 0, digest: "", ...placed, text, sent: true };
-    return { ...owner.placement, offset: 1, index: 0 };
-  }
-  const input = readInput();
-  if (input.raw[0] !== JSON_ARRAY_START) {
-    throw new Error("Codex inference request has invalid input for parent-local context");
-  }
-  const kept =
-    placed &&
-    (placed.text ?? text) === text &&
-    placed.offset < input.raw.length &&
-    digestInput(input.raw, placed.offset) === placed.digest;
-  owner.placement = { ...(kept ? placed : endPlacement(input)), text, sent: true };
-  return owner.placement;
+  const offset = raw ? raw.length - 1 : 0;
+  const prefixDigest = raw ? digest(raw.subarray(0, offset)) : "";
+  return { textDigest, prefixDigest, offset, index: count };
 }
 
 type Registration = PlacementOwner & {
@@ -352,9 +317,9 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       }
       return this.register({
         threadId: params.threadId,
-        text: request ? (request.placement?.text ?? "") : prefix.text,
+        text: request ? (request.context?.text ?? "") : prefix.text,
         forkPrefix,
-        forkIndex: request?.placement?.index,
+        forkIndex: request?.context?.index,
         retainPrefix: false,
         denyToolCalls: true,
         signal: params.signal,
@@ -378,9 +343,9 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       const kind = metadata.requestKind;
       const registration = metadata.threadId ? roots.get(metadata.threadId) : undefined;
       const owner = (metadata.threadId && prefixes.get(metadata.threadId)) || registration;
-      let continuation = envelope.previous_response_id != null;
+      const continuation = envelope.previous_response_id != null;
       if (!requireAdmission && (child || kind === "compaction" || kind === "memory")) {
-        if (continuation && owner?.placement?.sent) {
+        if (continuation && owner?.placement) {
           throw new CodexInferenceReplayError();
         }
         return { body: envelope, assertCurrent: assertOpen, signal: undefined };
@@ -399,7 +364,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         generation == null
       ) {
         if (owner) {
-          owner.placement = endPlacement(readNativeInput(envelope, projection));
+          owner.placement = undefined;
         }
         return { body: envelope, assertCurrent: assertOpen, signal: undefined };
       }
@@ -438,7 +403,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         ) {
           preparedBody = { ...body };
           delete preparedBody.previous_response_id;
-          continuation = false;
           for (const key of ["instructions", "tools", "input"]) {
             delete preparedBody[key];
           }
@@ -478,26 +442,33 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         }
       }
       const retainedBody = preparedBody;
+      const { text } = registration;
+      const holder = owner ?? registration;
       let insertion: CodexInferenceInputInsertion | undefined;
       if (kind !== "compaction") {
-        const rawProjection = prefix ? undefined : projection;
-        const placement = placeContext(
-          owner ?? registration,
-          registration.text,
-          () => readNativeInput(retainedBody, rawProjection),
-          continuation,
-        );
-        if (placement) {
-          const item = contextItem(registration.text);
-          const { offset, index } = placement;
-          if (rawProjection?.readField("input")) {
-            const before = index ? "," : "";
-            const after = !index && rawProjection.inputCount > 0 ? "," : "";
-            insertion = { offset, value: before + JSON.stringify(item) + after };
+        const textDigest = text && digest(text);
+        if (retainedBody.previous_response_id != null) {
+          if ((holder.placement?.textDigest ?? "") !== textDigest) {
+            throw new CodexInferenceReplayError();
+          }
+        } else if (!text) {
+          holder.placement = undefined;
+        } else {
+          const raw = prefix ? undefined : projection?.readField("input");
+          const input = raw ? raw[0] === JSON_ARRAY_START && [] : (retainedBody.input ?? []);
+          if (!Array.isArray(input)) {
+            throw new Error("Codex inference request has invalid input for parent-local context");
+          }
+          const count = raw ? (projection?.inputCount ?? 0) : input.length;
+          const placement = placeContext(holder.placement, textDigest, count, raw);
+          placement.index = registration.forkIndex ?? placement.index;
+          holder.placement = placement;
+          const item = contextItem(text);
+          if (raw) {
+            const { offset, index } = placement;
+            insertion = { offset, value: (index ? "," : "") + JSON.stringify(item) };
           } else {
-            const input = Array.isArray(retainedBody.input) ? retainedBody.input : [];
-            const at = continuation ? 0 : (registration.forkIndex ?? index ?? input.length);
-            preparedBody = { ...retainedBody, input: input.toSpliced(at, 0, item) };
+            preparedBody = { ...retainedBody, input: input.toSpliced(placement.index, 0, item) };
           }
         }
       }
@@ -515,7 +486,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
                 retainedBody,
                 bytes,
                 prefix ? undefined : projection,
-                owner?.placement,
+                text && holder.placement ? { text, index: holder.placement.index } : undefined,
               )
           : undefined,
       };
