@@ -1325,6 +1325,28 @@ describe("sidebar projection memo", () => {
     },
   );
 
+  it("keeps a visited off-page live chat when an unused cached copy is cleared", async () => {
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      session(`alpha-${String(index).padStart(2, "0")}`, { category: "Alpha" }),
+    );
+    const { sidebar } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    for (const index of [0, 19, 0]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[index]!.key });
+    }
+    const shown = () =>
+      [
+        ...sidebar.querySelectorAll('[data-session-section="category:Alpha"] [data-session-key]'),
+      ].map((row) => row.getAttribute("data-session-key"));
+    const visited = [...rows.slice(0, 15), rows[19]!].map((row) => row.key);
+    expect(shown()).toEqual(visited);
+
+    owner.clearSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(visited);
+  });
+
   it("shows a cached chat that an off-page chat displaced on load", async () => {
     const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
       selected: 19,

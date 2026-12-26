@@ -196,7 +196,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   clearSidebarSnapshot(): void {
-    this.sessionProjection.resetMembership();
+    // Also called while the list is live, whose pages must stay.
+    if (this.sidebarSnapshot) {
+      this.sessionProjection.resetMembership();
+    }
     this.sidebarSnapshot = null;
     this.sidebarPluginSnapshot = null;
     this.sessionProjection.children.restore([]);
