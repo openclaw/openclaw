@@ -328,6 +328,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         omitProcessLocalServiceEnv(process.env),
         omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
       ),
+      ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
     runtime,

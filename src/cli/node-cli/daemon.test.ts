@@ -315,6 +315,7 @@ describe("runNodeDaemonInstall", () => {
     [undefined, "/managed/wrapper"],
     ["", "/managed/wrapper"],
     ["/invoked/wrapper", "/managed/wrapper"],
+    ["./relative/wrapper", undefined],
     [undefined, undefined],
   ])("selects wrapper %s with managed wrapper %s", async (wrapper, managed) => {
     vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
@@ -340,6 +341,9 @@ describe("runNodeDaemonInstall", () => {
       );
     }
     expect(installedPlan().env.OPENCLAW_WRAPPER).toBe(selected);
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      selected ? path.resolve(selected) : undefined,
+    );
   });
 
   it.each([undefined, "fixture-secret"])(
