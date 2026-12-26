@@ -90,6 +90,27 @@ it("hands off one connection, initial history, and ordered events without loss o
   expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
 });
 
+it("releases the early buffer without restarting an adopted handshake", async () => {
+  const { socket, connect } = await handshake();
+  const onHello = vi.fn();
+  expect(boot.adopt({ ...options, clientName: "openclaw-control-ui", onHello })).toBe(boot.client);
+  await vi.advanceTimersByTimeAsync(32_000);
+  expect(socket.lastClose).toBeNull();
+  expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledOnce();
+  expect(wsInstances).toHaveLength(1);
+  expect(socket.sent).toHaveLength(1);
+});
+
+it("retires the early socket when the adopting client is not the Control UI", () => {
+  expect(boot.adopt({ ...options, clientName: "openclaw-ios" })).toBeNull();
+  expect(wsInstances[0]?.readyState).toBe(3);
+});
+
 it("delivers hello once when it arrives during adoption", async () => {
   const connection = await handshake();
   const onHello = vi.fn();
