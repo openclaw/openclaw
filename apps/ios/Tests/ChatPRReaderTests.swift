@@ -6,6 +6,7 @@ import UIKit
 @MainActor
 struct ChatPRReaderTests {
     private final class Transport: ChatPRReaderTransport, @unchecked Sendable {
+        var refreshes: [Bool] = []
         var overview: @Sendable (String) async throws -> Data? = { Transport.overview($0) }
         var checks: @Sendable (String) async throws -> Data? = { Transport.checks($0) }
         var picture: @Sendable (String) async throws -> Data? = { _ in nil }
@@ -21,8 +22,9 @@ struct ChatPRReaderTests {
             Data(#"{"url":"\#(url)","checks":{"total":1,"items":[{"name":"build","state":"success"}]}}"#.utf8)
         }
 
-        func pullRequestOverview(url: String, sessionKey _: String, refresh _: Bool) async throws -> Data? {
-            try await self.overview(url)
+        func pullRequestOverview(url: String, sessionKey _: String, refresh: Bool) async throws -> Data? {
+            self.refreshes.append(refresh)
+            return try await self.overview(url)
         }
 
         func pullRequestChecks(url: String, sessionKey _: String) async throws -> Data? {
@@ -129,6 +131,7 @@ struct ChatPRReaderTests {
         #expect(entry.pullRequest?.details?.checks?.passed == (revision == "a1" ? 1 : nil))
         checksRelease.open()
         await task.value
+        #expect(self.transport.refreshes == [false, true])
     }
 
     @Test func `a failed refresh keeps the last details and says so`() async throws {

@@ -159,7 +159,7 @@ final class ChatPRReader {
         let result: Result<Data?, any Error>
         do {
             result = try await .success(transport.pullRequestOverview(
-                url: url, sessionKey: sessionKey, refresh: changed || retry))
+                url: url, sessionKey: sessionKey, refresh: last != nil || retry))
         } catch {
             result = .failure(error)
         }
