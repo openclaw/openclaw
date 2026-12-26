@@ -2,9 +2,13 @@ import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
+import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
+import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
@@ -22,7 +26,10 @@ import {
   annotateInterSessionPromptText,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
+import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   steerSessionControllerOperation,
   type SessionControllerSteerResult,
@@ -36,9 +43,11 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { listAgentIds } from "../agent-scope.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
 import { resolveRequesterPrincipalKey } from "../requester-origin.js";
+import { readAgentRunAbortCause } from "../run-termination.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
 import {
@@ -48,6 +57,7 @@ import {
 import {
   bindAgentToolGatewayRequest,
   callInProcessGatewayToolWithCreation,
+  getInProcessGatewayToolContext,
   hasInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
@@ -179,6 +189,8 @@ type SessionsSendDeliveryParams = {
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   requestedSessionKey?: string;
   workerMessageOwner?: string;
+  workerMessageAuthority?: AdmittedRunOperatorAuthority;
+  targetSessionEntry?: SessionEntry;
   allowActiveRunQueueDelivery?: boolean;
   onSteerPending?: (pending: boolean) => void;
   expectedSessionId?: string;
@@ -222,6 +234,68 @@ const FALLBACK_STEER_REJECTIONS = new Set<
   "guarded_injection_unsupported",
 ]);
 
+async function canSteerAsOwner(
+  params: SessionsSendDeliveryParams,
+  operation: ReplyOperation,
+  operatorAuthority: AdmittedRunOperatorAuthority,
+  assertCurrent: () => void,
+): Promise<boolean> {
+  const target = captureReplyMessageInjectionTarget(operation);
+  if (!target) {
+    return true;
+  }
+  const { prepareReplyMessageContinuation } =
+    await import("../../sessions/session-controller.message-join.js");
+  const { agentId, canonicalKey: sessionKey, storePath } = params.sessionStoreTarget;
+  const entry = params.targetSessionEntry;
+  const delivery = prepareSteeringDelivery({
+    agentId,
+    sessionKey,
+    storePath,
+    entry,
+    assertCurrent,
+  });
+  try {
+    const joined = await prepareReplyMessageContinuation({
+      target,
+      delivery,
+      assertCurrent,
+      input: {
+        kind: "continuation",
+        caller: resolveInboundReplyToolAuthorityOverlay({
+          ctx: {
+            SessionKey: sessionKey,
+            Provider: INTERNAL_MESSAGE_CHANNEL,
+            Surface: INTERNAL_MESSAGE_CHANNEL,
+            OriginatingChannel: INTERNAL_MESSAGE_CHANNEL,
+            ChatType: "direct",
+          },
+          sessionEntry: entry,
+          senderIsOwner: true,
+          operatorAuthority,
+          disableTools: false,
+        }),
+        config: params.cfg,
+        executionSelection: captureReplySessionExecutionSelection({
+          config: params.cfg,
+          agentId,
+          sessionEntry: entry,
+        }),
+      },
+    });
+    if (joined.kind === "prepared") {
+      joined.release();
+    }
+    return (
+      joined.kind === "prepared" ||
+      (joined.kind === "unsupported" &&
+        operation.requesterPrincipalKey === resolveRequesterPrincipalKey({ operatorAuthority }))
+    );
+  } finally {
+    delivery.release();
+  }
+}
+
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
@@ -259,6 +333,8 @@ export async function trySessionsSendActiveRunDelivery(
       if (!requesterOrigin && params.currentConversationOrigin !== "server-session") {
         return {};
       }
+      const context = getInProcessGatewayToolContext(caller?.gatewayContextResolver);
+      const acceptedAt = Date.now();
       let accepted = false;
       let assertSenderWrite = captureOwnedTranscriptSenderAssertion(
         params.sessionStoreTarget.canonicalKey,
@@ -279,20 +355,24 @@ export async function trySessionsSendActiveRunDelivery(
         assertSenderWrite,
       );
       assertInputCurrent();
-      const queuePolicy = params.cfg.messages?.queue;
-      if (
-        params.workerMessageOwner &&
-        queuePolicy?.allowCollaborativeSteering !== true &&
-        activeOperation.requesterPrincipalKey &&
-        activeOperation.requesterPrincipalKey !==
-          resolveRequesterPrincipalKey({ operatorProfileId: params.workerMessageOwner })
-      ) {
-        if (queuePolicy?.collaborativeSteeringFallback === "reject") {
-          throw new Error(
-            "Collaborative steering is disabled. Wait for the other person's turn to finish.",
-          );
+      const operatorAuthority = params.workerMessageAuthority;
+      if (operatorAuthority) {
+        const queuePolicy = params.cfg.messages?.queue;
+        const otherPerson =
+          activeOperation.requesterPrincipalKey !== undefined &&
+          activeOperation.requesterPrincipalKey !==
+            resolveRequesterPrincipalKey({ operatorAuthority });
+        if (
+          !(otherPerson && queuePolicy?.allowCollaborativeSteering === true) &&
+          !(await canSteerAsOwner(params, activeOperation, operatorAuthority, assertInputCurrent))
+        ) {
+          if (otherPerson && queuePolicy?.collaborativeSteeringFallback === "reject") {
+            throw new Error(
+              "Collaborative steering is disabled. Wait for the other person's turn to finish.",
+            );
+          }
+          return {};
         }
-        return {};
       }
       const steerTarget = () =>
         steerSessionControllerOperation({
@@ -310,6 +390,41 @@ export async function trySessionsSendActiveRunDelivery(
                 accepted = true;
                 assertSenderWrite = undefined;
               }
+            },
+            onQueueSettled: (error, closeReason) => {
+              if (
+                !context ||
+                childReport ||
+                !accepted ||
+                !(error instanceof MessageInjectionWithdrawnError) ||
+                readAgentRunAbortCause(closeReason) !== "restart"
+              ) {
+                return;
+              }
+              const release = activeOperation.retainExecution();
+              void import("../../gateway/queued-chat-inputs.js")
+                .then(({ noticeUndeliveredSend }) =>
+                  noticeUndeliveredSend(
+                    context,
+                    {
+                      sessionKey: params.sessionStoreTarget.canonicalKey,
+                      agentId: params.sessionStoreTarget.agentId,
+                    },
+                    {
+                      provenance: inputProvenance,
+                      sourceAgentId: caller?.agentId,
+                      inputId: buildRunUserTurnIdempotencyKey(params.runId),
+                      runId: params.runId,
+                      acceptedAt,
+                    },
+                  ),
+                )
+                .catch((cause: unknown) =>
+                  context.logGateway.warn(
+                    `Could not record a withdrawn steering notice: ${String(cause)}`,
+                  ),
+                )
+                .finally(release);
             },
             ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
             waitForTranscriptCommit: false,

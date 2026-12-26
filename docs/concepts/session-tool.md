@@ -54,8 +54,7 @@ created it.
 | `message`   | First message. Omit it to create an idle session.                         |
 | `label`     | Session name.                                                             |
 | `agentId`   | Agent to run. Defaults to the requesting agent.                           |
-| `cwd`       | Working directory.                                                        |
-| `projectId` | [Project](/tools/session-project) for a new worktree.                     |
+| `projectId` | [Project](/tools/session-project) for a new worktree. Optional.           |
 | `group`     | Sidebar group.                                                            |
 | `model`     | Model for the session.                                                    |
 | `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
@@ -105,11 +104,11 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
 - For the named agent, `sessions_create` always starts a top-level worker as you. The agent cannot choose a child session instead.
-- Each `sessions_send` checks your current sign-in and chat access. `notify` and `resume` are refused.
-- Background sends require a verifiable saved sign-in. A shared-token owner ID alone is insufficient, even for existing workers.
-- Sandboxed turns and turns started by anyone but the Gateway owner cannot act as you.
+- `sessions_send` reaches any chat you can write to. Personal accounts need current access. `notify` and `resume` are refused.
+- Turning off or replacing a shared token does not stop sends as the Gateway owner.
+- Sandboxed turns and messages from outside channels without a verified sign-in cannot act as you.
 
-To turn this off, restart without the option.
+This option is the only switch. To turn it off, restart without it.
 
 ## Listing and reading sessions
 
@@ -457,7 +456,7 @@ not work for [Swarm collectors](/tools/swarm); use `agents_wait` or `agents.run(
 | `sandbox: "require"` | Require a sandbox for the child.                                                                                                                                                   |
 | `worktree: true`     | Give the child its own [managed checkout](/concepts/managed-worktrees), with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Not for ACP.                             |
 | `cleanup`            | `"delete"` snapshots and removes the checkout when the session is deleted. `"keep"` keeps it.                                                                                      |
-| `context`            | `"isolated"` starts clean. `"fork"` copies the current transcript; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
+| `context`            | `"isolated"` starts clean. `"fork"` continues the current context; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
 | `visible: true`      | Create a visible child that you can open and steer. `group`, `projectGitUrl`, and cloud placement profiles need this.                                                              |
 
 A visible spawn returns a `sessionUrl` and an `owner`. When the agent announces it in a

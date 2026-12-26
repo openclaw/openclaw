@@ -54,13 +54,22 @@ function findSkillCommand(
   if (!normalized) {
     return undefined;
   }
+  const literal = normalizeLowercaseStringOrEmpty(rawName);
   const exact = skillCommands.find(
+    (entry) =>
+      normalizeLowercaseStringOrEmpty(entry.name) === literal ||
+      normalizeLowercaseStringOrEmpty(entry.skillName) === literal,
+  );
+  if (exact) {
+    return exact;
+  }
+  const folded = skillCommands.find(
     (entry) =>
       normalizeSkillCommandLookup(entry.name) === normalized ||
       normalizeSkillCommandLookup(entry.skillName) === normalized,
   );
-  if (exact) {
-    return exact;
+  if (folded) {
+    return folded;
   }
   const slugMatches = skillCommands.filter(
     (entry) =>

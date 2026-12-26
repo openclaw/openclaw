@@ -706,6 +706,8 @@ export async function executeSessionsSend(
           ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
           sendParams,
           workerMessageOwner,
+          workerMessageAuthority: communication.workerMessageAuthority,
+          targetSessionEntry,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: deliveryKey,

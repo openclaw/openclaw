@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { latestBrowserTabCards } from "./browser-tab-preview.ts";
+import { hasBrowserToolHistory, latestBrowserTabCards } from "./browser-tab-preview.ts";
 import { extractToolCardsCached } from "./tool-cards.ts";
 
 const route = { target: "host", profile: "managed" } as const;
@@ -64,5 +64,18 @@ describe("browser tab selection", () => {
       selected("other", "tab-2"),
     ]);
     expect([...latestBrowserTabCards([older], [latest])]).toEqual([selected("new")]);
+  });
+});
+
+describe("browser tool history", () => {
+  it("ignores a browser name inside another tool's result", () => {
+    const result = (toolName: string) => ({
+      role: "toolResult",
+      toolName,
+      content: [{ type: "tool_result", name: "browser", text: "ok" }],
+      details: { browserTab: { ...route, targetId: "tab-1" } },
+    });
+    expect(hasBrowserToolHistory([result("read")], [])).toBe(false);
+    expect(hasBrowserToolHistory([result("browser")], [])).toBe(true);
   });
 });

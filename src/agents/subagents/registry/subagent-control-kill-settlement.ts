@@ -23,6 +23,7 @@ import {
 } from "./subagent-control.types.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import type { SubagentRetirementBatch } from "./subagent-registry-persistence.js";
 import {
   claimSubagentRunKill,
   markSubagentRunTerminated,
@@ -35,6 +36,7 @@ import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 type SubagentKillClaim = NonNullable<Awaited<ReturnType<typeof claimSubagentRunKill>>>;
 
 type SubagentKillSettlementOwnerParams = {
+  retirementBatch?: SubagentRetirementBatch;
   currentEntry: () => SubagentRunRecord | undefined;
   isCurrent: () => boolean;
   assertState: () => void;
@@ -45,6 +47,7 @@ type SubagentKillSettlementOwnerParams = {
   stateContext: OpenClawStateWorkerContext;
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean };
   suppressTaskDelivery?: boolean;
+  keepUndeliveredResults?: boolean;
   withdrawQueuedReservation: () => void;
 };
 
@@ -116,6 +119,8 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
         {
           requesterNotified: params.suppressTaskDelivery,
           retirePendingDelivery: params.suppressTaskDelivery,
+          keepUndeliveredResult: params.keepUndeliveredResults,
+          retirementBatch: params.retirementBatch,
         },
       );
       return continuationRetired ? { ...result, continuationRetired: true } : result;

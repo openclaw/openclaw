@@ -11,6 +11,7 @@ import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
 } from "../../gateway/in-process-subagent-resume.js";
+import type { RestoredGatewayOperatorAuthority } from "../../gateway/operator-run-recovery.js";
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
@@ -294,7 +295,7 @@ export async function prepareSessionsSendCommunication(params: {
       );
     }
   };
-  let sendAccess: { assertCurrent: () => void; release: () => void } | undefined;
+  let sendAccess: (RestoredGatewayOperatorAuthority & { assertCurrent: () => void }) | undefined;
   const close = () => {
     if (!closed) {
       closed = true;
@@ -759,6 +760,7 @@ export async function prepareSessionsSendCommunication(params: {
       sourceSandboxed: sandboxed,
       dispatchMessage,
       workerMessageOwner: ownerRequest ? grant?.profileId : undefined,
+      workerMessageAuthority: sendAccess?.authority,
       inputProvenance,
       close,
     };

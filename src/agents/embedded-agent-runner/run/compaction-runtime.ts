@@ -264,6 +264,7 @@ async function executeRecoveryCompaction(
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
                 operatorAuthority: readRunOperatorAuthority(runParams),
+                primaryFailure: input.attempt.boundarySummaryFailure,
                 requestBudget: input.state.compactionRequestBudget,
                 readOverflowSystemPrompt: readOverflowPrompt
                   ? (model, profileId) => readOverflowPrompt?.(model, profileId)

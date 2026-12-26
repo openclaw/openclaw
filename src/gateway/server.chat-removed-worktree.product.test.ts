@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import * as sandbox from "../agents/sandbox/context.js";
 import * as checkout from "../agents/worktrees/checkout-materialize.js";
@@ -22,6 +22,7 @@ import { abortActiveCronTaskRuns } from "../cron/service/active-run-cancellation
 import * as providerBackoff from "../cron/service/provider-backoff.js";
 import { ReplyRunLifecycleAdmissionBlockedError } from "../sessions/session-controller.contracts.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import {
@@ -35,6 +36,80 @@ import {
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
 } from "./worker-environments/local-workspace-projection.js";
+
+type RestoreGateway = {
+  state: Awaited<ReturnType<typeof createProductState>>;
+  env: ReturnType<typeof captureEnv>;
+  failures: unknown[];
+  providerServer: ReturnType<typeof productProvider>;
+  startedByCase: boolean;
+  gateway?: Awaited<ReturnType<typeof startGatewayWithClient>>;
+  onRequest?: Parameters<typeof productProvider>[1];
+  onEvent?: Parameters<typeof startGatewayWithClient>[0]["onEvent"];
+};
+let running: RestoreGateway | undefined;
+
+async function stopRestoreGateway() {
+  const stopped = running;
+  running = undefined;
+  if (!stopped) {
+    return;
+  }
+  if (stopped.gateway) {
+    await disconnectGatewayClient(stopped.gateway.client);
+    await stopped.gateway.server.close({ reason: "worktree restore proof complete" });
+  }
+  await closeProvider(stopped.providerServer);
+  stopped.env.restore();
+  await stopped.state.cleanup();
+  expect(stopped.failures).toEqual([]);
+}
+
+async function startRestoreGateway(group: string, startedByCase = false) {
+  const state = await createProductState("chat-restore-worktree");
+  // Vitest reverts vi.stubEnv before each test; these must last as long as the Gateway.
+  const env = captureEnv(["OPENCLAW_TEST_FAST", "OPENCLAW_SKIP_CRON"]);
+  setTestEnvValue("OPENCLAW_TEST_FAST", "0");
+  if (group !== "plain") {
+    setTestEnvValue("OPENCLAW_SKIP_CRON", "0");
+  }
+  const failures: unknown[] = [];
+  const shared: RestoreGateway = {
+    state,
+    env,
+    failures,
+    startedByCase,
+    providerServer: productProvider(failures, async (body, response) => {
+      if (!shared.onRequest) {
+        throw new Error("Unexpected provider request");
+      }
+      await shared.onRequest(body, response);
+    }),
+  };
+  running = shared;
+  const provider = buildMockOpenAiResponsesProvider(
+    await listenProvider(shared.providerServer),
+    "worktree-restore",
+  );
+  const model = productModelConfig(state.workspaceDir, provider);
+  shared.gateway = await startGatewayWithClient({
+    cfg: {
+      agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
+      models: model.models,
+      cron: { enabled: group !== "plain" },
+      ...(group === "interrupt" ? { messages: { queue: { mode: "interrupt" as const } } } : {}),
+      plugins: { enabled: false, slots: { memory: "none" } },
+      tools: { profile: "minimal" },
+      gateway: { auth: { mode: "token", token: "synthetic-restore-worktree" } },
+    },
+    configPath: state.configPath,
+    token: "synthetic-restore-worktree",
+    scopes: ["operator.admin", "operator.read", "operator.write"],
+    onEvent: (event) => shared.onEvent?.(event),
+  });
+  await shared.gateway.server.startupSettled;
+  return shared;
+}
 
 it("reports an invalid snapshot instead of replacing it with a fresh checkout", async () => {
   const state = await createProductState("chat-removed-worktree");
@@ -181,40 +256,61 @@ async function sendChannelMessage(sessionKey: string, text: string, replies: str
   return replies;
 }
 
-it.each([
-  "snapshot",
-  "fresh",
-  "first-message",
-  "protected-projection",
-  "incognito",
-  "scheduled-restore",
-  "scheduled-restore-two-messages",
-  "scheduled-restore-fresh",
-  "scheduled-restore-interrupt",
-  "scheduled-restore-stop",
-  "scheduled-restore-requeued",
-  "scheduled-restore-cancelled",
-  "scheduled-restore-detached",
-  "archived-web",
-  "archived-channel",
-])(
-  "restores a removed workspace before running the next chat.send (%s)",
-  { timeout: 90_000 },
-  async (mode) => {
-    const state = await createProductState("chat-restore-worktree");
-    vi.stubEnv("OPENCLAW_TEST_FAST", "0");
-    const scheduled = mode.startsWith("scheduled-restore");
-    if (scheduled) {
-      vi.stubEnv("OPENCLAW_SKIP_CRON", "0");
+const restoreTitle = "restores a removed workspace before running the next chat.send (%s)";
+
+describe.each([
+  {
+    group: "plain",
+    modes: [
+      "snapshot",
+      "fresh",
+      "first-message",
+      "protected-projection",
+      "incognito",
+      "archived-web",
+      "archived-channel",
+    ],
+  },
+  {
+    group: "scheduled",
+    modes: [
+      "scheduled-restore",
+      "scheduled-restore-two-messages",
+      "scheduled-restore-fresh",
+      "scheduled-restore-stop",
+      "scheduled-restore-requeued",
+      "scheduled-restore-cancelled",
+      "scheduled-restore-detached",
+      "scheduled-restore-history",
+    ],
+  },
+  { group: "interrupt", modes: ["scheduled-restore-interrupt"] },
+])("shared Gateway ($group)", ({ group, modes }) => {
+  // The runtime test setup only preserves the plugin registry of a Gateway started in beforeAll.
+  beforeAll(async () => {
+    await startRestoreGateway(group);
+  });
+  afterEach(async ({ task }) => {
+    // A failed or timed-out case may still have work running, so later cases start their own Gateway.
+    if (task.result?.state === "fail" || running?.failures.length || running?.startedByCase) {
+      vi.restoreAllMocks();
+      await stopRestoreGateway();
     }
+  });
+  afterAll(stopRestoreGateway);
+
+  it.each(modes)(restoreTitle, { timeout: 90_000 }, async (mode) => {
+    const scheduled = mode.startsWith("scheduled-restore");
+    const shared = running ?? (await startRestoreGateway(group, true));
+    const { state, failures } = shared;
+    const { client } = shared.gateway!;
     const requests: string[] = [];
-    const failures: unknown[] = [];
     const finishScheduledTurn = createDeferredCore();
     if (mode !== "scheduled-restore-interrupt") {
       finishScheduledTurn.resolve();
     }
     let scheduledFile: string | undefined;
-    const providerServer = productProvider(failures, async (body, response) => {
+    shared.onRequest = async (body, response) => {
       requests.push(body);
       if (scheduledFile && body.includes("Run the scheduled check.")) {
         const changedFile = scheduledFile;
@@ -227,12 +323,23 @@ it.each([
         messageId: randomUUID(),
         responseId: randomUUID(),
       });
-    });
+    };
     const incognito = mode === "incognito";
-    const sessionKey = `agent:main:dashboard:${incognito ? "incognito-" : ""}restore`;
+    const sessionKey = `agent:main:dashboard:${incognito ? "incognito-" : ""}${mode}`;
     const workspaceStates: unknown[] = [];
     let failed = createDeferredCore<string>();
-    let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+    shared.onEvent = (event) => {
+      const payload = event.payload;
+      if (!isRecord(payload) || payload.sessionKey !== sessionKey) {
+        return;
+      }
+      if (event.event === "sessions.changed" && isRecord(payload.session)) {
+        workspaceStates.push(payload.session.worktreeState);
+      }
+      if (event.event === "chat" && (payload.state === "error" || payload.state === "final")) {
+        failed.resolve(String(payload.errorMessage));
+      }
+    };
     const archived = mode.startsWith("archived-");
     try {
       if (archived) {
@@ -242,47 +349,12 @@ it.each([
         await git(state.workspaceDir, "config", "user.email", "openclaw-test@example.invalid");
         await git(state.workspaceDir, "commit", "--allow-empty", "-m", "initial");
       }
-      const provider = buildMockOpenAiResponsesProvider(
-        await listenProvider(providerServer),
-        "worktree-restore",
-      );
-      const model = productModelConfig(state.workspaceDir, provider);
-      gateway = await startGatewayWithClient({
-        cfg: {
-          agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
-          models: model.models,
-          cron: { enabled: scheduled },
-          ...(mode === "scheduled-restore-interrupt"
-            ? { messages: { queue: { mode: "interrupt" as const } } }
-            : {}),
-          plugins: { enabled: false, slots: { memory: "none" } },
-          tools: { profile: "minimal" },
-          gateway: { auth: { mode: "token", token: "synthetic-restore-worktree" } },
-        },
-        configPath: state.configPath,
-        token: "synthetic-restore-worktree",
-        scopes: ["operator.admin", "operator.read", "operator.write"],
-        onEvent(event) {
-          const payload = event.payload;
-          if (!isRecord(payload) || payload.sessionKey !== sessionKey) {
-            return;
-          }
-          if (event.event === "sessions.changed" && isRecord(payload.session)) {
-            workspaceStates.push(payload.session.worktreeState);
-          }
-          if (event.event === "chat" && (payload.state === "error" || payload.state === "final")) {
-            failed.resolve(String(payload.errorMessage));
-          }
-        },
-      });
-      await gateway.server.startupSettled;
-      const { client } = gateway;
       const created = await client.request<{ worktree: { id: string; path: string } }>(
         "sessions.create",
         {
           key: sessionKey,
           incognito,
-          label: "Synthetic workspace restore",
+          label: `Synthetic workspace restore ${mode}`,
           worktree: true,
           ...(archived ? {} : { worktreeSource: "empty" }),
         },
@@ -329,7 +401,8 @@ it.each([
       }
       const noticeLost =
         mode === "scheduled-restore-requeued" || mode === "scheduled-restore-cancelled";
-      const detached = mode === "scheduled-restore-detached";
+      const recordsHistory = mode === "scheduled-restore-history";
+      const detached = mode === "scheduled-restore-detached" || recordsHistory;
       if (mode === "fresh" || mode === "scheduled-restore-fresh" || noticeLost || detached) {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
       }
@@ -392,16 +465,41 @@ it.each([
             },
             { timeout: 30_000, interval: 100 },
           );
+          if (recordsHistory) {
+            const { entries } = await client.request<{ entries: Array<{ sessionKey: string }> }>(
+              "cron.runs",
+              { id: job.id },
+            );
+            const history = await client.request<{
+              messages: Array<{ content?: unknown; text?: unknown }>;
+            }>("chat.history", { sessionKey: entries[0]!.sessionKey.replace(/:run:.*$/u, "") });
+            const shown = history.messages.map(({ content, text }) =>
+              JSON.stringify([content, text]),
+            );
+            const prompt = shown.find((message) => message.includes("Run the scheduled check."));
+            expect(prompt, JSON.stringify([entries, shown])).toBeDefined();
+            expect(prompt).not.toContain("[cron:");
+            expect(shown.join("\n")).not.toContain("workspace was recreated");
+            expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+            expect(failures).toEqual([]);
+            return;
+          }
         }
-        await client.request("chat.send", {
+        const run = await client.request<{ runId: string }>("chat.send", {
           sessionKey,
           message: "Continue after the scheduled check.",
           deliver: false,
           idempotencyKey: randomUUID(),
         });
-        await vi.waitFor(() => expect(requests).toHaveLength(requestsBeforeRemoval + 3), {
-          timeout: 30_000,
-        });
+        // Finish the run before the next case uses this Gateway.
+        expect(
+          await client.request(
+            "agent.wait",
+            { runId: run.runId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
+        expect(requests).toHaveLength(requestsBeforeRemoval + 3);
         const turns = requests.slice(requestsBeforeRemoval);
         expect(turns[0]).toContain("Run the scheduled check.");
         expect(turns[1]).toContain("Run the scheduled check.");
@@ -473,6 +571,14 @@ it.each([
             expect(slotRefused).toHaveBeenCalledOnce();
             expect(requests.at(-1)).toContain("Run the scheduled check.");
             expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+            // Finish the run before the next case uses this Gateway.
+            await vi.waitFor(
+              async () =>
+                expect(await client.request("cron.runs", { id: job.id })).toMatchObject({
+                  entries: [{ status: "ok" }],
+                }),
+              { timeout: 30_000, interval: 100 },
+            );
             return;
           }
           if (mode === "scheduled-restore-interrupt") {
@@ -711,52 +817,37 @@ it.each([
       ).rejects.toThrow("local workspace projection");
       expect(await fs.readFile(uniqueFile!, "utf8")).toBe("unique projection bytes\n");
     } finally {
-      if (gateway) {
-        await disconnectGatewayClient(gateway.client);
-        await gateway.server.close({ reason: "worktree restore proof complete" });
-      }
-      await closeProvider(providerServer);
-      vi.unstubAllEnvs();
-      await state.cleanup();
+      shared.onRequest = undefined;
+      shared.onEvent = undefined;
     }
-  },
-);
+  });
 
-it("recovers missing registry records: re-adopts live checkouts, restores fresh checkouts when source exists, and marks unavailable when source is gone", async () => {
-  const state = await createProductState("chat-missing-worktree-record");
-  vi.stubEnv("OPENCLAW_TEST_FAST", "0");
+  if (group === "plain") {
+    it(
+      "recovers missing registry records: re-adopts live checkouts, restores fresh checkouts when source exists, and marks unavailable when source is gone",
+      recoverMissingRegistryRecords,
+    );
+  }
+});
+
+async function recoverMissingRegistryRecords() {
+  const shared = running ?? (await startRestoreGateway("plain", true));
+  const { client } = shared.gateway!;
   const sessionKey = "agent:main:dashboard:missing-registry-record";
   const renamed = createDeferredCore<unknown>();
-  const provider = buildMockOpenAiResponsesProvider("http://127.0.0.1:1", "missing-record");
-  const model = productModelConfig(state.workspaceDir, provider);
-  let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+  shared.onEvent = (event) => {
+    const payload = event.payload;
+    if (
+      event.event === "sessions.changed" &&
+      isRecord(payload) &&
+      payload.sessionKey === sessionKey &&
+      isRecord(payload.session) &&
+      payload.session.label === "Renamed recovery session"
+    ) {
+      renamed.resolve(payload.session);
+    }
+  };
   try {
-    gateway = await startGatewayWithClient({
-      cfg: {
-        agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
-        models: model.models,
-        plugins: { enabled: false, slots: { memory: "none" } },
-        tools: { profile: "minimal" },
-        gateway: { auth: { mode: "token", token: "synthetic-missing-record-worktree" } },
-      },
-      configPath: state.configPath,
-      token: "synthetic-missing-record-worktree",
-      scopes: ["operator.admin", "operator.read", "operator.write"],
-      onEvent(event) {
-        const payload = event.payload;
-        if (
-          event.event === "sessions.changed" &&
-          isRecord(payload) &&
-          payload.sessionKey === sessionKey &&
-          isRecord(payload.session) &&
-          payload.session.label === "Renamed recovery session"
-        ) {
-          renamed.resolve(payload.session);
-        }
-      },
-    });
-    await gateway.server.startupSettled;
-    const { client } = gateway;
     const created = await client.request<{
       worktree: { id: string; path: string; branch: string };
     }>("sessions.create", {
@@ -804,11 +895,6 @@ it("recovers missing registry records: re-adopts live checkouts, restores fresh 
       session: { worktreeState: "unavailable" },
     });
   } finally {
-    if (gateway) {
-      await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: "missing record recovery proof complete" });
-    }
-    vi.unstubAllEnvs();
-    await state.cleanup();
+    shared.onEvent = undefined;
   }
-});
+}

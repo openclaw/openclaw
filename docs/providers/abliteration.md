@@ -27,16 +27,24 @@ auth, and config; Abliteration-specific values are below.
 
 ## Models
 
-The catalog is fixed. Add other ids under `models.providers.abliteration.models`.
-The default, Abliterated Large Flash, is the cheapest. Limits are in tokens; max
-output includes reasoning tokens. Prices are USD per million tokens.
+New connections start on Abliterated Large Flash. To use Arlen-1, run
+`openclaw models set abliteration/arlen-1`. Arlen-1 and both Large Flash models
+need an API key from a project in Abliteration's Global region.
 
-| Model id                        | Context   | Max output | Input       | In / out / cache read |
-| ------------------------------- | --------- | ---------- | ----------- | --------------------- |
-| `abliterated-model-large-flash` | 1,048,576 | 262,144    | Text, image | $1 / $2 / $0.10       |
-| `abliterated-model-large-v2`    | 1,000,000 | 999,990    | Text        | $3 / $5 / $0.30       |
-| `abliterated-model`             | 262,144   | 262,134    | Text, image | $1 / $3 / $0.10       |
-| `abliterated-model-large`       | 1,000,000 | 999,990    | Text        | $3 / $5 / $0.30       |
+[Hosted catalog updates](/concepts/models#hosted-catalog-updates) can add models
+between plugin releases. Add other ids under `models.providers.abliteration.models`.
+
+Limits are in tokens. Input and output share the context window, and max output
+includes reasoning tokens. Prices are USD per million tokens.
+
+| Model id                           | Context   | Max output | Input       | In / out / cache read |
+| ---------------------------------- | --------- | ---------- | ----------- | --------------------- |
+| `abliterated-model-large-flash`    | 1,048,576 | 262,144    | Text, image | $1 / $2 / $0.10       |
+| `abliterated-model-large-flash-v2` | 1,048,576 | 262,144    | Text, image | $1 / $2 / $0.10       |
+| `arlen-1`                          | 1,048,576 | 1,048,576  | Text, image | $3 / $10 / $0.30      |
+| `abliterated-model-large-v2`       | 1,000,000 | 999,990    | Text        | $3 / $5 / $0.30       |
+| `abliterated-model`                | 262,144   | 262,134    | Text, image | $1 / $3 / $0.10       |
+| `abliterated-model-large`          | 1,000,000 | 999,990    | Text        | $3 / $5 / $0.30       |
 
 `abliterated-model-large` is deprecated. See the vendor
 [model catalog](https://docs.abliteration.ai/models.md) and
@@ -44,12 +52,12 @@ output includes reasoning tokens. Prices are USD per million tokens.
 
 ## Thinking levels
 
-| Model                   | OpenClaw level → native effort                                                                                               |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Abliterated Large Flash | `off` → `none`, `low` → `low`, `high` → `high`, `max` → `max`                                                                |
-| Abliterated Large v2    | `off` → `low`, `low` → `low`, `high` → `high`, `max` → `max`                                                                 |
-| Abliterated Model       | `off` → `none`, `minimal` → `minimal`, `low` → `low`, `medium` → `medium`, `high` → `high`, `xhigh` → `xhigh`, `max` → `max` |
-| Abliterated Large       | `off` → `none`, `high` → `high`, `max` → `max`                                                                               |
+| Model                                                        | OpenClaw level → native effort                                                                                               |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| Arlen-1, Abliterated Large Flash, Abliterated Large Flash v2 | `off` → `none`, `low` → `low`, `high` → `high`, `max` → `max`                                                                |
+| Abliterated Large v2                                         | `off` → `low`, `low` → `low`, `high` → `high`, `max` → `max`                                                                 |
+| Abliterated Model                                            | `off` → `none`, `minimal` → `minimal`, `low` → `low`, `medium` → `medium`, `high` → `high`, `xhigh` → `xhigh`, `max` → `max` |
+| Abliterated Large                                            | `off` → `none`, `high` → `high`, `max` → `max`                                                                               |
 
 Large v2 cannot disable reasoning: `off`, and any level missing from its map
 (such as `medium`), sends `low`. Reasoning uses the output
@@ -62,9 +70,9 @@ raise the output budget or pick a lower level. See
 
 - Prompt caching is automatic and best-effort. `prompt_cache_retention` is not supported. See the
   [prompt-caching guide](https://docs.abliteration.ai/capabilities/prompt-caching.md).
-- `abliterated-model-large-flash` and `abliterated-model` accept up to four
-  images across the request history, each up to 12 MB, in PNG, JPEG, WebP, or
-  GIF. See [image limits](https://docs.abliteration.ai/capabilities/images.md).
+- Arlen-1, both Large Flash models, and Abliterated Model accept images. Count
+  and size limits depend on your plan. See
+  [image limits](https://docs.abliteration.ai/capabilities/images.md).
 - Tool calling and structured output through `response_format`
   (`json_object` or `json_schema`) are supported. See the
   [compatibility matrix](https://docs.abliteration.ai/compatibility-matrix.md).

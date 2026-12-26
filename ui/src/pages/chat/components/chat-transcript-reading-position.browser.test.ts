@@ -45,7 +45,7 @@ function readingPosition(offset: number, presented = () => true) {
       columnElement: column,
       queueAfterCommit: (effect) => presented() && queued.push(effect),
     },
-    messageElements: { elements },
+    messageElements: { elements, workingIndicators: new Set() },
     initialRange: {
       pending: false,
       rowIndexes,
