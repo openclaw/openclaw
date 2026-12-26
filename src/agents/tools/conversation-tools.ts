@@ -188,6 +188,8 @@ export function resolveHostedSessionsSendOptions(
 ): SessionsSendToolOptions {
   return {
     ...options,
+    sessionPermissionPolicy:
+      options?.sessionSendPermissionPolicy ?? options?.sessionPermissionPolicy,
     requesterTurnRunId: options?.runId,
     agentId: sessionAgentId,
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,

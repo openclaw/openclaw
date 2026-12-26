@@ -525,6 +525,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ...resolveHarnessWorkspace(workspaceDir, params, pluginWorkspace, pluginSandbox),
     bootstrapWorkspaceDir,
     permissionMode: params.permissionMode,
+    fullAccessConsentSessionId:
+      pluginWorkspace?.sessionPermissionPolicy?.fullAccessConsentSessionId,
     requireWorkspaceOnly: params.requireWorkspaceOnly,
     agentDir,
     preparedModelRuntime: runInput.preparedModelRuntime,

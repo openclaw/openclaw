@@ -843,6 +843,7 @@ function withoutPluginHarnessPrivateState(
 ) {
   const {
     admittedRunContext: _admittedRunContext,
+    fullAccessConsentSessionId: _fullAccessConsentSessionId,
     thinkingExplicit: _thinkingExplicit,
     runtimePluginToolGrant: _runtimePluginToolGrant,
     assistantErrorTranscript: _assistantErrorTranscript,
