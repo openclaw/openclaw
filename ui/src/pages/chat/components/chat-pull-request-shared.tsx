@@ -30,6 +30,7 @@ export type ChatPullRequestsProps = {
   onOpenSessionDiff?: () => void;
   publication?: GitHubPublicationView;
   compact?: boolean;
+  previewLimit?: number;
   publishedOnly?: boolean;
 };
 export const STATE_LABEL_KEYS = {
