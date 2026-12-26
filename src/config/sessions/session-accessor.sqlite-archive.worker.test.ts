@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import type { Compilable } from "kysely";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { recordAcpParentStreamEventsForTest as recordAcpParentStreamEvents } from "../../agents/subagents/spawn/acp-parent-stream-store.sqlite.test-support.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
@@ -31,7 +31,10 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "./session-accessor.js";
-import { writeTranscriptArchive } from "./session-accessor.sqlite-archive-artifact.js";
+import {
+  publishEncodedSessionTranscriptArchive,
+  writeTranscriptArchive,
+} from "./session-accessor.sqlite-archive-artifact.js";
 import { materializeSessionStateDeletePlans } from "./session-accessor.sqlite-archive.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
 import { deleteMaterializedSessionStatePlans } from "./session-accessor.sqlite-lifecycle-state.js";
@@ -142,6 +145,37 @@ describe("SQLite transcript archive worker", () => {
       deleteMaterializedSessionStatePlans(transaction, plans, undefined, new Set([sessionKey])),
     );
   }
+
+  it("stages and publishes transcripts on filesystems with a 143-byte filename limit", async () => {
+    const sessionId = "e90e1977-6a36-4b1a-90e3-32830bacb756";
+    const archiveDirectory = path.dirname(storePath);
+    await seed(sessionId);
+    const input = plan(sessionId);
+    const { materializeTranscriptArchiveInWorker } =
+      await import("./session-accessor.sqlite-archive.worker.js");
+
+    // eCryptfs limits each component, even when the final archive fits.
+    using opened = vi.spyOn(fs, "openSync");
+    using streams = vi.spyOn(fs, "createWriteStream");
+    const { archive } = await materializeTranscriptArchiveInWorker(input);
+    assert.ok(archive);
+    const published = publishEncodedSessionTranscriptArchive({ archiveDirectory, ...archive });
+    expectArchive(published, event(sessionId));
+
+    const legacyId = sessionId.repeat(2);
+    const legacy = writeTranscriptArchive({
+      archiveDirectory,
+      sessionId: legacyId,
+      content: jsonl([event(legacyId)]),
+    });
+    expectArchive(legacy, event(legacyId));
+    for (const [file] of [...opened.mock.calls, ...streams.mock.calls]) {
+      const name = file.toString();
+      if (path.dirname(name) === archiveDirectory) {
+        expect(Buffer.byteLength(path.basename(name)), name).toBeLessThanOrEqual(143);
+      }
+    }
+  });
 
   it("does not reuse lifecycle staging files as legacy archives", () => {
     const sessionId = "staging-reuse";

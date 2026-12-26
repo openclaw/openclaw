@@ -22,6 +22,15 @@ export const MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES = 256 * 1024 * 1024;
 const MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES = 96;
 const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu;
 
+// The archive name itself may already be near the filesystem's component limit.
+// Keep temporary files on the same filesystem for rename and hard-link publication.
+export function sqliteArchiveTemporaryPath(
+  archivePath: string,
+  suffix: "jsonl-stage" | "stage" | "tmp",
+): string {
+  return path.join(path.dirname(archivePath), `.${randomUUID()}.${suffix}`);
+}
+
 export function trackSqliteArchiveTemporaryFile(filePath: string, retained: boolean): void {
   const message = { type: "archive-temporary-file", filePath, retained };
   if (workerData?.type === "sqlite-transcript-archive-v2") {
@@ -182,7 +191,7 @@ export function writeTranscriptArchive(params: {
     if (fs.existsSync(archivePath)) {
       continue;
     }
-    const tempPath = `${archivePath}.${randomUUID()}.tmp`;
+    const tempPath = sqliteArchiveTemporaryPath(archivePath, "tmp");
     try {
       writeDurableFileExclusive(tempPath, encoded.bytes);
       fs.renameSync(tempPath, archivePath);
@@ -244,7 +253,7 @@ export function publishEncodedSessionTranscriptArchive(params: {
     return archivePath;
   }
 
-  const tempPath = `${archivePath}.${randomUUID()}.tmp`;
+  const tempPath = sqliteArchiveTemporaryPath(archivePath, "tmp");
   trackSqliteArchiveTemporaryFile(tempPath, true);
   writeDurableFileExclusive(tempPath, Buffer.from(params.bytes));
   try {
