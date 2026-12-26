@@ -121,10 +121,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
-    this.sessionOrganizer.collapsedSessionSections = new Set([
-      ...model.collapsedSections,
-      ...[...this.collapsedSessionSections].filter((id) => id.startsWith("project-category:")),
-    ]);
     const rows = [...model.pinnedSessions, ...model.sections.flatMap((section) => section.rows)];
     for (const row of rows) {
       rows.push(...row.children);
