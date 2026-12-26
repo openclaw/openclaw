@@ -194,6 +194,24 @@ it("recognizes a configured literal in the current creator cap under wildcard de
   expect(readGatewayCall().params).toMatchObject({ payload: { toolsAllow: ["*"] } });
 });
 
+it("passes the literal selection to the owner check even when defaults add a wildcard", async () => {
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
+  const name = "mcp__codex_apps__calendar_list";
+  await expect(
+    executeCron(
+      { action: "add", job: job([name]) },
+      {
+        ...creator,
+        resolveCreatorToolAuthority: async (request) => {
+          expect(request?.requestedTools).toEqual(expect.arrayContaining([name, "*"]));
+          throw new Error("ambiguous selector");
+        },
+      },
+    ),
+  ).rejects.toThrow("ambiguous selector");
+  expect(callGatewayMock).not.toHaveBeenCalled();
+});
+
 it("still rejects a native wildcard after resolving overlapping configured tools", async () => {
   setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
   await expect(

@@ -414,7 +414,10 @@ export function requestedCodexAppTools(
   configuredTools?: ReadonlySet<string>,
 ): string[] {
   return (
-    names?.filter((name) => name.startsWith(APP_TOOL_PREFIX) && !configuredTools?.has(name)) ?? []
+    names?.filter(
+      (name) =>
+        name.startsWith(APP_TOOL_PREFIX) && !name.includes("*") && !configuredTools?.has(name),
+    ) ?? []
   );
 }
 
@@ -429,7 +432,7 @@ function codexAppSlug(name: string) {
 
 function unavailableRead(name: string) {
   return new Error(
-    `Cannot verify ${name} as a unique, enabled, read-only Codex app tool with a fixed connection and open-world access off. Check the connection and tool list, then retry from a fresh authenticated owner turn.`,
+    `Cannot verify ${name} as a unique read. Shortened or disambiguated Codex names are unsupported. Check the fixed connection and read-only permissions, then retry from a fresh owner turn.`,
   );
 }
 
@@ -505,6 +508,11 @@ function selectScheduledAppReads(
         );
       }
       continue;
+    }
+    if (requestedTools?.some((name) => name.includes("*"))) {
+      throw new Error(
+        'Native app reads cannot use wildcard defaults. Set toolsAllowMode to "exact".',
+      );
     }
     if (!match || namespaces.get(match.namespace) !== match.id) {
       throw unavailableRead(qualified);

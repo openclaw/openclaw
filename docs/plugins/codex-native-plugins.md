@@ -140,12 +140,11 @@ alone doesn't grant app access.
 
 - **Exact native reads:** use a local Codex stdio agent turn with an
   agent-scoped ChatGPT profile. Set `toolsAllowMode: "exact"` on the Automations
-  request to skip `cron.defaultTools`. List tools in `job.payload.toolsAllow`.
-  For example, `mcp__codex_apps__calendar_list` and `read` grant one fixed
-  Calendar read and one local tool, not future reads. Don't mix native reads
-  with wildcards. Replace the list before switching to a script.
-  Configured MCP tools with the same prefix still follow the creator's
-  tool policy. Only the verified native names in a mixed list use the app grant.
+  request to skip `cron.defaultTools`. In `job.payload.toolsAllow`, list
+  `mcp__codex_apps__calendar_list` and `read` for one Calendar read and
+  one local tool. Wildcards, ambiguous names and names Codex shortens or
+  disambiguates aren't supported for native reads. Configured MCP tools
+  follow creator policy. Replace native reads before switching to a script.
 - **Verification:** saving and running require fresh account metadata from
   a short-lived Codex process. Missing verification, ambiguous connections,
   destructive or open-world actions block access. A verified read can run

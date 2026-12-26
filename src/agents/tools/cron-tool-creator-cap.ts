@@ -245,9 +245,7 @@ export function requestedCronTools(
     return undefined;
   }
   const names = payload?.toolsAllow;
-  return classifyExplicitToolsAllow(payload) === "finite" &&
-    Array.isArray(names) &&
-    names.every((name) => typeof name === "string" && !name.includes("*"))
+  return Array.isArray(names) && names.every((name) => typeof name === "string")
     ? normalizeToolList(names)
     : undefined;
 }

@@ -714,9 +714,13 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
               `${materialized.diagnosticNotice} Sign in to the affected MCP server and retry, or provide an explicit finite toolsAllow list containing only currently visible tools. No automation changes were saved.`,
             );
           }
+          const existing = new Set(configuredMcp?.tools.map((tool) => tool.name));
           const configuredTools = materialized
             ? projectCodexExecutableDynamicTools({
-                tools: filterCodexDynamicTools(materialized.tools, pluginConfig),
+                tools: [
+                  ...toolBridge.availableTools.filter((tool) => !existing.has(tool.name)),
+                  ...filterCodexDynamicTools(materialized.tools, pluginConfig),
+                ],
                 hookContext,
               })
             : undefined;
@@ -725,7 +729,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           await captureFinalCodexCronCreatorToolAllowlist(
             authorityTools,
             captureRef,
-            [...toolBridge.availableTools, ...(configuredTools?.availableTools ?? [])],
+            configuredTools?.availableTools ?? toolBridge.availableTools,
             { nativeToolSurfaceEnabled },
           );
           if (!captureRef.value) {

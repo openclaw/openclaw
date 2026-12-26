@@ -342,6 +342,16 @@ describe("scheduled Codex app authority", () => {
     ).rejects.toThrow(/ambiguous|both a configured/i);
   });
 
+  it("rejects a native selector mixed with wildcard defaults and diagnoses shortened names", async () => {
+    const request = policyClient({ tools: { "calendar-list": read } });
+    await expect(capture(request, { requestedTools: [...requestedTools, "*"] })).rejects.toThrow(
+      /wildcard/i,
+    );
+    await expect(
+      capture(request, { requestedTools: ["mcp__codex_apps__calendar_xxxx_12345"] }),
+    ).rejects.toThrow(/shorten|disambiguat/i);
+  });
+
   it("replays only verified native names when a configured server shares the prefix", async () => {
     const inventory = [withReads("calendar", "list")];
     const request = policyClient({ inventory, tools: { "calendar-list": read } });
