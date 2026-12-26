@@ -309,6 +309,41 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
+  fun savedPlaceRejectsIdenticalReplyWithDifferentEntryIdWhenOriginalLeftWindow() {
+    val before =
+      timeline(
+        assistant("older", text = "Done").copy(entryId = "entry-old"),
+        assistant("newer", text = "Done").copy(entryId = "entry-new"),
+      )
+    val saver =
+      createChatReaderStateSaver(
+        "session",
+        itemVersion = before::itemVersion,
+        itemCanonicalVersion = before::itemCanonicalVersion,
+      )
+    val reading =
+      ChatReaderState(
+        ownerSessionKey = "session",
+        initialized = true,
+        readingItemKey = "message:older",
+        readingOffset = 40,
+      )
+    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val windowWithoutOriginal = timeline(assistant("loaded-new", text = "Done").copy(entryId = "entry-new"))
+    val cachedWithoutOriginal = timeline(assistant("cached-new", text = "Done"))
+
+    assertEquals(-1, windowWithoutOriginal.readingIndex(restored))
+    assertEquals(0, cachedWithoutOriginal.readingIndex(restored))
+  }
+
+  @Test
+  fun readingRestoreWaitsForLiveHistoryAfterCachedMiss() {
+    assertEquals(false, shouldAbandonReadingRestore(historyLoading = true, historyFromCache = false))
+    assertEquals(false, shouldAbandonReadingRestore(historyLoading = false, historyFromCache = true))
+    assertEquals(true, shouldAbandonReadingRestore(historyLoading = false, historyFromCache = false))
+  }
+
+  @Test
   fun savedPlaceDoesNotMatchCacheProjectionWithDroppedInlineMedia() {
     val liveContent =
       listOf(

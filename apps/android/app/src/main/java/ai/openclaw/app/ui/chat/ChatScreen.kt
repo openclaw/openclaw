@@ -388,6 +388,7 @@ internal fun ChatScreen(
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
+  val historyFromCache by viewModel.chatHistoryFromCache.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
@@ -1035,6 +1036,7 @@ internal fun ChatScreen(
       },
     transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
+    historyFromCache = historyFromCache,
     historyPaging = historyPaging,
     onLoadHistoryPage = { older ->
       if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
@@ -1782,6 +1784,7 @@ private fun ChatMessageList(
   onReact: ((String, String, Boolean) -> Unit)?,
   transcriptAnchor: ChatTranscriptAnchorState?,
   historyLoading: Boolean,
+  historyFromCache: Boolean,
   historyPaging: ChatHistoryPaging,
   onLoadHistoryPage: (Boolean) -> Unit,
   localSendAdmission: String?,
@@ -1867,6 +1870,7 @@ private fun ChatMessageList(
       sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
       timeline = timeline,
       historyLoading = historyLoading,
+      historyFromCache = historyFromCache,
       localSendAdmission = localSendAdmission,
       itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
     )

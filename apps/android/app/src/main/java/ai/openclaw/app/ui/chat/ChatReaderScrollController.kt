@@ -217,6 +217,7 @@ internal fun rememberChatReaderScrollController(
   sessionKey: String,
   timeline: ChatTimeline,
   historyLoading: Boolean,
+  historyFromCache: Boolean = false,
   localSendAdmission: String? = null,
   itemIndexOffset: Int = 0,
 ): ChatReaderScrollController {
@@ -306,7 +307,7 @@ internal fun rememberChatReaderScrollController(
 
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
-  LaunchedEffect(sessionKey, timeline, historyLoading) {
+  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache) {
     if (!restoring || timeline.items.isEmpty()) return@LaunchedEffect
     val index = timeline.readingIndex(readerState)
     if (index >= 0) {
@@ -314,10 +315,11 @@ internal fun rememberChatReaderScrollController(
         .launch(this, automatic = true) {
           listState.scrollToItem(index + currentItemIndexOffset, readerState.readingOffset)
         }.join()
-    } else if (!historyLoading) {
+      restoring = false
+    } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
       applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = sessionKey))
+      restoring = false
     }
-    if (index >= 0 || !historyLoading) restoring = false
   }
 
   // Loading only changes empty-timeline transitions. A populated-history refresh
@@ -414,9 +416,18 @@ internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int {
     if (canonicalIndex >= 0) return canonicalIndex
   }
   val version = state.readingItemVersion ?: return -1
-  val matches = items.indices.filter { chatTimelineItemVersion(items[it]) == version }
+  val matches =
+    items.indices.filter {
+      chatTimelineItemVersion(items[it]) == version &&
+        (state.readingItemCanonicalVersion == null || chatTimelineItemCanonicalVersion(items[it]) == null)
+    }
   return matches.singleOrNull() ?: -1
 }
+
+internal fun shouldAbandonReadingRestore(
+  historyLoading: Boolean,
+  historyFromCache: Boolean,
+): Boolean = !historyLoading && !historyFromCache
 
 internal fun initialChatReaderTransition(
   timeline: ChatTimeline,
