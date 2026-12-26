@@ -5,6 +5,8 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolveNodeNpm } from "./node-npm.js";
 import { createNpmMetadataCommandRunner } from "./update-check-package-target.js";
+import { checkUpdateStatus } from "./update-check.js";
+import { resolveNpmGlobalPrefixLayoutFromPrefix } from "./update-npm-prefix.js";
 
 it("keeps existing npm debug logs", async () => {
   await withTestDir({ prefix: "openclaw-npm-logs-" }, async (dir) => {
@@ -26,5 +28,38 @@ it("keeps existing npm debug logs", async () => {
       },
     );
     expect(await fs.readdir(dir)).toEqual(expect.arrayContaining(seeded));
+  });
+});
+
+it("keeps status checks out of a full custom npm log folder", async () => {
+  await withTestDir({ prefix: "openclaw-npm-status-logs-" }, async (dir) => {
+    const logs = path.join(dir, "logs");
+    const seeded = [1, 2, 3].map((day) => `2026-12-0${day}T00_00_00_000Z-debug-0.log`);
+    const root = path.join(resolveNpmGlobalPrefixLayoutFromPrefix(dir).globalRoot, "openclaw");
+    await fs.mkdir(logs);
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.12.20" }),
+    );
+    await Promise.all(seeded.map((name) => fs.writeFile(path.join(logs, name), "kept")));
+    await withEnvAsync(
+      {
+        npm_config_logs_dir: logs,
+        npm_config_logs_max: "3",
+        npm_config_prefix: dir,
+        npm_config_registry: "http://127.0.0.1:9",
+        npm_config_userconfig: path.join(dir, "npmrc"),
+      },
+      async () => {
+        const status = await checkUpdateStatus({ root, includeRegistry: true, timeoutMs: 60_000 });
+        expect(status).toMatchObject({
+          installKind: "package",
+          packageManager: "npm",
+          registry: { error: expect.stringContaining("ECONNREFUSED") },
+        });
+      },
+    );
+    expect((await fs.readdir(logs)).toSorted()).toEqual(seeded);
   });
 });

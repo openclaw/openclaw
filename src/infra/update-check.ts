@@ -580,7 +580,7 @@ async function prepareNpmTagLookup(
   if (runNpm) {
     const runCommand: typeof runNpm = (argv, runOptions) =>
       withInstallWorkspace("openclaw-update-check-", (cache) =>
-        runNpm([...argv, "--fetch-retries=0"], {
+        runNpm([...argv, "--fetch-retries=0", `--logs-dir=${cache}`], {
           ...runOptions,
           env: { ...runOptions.env, npm_config_cache: cache, NPM_CONFIG_CACHE: cache },
         }),
@@ -725,11 +725,14 @@ export async function checkUpdateStatus(params: {
   } else {
     const runCommand: CommandRunner = (argv, options) => {
       params.signal?.throwIfAborted();
-      return runCommandWithTimeout(argv, {
-        ...options,
-        signal: params.signal,
-        killProcessTree: true,
-      });
+      return withInstallWorkspace("openclaw-update-check-", (logs) =>
+        runCommandWithTimeout(argv, {
+          ...options,
+          env: { ...options.env, npm_config_logs_dir: logs, NPM_CONFIG_LOGS_DIR: logs },
+          signal: params.signal,
+          killProcessTree: true,
+        }),
+      );
     };
     const servingFrontend = await resolveServingPackageFrontend(root, timeoutMs, runCommand).catch(
       () => {
