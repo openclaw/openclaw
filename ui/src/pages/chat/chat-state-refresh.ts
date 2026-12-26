@@ -79,7 +79,7 @@ type ChatMetadataBinding = {
   catalogResult?: ModelCatalogResult;
   requiredWorkerInferenceProfileId?: string;
   workerProfileInvalidated?: boolean;
-  workerProfileRequest?: AbortController;
+  workerProfileRequest?: { controller: AbortController; promise: Promise<void> };
   sessionRefreshPending?: boolean;
   sessionFactsRetryPending?: boolean;
   sessionFactsRequest?: { version: number; promise: Promise<void> };
@@ -104,7 +104,7 @@ export function disposeChatMetadataBinding(host: ChatPageHost): void {
   metadataBindings.delete(host);
   binding?.unsubscribe();
   binding?.catalogRequest?.controller.abort();
-  binding?.workerProfileRequest?.abort();
+  binding?.workerProfileRequest?.controller.abort();
 }
 
 export function retireChatMetadataRequests(
@@ -255,6 +255,8 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
             binding.requiredWorkerInferenceProfileId;
         } else if (update.type !== "loading" || update.startup) {
           if (update.type === "invalidated") {
+            binding.workerProfileRequest?.controller.abort();
+            binding.workerProfileRequest = undefined;
             binding.workerProfileInvalidated = true;
           }
           binding.requiredWorkerInferenceProfileId = undefined;
@@ -341,7 +343,6 @@ export async function refreshChatMetadata(
   if (binding.refreshPending?.refresh === refresh) {
     return binding.refreshPending.promise;
   }
-  binding.workerProfileRequest?.abort();
   binding.catalogRequest = undefined;
   host.chatModelsLoading =
     !freshCatalog &&
@@ -378,25 +379,46 @@ export async function refreshChatMetadata(
         host.chatModelsLoading = false;
       }
     });
-  const workerProfile = refresh.completed.then(async () => {
-    if (
-      !commandsDeferred ||
-      !binding.workerProfileInvalidated ||
-      !ownsRefresh() ||
-      host.chatMetadataIsPresented?.() === false
-    ) {
-      return;
+  const workerProfile =
+    commandsDeferred && binding.workerProfileInvalidated
+      ? refreshWorkerProfile(host, binding, refresh)
+      : refresh.completed;
+  const promise = Promise.allSettled([workerProfile, catalog]).then(() => {
+    if (binding.refreshPending?.refresh === refresh) {
+      binding.refreshPending = undefined;
     }
-    const publication = beginChatMetadataPublication(binding.client, binding.scope);
-    const version = binding.version;
-    const controller = new AbortController();
-    binding.workerProfileRequest = controller;
-    const isCurrent = () =>
-      ownsRefresh() &&
-      binding.version === version &&
-      binding.workerProfileInvalidated === true &&
-      publication.isCurrent();
-    try {
+  });
+  binding.refreshPending = { refresh, promise };
+  return promise;
+}
+
+function refreshWorkerProfile(
+  host: ChatPageHost,
+  binding: ChatMetadataBinding,
+  refresh: ChatMetadataRefresh,
+) {
+  if (binding.workerProfileRequest) {
+    return binding.workerProfileRequest.promise;
+  }
+  const controller = new AbortController();
+  const promise = refresh.completed
+    .then(async () => {
+      if (
+        controller.signal.aborted ||
+        !binding.isCurrent() ||
+        !binding.workerProfileInvalidated ||
+        host.chatMetadataIsPresented?.() === false
+      ) {
+        return;
+      }
+      const publication = beginChatMetadataPublication(binding.client, binding.scope);
+      const version = binding.version;
+      const isCurrent = () =>
+        !controller.signal.aborted &&
+        binding.isCurrent() &&
+        binding.version === version &&
+        binding.workerProfileInvalidated === true &&
+        publication.isCurrent();
       const { metadata } = await retryChatHistoryRead({
         method: "chat.startup",
         controller,
@@ -418,18 +440,13 @@ export async function refreshChatMetadata(
       if (metadata && isCurrent()) {
         publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
       }
-    } finally {
-      if (binding.workerProfileRequest === controller) {
+    })
+    .finally(() => {
+      if (binding.workerProfileRequest?.controller === controller) {
         binding.workerProfileRequest = undefined;
       }
-    }
-  });
-  const promise = Promise.allSettled([workerProfile, catalog]).then(() => {
-    if (binding.refreshPending?.refresh === refresh) {
-      binding.refreshPending = undefined;
-    }
-  });
-  binding.refreshPending = { refresh, promise };
+    });
+  binding.workerProfileRequest = { controller, promise };
   return promise;
 }
 
@@ -661,7 +678,6 @@ export async function refreshChatModelCatalogOnDemand(host: ChatPageHost): Promi
     return;
   }
   if (binding) {
-    binding.workerProfileRequest?.abort();
     binding.refreshPending = undefined;
     retireChatMetadataRefresh(binding.client, binding.scope);
   }

@@ -30,7 +30,10 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../../test-helpers/gateway-client.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -2053,6 +2056,100 @@ describe("refreshChatMetadata", () => {
       state.sessions.dispose();
     }
   });
+
+  it.each(
+    (["held", "retry"] as const).flatMap((read) =>
+      (["current", "session", "client"] as const).map((owner) => ({ read, owner })),
+    ),
+  )(
+    "keeps $read worker policy across picker recovery only for the $owner owner",
+    async ({ read, owner }) => {
+      vi.useFakeTimers();
+      const held = createDeferred<{ metadata: { requiredWorkerInferenceProfileId: string } }>();
+      const profile = { metadata: { requiredWorkerInferenceProfileId: "coding" } };
+      const models = [{ id: "fresh", name: "Fresh", provider: "test" }];
+      let catalogReads = 0;
+      const signals: AbortSignal[] = [];
+      const request = createGatewayRequestMock(async (method, _params, options) => {
+        if (method === "models.list") {
+          if (++catalogReads === 2) {
+            throw new Error("Automatic catalog unavailable");
+          }
+          return { models: catalogReads === 1 ? [] : models };
+        }
+        if (method !== "chat.startup") {
+          return {};
+        }
+        expect.assert(options?.signal);
+        signals.push(options.signal);
+        if (read === "held") {
+          return held.promise;
+        }
+        if (signals.length === 1) {
+          throw new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Session database is preparing",
+            details: { method },
+            retryable: true,
+            retryAfterMs: 750,
+          });
+        }
+        return profile;
+      });
+      const state = createMetadataState(request);
+      const client = state.client!;
+      Object.assign(client, {
+        hello: { features: { capabilities: ["chat-startup-commands-on-demand"] } },
+      });
+      const published: (string | undefined)[] = [];
+      const stop = subscribeChatMetadata(
+        client,
+        { agentId: "work", sessionKey: state.sessionKey },
+        (update) => {
+          if (update.type === "worker-profile") {
+            published.push(update.profileId);
+          }
+        },
+      );
+      try {
+        await refreshChatMetadata(state, { startup: true });
+        invalidateChatMetadataStore(client);
+        await vi.advanceTimersByTimeAsync(749);
+        expect(signals).toHaveLength(1);
+        expect(state.chatModelCatalogError).toContain("Automatic catalog unavailable");
+        await refreshChatModelCatalogOnDemand(state);
+        expect(state.chatModelCatalog).toEqual(models);
+        expect(catalogReads).toBe(3);
+        expect(signals[0]?.aborted).toBe(false);
+        if (owner === "session") {
+          state.sessionKey = "agent:other:second";
+        } else if (owner === "client") {
+          state.client = createTestGatewayClient(request);
+        }
+        const joined =
+          owner === "current" && read === "retry"
+            ? undefined
+            : refreshChatMetadata(state, { startup: true });
+        expect(signals[0]?.aborted).toBe(owner !== "current");
+        held.resolve(profile);
+        await vi.advanceTimersByTimeAsync(1);
+        await joined;
+        expect(signals).toHaveLength(read === "retry" && owner === "current" ? 2 : 1);
+        expect(published).toEqual(owner === "current" ? ["coding"] : []);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe(
+          owner === "current" ? "coding" : undefined,
+        );
+        expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
+        expect(requestCalls(request, "commands.list")).toHaveLength(0);
+      } finally {
+        held.resolve(profile);
+        stop();
+        retireChatMetadataRequests(state);
+        state.sessions.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["recover", "retire"])(
     "handles retryable worker policy refusal without re-entry: %s",
