@@ -644,6 +644,11 @@ async function mountWorkingRun() {
   run.append(text, indicator);
   messages.append(run);
   body.replaceChildren(messages);
+  onTestFinished(
+    host.transcript.renderSession("agent:main:end-follow", (session) =>
+      session.messageElements.workingIndicator(indicator),
+    ),
+  );
   await settleFrames();
   await expect.poll(distance).toBe(0);
   const resized = <T>(read: () => T, target: Element = row) =>
@@ -718,6 +723,25 @@ it("keeps the working row intact while another active row grows", async () => {
   const afterWorking = await workingGrowth;
   expect(afterWorking.clip).toBe("none");
   expect(afterWorking.free).toBeGreaterThanOrEqual(0);
+  expect(distance()).toBe(0);
+});
+
+it("keeps a lone working indicator inside its row while another active row grows", async () => {
+  const { host, row, distance, text, indicator, resized } = await mountWorkingRun();
+  const other = document.createElement("div");
+  other.style.height = "24px";
+  host.terminalRows = [{ kind: "content", key: "other-run", content: other, streaming: true }];
+  host.requestRender();
+  await host.updateComplete;
+  text.remove();
+  await settleFrames();
+  await expect.poll(distance).toBe(0);
+  const measured = resized(
+    () => indicator.getBoundingClientRect().top - row.getBoundingClientRect().top,
+    other.closest(".chat-virtual-row")!,
+  );
+  other.style.height = "124px";
+  expect(await measured).toBeGreaterThanOrEqual(0);
   expect(distance()).toBe(0);
 });
 
