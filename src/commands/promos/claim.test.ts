@@ -75,6 +75,7 @@ const runtime = {
   error: vi.fn(),
   exit: vi.fn(),
   writeJson: vi.fn(),
+  writeStdout: vi.fn(),
 } satisfies RuntimeEnv;
 const runClaim = (opts: Parameters<typeof promosClaimCommand>[1] = {}) =>
   promosClaimCommand("spring-models", opts, runtime);
