@@ -771,19 +771,19 @@ type DiagnosticToolCallContent = Readonly<{ toolInput?: unknown; toolOutput?: un
 type DiagnosticSkillUsagePrivateData = Readonly<{ skillFile: string }>;
 type DiagnosticCronJob = Readonly<{ id: string; name?: string }>;
 const cronRun = new AsyncContext<{
-  runId: string;
+  ownsHarness: (runId: string) => boolean;
   messageSpanId?: string;
   job: DiagnosticCronJob;
 }>(Symbol.for("openclaw.diagnostics.cronRun"));
 
 export function runWithCronJobDiagnostics<T>(
-  runId: string,
   job: DiagnosticCronJob,
+  ownsHarness: (runId: string) => boolean,
   run: () => T,
 ): T {
   return cronRun.run(
     {
-      runId,
+      ownsHarness,
       messageSpanId: getActiveDiagnosticTraceContext()?.spanId,
       job: Object.freeze({ ...job }),
     },
@@ -1241,7 +1241,7 @@ function emitDiagnosticEventWithTrust(
       owner &&
       (enriched.type === "message.processed"
         ? owner.messageSpanId && owner.messageSpanId === enriched.trace?.spanId
-        : owner.runId === enriched.runId)
+        : owner.ownsHarness(enriched.runId))
     ) {
       cronJob = owner.job;
     }

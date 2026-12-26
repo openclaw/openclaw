@@ -212,15 +212,16 @@ async function runCronIsolatedAgentTurnInTrace(
     };
     const snapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(preparedRuntimeLease.snapshot);
     try {
-      const runId = randomUUID();
       const cronJob = { id: params.job.id, name: params.job.displayName };
+      const ownsHarness = (runId: string) =>
+        getAgentRunContext(runId)?.cronRunsByJobId?.has(cronJob.id) === true;
       const runTurn: typeof withPreparedModelRuntimePluginGenerationScope = (
         generation,
         run,
         borrow,
       ) =>
         preparedRuntimeLease.run(() =>
-          runWithCronJobDiagnostics(runId, cronJob, () =>
+          runWithCronJobDiagnostics(cronJob, ownsHarness, () =>
             withPreparedModelRuntimePluginGenerationScope(generation, run, borrow),
           ),
         );
@@ -228,6 +229,7 @@ async function runCronIsolatedAgentTurnInTrace(
         preparedRuntimeLease.pluginGeneration,
         () =>
           withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, async () => {
+            const runId = randomUUID();
             const initialSessionId = prepared.context.cronSession.sessionEntry.sessionId;
             const ownsSessionRuntime = params.job.sessionTarget === "isolated";
             let runContextOwnerToken: string | undefined;

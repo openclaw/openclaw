@@ -82,25 +82,33 @@ export function sendOtelCronAnnouncement() {
     trace: createChildDiagnosticTraceContext(message.trace),
   };
   return runWithDiagnosticTraceContext(message.trace, () =>
-    runWithCronJobDiagnostics(harness.runId, job, async () => {
-      emitInternalDiagnosticEvent({
-        type: "message.dispatch.started",
-        ...message,
-        source: "cron-isolated",
-      });
-      emitTrustedDiagnosticEvent({ type: "harness.run.started", ...harness });
-      emitTrustedDiagnosticEvent({
-        type: "harness.run.completed",
-        ...harness,
-        outcome: "completed",
-        durationMs: 1,
-      });
-      await waitForDiagnosticEventsDrained();
-      const result = await deliverAnnouncement(harness.trace);
-      await waitForDiagnosticEventsDrained();
-      emitInternalDiagnosticEvent({ type: "message.processed", ...message, outcome: "completed" });
-      return result;
-    }),
+    runWithCronJobDiagnostics(
+      job,
+      (runId) => runId === harness.runId,
+      async () => {
+        emitInternalDiagnosticEvent({
+          type: "message.dispatch.started",
+          ...message,
+          source: "cron-isolated",
+        });
+        emitTrustedDiagnosticEvent({ type: "harness.run.started", ...harness });
+        emitTrustedDiagnosticEvent({
+          type: "harness.run.completed",
+          ...harness,
+          outcome: "completed",
+          durationMs: 1,
+        });
+        await waitForDiagnosticEventsDrained();
+        const result = await deliverAnnouncement(harness.trace);
+        await waitForDiagnosticEventsDrained();
+        emitInternalDiagnosticEvent({
+          type: "message.processed",
+          ...message,
+          outcome: "completed",
+        });
+        return result;
+      },
+    ),
   );
 }
 
