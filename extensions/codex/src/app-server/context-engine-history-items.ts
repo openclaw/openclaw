@@ -1,3 +1,4 @@
+import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
   type AgentMessage,
   type assembleHarnessContextEngine,
@@ -8,7 +9,6 @@ import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
   formatCodexContextSenderSuffix,
-  measureCodexContextImageChars,
   neutralizeCodexExplicitMentionSigils,
   projectContextEngineAssemblyForCodex,
   renderMessageBody,
@@ -21,6 +21,8 @@ const FRAGMENT_PREFIX =
 const FRAGMENT_SUFFIX = "\n</quoted_history_fragment>";
 const FRAME_BYTES = Buffer.byteLength(FRAGMENT_PREFIX + FRAGMENT_SUFFIX);
 const PAYLOAD_BYTES = 8192 - FRAME_BYTES;
+// Allow small photos in short contexts while keeping a cumulative cap on encoded media.
+const MIN_HISTORY_MEDIA_BYTES = 1024 * 1024;
 const HISTORY_OVERFLOW =
   "Selected history or restored attachments exceed their rendered allowance. Start a new conversation with a smaller attachment.";
 type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[0];
@@ -107,6 +109,8 @@ export async function buildCodexSelectedHistoryItems(params: {
   }
   const items: JsonValue[] = [];
   const pending: string[] = [];
+  const maxMediaBytes = Math.max(MIN_HISTORY_MEDIA_BYTES, maxChars);
+  let mediaBytes = 0;
   let used = 0;
   let hasMessage = false;
   for (const message of projectCodexModelHistory(params.messages)) {
@@ -132,8 +136,11 @@ export async function buildCodexSelectedHistoryItems(params: {
       continue;
     }
     const quoted = neutralizeCodexExplicitMentionSigils(separator + label + text);
-    used += quoted.length + measureCodexContextImageChars(files?.images ?? []);
-    if (used > maxChars) {
+    used += quoted.length + (files?.images.length ?? 0) * IMAGE_BLOCK_TOKENS * 4;
+    for (const image of files?.images ?? []) {
+      mediaBytes += Buffer.byteLength(JSON.stringify(image), "utf8");
+    }
+    if (used > maxChars || mediaBytes > maxMediaBytes) {
       throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
     }
     pending.push(quoted);
