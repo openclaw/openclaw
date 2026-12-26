@@ -32,7 +32,11 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
-import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-tokens.js";
+import {
+  ensureDeviceToken,
+  revokeDeviceToken,
+  rotateDeviceToken,
+} from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
@@ -59,9 +63,13 @@ import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { admitScheduledRequesterGrant } from "./operator-admission.js";
 import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
+import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import type { GatewayServer } from "./server-public.js";
+import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
 import {
   connectReq,
   BROWSER_ORIGIN,
@@ -1080,6 +1088,140 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
     });
   },
 );
+
+test("keeps a personal sign-in when the same browser signs in with the shared token", async () => {
+  await configureTailscale();
+  const login = "two-tabs@example.test";
+  testTailscaleWhois.value = { login, name: "Two Tabs" };
+  let recorded: OperatorRunRecoverySnapshot | undefined;
+  const handler: GatewayRequestHandler = async ({ client, context, respond }) => {
+    const run = await prepareGatewayOperatorRunAuthority({ client, context });
+    recorded = run?.authority.recoverySnapshot;
+    run?.release();
+    respond(true, {});
+  };
+  const registry = createEmptyPluginRegistry();
+  registry.gatewayHandlers["saved-work.start"] = handler;
+  registry.gatewayMethodDescriptors.push(
+    createPluginGatewayMethodDescriptor({
+      pluginId: "saved-work",
+      name: "saved-work.start",
+      handler,
+      scope: "operator.write",
+    }),
+  );
+  setTestPluginRegistry(registry);
+  const identityPath = deviceIdentityPath("shared-beside-personal");
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  const options = { deviceIdentityPath: identityPath, scopes: UPGRADE_SCOPES };
+  await withIdentityServer(async ({ tailscale }) => {
+    const person = await tailscale(login, options);
+    const personalToken = responseAuth(person.connected)?.deviceToken;
+    expect(personalToken).toMatch(/^person\./);
+
+    const signInShared = () =>
+      tailscale(login, { ...options, prePairDevice: false, token: "secret" });
+    const shared = await signInShared();
+    await expectProfile(shared.ws, GATEWAY_OWNER_PROFILE_ID);
+    expect(responseAuth(shared.connected)).not.toHaveProperty("deviceToken");
+    const replay = await tailscale(login, {
+      ...options,
+      prePairDevice: false,
+      deviceToken: personalToken,
+    });
+    expect(responseAuth(replay.connected)?.deviceToken).toBe(personalToken);
+    expect((await rpcReq(person.ws, "status")).ok).toBe(true);
+
+    const saveWork = async (ws: WebSocket) => {
+      expect(await rpcReq(ws, "saved-work.start")).toMatchObject({ ok: true });
+      const snapshot = expectDefined(recorded, "recorded shared-token sign-in");
+      return () =>
+        restoreGatewayOperatorSource({
+          snapshot,
+          context: {
+            getRuntimeConfig,
+            sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
+              current: snapshot.sharedGeneration,
+              required: null,
+            }),
+          },
+          assertCurrent() {},
+        });
+    };
+    const admitAutomation = await (async () => {
+      const added = await rpcReq<{ id: string }>(shared.ws, "cron.add", {
+        name: "Garden check",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Check the garden." },
+        delivery: { mode: "none" },
+      });
+      expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
+      const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+      const requester = resolveScheduledRequester(
+        expectDefined(
+          jobs.find((job) => job.id === added.payload?.id),
+          "saved automation",
+        ),
+      );
+      if (requester.kind !== "profile") {
+        throw new Error("expected the automation to belong to its saver");
+      }
+      expect(requester.profileId).toBe(GATEWAY_OWNER_PROFILE_ID);
+      return () => admitScheduledRequesterGrant(getRuntimeConfig(), "main", requester);
+    })();
+    const ended = "The sign-in it was started with is no longer valid";
+    const browser = { deviceId, role: "operator" };
+
+    const beforeReplacement = await saveWork(shared.ws);
+    const replaced = expectDefined(
+      await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES }),
+      "replaced browser token",
+    );
+    expect(replaced.person).toBeUndefined();
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.token).toBe(replaced.token);
+    const renewed = await tailscale(login, { ...options, prePairDevice: false });
+    expect(responseAuth(renewed.connected)?.deviceToken).toMatch(/^person\./);
+    await expect(beforeReplacement()).rejects.toThrow(ended);
+    const beforeRotation = await saveWork((await signInShared()).ws);
+    (await beforeRotation()).release();
+    const issuedAt = (await getPairedDevice(deviceId))?.tokens?.operator?.createdAtMs;
+    expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.createdAtMs).toBe(issuedAt);
+    await expect(beforeRotation()).rejects.toThrow(ended);
+
+    for (const revokeFirst of [false, true]) {
+      const beforeApproval = await saveWork((await signInShared()).ws);
+      (await beforeApproval()).release();
+      if (revokeFirst) {
+        expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+        await expect(beforeApproval()).rejects.toThrow(ended);
+      }
+      const paired = expectDefined(await getPairedDevice(deviceId), "paired browser");
+      const pending = await requestDevicePairing({
+        ...browser,
+        publicKey: paired.publicKey,
+        scopes: UPGRADE_SCOPES,
+        clientId: CONTROL_UI_CLIENT.id,
+        clientMode: CONTROL_UI_CLIENT.mode,
+      });
+      expect(
+        await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] }),
+      ).toMatchObject({ status: "approved" });
+      await expect(beforeApproval()).rejects.toThrow(ended);
+    }
+
+    const beforeRevoke = await saveWork((await signInShared()).ws);
+    (await beforeRevoke()).release();
+    expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+    expect(await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES })).toBeTruthy();
+    await expect(beforeRevoke()).rejects.toThrow(ended);
+    expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
+    await expect(beforeRevoke()).rejects.toThrow(ended);
+    expect((await admitAutomation())?.grant.owner).toBe(true);
+  });
+});
 
 test("saves an automation from a browser paired with a one-time link over Tailscale", async () => {
   await configureTailscale();
