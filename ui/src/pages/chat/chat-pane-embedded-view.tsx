@@ -128,6 +128,7 @@ function DesktopPanel(props: Props) {
       requestedSource={props.desktopSource}
       runtimeConfig={props.desktopRuntimeConfig}
       sessionKey={props.state.sessionKey}
+      sessionAgentId={props.desktopAgentId}
       onFocusTargetChange={props.onDesktopFocusTargetChange}
     />
   );

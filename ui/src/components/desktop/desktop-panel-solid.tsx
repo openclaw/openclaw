@@ -96,6 +96,7 @@ export const DesktopPanel = defineSolidBridge<DesktopPanelInputs, Methods>(
       presentation: { default: null, attribute: false },
       requestedSource: { default: null, attribute: false },
       sessionKey: { default: null, attribute: false },
+      sessionAgentId: { default: undefined, attribute: false },
       documentControl: { default: false, type: Boolean },
       basePath: { default: "", attribute: false },
       suppliedEnvironments: { default: null, attribute: false },

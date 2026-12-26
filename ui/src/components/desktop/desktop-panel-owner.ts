@@ -156,6 +156,7 @@ export function createDesktopPanel(
       next.embedded !== previous?.embedded ||
       next.documentMode !== previous?.documentMode ||
       next.sessionKey !== previous?.sessionKey ||
+      next.sessionAgentId !== previous?.sessionAgentId ||
       next.documentControl !== previous?.documentControl ||
       (!sameDesktopTarget(next.requestedSource, previous?.requestedSource ?? null) &&
         (!host.embedded || host.suppliedEnvironments !== null || usesAutomaticSource()));
@@ -211,7 +212,7 @@ export function createDesktopPanel(
         ? {}
         : sandbox || selection === "explicit" || host.sessionKey === null
           ? { source: currentId }
-          : { session: host.sessionKey }),
+          : { session: host.sessionKey, agentId: host.sessionAgentId }),
     });
   }
 
