@@ -286,3 +286,70 @@ it.each([1, 2].flatMap((count) => [false, true].map((server) => ({ count, server
     );
   },
 );
+
+it("suppresses Steer for Gateway-queued server slash commands while keeping early dispatch for browser-held commands and literal slash prompts", () => {
+  const displayQueue = [
+    ...buildPendingInputQueueItems([
+      {
+        id: "server-cmd",
+        runId: "cmd-run",
+        state: "queued",
+        queued: true,
+        acceptedAt: 1,
+        message: {
+          role: "user",
+          content: "/restart",
+          __openclaw: { serverTextSlashCommand: true },
+        },
+      },
+      {
+        id: "literal-slash",
+        runId: "literal-run",
+        state: "queued",
+        queued: true,
+        acceptedAt: 2,
+        message: {
+          role: "user",
+          content: "/literal-path",
+          __openclaw: { suppressCommandInterpretation: true },
+        },
+      },
+      {
+        id: "marker-slash",
+        runId: "marker-run",
+        state: "queued",
+        queued: true,
+        acceptedAt: 3,
+        message: {
+          role: "user",
+          content: "[message_id: example]\n/status",
+        },
+      },
+    ]),
+    {
+      id: "browser-held-cmd",
+      text: "/status",
+      createdAt: 4,
+      sendState: "waiting-idle" as const,
+    },
+  ];
+  const { container } = drawQueue(null, {
+    canAbort: true,
+    onQueueSteer: vi.fn(),
+    queue: [],
+    displayQueue,
+  });
+  const serverRow = container.querySelector('[data-chat-queue-item="pending-input:server-cmd"]');
+  const literalRow = container.querySelector(
+    '[data-chat-queue-item="pending-input:literal-slash"]',
+  );
+  const markerRow = container.querySelector('[data-chat-queue-item="pending-input:marker-slash"]');
+  const browserHeldRow = container.querySelector('[data-chat-queue-item="browser-held-cmd"]');
+  expect(serverRow?.querySelector(".chat-queue__state")?.textContent).toBe("Queued");
+  expect(serverRow?.querySelector(".chat-queue__steer")).toBeNull();
+  expect(literalRow?.querySelector(".chat-queue__state")?.textContent).toBe("Queued");
+  expect(literalRow?.querySelector(".chat-queue__steer")).not.toBeNull();
+  expect(markerRow?.querySelector(".chat-queue__text")?.textContent).toBe("/status");
+  expect(markerRow?.querySelector(".chat-queue__steer")).not.toBeNull();
+  expect(browserHeldRow?.querySelector(".chat-queue__steer")).not.toBeNull();
+});

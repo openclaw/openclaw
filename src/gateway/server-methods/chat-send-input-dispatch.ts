@@ -316,6 +316,7 @@ export async function handleChatSendWithStorage(
       userTurn,
     });
     const { ctx, isInternalTextSlashCommandTurn } = preparedUserTurn;
+    admission.sourceRef.input.isInternalTextSlashCommandTurn = isInternalTextSlashCommandTurn;
     commitFreshInput =
       !queuedInputAdmission &&
       ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||

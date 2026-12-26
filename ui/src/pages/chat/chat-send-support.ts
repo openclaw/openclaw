@@ -26,6 +26,7 @@ import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import {
+  isNonSteerableTextSlashCommand,
   readDeliveredQueuedChatSendForRun,
   readQueuedMessageById,
   removeDeliveredQueuedChatSendForRun,
@@ -321,10 +322,14 @@ export function retireDeliveredQueuedUserTurn(
     live.attachments?.length === stored.attachments?.length
       ? live
       : stored;
+  const nonSteerableCommand = isNonSteerableTextSlashCommand(stored);
   const buildMessage = (attachments: readonly ChatAttachment[] | undefined) =>
     buildLocalUserMessage(
       {
         ...stored,
+        ...(nonSteerableCommand
+          ? { queueMode: undefined, displayTargetRunId: null, waitingForInjection: undefined }
+          : {}),
         attachments,
         runId: stored.sendRunId,
       },

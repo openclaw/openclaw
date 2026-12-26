@@ -36,7 +36,11 @@ import {
   type QueuedChatSendResult,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
+import {
+  excludeComposerAttachments,
+  isNonSteerableTextSlashCommand,
+  readQueuedMessageById,
+} from "./chat-queue.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -309,15 +313,22 @@ export async function sendPreparedChatQueueItem(
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
-      const { displayTargetRunId, waitingForInjection } = prepared.sendAttempts
-        ? prepared
-        : chatSendDisplayTarget(
-            host,
-            runId,
-            isVisible() &&
-              (prepared.queueMode === "steer" ||
-                (!prepared.queueMode && options?.allowActiveRunSend === true)),
-          );
+      const canSteer = !isNonSteerableTextSlashCommand({
+        text: message,
+        widgetPrompt: prepared.widgetPrompt,
+        intent: prepared.intent,
+      });
+      const { displayTargetRunId, waitingForInjection } = !canSteer
+        ? { displayTargetRunId: null, waitingForInjection: undefined }
+        : prepared.sendAttempts
+          ? prepared
+          : chatSendDisplayTarget(
+              host,
+              runId,
+              isVisible() &&
+                (prepared.queueMode === "steer" ||
+                  (!prepared.queueMode && options?.allowActiveRunSend === true)),
+            );
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
@@ -348,6 +359,7 @@ export async function sendPreparedChatQueueItem(
         buildLocalUserMessage(
           {
             ...prepared,
+            queueMode: canSteer ? prepared.queueMode : undefined,
             text: message,
             mentions: submitted.mentions,
             attachments,
@@ -392,8 +404,10 @@ export async function sendPreparedChatQueueItem(
             : expectedLeafEntryId === undefined && sendingItem.sessionId
               ? null
               : expectedLeafEntryId;
-        const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
-        const steersSessionRun = steering && !host.chatRunId;
+        const hasActiveSteerRequest =
+          prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
+        const steering = canSteer && hasActiveSteerRequest;
+        const steersSessionRun = hasActiveSteerRequest && !host.chatRunId;
         if (steering && isVisible()) {
           const projectedMessage = buildSubmittedUserMessage();
           if (projectedMessage) {

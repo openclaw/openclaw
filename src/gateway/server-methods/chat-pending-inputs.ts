@@ -114,11 +114,15 @@ export function projectPendingInputMessage(
   const metadata = { ...asOptionalRecord(message["__openclaw"]) };
   delete metadata.idempotencyKey;
   delete metadata.runId;
+  delete metadata.serverTextSlashCommand;
   return {
     ...message,
     timestamp: input.acceptedAt,
     idempotencyKey: undefined,
-    __openclaw: { ...metadata, id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}` },
+    __openclaw: {
+      ...metadata,
+      id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}`,
+    },
   };
 }
 
@@ -163,6 +167,10 @@ export async function readChatPendingInputs(
     );
   const hiddenQueuedRunIds = new Set<string>();
   const visible = page.items.flatMap((input) => {
+    const source =
+      input.state === "queued" && input.runId.length <= PENDING_INPUT_CORRELATION_MAX_CHARS && chat
+        ? getRpcSourceForGateway(input.runId, options.resolveGatewayContext, chat)
+        : undefined;
     const message = projectPendingInputMessage(
       input,
       options.maxChars,
@@ -175,7 +183,7 @@ export async function readChatPendingInputs(
       }
       return [];
     }
-    return [{ input, message }];
+    return [{ input, message, source }];
   });
   const messages = replaceOversizedChatHistoryMessages({
     messages: visible.map(({ message }) => message),
@@ -203,12 +211,24 @@ export async function readChatPendingInputs(
     ...(options.queuedRunIds
       ? { queuedCount: Math.max(0, options.queuedRunIds.size - hiddenQueuedRunIds.size) }
       : {}),
-    items: visible.map(({ input: item }, index) => {
+    items: visible.map(({ input: item, source }, index) => {
+      const replaced = messages[index];
+      const replacedRecord = asOptionalRecord(replaced);
+      const displayMessage =
+        source?.input.isInternalTextSlashCommandTurn === true && replacedRecord
+          ? {
+              ...replacedRecord,
+              __openclaw: {
+                ...asOptionalRecord(replacedRecord["__openclaw"]),
+                serverTextSlashCommand: true,
+              },
+            }
+          : replaced;
       const display: ChatPendingInputsPage["items"][number] = {
         id: item.id,
         acceptedAt: item.acceptedAt,
         state: item.state,
-        message: messages[index],
+        message: displayMessage,
       };
       if (item.endCause) {
         display.endCause = item.endCause;
@@ -218,10 +238,6 @@ export async function readChatPendingInputs(
         if (item.state === "queued" && options.queuedRunIds?.has(item.runId)) {
           display.queued = true;
         }
-        const source =
-          item.state === "queued" &&
-          chat &&
-          getRpcSourceForGateway(item.runId, options.resolveGatewayContext, chat);
         if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
           if (isWaitingChatInput(source)) {

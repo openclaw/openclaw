@@ -8,7 +8,11 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
+import {
+  readStoredOutboxStore,
+  storageTargetForComposer,
+  subscribeStoredChatOutboxChanges,
+} from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -757,4 +761,218 @@ describe("chat submission handoff", () => {
       expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     },
   );
+
+  it.each([
+    { mode: "inherited" as const, command: "/status" },
+    { mode: "steer" as const, command: "/status" },
+    { mode: "inherited" as const, command: "/restart" },
+    { mode: "steer" as const, command: "/restart" },
+  ])(
+    "keeps server text slash command $command out of optimistic steering during a live reply ($mode)",
+    async ({ mode, command }) => {
+      const dispatched = createDeferred();
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        currentSessionId: "physical-session",
+        chatRunId: "working",
+        chatFollowUpMode: "steer",
+        requestHandlers: {
+          "chat.send": () => {
+            dispatched.resolve();
+            return ack.promise;
+          },
+        },
+      });
+      const sending = handleSendChat(
+        host,
+        command,
+        mode === "steer" ? { followUpMode: "steer" } : {},
+      );
+      await dispatched.promise;
+      const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored command");
+      // Dispatched immediately to Gateway (not held in client queue), preserving explicit
+      // queueMode: "steer" overrides while keeping server slash commands out of optimistic
+      // steer targeting and pre-ACK steer projection.
+      expect(findChatSendPayload(host)).toMatchObject({ message: command });
+      if (mode === "steer") {
+        expect(findChatSendPayload(host)).toMatchObject({ queueMode: "steer" });
+      } else {
+        expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+      }
+      expect(stored.displayTargetRunId).toBeNull();
+      expect(stored.waitingForInjection).toBeUndefined();
+      expect(host.chatMessages).toEqual([]);
+      ack.resolve({ runId: stored.sendRunId, status: "started" });
+      await sending;
+    },
+  );
+
+  it("preserves steering for widgetPrompt slash-prefixed prompts and interrupt mode for server slash commands", async () => {
+    const dispatchedWidget = createDeferred();
+    const widgetAck = createDeferred<unknown>();
+    const widgetHost = makeChatHost({
+      currentSessionId: "physical-session",
+      chatRunId: "working",
+      chatFollowUpMode: "steer",
+      requestHandlers: {
+        "chat.send": () => {
+          dispatchedWidget.resolve();
+          return widgetAck.promise;
+        },
+      },
+    });
+    const widgetSending = handleSendChat(widgetHost, "/literal-prompt", {
+      widgetPrompt: true,
+      followUpMode: "steer",
+    });
+    await dispatchedWidget.promise;
+    const storedWidget = expectDefined(
+      listStoredChatOutboxes(widgetHost)[0]?.queue[0],
+      "stored widget prompt",
+    );
+    expect(findChatSendPayload(widgetHost)).toMatchObject({
+      message: "/literal-prompt",
+      widgetPrompt: true,
+      queueMode: "steer",
+    });
+    expect(storedWidget).toMatchObject({
+      displayTargetRunId: "working",
+      waitingForInjection: true,
+    });
+    widgetAck.resolve({ runId: storedWidget.sendRunId, status: "started" });
+    await widgetSending;
+
+    const dispatchedInterrupt = createDeferred();
+    const interruptAck = createDeferred<unknown>();
+    const interruptHost = makeChatHost({
+      currentSessionId: "physical-session",
+      chatRunId: "working",
+      chatFollowUpMode: "interrupt",
+      requestHandlers: {
+        "chat.send": () => {
+          dispatchedInterrupt.resolve();
+          return interruptAck.promise;
+        },
+      },
+    });
+    const interruptSending = handleSendChat(interruptHost, "/restart", {
+      followUpMode: "interrupt",
+    });
+    await dispatchedInterrupt.promise;
+    const storedInterrupt = expectDefined(
+      listStoredChatOutboxes(interruptHost)[0]?.queue[0],
+      "stored interrupt command",
+    );
+    expect(findChatSendPayload(interruptHost)).toMatchObject({
+      message: "/restart",
+      queueMode: "interrupt",
+    });
+    interruptAck.resolve({ runId: storedInterrupt.sendRunId, status: "started" });
+    await interruptSending;
+  });
+
+  it("keeps session-row active run ownership and clears steering metadata on retry for explicit Steer /restart", async () => {
+    let attempts = 0;
+    const retryDispatched = createDeferred();
+    const retryAck = createDeferred<unknown>();
+    const host = makeChatHost({
+      sessionKey: "main",
+      currentSessionId: "physical-session",
+      chatRunId: null,
+      sessionsResult: {
+        ...sessionsResult(
+          [row("main", { hasActiveRun: true, status: "running", activeRunIds: ["live-run"] })],
+          0,
+        ),
+        path: "",
+      },
+      requestHandlers: {
+        "chat.send": () => {
+          attempts += 1;
+          if (attempts === 1) {
+            return Promise.reject(new Error("Temporary network failure"));
+          }
+          retryDispatched.resolve();
+          return retryAck.promise;
+        },
+      },
+    });
+    await handleSendChat(host, "/restart", { followUpMode: "steer" });
+    const failed = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "failed command");
+    expect(failed.sendState).toBe("failed");
+    expect(failed.displayTargetRunId).toBeNull();
+    expect(failed.waitingForInjection).toBeUndefined();
+
+    // Record every persisted outbox transition during retry so we verify resetRetryState's
+    // saved state before sendPreparedChatQueueItem overwrites it.
+    const transitions: Array<{
+      sendState: string | undefined;
+      displayTargetRunId: string | null | undefined;
+      waitingForInjection: boolean | undefined;
+    }> = [];
+    const unsubscribe = subscribeStoredChatOutboxChanges(() => {
+      const current = listStoredChatOutboxes(host)[0]?.queue[0];
+      if (current) {
+        transitions.push({
+          sendState: current.sendState,
+          displayTargetRunId: current.displayTargetRunId,
+          waitingForInjection: current.waitingForInjection,
+        });
+      }
+    });
+    const retrying = retryQueuedChatMessage(host, failed.id, { source: "user" });
+    await retryDispatched.promise;
+    unsubscribe();
+    expect(transitions[0]).toEqual({
+      sendState: "waiting-idle",
+      displayTargetRunId: null,
+      waitingForInjection: undefined,
+    });
+    const retried = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "retried command");
+    expect(retried.sendState).toBe("waiting-reconnect");
+    expect(retried.displayTargetRunId).toBeNull();
+    expect(retried.waitingForInjection).toBeUndefined();
+    expect(host.chatMessages).toEqual([]);
+    retryAck.resolve({ runId: retried.sendRunId, status: "started" });
+    await retrying;
+    // Pane knew the live run only from the session row (chatRunId === null); explicit Steer
+    // /restart must NOT adopt its own runId as the foreground run.
+    expect(host.chatRunId).toBeNull();
+    // After chat.send ACKs "started" (before queued history arrives), the retired local
+    // user message must not carry pending-send or steering metadata.
+    const ackedMessage = expectDefined(
+      host.chatMessages[0] as { ["__openclaw"]?: Record<string, unknown> } | undefined,
+      "acked local /restart message",
+    );
+    expect(ackedMessage["__openclaw"]?.kind).toBeUndefined();
+    expect(ackedMessage["__openclaw"]?.state).toBeUndefined();
+    expect(ackedMessage["__openclaw"]?.steerTargetRunId).toBeUndefined();
+    expect(ackedMessage["__openclaw"]?.awaitingInjection).toBeUndefined();
+  });
+
+  it("normalizes pasted control characters like leading DEL before predicting optimistic steering", async () => {
+    const dispatched = createDeferred();
+    const ack = createDeferred<unknown>();
+    const host = makeChatHost({
+      sessionKey: "main",
+      currentSessionId: "physical-session",
+      chatRunId: "active-run",
+      chatStream: "Partial reply",
+      chatStreamStartedAt: 1_000,
+      requestHandlers: {
+        "chat.send": () => {
+          dispatched.resolve();
+          return ack.promise;
+        },
+      },
+    });
+    const sending = handleSendChat(host, "\u007f/status");
+    await dispatched.promise;
+    const queued = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "queued DEL command");
+    expect(queued.displayTargetRunId).toBeNull();
+    expect(queued.waitingForInjection).toBeUndefined();
+    expect(host.chatMessages).toEqual([]);
+    ack.resolve({ runId: queued.sendRunId, status: "started" });
+    await sending;
+  });
 });

@@ -862,4 +862,138 @@ describe("transcript input order", () => {
     expect(place().pendingKeys.size).toBe(1);
     expect(messageReads).toBe(0);
   });
+
+  it("keeps a submitting or sending server text slash command out of live-reply steer placement", () => {
+    const prompt = nativeMessage("user", "Original question", 10, {
+      id: "prompt",
+      seq: 1,
+      idempotencyKey: "active-run:user",
+    });
+    const submittingCommand: ChatQueueItem = {
+      id: "submitting-cmd",
+      text: "/status",
+      createdAt: 20,
+      sendRunId: "cmd-run",
+      sendAttempts: 0,
+      sendState: "submitting",
+      sendSubmittedAtMs: 20,
+    };
+    const items = buildChatItems(
+      createInput({
+        runId: "active-run",
+        runWorking: true,
+        stream: "Live streaming reply",
+        streamStartedAt: 15,
+        messages: [prompt],
+        queue: [submittingCommand],
+      }),
+    );
+    const rendered = items.flatMap((item) =>
+      item.kind === "group"
+        ? item.messages.map(({ message }) => ({
+            text: extractTextCached(message),
+            openclaw: (message as { __openclaw?: Record<string, unknown> })["__openclaw"],
+          }))
+        : item.kind === "stream"
+          ? [{ text: item.text, openclaw: undefined }]
+          : item.kind === "reading-indicator"
+            ? [{ text: "__working__", openclaw: undefined }]
+            : [],
+    );
+    expect(rendered.map((entry) => entry.text)).toEqual([
+      "Original question",
+      "Live streaming reply",
+      "__working__",
+      "/status",
+    ]);
+    const commandEntry = rendered.find((entry) => entry.text === "/status");
+    expect(commandEntry?.openclaw?.steerTargetRunId).toBeUndefined();
+    expect(commandEntry?.openclaw?.awaitingInjection).toBeUndefined();
+
+    // Restored pre-fix outbox command with persisted displayTargetRunId/waitingForInjection
+    // must also drop both steering hints before retry.
+    const restoredCommand: ChatQueueItem = {
+      id: "restored-cmd",
+      text: "/restart",
+      createdAt: 25,
+      sendRunId: "restored-cmd-run",
+      sendAttempts: 1,
+      sendState: "waiting-reconnect",
+      sendSubmittedAtMs: 25,
+      displayTargetRunId: "active-run",
+      waitingForInjection: true,
+    };
+    const restoredRendered = buildChatItems(
+      createInput({
+        runId: "active-run",
+        runWorking: true,
+        stream: "Live streaming reply",
+        streamStartedAt: 15,
+        messages: [prompt],
+        queue: [restoredCommand],
+      }),
+    ).flatMap((item) =>
+      item.kind === "group"
+        ? item.messages.map(({ message }) => ({
+            text: extractTextCached(message),
+            openclaw: (message as { __openclaw?: Record<string, unknown> })["__openclaw"],
+          }))
+        : item.kind === "stream"
+          ? [{ text: item.text, openclaw: undefined }]
+          : item.kind === "reading-indicator"
+            ? [{ text: "__working__", openclaw: undefined }]
+            : [],
+    );
+    expect(restoredRendered.map((entry) => entry.text)).toEqual([
+      "Original question",
+      "Live streaming reply",
+      "__working__",
+      "/restart",
+    ]);
+    const restoredEntry = restoredRendered.find((entry) => entry.text === "/restart");
+    expect(restoredEntry?.openclaw?.steerTargetRunId).toBeUndefined();
+    expect(restoredEntry?.openclaw?.awaitingInjection).toBeUndefined();
+
+    const delCommand: ChatQueueItem = {
+      id: "queued-del-status",
+      text: "\u007f/status",
+      createdAt: 26,
+      sendRunId: "del-status-run",
+      sendAttempts: 1,
+      sendState: "sending",
+      sendSubmittedAtMs: 26,
+      displayTargetRunId: "active-run",
+      waitingForInjection: true,
+    };
+    const delRendered = buildChatItems(
+      createInput({
+        runId: "active-run",
+        runWorking: true,
+        stream: "Live streaming reply",
+        streamStartedAt: 15,
+        messages: [prompt],
+        queue: [delCommand],
+      }),
+    ).flatMap((item) =>
+      item.kind === "group"
+        ? item.messages.map(({ message }) => ({
+            text: extractTextCached(message),
+            openclaw: (message as { __openclaw?: Record<string, unknown> })["__openclaw"],
+          }))
+        : item.kind === "stream"
+          ? [{ text: item.text, openclaw: undefined }]
+          : item.kind === "reading-indicator"
+            ? [{ text: "__working__", openclaw: undefined }]
+            : [],
+    );
+    expect(delRendered.map((entry) => entry.text)).toEqual([
+      "Original question",
+      "Live streaming reply",
+      "__working__",
+      "\u007f/status",
+    ]);
+    const delEntry = delRendered.find((entry) => entry.text === "\u007f/status");
+    expect(delEntry?.openclaw?.steerTargetRunId).toBeUndefined();
+    expect(delEntry?.openclaw?.awaitingInjection).toBeUndefined();
+  });
 });
