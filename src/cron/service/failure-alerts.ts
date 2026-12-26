@@ -17,7 +17,7 @@ import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
-  operatorRefusalGuidance,
+  automationRefusalGuidance,
   readOperatorRefusalCause,
 } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -669,7 +669,7 @@ function buildFailureAlertPayload(params: {
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
-          ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
+          ...(refusal ? [automationRefusalGuidance(refusal)] : []),
           `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
@@ -681,7 +681,7 @@ function buildFailureAlertPayload(params: {
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
         : refusal
-          ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
+          ? [`Cause: ${refusal}`, automationRefusalGuidance(refusal)]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,

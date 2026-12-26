@@ -1,7 +1,7 @@
 import {
   GatewaySecretChangedRefusal,
   OperatorRefusalError,
-  operatorRefusalGuidance,
+  automationRefusalGuidance,
   operatorRefusalHashInput,
   operatorRefusalText,
   readOperatorRefusalCause,
@@ -18,11 +18,10 @@ export function cronOperatorRecoveryGuidance(error: string | undefined) {
   const cause = readOperatorRefusalCause(
     refused ? text.slice(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX.length) : text,
   );
-  const guidance =
-    cause && (cause.startsWith("automation-") || cause === "role-denies")
-      ? operatorRefusalGuidance(cause)
-      : undefined;
-  return guidance ?? (refused ? "Recreate this automation from an authenticated turn." : undefined);
+  if (refused && cause === "sign-in-ended") {
+    return "Recreate this automation from an authenticated turn.";
+  }
+  return cause ? automationRefusalGuidance(cause) : undefined;
 }
 
 export class CronOperatorSourceError extends Error {

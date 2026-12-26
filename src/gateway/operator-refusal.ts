@@ -201,8 +201,14 @@ export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   return `${why} ${nextStep}`;
 }
 
+export function automationRefusalGuidance(cause: OperatorRefusalCause): string {
+  return cause === "sign-in-ended" ? refusalCauses[cause].why : operatorRefusalGuidance(cause);
+}
+
 export function isOperatorRefusalGuidance(text: string): boolean {
-  return Object.values(refusalCauses).some(({ why, nextStep }) => text === `${why} ${nextStep}`);
+  return Object.keys(refusalCauses).some(
+    (cause) => isOperatorRefusalCause(cause) && text === automationRefusalGuidance(cause),
+  );
 }
 
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {

@@ -10,6 +10,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { setupTimeoutErrorMessage } from "../cron/service/execution-errors.js";
@@ -268,6 +269,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     },
     {
       name: "runner window closed",
+      alertId: "current-skip",
       status: "skipped",
       triggerFired: true,
       deferred: "active-hours",
@@ -284,12 +286,39 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
+    {
+      name: "busy after firing",
+      status: "skipped",
+      deferred: "busy",
+      triggerFired: true,
+      notice: true,
+      expected: /busy.*trigger ran.*repeat/is,
+    },
+    {
+      name: "temporary access check",
+      status: "error",
+      error: new CronHumanOwnerUnavailableError("access-check-unavailable", true).message,
+      notice: true,
+      expected: /try again in a moment/i,
+    },
+    {
+      name: "revoked owner access",
+      status: "error",
+      error: new CronHumanOwnerUnavailableError("requester-access-ended").message,
+      notice: true,
+      expected: /restore that access/i,
+    },
   ] as const)(
     "keeps the $name conversation outcome separate from its completion webhook",
     async ({ status, notice, ...admission }) => {
       const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
       const logger = { warn: vi.fn() };
+      const alertId = "alertId" in admission ? admission.alertId : undefined;
+      if (alertId) {
+        job.state.lastFailureNotificationId = alertId;
+      }
       const evt = {
+        ...(alertId ? { failureNotificationDelivery: { status: "unknown" as const } } : {}),
         jobId: job.id,
         action: "finished" as const,
         status,
@@ -327,7 +356,9 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         ).not.toContain("model.invalid");
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
-            idempotencyKey: `cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`,
+            idempotencyKey: alertId
+              ? `cron-failure-alert:${job.id}:${alertId}`
+              : `cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`,
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
             payloads: [
               {

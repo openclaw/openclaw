@@ -602,7 +602,10 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             agentId,
             jobId: params.job.id,
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
-            idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
+            idempotencyKey: failureAlertKey(
+              params.job.id,
+              params.job.state.lastFailureNotificationId ?? params.runAtMs,
+            ),
             conversation: { sessionKey: conversationKey },
             payloads: [payload],
             signal: abortController.signal,
@@ -670,6 +673,10 @@ async function sendGatewayCronFailureAlertUnderAdmission(
   }
 }
 
+function failureAlertKey(jobId: string, notificationId: string | number | undefined) {
+  return `cron-failure-alert:${jobId}:${notificationId}`;
+}
+
 export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
@@ -685,8 +692,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     params.job &&
     params.resolveCronAgent &&
     !params.quietTrigger &&
-    (!params.admissionDeferredReason ||
-      (params.admissionDeferredReason === "active-hours" && params.evt.triggerFired === true)) &&
+    (!params.admissionDeferredReason || params.evt.triggerFired === true) &&
     ((params.evt.status === "skipped" &&
       !(
         params.runNotStarted &&
@@ -723,12 +729,14 @@ export function dispatchGatewayCronFinishedNotifications(params: {
           summary === `Resumed after restart.\n${OUTSIDE_CRON_ACTIVE_HOURS}`);
       const recovery = outsideHours
         ? `${OUTSIDE_CRON_ACTIVE_HOURS}.`
-        : error === CRON_OWNER_TRANSFER_RECOVERY
-          ? CRON_OWNER_TRANSFER_RECOVERY
-          : error === "cron: job disabled before launch" ||
-              error === "cron: queued job schedule changed or was disabled"
-            ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
-            : cronOperatorRecoveryGuidance(error);
+        : params.admissionDeferredReason === "busy"
+          ? "The agent was busy when the main task was due to start."
+          : error === CRON_OWNER_TRANSFER_RECOVERY
+            ? CRON_OWNER_TRANSFER_RECOVERY
+            : error === "cron: job disabled before launch" ||
+                error === "cron: queued job schedule changed or was disabled"
+              ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
+              : cronOperatorRecoveryGuidance(error);
       const guidance =
         [recovery, params.evt.failureGuidance].filter(Boolean).join("\n") ||
         (params.runNotStarted
@@ -739,7 +747,13 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         agentId,
         jobId: job.id,
         runStartedAt: params.evt.runAtMs,
-        idempotencyKey: `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`,
+        idempotencyKey:
+          status === "skipped" &&
+          params.evt.triggerFired &&
+          params.evt.failureNotificationDelivery &&
+          job.state.lastFailureNotificationId
+            ? failureAlertKey(job.id, job.state.lastFailureNotificationId)
+            : `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`,
         conversation: { sessionKey },
         payloads: [
           {

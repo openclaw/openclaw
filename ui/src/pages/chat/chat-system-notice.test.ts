@@ -326,6 +326,12 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       ),
     },
   ]);
+  const chatOnly = operatorRefusalGuidance("sign-in-ended");
+  expect(
+    JSON.stringify(
+      render([{ ...alert, content: `Automation "Daily digest" failed\n${chatOnly}` }], []),
+    ),
+  ).not.toContain("send your message again");
   const catalog = operatorRefusalGuidance("automation-owner-catalog-unavailable");
   expect(
     render(
