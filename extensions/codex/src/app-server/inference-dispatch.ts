@@ -369,6 +369,7 @@ export function createCodexInferenceDispatch(params: {
               params.requireAdmission,
               projected && {
                 readField: (key) => readCodexInferenceRawField(bytes, projected.wire, key),
+                inputCount: projected.wire.inputCount,
                 materialize: () => {
                   materialized = true;
                   return readBody();
