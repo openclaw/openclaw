@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -8,6 +10,7 @@ import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import type { SessionLifecycleArchivedTranscript } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { OpenClawAgentDatabase } from "../../src/state/openclaw-agent-db.js";
@@ -18,9 +21,9 @@ const { values } = parseArgs({
   options: {
     output: { type: "string" },
     "owner-dir": { type: "string" },
-    iterations: { type: "string", default: "40" },
-    sessions: { type: "string", default: "10000" },
-    stores: { type: "string", default: "2" },
+    iterations: { type: "string" },
+    sessions: { type: "string" },
+    stores: { type: "string" },
     "interval-ms": { type: "string", default: "0" },
     allocations: { type: "boolean", default: false },
     operation: { type: "string", default: "cold" },
@@ -36,11 +39,19 @@ const integer = (value: string, min = 1) => {
   assert(Number.isSafeInteger(number) && number >= min, `invalid count: ${value}`);
   return number;
 };
-const iterations = integer(values.iterations);
-const sessions = integer(values.sessions);
-const stores = integer(values.stores);
+const cleanup = values.operation === "cleanup";
+const sessions = integer(values.sessions ?? (cleanup ? "201" : "10000"));
+const stores = integer(values.stores ?? (cleanup ? "1" : "2"));
+const maxTranscriptsPerPass = 128;
+const cleanupPasses = Math.ceil(sessions / maxTranscriptsPerPass);
+const iterations = integer(values.iterations ?? (cleanup ? String(cleanupPasses) : "40"));
 const intervalMs = integer(values["interval-ms"], 0);
-assert(values.operation === "cold" || values.operation === "maintenance");
+assert(cleanup || values.operation === "cold" || values.operation === "maintenance");
+assert(!cleanup || stores === 1, "cleanup measures one store");
+assert(
+  !cleanup || iterations >= cleanupPasses,
+  `cleanup requires at least ${cleanupPasses} passes`,
+);
 assert(values.operation !== "maintenance" || (stores === 1 && sessions > iterations));
 assert(sessions >= stores);
 await mkdir(path.dirname(root), { recursive: true });
@@ -123,6 +134,11 @@ for (const [agentIndex, agentId] of agentIds.entries()) {
       (session_id,generation,updated_at) VALUES (?,?,?)`);
       const event = db.prepare(`INSERT INTO transcript_events
       (session_id,seq,event_json,event_utf8_bytes,created_at) VALUES (?,?,?,?,?)`);
+      const archive = cleanup
+        ? db.prepare(`INSERT INTO session_transcript_cold_archives
+            (session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage)
+            VALUES (?,'generation',?,?,1,1,1,0,1,'file')`)
+        : undefined;
       for (let index = agentIndex; index < sessions; index += stores) {
         const sessionId = `synthetic-${index}`;
         const sessionKey = `agent:${agentId}:subagent:${sessionId}`;
@@ -135,6 +151,14 @@ for (const [agentIndex, agentId] of agentIds.entries()) {
         );
         window.run(sessionId, sessionKey, now, now, now);
         watermark.run(sessionId, `generation-${index}`, now);
+        if (archive) {
+          const id = `clean-${index}`;
+          const hash = createHash("sha256").update(id).digest("hex");
+          const header = JSON.stringify({ type: "session", id, version: 3 });
+          window.run(id, sessionKey, 1, 1, 1);
+          archive.run(id, `${hash}.jsonl.zst`, hash);
+          event.run(id, 0, header, Buffer.byteLength(header), 1);
+        }
         const events = index === 0 ? original : [{ type: "session", id: sessionId, version: 3 }];
         for (const [seq, value] of events.entries()) {
           const json = JSON.stringify(value);
@@ -205,6 +229,18 @@ const sampler = setInterval(() => {
 }, 25);
 sampler.unref();
 const measurements = [];
+const writes = channel("openclaw.session.write");
+const cleanupWrites: { operation: string; writerExecutionMs: number }[] = [];
+const observeCleanup = (event: unknown) => {
+  if (
+    isRecord(event) &&
+    event.reclamationKind === "cold-maintain" &&
+    typeof event.operation === "string" &&
+    typeof event.writerExecutionMs === "number"
+  ) {
+    cleanupWrites.push({ operation: event.operation, writerExecutionMs: event.writerExecutionMs });
+  }
+};
 let sampledMainBytes: number | null = null;
 let measurementEnd: ReturnType<typeof process.memoryUsage> | undefined;
 try {
@@ -212,6 +248,9 @@ try {
     await startCollectedHeapSampling(inspector, 4096);
   }
   loop.enable();
+  if (cleanup) {
+    writes.subscribe(observeCleanup);
+  }
   for (let iteration = 0; iteration < iterations; iteration++) {
     const database: OpenClawAgentDatabase | undefined =
       values.operation === "maintenance"
@@ -286,6 +325,7 @@ try {
       processCpuMs: (used.user + used.system) / 1000,
       mainThreadCpuMs: (main.user + main.system) / 1000,
       archiveStarts: (counts()?.started ?? 0) - startedWorkers,
+      ...(cleanup ? { cleanupWrites: cleanupWrites.splice(0) } : {}),
       load: loadavg(),
     });
     if (iteration + 1 < iterations && intervalMs > 0) {
@@ -305,6 +345,13 @@ try {
       sampledMainBytes += node.selfSize;
       nodes.push(...node.children);
     }
+  }
+  if (cleanup) {
+    const { db } = agentDb.openOpenClawAgentDatabase({ agentId: "main", env: process.env });
+    const marks = db
+      .prepare("SELECT count(verified_rule) AS n FROM session_transcript_cold_cleanup_marks")
+      .get();
+    assert.equal(marks?.n, sessions, "run enough iterations to verify every clean archive");
   }
   await agentDb.closeOpenClawAgentDatabasesAsync();
   await stateDb.closeOpenClawStateDatabaseAsync();
@@ -382,6 +429,9 @@ try {
   await writeFile(path.join(root, "result.json"), JSON.stringify(summary, null, 2));
   console.log(JSON.stringify(summary));
 } finally {
+  if (cleanup) {
+    writes.unsubscribe(observeCleanup);
+  }
   clearInterval(sampler);
   loop.disable();
   if (values.allocations) {

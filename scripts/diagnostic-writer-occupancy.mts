@@ -12,7 +12,7 @@ session-migration.legacy-main-copy session-migration.legacy-main-in-place sessio
 session.agent-purge.commit session.agent-purge.prepare
 session.archive.publish-commit session.archive.publish-prepare session.archive.retention-commit session.archive.retention-prepare
 session.canonical-repair.generations session.canonical-validation.certify session.canonical-validation.prepare
-session.checkpoint.branch session.checkpoint.restore session.entry-replacements session.entry.create-with-transcript
+session.checkpoint.branch session.checkpoint.restore session.cold.markCleanup session.entry-replacements session.entry.create-with-transcript
 session.goal.mutate session.history.archive-prune session.history.eviction-prepare session.history.free-pages session.history.reclamation-plan
 session.import.batch session.lifecycle session.lifecycle.archive-plan session.lifecycle.artifacts-prepare session.lifecycle.delete-prepare
 session.lifecycle.mutate session.lifecycle.reclamation-plan session.lifecycle.reset
