@@ -11,7 +11,10 @@ import ai.openclaw.app.SessionCatalogEntry
 import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.SessionCatalogState
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
@@ -55,6 +58,7 @@ class SidebarDisclosureStateTest {
   private val destinations = mutableListOf<SidebarDestination>()
   private val selectedSessions = mutableListOf<SessionCatalogEntry>()
   private lateinit var app: NodeApp
+  private val storage by lazy { app.getSharedPreferences("sidebar-disclosure-${UUID.randomUUID()}", Context.MODE_PRIVATE) }
   private lateinit var runtime: NodeRuntime
   private lateinit var model: MainViewModel
   private var previousRuntime: NodeRuntime? = null
@@ -66,17 +70,20 @@ class SidebarDisclosureStateTest {
     previousRuntime = app.peekRuntime()
     previousScale = Settings.Global.getString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
-    val storage = app.getSharedPreferences("sidebar-disclosure-${UUID.randomUUID()}", Context.MODE_PRIVATE)
     val prefs = SecurePrefs(app, securePrefsOverride = storage)
     prefs.setSidebarVisiblePages(listOf("home"))
     runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     bindNodeRuntimeTestFixture(app, runtime)
+    createModel(prefs)
+    NativeStringResources.install(app)
+    NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags("en"))
+  }
+
+  private fun createModel(prefs: SecurePrefs) {
     model = MainViewModel(app, prefs, SavedStateHandle())
     models.put("sidebar", model)
     val runtimeRef = ReflectionHelpers.getField<MutableStateFlow<NodeRuntime?>>(model, "runtimeRef")
     runtimeRef.value = runtime
-    NativeStringResources.install(app)
-    NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags("en"))
   }
 
   @After
@@ -109,6 +116,42 @@ class SidebarDisclosureStateTest {
     assertDisclosure("Pages", "Expanded")
     click("Home")
     composeRule.runOnIdle { assertEquals(listOf(SidebarDestination.Home), destinations) }
+  }
+
+  @Test
+  fun customGroupRemembersCollapseAndReopenAcrossRestarts() {
+    val registry = runtime.prefs.gatewayRegistry
+    registry.upsert(GatewayRegistryEntry("gateway", GatewayRegistryEntryKind.MANUAL, "Gateway"))
+    registry.setActive("gateway")
+    showSidebar(
+      listOf(
+        ChatSessionEntry("agent:main:a", 1L, label = "First chat", category = "Alpha"),
+        ChatSessionEntry("agent:main:b", 2L, label = "Second chat", category = "Beta"),
+      ),
+    )
+
+    fun restartSidebar() {
+      composeRule.runOnIdle { mounted.value = false }
+      composeRule.runOnIdle {
+        createModel(SecurePrefs(app, securePrefsOverride = storage))
+        mounted.value = true
+      }
+    }
+
+    assertDisclosure("Alpha", "Expanded")
+    composeRule.onNodeWithText("First chat").assertIsDisplayed()
+    click("Alpha")
+    composeRule.onNodeWithText("First chat").assertDoesNotExist()
+    restartSidebar()
+    assertDisclosure("Alpha", "Collapsed")
+    composeRule.onNodeWithText("First chat").assertDoesNotExist()
+    assertDisclosure("Beta", "Expanded")
+    composeRule.onNodeWithText("Second chat").assertIsDisplayed()
+
+    click("Alpha")
+    restartSidebar()
+    assertDisclosure("Alpha", "Expanded")
+    composeRule.onNodeWithText("First chat").assertIsDisplayed()
   }
 
   @Test
@@ -180,7 +223,7 @@ class SidebarDisclosureStateTest {
     composeRule.waitForIdle()
   }
 
-  private fun showSidebar() {
+  private fun showSidebar(sessions: List<ChatSessionEntry> = emptyList()) {
     composeRule.setContent {
       if (mounted.value) {
         ClawDesignTheme {
@@ -188,7 +231,7 @@ class SidebarDisclosureStateTest {
             viewModel = model,
             agents = emptyList(),
             selectedAgentId = "main",
-            sessions = emptyList(),
+            sessions = sessions,
             activeSessionKey = "agent:main:other",
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),

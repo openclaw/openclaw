@@ -1922,6 +1922,17 @@ class MainViewModel internal constructor(
     viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
   }
 
+  internal fun loadCollapsedSidebarGroups(
+    gatewayStableId: String?,
+    agentId: String?,
+  ): List<String> = prefs.loadCollapsedSidebarGroups(gatewayStableId, agentId)
+
+  internal fun setCollapsedSidebarGroups(
+    gatewayStableId: String?,
+    agentId: String?,
+    groups: List<String>,
+  ) = prefs.setCollapsedSidebarGroups(gatewayStableId, agentId, groups)
+
   fun setSidebarPageOrder(pageIds: List<String>): Unit = prefs.setSidebarPageOrder(pageIds)
 
   fun setSidebarVisiblePages(pageIds: List<String>): Unit = prefs.setSidebarVisiblePages(pageIds)

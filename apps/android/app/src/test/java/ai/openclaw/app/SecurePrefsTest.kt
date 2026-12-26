@@ -160,6 +160,26 @@ class SecurePrefsTest {
   }
 
   @Test
+  fun collapsedSidebarGroupsStayWithTheirGatewayAndAgent() {
+    val context = RuntimeEnvironment.getApplication()
+    val prefs = testPrefs(context)
+    prefs.setCollapsedSidebarGroups("home", "work.main", listOf("Alpha", "Beta"))
+    prefs.setCollapsedSidebarGroups("home", "main", listOf("Gamma"))
+    prefs.setCollapsedSidebarGroups("home.work", "main", listOf("Delta"))
+
+    val restored = testPrefs(context)
+    assertEquals(listOf("Alpha", "Beta"), restored.loadCollapsedSidebarGroups("home", "work.main"))
+    assertEquals(listOf("Gamma"), restored.loadCollapsedSidebarGroups("home", "main"))
+    assertEquals(listOf("Delta"), restored.loadCollapsedSidebarGroups("home.work", "main"))
+
+    restored.clearCollapsedSidebarGroups("home")
+    val cleared = testPrefs(context)
+    assertTrue(cleared.loadCollapsedSidebarGroups("home", "work.main").isEmpty())
+    assertTrue(cleared.loadCollapsedSidebarGroups("home", "main").isEmpty())
+    assertEquals(listOf("Delta"), cleared.loadCollapsedSidebarGroups("home.work", "main"))
+  }
+
+  @Test
   fun sidebarPageOrderIsSanitizedReactiveAndPersisted() {
     val context = RuntimeEnvironment.getApplication()
     context

@@ -1282,6 +1282,36 @@ class SecurePrefs(
 
   fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())
 
+  private fun collapsedSidebarGroupsPrefix(gatewayStableId: String) = "sidebar.collapsedGroups.${json.encodeToString(gatewayStableId)}."
+
+  private fun collapsedSidebarGroupsKey(
+    gatewayStableId: String?,
+    agentId: String?,
+  ): String? {
+    if (gatewayStableId.isNullOrBlank() || agentId.isNullOrBlank()) return null
+    return collapsedSidebarGroupsPrefix(gatewayStableId) + agentId
+  }
+
+  internal fun loadCollapsedSidebarGroups(
+    gatewayStableId: String?,
+    agentId: String?,
+  ): List<String> = collapsedSidebarGroupsKey(gatewayStableId, agentId)?.let(::loadStringList).orEmpty()
+
+  internal fun setCollapsedSidebarGroups(
+    gatewayStableId: String?,
+    agentId: String?,
+    groups: List<String>,
+  ) {
+    val key = collapsedSidebarGroupsKey(gatewayStableId, agentId) ?: return
+    if (groups.isEmpty()) plainPrefs.edit { remove(key) } else persistStringList(key, groups)
+  }
+
+  internal fun clearCollapsedSidebarGroups(gatewayStableId: String) {
+    val prefix = collapsedSidebarGroupsPrefix(gatewayStableId)
+    val keys = plainPrefs.all.keys.filter { it.startsWith(prefix) }
+    plainPrefs.edit { keys.forEach { remove(it) } }
+  }
+
   fun setSidebarPageOrder(pageIds: List<String>) = _sidebarPageOrder.persistStringList(sidebarPageOrderKey, sanitizeSidebarPageOrder(pageIds))
 
   fun setSidebarVisiblePages(pageIds: List<String>) = _sidebarVisiblePages.persistStringList(sidebarVisiblePagesKey, sanitizeSidebarVisiblePages(pageIds))
