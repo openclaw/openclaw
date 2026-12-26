@@ -33,16 +33,29 @@ describe("createA11yStatusReporter", () => {
     expect(bell).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["aborted", undefined] as const)(
-    "does not announce success when a streaming run returns to idle with outcome %s",
-    (outcome) => {
-      const { lines, bell, reporter } = setup();
-      reporter.update("streaming");
-      reporter.update("idle", outcome);
-      expect(lines).toEqual(["Working"]);
-      expect(bell).not.toHaveBeenCalled();
-    },
-  );
+  it("waits for the deferred final after an unconfirmed idle and rings only once", () => {
+    const { lines, bell, reporter } = setup();
+    reporter.update("streaming");
+    reporter.update("idle");
+    reporter.update("idle");
+    expect(lines).toEqual(["Working"]);
+    expect(bell).not.toHaveBeenCalled();
+    reporter.update("idle", "completed");
+    reporter.update("idle", "completed");
+    expect(lines).toEqual(["Working", "Done in 0s"]);
+    expect(bell).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts fresh after unconfirmed idle and never announces an interrupted run as done", () => {
+    const { lines, bell, reporter } = setup();
+    reporter.update("streaming");
+    reporter.update("idle");
+    reporter.update("sending");
+    reporter.update("idle", "aborted");
+    reporter.update("idle");
+    expect(lines).toEqual(["Working", "Working"]);
+    expect(bell).not.toHaveBeenCalled();
+  });
 
   it("ignores repeated statuses and rings only for error and abort failure", () => {
     const { lines, bell, reporter } = setup();

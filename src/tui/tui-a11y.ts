@@ -22,8 +22,23 @@ export function createA11yStatusReporter(deps: {
   let startedAt: number | undefined;
   return {
     update(next: string, runOutcome?: TuiRunOutcome) {
+      if (next === "idle") {
+        previous = next;
+        if (runOutcome === undefined) {
+          return;
+        }
+        if (runOutcome === "completed" && startedAt !== undefined) {
+          deps.addLine(`Done in ${formatElapsed(startedAt)}`);
+          deps.bell();
+        }
+        startedAt = undefined;
+        return;
+      }
       if (next === previous) {
         return;
+      }
+      if (previous === "idle") {
+        startedAt = undefined;
       }
       previous = next;
       if (next === "starting up") {
@@ -37,16 +52,9 @@ export function createA11yStatusReporter(deps: {
         startedAt ??= Date.now();
         return;
       }
-      if (next === "idle") {
-        if (runOutcome === "completed" && startedAt !== undefined) {
-          deps.addLine(`Done in ${formatElapsed(startedAt)}`);
-          deps.bell();
-        }
-      } else {
-        deps.addLine(`Status: ${next}`);
-        if (next === "error" || next === "abort failed") {
-          deps.bell();
-        }
+      deps.addLine(`Status: ${next}`);
+      if (next === "error" || next === "abort failed") {
+        deps.bell();
       }
       startedAt = undefined;
     },
