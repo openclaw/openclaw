@@ -1423,6 +1423,22 @@ describe("sidebar projection memo", () => {
     expect(shown()).toEqual(keys.slice(0, 15));
   });
 
+  it.each(["", "agent:main:elsewhere"])(
+    "keeps a closed cached group closed when its open chat is left (next: '%s')",
+    async (sessionKey) => {
+      const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
+      const saved = JSON.stringify(["category:Alpha"]);
+      localStorage.setItem(storageKey, saved);
+      const { sidebar, owner, shown } = await restoreClosedSection("category:Alpha", {
+        selected: 0,
+      });
+      await update(sidebar, { sessionKey });
+      expect(owner.sidebarSnapshot).not.toBeNull();
+      expect(shown()).toEqual([]);
+      expect(localStorage.getItem(storageKey)).toBe(saved);
+    },
+  );
+
   it("shows a cached chat that an off-page chat displaced on load", async () => {
     const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
       selected: 19,
