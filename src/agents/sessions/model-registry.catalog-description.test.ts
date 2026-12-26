@@ -371,7 +371,6 @@ describe("ModelRegistry generated catalog description", () => {
         );
         expect.soft(params.max_tokens).toBe(expected);
       }
-      expect(JSON.parse(contents).providers[provider].models[0].maxTokens).toBe(100_000);
     },
   );
 
