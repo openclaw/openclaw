@@ -191,6 +191,33 @@ struct ChatMessageQueueViewModelTests {
         }
     }
 
+    @Test func `an unsent message restored from the outbox waits until its chat request starts`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
+        let command = outboxTestCommand(
+            id: UUID().uuidString, text: "Here is the clip", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(command))
+        model.flushOutboxIfNeeded()
+        await gate.waitUntilStarted()
+        let message = try #require(model.messages.first { $0.idempotencyKey == "\(command.id):user" })
+        #expect(model.outboxSendContextByMessageID[message.id]?.waitsForReply == true)
+        try await finishOutboxFlush(model, at: gate)
+    }
+
     @Test func `a send saved offline keeps waiting through its upload after reconnect`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
@@ -289,6 +316,16 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
         model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
         #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
+
+        model.replaceMessages([question, followUp, answer])
+        model.outboxCommandIDsByMessageID[followUp.id] = "b"
+        model.outboxMessageIDsByCommandID["b"] = followUp.id
+        model.outboxStatesByMessageID = [followUp.id: .confirming]
+        model.outboxSendContextByMessageID[followUp.id] = (mode: .followup, waitsForReply: true)
+        model.gatewayHeldInputRunIDs = ["b"]
+        model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
+        #expect(model.gatewayHeldInputRunIDs.isEmpty)
     }
 
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {

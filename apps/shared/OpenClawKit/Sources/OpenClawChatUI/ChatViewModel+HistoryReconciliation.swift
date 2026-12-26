@@ -1012,6 +1012,8 @@ extension OpenClawChatViewModel {
             unmatchedProvisionalFinalIDs.isEmpty &&
             (isDelta || !preservingOptimisticLocalMessages || !incoming.isEmpty)
         replaceMessages(nextMessages, narrationSettled: narrationSettled)
+        let heldByGateway = payload.heldInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys)
+        self.gatewayHeldInputRunIDs.formUnion(heldByGateway)
         confirmOutboxCommands(
             in: incoming,
             cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))

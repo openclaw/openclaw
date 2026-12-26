@@ -978,6 +978,9 @@ extension OpenClawChatViewModel {
             }
             let message = Self.outboxUserMessage(for: command)
             next.append(message)
+            if command.status == .queued || command.status == .sending {
+                self.outboxSendContextByMessageID[message.id] = (command.queueMode, true)
+            }
             self.mapOutboxCommand(command, to: message.id)
         }
         self.replaceMessages(next, restoringCache: self.isShowingCachedTranscript)
@@ -1719,6 +1722,7 @@ extension OpenClawChatViewModel {
         }
         self.keepReleasedPlace(of: messageID)
         self.outboxDispatchedCommandIDs.remove(commandID)
+        self.gatewayHeldInputRunIDs.remove(commandID)
         self.outboxMessageIDsByCommandID.removeValue(forKey: commandID)
         self.outboxCommandIDsByMessageID.removeValue(forKey: messageID)
         self.outboxStatesByMessageID.removeValue(forKey: messageID)
@@ -1730,7 +1734,8 @@ extension OpenClawChatViewModel {
     /// canonical row can sit before that reply, so the place is written into the transcript before the outbox lets
     /// go of it.
     private func keepReleasedPlace(of messageID: UUID) {
-        guard self.messageQueue.released.contains(messageID) else { return }
+        let queue = self.messageQueue
+        guard queue.released.contains(messageID) || queue.holds(messageID) else { return }
         let placed = ChatMessageQueue(released: [messageID]).transcript(self.messages)
         if placed.map(\.id) != self.messages.map(\.id) { self.replaceMessages(placed) }
     }
