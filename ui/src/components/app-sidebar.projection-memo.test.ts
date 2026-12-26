@@ -1382,6 +1382,47 @@ describe("sidebar projection memo", () => {
     },
   );
 
+  it("keeps cached rows still while a chat switch has no route yet", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 19,
+    });
+    const loaded = [...keys.slice(0, 14), keys[19]];
+    expect(shown()).toEqual(loaded);
+    await update(sidebar, { sessionKey: "" });
+    expect(shown()).toEqual(loaded);
+
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(keys.slice(0, 15));
+  });
+
+  it("collapses a cached page around the last open chat while a chat switch loads", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 0,
+    });
+    for (const sessionKey of [keys[19]!, keys[5]!, ""]) {
+      await update(sidebar, { sessionKey });
+    }
+    expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
+    owner.resetVisibleSessionLimit("category:Alpha");
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(keys.slice(0, 15));
+  });
+
+  it("forgets the last open chat when another cached copy is restored", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 19,
+    });
+    const snapshot = owner.sidebarSnapshot!;
+    owner.clearSidebarSnapshot();
+    await update(sidebar, { sessionKey: "" });
+    owner.restoreSidebarSnapshot(snapshot);
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(keys.slice(0, 15));
+  });
+
   it("shows a cached chat that an off-page chat displaced on load", async () => {
     const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
       selected: 19,

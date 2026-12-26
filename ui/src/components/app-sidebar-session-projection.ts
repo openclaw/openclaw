@@ -562,8 +562,6 @@ export class SidebarSessionProjection {
   #windowScope: SidebarWindowScope | null = null;
   /** Cached pages that grew for a visited chat, until the first live pass; else null. */
   #visitedPages: Set<string> | null = null;
-  /** The last known route of the cached list. */
-  #cachedRoute: SidebarRouteSelection | null = null;
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -644,7 +642,6 @@ export class SidebarSessionProjection {
         }
       }
       this.#visitedPages = null;
-      this.#cachedRoute = null;
     } else if (scopeChanged) {
       this.resetMembership();
     }
@@ -792,14 +789,11 @@ export class SidebarSessionProjection {
   pageCachedSections<T extends { id: string; rows: SidebarRecentSession[] }>(
     sections: readonly T[],
     scope: SidebarWindowScope,
-    nextRoute: SidebarRouteSelection,
+    route: SidebarRouteSelection,
     /** Null leaves a section as it was saved. */
     limitOf: (section: T) => number | null,
   ): { sections: T[]; routeHidRow: boolean } {
     let routeHidRow = false;
-    // The route is empty while a chat switch loads; until it settles, the rows stay as they are.
-    const route = nextRoute.activeKey === null ? (this.#cachedRoute ?? nextRoute) : nextRoute;
-    this.#cachedRoute = route;
     const visitedPages = new Set<string>();
     this.#visitedPages = visitedPages;
     this.#enterWindowScope(scope);

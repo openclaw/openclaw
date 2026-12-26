@@ -570,6 +570,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   >();
   /** Redraws the cached page for a chat not on screen, or once after one that hid a row. */
   private snapshotRoute: SidebarRouteSelection | null = null;
+  /** The chat last open beside the cached list. */
+  protected lastSnapshotRoute: SidebarRouteSelection | null = null;
 
   private restoredSnapshot(model: SidebarSnapshotModel) {
     return this.snapshotNavigation.read(
@@ -587,7 +589,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         ? this.rosterVisibleSessionLimits
         : this.sessionData.visibleSessionLimits;
     const nested = this.sessionsNestProjectGroups;
-    const route = this.sidebarRouteSelection();
+    // The route is empty while a chat switch loads; until it settles, the rows stay as they are.
+    const current = this.sidebarRouteSelection();
+    const route = current.activeKey === null ? (this.lastSnapshotRoute ?? current) : current;
+    this.lastSnapshotRoute = route;
     const isRouted = (row: SidebarRecentSession) =>
       row.key === route.activeKey || sidebarRouteBelow(row, route);
     if (

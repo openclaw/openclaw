@@ -121,6 +121,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
     if (!this.sidebarSnapshot) {
       this.sessionProjection.resetMembership();
+      this.lastSnapshotRoute = null;
     }
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
