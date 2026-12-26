@@ -233,3 +233,39 @@ it("stops the running review model when learning is turned off", async () => {
     vi.useRealTimers();
   }
 });
+
+it("caps background review timeout to 10 minutes instead of inheriting the 48h default", async () => {
+  setWorkshopRuntime({
+    config: { current: () => config },
+    agent: { resolveAgentTimeoutMs: () => 48 * 60 * 60 * 1_000 },
+    system: { captureSessionGeneration: vi.fn(async () => generation) },
+    subagent: {
+      runForkedTurn: async (params: ForkParams) => {
+        forks.push(params);
+        const runId = params.runId ?? "";
+        return { status: "settled", runId, value: await params.onSettled({ ...outcome, runId }) };
+      },
+    },
+  } as unknown as PluginRuntime); // SAFETY: the review reads only these runtime members.
+  await runSkillExperienceReview(candidate);
+  expect(forks).toHaveLength(1);
+  expect(forks[0]?.timeoutMs).toBe(600_000);
+});
+
+it("preserves a shorter configured agent timeout for background reviews", async () => {
+  setWorkshopRuntime({
+    config: { current: () => config },
+    agent: { resolveAgentTimeoutMs: () => 120_000 },
+    system: { captureSessionGeneration: vi.fn(async () => generation) },
+    subagent: {
+      runForkedTurn: async (params: ForkParams) => {
+        forks.push(params);
+        const runId = params.runId ?? "";
+        return { status: "settled", runId, value: await params.onSettled({ ...outcome, runId }) };
+      },
+    },
+  } as unknown as PluginRuntime); // SAFETY: the review reads only these runtime members.
+  await runSkillExperienceReview(candidate);
+  expect(forks).toHaveLength(1);
+  expect(forks[0]?.timeoutMs).toBe(120_000);
+});
