@@ -71,6 +71,7 @@ it.each<[string, string[], string[]]>([
     ["/work/public.note.txt", "/work/public/secret.txt"],
   ],
   ["/work/public[^x]secret.txt", ["/work/public_secret.txt"], ["/work/public/secret.txt"]],
+  ["/work/a[.-0]b", ["/work/a.b", "/work/a0b"], ["/work/a/b"]],
   ["/work/[]].txt", ["/work/].txt"], ["/work/a.txt"]],
   ["/?", ["/😀"], []],
   ["/*😀", ["/a😀"], ["/a😀b"]],
@@ -90,9 +91,38 @@ it.each<[string, string[], string[]]>([
 it.each([
   ["/work/[ab", "fs sandbox glob character class must be closed"],
   ["/work/[a/b]", "fs sandbox glob character class cannot match path separators"],
-  ["/work/a[.-0]b", "fs sandbox glob character class cannot match path separators"],
 ])("fails closed for unsupported character class %s", (pattern, message) => {
   expect(() => createGlobReadMatcher(pattern)).toThrow(message);
+});
+
+it("preserves deny-rule character-class semantics and accepts range denials", () => {
+  const policy = resolveFsSandboxPolicy(
+    { sandbox: { containerWorkdir: "/sandbox" } } as never,
+    {
+      sandbox: {
+        permissions: {
+          type: "managed",
+          file_system: {
+            type: "restricted",
+            entries: [
+              { access: "read", path: { type: "path", path: "file:///work" } },
+              { access: "none", path: { type: "glob_pattern", pattern: "/work/public[!.]*.txt" } },
+              { access: "none", path: { type: "glob_pattern", pattern: "/work/a[.-0]b" } },
+            ],
+          },
+        },
+      },
+    } as never,
+  );
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/work/public/secret.txt", access: "read" }]),
+  ).toThrow("Codex fs sandbox denied read access");
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/work/a/b", access: "read" }]),
+  ).toThrow("Codex fs sandbox denied read access");
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/work/notes.txt", access: "read" }]),
+  ).not.toThrow();
 });
 
 it("stops globstars at line terminators like the old dot without dotAll", () => {

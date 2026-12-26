@@ -87,7 +87,7 @@ function resolveFsSandboxEntry(entry: JsonObject, cwd: string): ResolvedFsSandbo
     return {
       kind: "glob",
       pattern: absolutePattern,
-      matcher: compileSandboxGlobMatcher(absolutePattern),
+      matcher: compileSandboxGlobMatcher(absolutePattern, access),
       literalPrefix: sandboxGlobLiteralPrefix(absolutePattern),
       access,
     };
@@ -247,7 +247,7 @@ function compileSandboxGlobLiteral(text: string): SandboxGlobLiteral {
   return { kind: "literal", points, fallback };
 }
 
-function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
+function tokenizeSandboxGlobPattern(pattern: string, access: FsAccessMode): SandboxGlobToken[] {
   const tokens: SandboxGlobToken[] = [];
   let literal = "";
   const flushLiteral = () => {
@@ -277,9 +277,15 @@ function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
       flushLiteral();
       const compiledClass = compileSandboxGlobCharacterClass(pattern, index);
       const classPattern = new RegExp(compiledClass.source, "u");
+      // Preserve deny-rule class matching (including across "/") so an explicit
+      // denial keeps its shipped precedence; grants stay within one segment.
+      const matchesClass =
+        access === "none"
+          ? (targetChar: string) => classPattern.test(targetChar)
+          : (targetChar: string) => targetChar !== "/" && classPattern.test(targetChar);
       tokens.push({
         kind: "single",
-        matches: (targetChar) => targetChar !== "/" && classPattern.test(targetChar),
+        matches: matchesClass,
       });
       index = compiledClass.endIndex;
     } else {
@@ -581,8 +587,11 @@ function matchSandboxGlobTokens(url: string, tokens: readonly SandboxGlobToken[]
   );
 }
 
-function compileSandboxGlobMatcher(pattern: string): (target: string) => boolean {
-  const tokens = tokenizeSandboxGlobPattern(pattern);
+function compileSandboxGlobMatcher(
+  pattern: string,
+  access: FsAccessMode,
+): (target: string) => boolean {
+  const tokens = tokenizeSandboxGlobPattern(pattern, access);
   return (target) => matchSandboxGlobTokens(target, tokens);
 }
 
@@ -602,13 +611,8 @@ function compileSandboxGlobCharacterClass(
   for (; index < pattern.length; index += 1) {
     const char = pattern[index];
     if (char === "]" && body) {
-      const source = `[${negated ? "^" : ""}${body}]`;
-      // Reject positive classes whose range implicitly includes "/".
-      if (!negated && new RegExp(source, "u").test("/")) {
-        throw new Error("fs sandbox glob character class cannot match path separators.");
-      }
       return {
-        source,
+        source: `[${negated ? "^" : ""}${body}]`,
         endIndex: index,
       };
     }
