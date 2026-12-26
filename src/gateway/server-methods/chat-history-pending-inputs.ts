@@ -42,6 +42,7 @@ export async function readChatHistoryPendingInputs(
           limit: options.limit,
           maxChars: options.maxChars,
           cronStorePath: options.cronStorePath,
+          signal: options.signal,
           queuedRunIds,
           includeQueueObservation: hasGatewayClientCap(
             options.client?.connect.caps,

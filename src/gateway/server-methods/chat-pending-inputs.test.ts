@@ -22,6 +22,7 @@ import {
   loadTranscriptEvents,
   type SessionPendingInputReceipt,
 } from "../../config/sessions/session-accessor.js";
+import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import * as pendingReceipts from "../../config/sessions/session-pending-input-receipts.js";
 import { runSessionStartupMigration } from "../../config/sessions/startup-migration-runtime.js";
 import { saveCronJobsStore } from "../../cron/store.js";
@@ -38,6 +39,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import * as userProfileList from "../../state/user-profile-list.js";
 import { setAvatar } from "../../state/user-profile-writes.worker.js";
@@ -150,24 +152,52 @@ describe("pending input read boundary", () => {
       expect(pending).not.toHaveBeenCalled();
     }));
 
-  it("skips receipt queries when startup expires during the pending input read", () =>
-    withOpenClawTestState({ scenario: "minimal" }, async () => {
+  it("skips automation name and receipt queries when startup expires during the pending input read", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const scope = await createScope("expired-pending-inputs");
-      const context = await createHistoryReadContext();
+      const cronStorePath = state.statePath("cron", "jobs.json");
+      await saveCronJobsStore(cronStorePath, {
+        version: 1,
+        jobs: [
+          {
+            id: "report",
+            name: "Selected automation",
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 60_000 },
+            sessionTarget: "isolated",
+            wakeMode: "next-heartbeat",
+            payload: { kind: "agentTurn", message: "Check the queue." },
+            state: {},
+          },
+        ],
+      });
+      const context = await createHistoryReadContext({ cronStorePath });
       await using inputs = pendingInputs(scope);
       const receipt = await inputs.stage("queued");
       await receipt.run(() => appendTranscriptMessage(scope, { message: receipt.message }));
+      await inputs.stage("automation", {
+        provenance: {
+          kind: "inter_session",
+          sourceTool: "sessions_send",
+          sourceSessionKey: "agent:main:cron:report:run:finished",
+        },
+      });
       const deadline = new AbortController();
       const expired = new Error("startup expired");
-      const readPendingInputs = pendingHistory.readChatPendingInputs;
+      const listPending = listSessionPendingInputs;
       using pending = vi
-        .spyOn(pendingHistory, "readChatPendingInputs")
+        .spyOn(sessionAccessor, "listSessionPendingInputs")
         .mockImplementationOnce(async (...args) => {
-          const page = await readPendingInputs(...args);
+          const page = await listPending(...args);
           deadline.abort(expired);
           return page;
         });
       using receipts = vi.spyOn(pendingReceipts, "readSessionPendingInputReceiptsInWorker");
+      using stateRead = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+      const nameReads = () =>
+        stateRead.mock.calls.filter(([, command]) => command.type === "cron.jobNames");
       const params = { sessionKey: scope.sessionKey, inputRunIds: ["queued"] };
       const request = requestHistory(
         "chat.startup",
@@ -181,6 +211,7 @@ describe("pending input read boundary", () => {
       const [result] = await Promise.allSettled([request]);
       expect(pending).toHaveBeenCalledTimes(1);
       expect(receipts).not.toHaveBeenCalled();
+      expect(nameReads()).toHaveLength(0);
       expect(result).toEqual({ status: "rejected", reason: expired });
 
       const retry = await read(context, params);
@@ -188,6 +219,13 @@ describe("pending input read boundary", () => {
         { runId: "queued", state: "consumed", consumedByEventId: receipt.inputId },
       ]);
       expect(receipts).toHaveBeenCalledTimes(1);
+      expect(nameReads()).toHaveLength(1);
+      expect(retry.pendingInputs).toMatchObject({
+        total: 1,
+        items: [
+          { message: { role: "assistant", senderSession: { label: "Selected automation" } } },
+        ],
+      });
     }));
 
   it.each([false, true])("pairs terminal history and the queue with opt-in=%s", (optIn) =>
