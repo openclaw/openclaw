@@ -304,6 +304,44 @@ it("pages past native interrupts without consuming an identical canonical human 
   });
 });
 
+it("keeps unrelated local bodies out of the Claude index without losing shared turns", () => {
+  using open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const index = new CliSessionHistoryIndex();
+  try {
+    const database = expectDefined(open.mock.results[0]?.value, "temporary history database");
+    const pages = () => Number(database.prepare("PRAGMA page_count").get()?.page_count);
+    const initial = pages();
+    const shared = { role: "assistant", content: "Shared answer", timestamp: 2 };
+    index.appendImported(shared);
+    index.appendImported({ role: "assistant", content: "Only in Claude", timestamp: 3 });
+    index.appendLocal([
+      { seq: 1, message: { role: "user", content: "x".repeat(512 * 1024), timestamp: 1 } },
+      { seq: 2, message: shared },
+    ]);
+    index.finish();
+    expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([1, 2, null]);
+    expect(index.count).toBe(3);
+    const pageSize = Number(database.prepare("PRAGMA page_size").get()?.page_size);
+    expect((pages() - initial) * pageSize).toBeLessThan(128 * 1024);
+  } finally {
+    index.close();
+  }
+});
+
+it("matches shared Claude turns when local rows arrive first", () => {
+  const index = new CliSessionHistoryIndex();
+  try {
+    const shared = { role: "assistant", content: "Shared answer", timestamp: 2 };
+    index.appendLocal([{ seq: 1, message: shared }]);
+    index.appendImported(shared);
+    index.finish();
+    expect(index.rows(0, 1).map((row) => row.local_seq)).toEqual([1]);
+    expect(index.count).toBe(1);
+  } finally {
+    index.close();
+  }
+});
+
 it("rebuilds the CLI history index only for a change to its own transcript", async () => {
   await withPagingHistory("cli-rewrite-cost", async (fixture) => {
     const { scope, entry, readers } = fixture;
