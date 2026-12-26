@@ -232,6 +232,7 @@ it("commits the exact prepared rewrite without rereading its payload or generati
       const result = backend.execute({ type: "rewrite", input: null });
       committedGeneration = result.result?.generation;
       expect(committedGeneration).toEqual(expect.any(String));
+      expect(result.projectionNeedsReconcile).toBe(false);
       expect(sql.counts).toEqual({ generation: 0, payload: 0 });
     } finally {
       sql.restore();
@@ -245,6 +246,52 @@ it("commits the exact prepared rewrite without rereading its payload or generati
     const rewritten = f.rows().find((row) => JSON.parse(row.eventJson).id === "admission");
     assert(rewritten);
     expect(JSON.parse(rewritten.eventJson).message.content).toBe("rewritten");
+  });
+});
+
+it("hands deferred transcript reconciliation back with the committed rewrite", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const f = fixture();
+    expect(
+      appendTranscriptMessageSync(f.scope, {
+        eventId: "large",
+        message: { role: "user", content: "x".repeat(4_300_000) },
+      }),
+    ).toMatchObject({ ok: true });
+    const selection = {
+      scope: resolveSqliteTranscriptScope(f.scope),
+      target: { kind: "anchor" as const, anchor: f.anchor },
+    };
+    const expected = prepareSessionMessageRewrite(selection, { open: () => f.database });
+    assert(expected);
+    const backend = runWithSqliteWorkerStateContext(
+      { environment: { ...state.env, OPENCLAW_STATE_DIR: state.stateDir } },
+      () =>
+        bindSessionWorkerBackend<{
+          rewrite: { input: null; output: SessionMessageRewriteCommitted };
+        }>(
+          { agentId: "main" },
+          { database: f.database.db, databasePath: f.database.path, admit() {} },
+          "Rewrite fixture",
+          (context) => () =>
+            applySessionMessageRewrite(
+              { ...selection, expected, message: { role: "user", content: "rewritten" } },
+              context,
+              (_database, candidate) => candidate,
+            ),
+        ),
+    );
+    try {
+      const result = backend.execute({ type: "rewrite", input: null });
+      expect(result.projectionNeedsReconcile).toBe(true);
+      expect(
+        f.database.db
+          .prepare("SELECT needs_rebuild FROM session_transcript_index_state WHERE session_id = ?")
+          .get(f.scope.sessionId)?.needs_rebuild,
+      ).toBe(1);
+    } finally {
+      await backend.close();
+    }
   });
 });
 

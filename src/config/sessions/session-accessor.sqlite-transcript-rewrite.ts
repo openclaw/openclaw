@@ -196,7 +196,12 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
         } else {
-          reconcileRewrittenTranscriptIndex(database, resolved.sessionId, rebuildSynchronously);
+          reconcileRewrittenTranscriptIndex(
+            database,
+            resolved.sessionId,
+            rebuildSynchronously,
+            options.onProjectionReconcileNeeded,
+          );
         }
       }
       const unchangedPrefix =

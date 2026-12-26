@@ -110,10 +110,13 @@ export function reconcileRewrittenTranscriptIndex(
   database: OpenClawAgentDatabase,
   sessionId: string,
   rebuildSynchronously: boolean,
+  onProjectionReconcileNeeded?: () => void,
 ): void {
   markSessionTranscriptIndexDirtyInTransaction(database.db, sessionId);
   if (rebuildSynchronously) {
     reconcileSessionTranscriptIndexInTransaction(database.db, sessionId);
+  } else if (onProjectionReconcileNeeded) {
+    onProjectionReconcileNeeded();
   } else {
     scheduleTranscriptProjectionReconcile(database, sessionId, true, {});
   }
