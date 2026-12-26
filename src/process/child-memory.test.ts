@@ -489,24 +489,30 @@ it("enforces a confirmed swap overrun without waiting for optional status metada
   blocked.resolve("VmRSS: 80 kB\nVmSwap: 80 kB\n");
 });
 
-it("does not wait on a RAM-only contender for a confirmed swap breach", async () => {
-  const blocked = createDeferred<string>();
-  const usage = createDeferred<HostExecMemoryUsage>();
-  procfs.readFile.mockImplementation(async (file) =>
-    file.endsWith("/status") ? "VmRSS: 80 kB\n" : blocked.promise,
-  );
-  const ordinary = watch();
-  const onLimit = vi.fn();
-  stops.push(
-    watchHostExecMemory({ readUsage: () => usage.promise, onLimit, onDiagnostic: vi.fn() }),
-  );
-  await vi.advanceTimersByTimeAsync(1000);
-  usage.resolve({ memoryBytes: 0, swapBytes: 96 * 1024 });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(onLimit).toHaveBeenCalledOnce();
-  expect(ordinary.onLimit).not.toHaveBeenCalled();
-  blocked.resolve("rollup\nPss: 80 kB\n");
-});
+it.each([
+  { ram: 0, swap: 96 },
+  { ram: 512, swap: 0 },
+])(
+  "does not delay a confirmed $ram kB RAM and $swap kB swap charge for an 80 kB RAM-only peer",
+  async ({ ram, swap }) => {
+    const blocked = createDeferred<string>();
+    const usage = createDeferred<HostExecMemoryUsage>();
+    procfs.readFile.mockImplementation(async (file) =>
+      file.endsWith("/status") ? "VmRSS: 80 kB\n" : blocked.promise,
+    );
+    const ordinary = watch();
+    const onLimit = vi.fn();
+    stops.push(
+      watchHostExecMemory({ readUsage: () => usage.promise, onLimit, onDiagnostic: vi.fn() }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    usage.resolve({ memoryBytes: ram * 1024, swapBytes: swap * 1024 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onLimit).toHaveBeenCalledOnce();
+    expect(ordinary.onLimit).not.toHaveBeenCalled();
+    blocked.resolve("rollup\nPss: 80 kB\n");
+  },
+);
 
 it("refreshes the root's shared charge when a child only permits status reads", async () => {
   const files = {
@@ -550,33 +556,34 @@ it.each([0, 96])(
 );
 
 it.each([
-  { count: 1, rss: 127 },
-  { count: 2, rss: 63 },
-  { count: 2, rss: 65 },
+  { count: 1, rss: 127, total: 132, peerPss: 129 },
+  { count: 2, rss: 63, total: 132, peerPss: 129 },
+  { count: 2, rss: 65, total: 132, peerPss: 131 },
+  { count: 3, rss: 44, total: 135, peerPss: 133 },
 ])(
   "confirms an understated command with $count PIDs at $rss kB each before stopping a smaller peer",
-  async ({ count, rss }) => {
+  async ({ count, rss, total, peerPss }) => {
     const peer = createDeferred<string>();
     const tree = createDeferred<string>();
     procfs.readdir.mockImplementation(async (dir) =>
-      count === 2 && dir === "/proc/100/task" ? ["100"] : [],
+      count > 1 && dir === "/proc/100/task" ? ["100"] : [],
     );
     procfs.readFile.mockImplementation(async (file) => {
       if (file.endsWith("/children")) {
-        return "101";
+        return count === 3 ? "101 102" : "101";
       }
       if (file.startsWith("/proc/200/")) {
-        return file.endsWith("/status") ? "VmRSS: 131 kB\n" : peer.promise;
+        return file.endsWith("/status") ? `VmRSS: ${Math.max(131, peerPss)} kB\n` : peer.promise;
       }
       return file.endsWith("/status") ? `VmRSS: ${rss} kB\n` : tree.promise;
     });
     const larger = watch(100);
     const smaller = watch(200);
     await vi.advanceTimersByTimeAsync(1000);
-    peer.resolve(`rollup\nPss: ${rss === 65 ? 131 : 129} kB\n`);
+    peer.resolve(`rollup\nPss: ${peerPss} kB\n`);
     await vi.advanceTimersByTimeAsync(200);
     expect(smaller.onLimit).not.toHaveBeenCalled();
-    tree.resolve(`rollup\nPss: ${132 / count} kB\n`);
+    tree.resolve(`rollup\nPss: ${total / count} kB\n`);
     await vi.advanceTimersByTimeAsync(0);
     expect(larger.onLimit).toHaveBeenCalledOnce();
     expect(smaller.onLimit).not.toHaveBeenCalled();

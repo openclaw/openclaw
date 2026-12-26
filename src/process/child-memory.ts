@@ -14,6 +14,7 @@ const rollupRssField = Buffer.from("\nRss:");
 const pssField = Buffer.from("\nPss:");
 const swapPssField = Buffer.from("\nSwapPss:");
 const quietIntervalMs = 5000;
+const rssRankingMargin = 0.05;
 
 function readStatusNumber(buffer: Buffer, field: Buffer): number {
   const start = buffer.indexOf(field);
@@ -524,23 +525,11 @@ function assess(children?: Census["children"]) {
             return false;
           }
           const estimate = watch.usage[confirmedDimension];
-          const limit = budget[confirmedDimension];
-          if (
+          return (
             estimate > confirmedLargest ||
-            (estimate > 0 && estimate >= limit / 2 && estimate <= limit)
-          ) {
-            return true;
-          }
-          for (const charge of watch.snapshot.pids.values()) {
-            if (
-              charge.exact === false &&
-              charge[confirmedDimension] > 0 &&
-              charge[confirmedDimension] >= limit / 2
-            ) {
-              return true;
-            }
-          }
-          return false;
+            (confirmedDimension === "memoryBytes" &&
+              estimate >= confirmedLargest * (1 - rssRankingMargin))
+          );
         });
       }
       if (!confirmedDimension || needsRankConfirmation) {
