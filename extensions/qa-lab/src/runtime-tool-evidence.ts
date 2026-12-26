@@ -90,6 +90,13 @@ export function classifyToolResultFailure(params: { text: string; isError?: unkn
   };
 }
 
+function hasUnknownToolOutcome(result: Record<string, unknown>) {
+  const metadata = result["__openclaw"];
+  return (
+    isRecord(metadata) && isRecord(metadata.toolOutput) && metadata.toolOutput.outcome === "unknown"
+  );
+}
+
 function extractTranscriptToolResults(message: Record<string, unknown>): Record<string, unknown>[] {
   const results: Record<string, unknown>[] = [];
   const isToolEnvelope =
@@ -124,9 +131,10 @@ function extractTranscriptToolResults(message: Record<string, unknown>): Record<
     results.push({
       ...block,
       outcomeReported:
-        type === "tool_result_error" ||
-        typeof block.isError === "boolean" ||
-        typeof block.is_error === "boolean",
+        !hasUnknownToolOutcome(block) &&
+        (type === "tool_result_error" ||
+          typeof block.isError === "boolean" ||
+          typeof block.is_error === "boolean"),
       role: "toolResult",
       toolCallId: idFields.map((field) => normalizeOptionalString(block[field])).find(Boolean),
       toolName: blockTool,

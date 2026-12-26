@@ -158,6 +158,11 @@ it.each([
     calls: [statusCall("denied", { capabilities: "no" }, "capabilities: must be boolean", true)],
     error: "expected linked live session_status failure evidence for unknown session",
   },
+  {
+    name: "rejects a different error for the requested session",
+    calls: [statusCall("denied", missingSession, "Session status unavailable", true)],
+    error: "expected linked live session_status failure evidence for unknown session",
+  },
 ])("$name", async ({ calls, error, runtimeSelection = "configured" as const }) => {
   const env = await fx.makeEnv({ runtimeId: "codex", runtimeSelection });
   await fx.writeRuntimeToolTranscripts(
