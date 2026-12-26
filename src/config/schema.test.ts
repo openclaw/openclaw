@@ -336,6 +336,19 @@ describe("config schema", () => {
     expect(last?.schema?.description).toContain("omitted");
   });
 
+  it("closes plugin config without a schema outside the extension schema budget", () => {
+    const res = buildConfigSchemaCore({
+      plugins: [
+        ...Array.from({ length: 256 }, (_, index) => ({ id: `skills-pack-${index}` })),
+        { id: "open-native", configSchema: { type: "object", additionalProperties: true } },
+      ],
+    });
+    const config = (id: string) => lookupConfigSchema(res, `plugins.entries.${id}.config`)?.schema;
+    expect(config("skills-pack-0")?.additionalProperties).toBe(false);
+    expect(config("open-native")?.additionalProperties).toBe(true);
+    expect(config("open-native")?.description).not.toContain("omitted");
+  });
+
   it("keeps merged plugin schema fragments independent of manifest metadata", () => {
     const value = { type: "string" };
     const result = pluginSchema({
