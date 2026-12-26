@@ -3800,9 +3800,7 @@ private fun ChatComposer(
                   )
                 }
 
-                ChatComposerPrimaryAction.None -> {
-                  Unit
-                }
+                ChatComposerPrimaryAction.None -> {}
               }
             }
           }
