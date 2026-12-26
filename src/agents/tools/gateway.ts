@@ -2,6 +2,7 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
@@ -534,6 +535,9 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     signal: extra?.signal,
     expectFinal: extra?.expectFinal,
     onHelloOk: extra?.onHelloOk,
+    ...(method === "chat.history"
+      ? { caps: [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION] }
+      : {}),
     ...(method === "computer.status" ? { caps: [GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS] } : {}),
     requiredCapabilities:
       (nodeInvoke?.command === "system.run" || nodeInvoke?.command === "system.run.prepare") &&

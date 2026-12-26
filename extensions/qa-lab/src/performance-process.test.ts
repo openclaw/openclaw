@@ -10,7 +10,7 @@ import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
 import { resolveQaNodeExecPath } from "./node-exec.js";
 import { assertQaPerformanceAnswer } from "./performance-answer.js";
-import { compressQaPerformanceTraces } from "./performance-artifacts.js";
+import { compressQaPerformanceTraces, qaPerformanceTraceArgs } from "./performance-artifacts.js";
 import { createQaPerformanceSampler } from "./performance-sampling.js";
 import { readProcessTreeRssBytes } from "./process-tree-cpu.js";
 
@@ -188,7 +188,7 @@ describe("QA performance real process boundaries", () => {
   );
 
   it(
-    "captures actual CPU, compressed heap and trace diagnostics in a real Node process",
+    "captures CPU, heap and trace diagnostics while worker threads do heavy file I/O",
     { timeout: 20_000 },
     async () => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-performance-profile-"));
@@ -201,16 +201,14 @@ describe("QA performance real process boundaries", () => {
         cwd: dir,
         env: { ...process.env, OPENCLAW_QA_PERFORMANCE_PROFILE_DIR: dir },
         argsPrefix: [
-          "--trace-events-enabled",
-          "--trace-event-categories",
-          "v8,node",
-          "--trace-event-file-pattern",
-          path.join(dir, "trace-${pid}.json"),
+          ...qaPerformanceTraceArgs(dir),
           "--import",
           fileURLToPath(new URL("./performance-profiler.mjs", import.meta.url)),
           "--input-type=module",
           "--eval",
-          "process.stdout.write(String(Array.from({length:1000},(_,index)=>index*index).length));",
+          `import { Worker } from "node:worker_threads";
+          const source = 'const { existsSync } = require("node:fs"); for (let i = 0; i < 100_000; i++) existsSync("/missing");';
+          for (let i = 0; i < 6; i++) new Worker(source, { eval: true, execArgv: [] });`,
         ],
         args: ["--", "agent", "--local"],
       });

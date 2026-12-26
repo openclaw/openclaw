@@ -272,6 +272,7 @@ vi.mock("../announce/subagent-announce.js", () => ({
 // mock-isolation: Lifecycle cases control retry timing, persistence, and attachment cleanup without touching real session files.
 vi.mock("./subagent-registry-helpers.js", () => ({
   ANNOUNCE_COMPLETION_HARD_EXPIRY_MS: 30 * 60_000,
+  FROZEN_RESULT_TEXT_MAX_BYTES: 100 * 1024,
   GATEWAY_ADMISSION_RETRY_DELAY_MS: 1_000,
   MIN_ANNOUNCE_RETRY_DELAY_MS: 1_000,
   PROVISIONAL_KILL_RECONCILIATION_MS: 5 * 60_000,
@@ -4125,6 +4126,55 @@ describe("requester settle wake trigger", () => {
     },
   );
 
+  it("does not pause a terminal discard again", () => {
+    const entry = createRunEntry({ endedAt: 4_000, delivery: { status: "discarded" } });
+    expect(markSubagentRunPausedAfterYield({ entry })).toBe(false);
+    expect(entry.delivery?.status).toBe("discarded");
+  });
+
+  it.each(["keep", "delete"] as const)(
+    "disarms a discarded wait before %s cleanup",
+    async (cleanup) => {
+      const entry = createRunEntry({
+        cleanup,
+        endedAt: 4_000,
+        pauseReason: "sessions_yield",
+        waitForMessage: true,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      const sibling = createRunEntry({
+        runId: "sibling",
+        childSessionKey: "agent:main:subagent:sibling",
+        endedAt: 3_000,
+        cleanupCompletedAt: 3_500,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      const runs = new Map([entry, sibling].map((run) => [run.runId, run]));
+      const woken: string[] = [];
+      const settleWake = async (params: RequesterSettleWakeParams) => {
+        woken.push(params.settledEntry.runId);
+        await completeSettledEntry(params);
+        return true;
+      };
+      let settled = entry;
+      await finishCleanup(createSettleWakeController(entry, settleWake, runs), entry, {
+        cleanup,
+        finalizeDelivery(draft) {
+          draft.delivery = { status: "discarded", discardReason: "expired" };
+          settled = draft;
+        },
+      });
+      expect(runs.has(entry.runId)).toBe(cleanup === "keep");
+      expect(settled.pauseReason).toBeUndefined();
+      expect(settled.waitForMessage).toBeUndefined();
+      expect(settled.requesterSettleWake).toBeUndefined();
+      await waitForLifecycleState(() =>
+        expect(runs.get(sibling.runId)?.requesterSettleWake).toBeUndefined(),
+      );
+      expect(woken).toEqual([sibling.runId]);
+    },
+  );
+
   it.each(["wake", "discard", "provisional kill"] as const)(
     "settles keep-cleanup bookkeeping for %s",
     async (mode) => {
@@ -4650,6 +4700,29 @@ describe("requester settle wake trigger", () => {
       }),
     ).rejects.toThrow("bookkeeping write failed");
     expect(readLifecycleRun(entry)).toEqual(before);
+  });
+
+  it("keeps the final reply's route notice when it joins an early reply", async () => {
+    const terminalReply = {
+      disposition: "visible",
+      text: "final answer",
+      modelRouteChange: "Model route changed: requested/model → actual/model.",
+    } as const;
+    const entry = createRunEntry({
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "early answer" },
+    });
+    const controller = createLifecycleController({ entry });
+
+    await completeAndJoinCleanup(controller, entry, { terminalReply });
+
+    expect(readLifecycleRun(entry).completion).toMatchObject({
+      resultText: "early answer\n\nfinal answer",
+      terminalReply,
+    });
+    expect(loadPendingFinalDeliveryPayload(readLifecycleRun(entry)).terminalReply).toEqual(
+      terminalReply,
+    );
   });
 
   it.each([true, false])(

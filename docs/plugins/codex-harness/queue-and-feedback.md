@@ -21,7 +21,7 @@ To queue messages by default, use `/queue followup` or `/queue collect`. See [St
 
 ## Configuration and policy warnings
 
-The warning about an unknown `ultrafast_mode` feature requirement appears once for each chat session, and again after a reset. Other warnings always appear. OpenClaw remembers up to 256 variants for each chat, as hashes.
+The warning about an unknown `ultrafast_mode` feature requirement appears once for each chat session, and again after a reset. Other warnings always appear.
 
 A passing managed-app-server Doctor check confirms the Codex binary and version. It doesn't confirm that Codex knows every feature in your account's policy.
 

@@ -98,6 +98,7 @@ const owner = resolveGlobalSingleton(
     total: HostExecMemoryUsage;
     timer?: NodeJS.Timeout;
     timerDue?: number;
+    rankDue?: number;
     sampling: boolean;
     assessmentPending: boolean;
   } => ({
@@ -364,8 +365,13 @@ function assess() {
     if (!budget) {
       return;
     }
+    const rankDue = owner.rankDue;
+    owner.rankDue = undefined;
     const { total } = owner;
     if (!nearBudget(total, budget)) {
+      if (rankDue !== undefined) {
+        schedule();
+      }
       return;
     }
     const isApproximateWatch = (watch: Watch) => {
@@ -449,7 +455,7 @@ function assess() {
         (watch) => Number.isFinite(watch.due) && !watch.confirmFailed,
       );
       let needsRankConfirmation = false;
-      if (confirmedDimension && idleApproximate.length > 0) {
+      if (confirmedDimension && (rankDue === undefined || performance.now() < rankDue)) {
         let confirmedWinner: Watch | undefined;
         let confirmedLargest = 0;
         for (const watch of owner.watches) {
@@ -459,12 +465,20 @@ function assess() {
             confirmedWinner = watch;
           }
         }
-        needsRankConfirmation = idleApproximate.some(
+        needsRankConfirmation = approximateWatches.some(
           (watch) =>
-            watch !== confirmedWinner && watch.usage[confirmedDimension] > confirmedLargest,
+            !watch.confirmFailed &&
+            watch !== confirmedWinner &&
+            watch.usage[confirmedDimension] > confirmedLargest,
         );
       }
       if (!confirmedDimension || needsRankConfirmation) {
+        if (needsRankConfirmation) {
+          // An in-flight tree can still win. Give it one sampling interval, without
+          // extending the deadline on every peer update or starting a second read.
+          owner.rankDue = rankDue ?? performance.now() + 1000;
+          schedule(owner.rankDue);
+        }
         confirmApproximate(idleApproximate);
         return;
       }
@@ -498,7 +512,7 @@ function assess() {
 }
 
 function nextDue() {
-  let due = Infinity;
+  let due = owner.rankDue ?? Infinity;
   for (const watch of owner.watches) {
     due = Math.min(due, watch.due);
   }
@@ -532,6 +546,9 @@ function sample() {
   owner.timer = undefined;
   owner.timerDue = undefined;
   owner.sampling = true;
+  if (owner.rankDue !== undefined && owner.rankDue <= performance.now()) {
+    assess();
+  }
   const due = Array.from(owner.watches).filter((watch) => watch.due <= performance.now() + 999);
   const census = createCensus(false);
   for (const watch of due) {
@@ -611,6 +628,9 @@ export function watchHostExecMemory(
   return () => {
     if (owner.watches.delete(watch)) {
       replaceSnapshot(watch, emptySnapshot);
+      if (owner.rankDue !== undefined) {
+        assess();
+      }
       if (watch.due === owner.timerDue || !owner.watches.size) {
         schedule();
       }

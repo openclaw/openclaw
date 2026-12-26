@@ -19,17 +19,17 @@ import {
 } from "./state-format.js";
 import {
   assertReefIdentityMigrationComplete,
-  completedReefReviewToEvict,
   generateReefKeys,
+  ReefReviewCapacityError,
   reefReviewDecision,
 } from "./state-policy.js";
 import type { ReefKeys } from "./types.js";
 
 export type ReefInboxCursorRecord = ReefIdentityBinding & { cursor: number };
 const REEF_INBOX_CURSOR_KEY = "current";
-type ReefReviewDecision = "none" | "pending" | { approved: boolean };
+type ReefReviewDecision = ReturnType<typeof reefReviewDecision>;
 
-export { ReefReviewCapacityError } from "./state-policy.js";
+export { ReefReviewCapacityError };
 
 export type ReefStateOperations = {
   "identity.generate": { input: undefined; output: ReefKeys };
@@ -40,8 +40,12 @@ export type ReefStateOperations = {
     output: ReviewApproval | undefined;
   };
   "review.decide": {
-    input: { digest: string; approved: boolean };
+    input: { digest: string; approved: boolean; pendingOnly?: boolean };
     output: ReviewRequest | undefined;
+  };
+  "review.sendFailure": {
+    input: { digest: string; failure: NonNullable<ReefReviewRecord["sendFailure"]> };
+    output: undefined;
   };
   "review.lookup": { input: { digest: string }; output: ReefReviewDecision };
   "review.list": { input: undefined; output: ReviewRequest[] };
@@ -54,6 +58,7 @@ export function requestReefReview(
   store: number,
   maxEntries: number,
   review: ReviewRequest,
+  recipient?: ReefReviewRecord["recipient"],
 ): ReviewApproval | undefined {
   const key = review.approvalDigest;
   const current = parseReefReviewRecord(tx.lookup(store, key));
@@ -62,29 +67,42 @@ export function requestReefReview(
       ? undefined
       : { approved: current.approved, approvalDigest: key };
   }
-  const evicted = completedReefReviewToEvict(tx.entries<ReefReviewRecord>(store), maxEntries);
-  if (evicted !== undefined) {
-    tx.delete(store, evicted);
+  const entries = tx.entries<ReefReviewRecord>(store);
+  if (entries.length >= maxEntries) {
+    const completed = entries.filter(({ value }) => value.approved !== undefined);
+    if (completed.length > maxEntries / 2 && completed[0]) {
+      tx.delete(store, completed[0].key);
+    } else if (review.direction === "inbound") {
+      return { approved: false, approvalDigest: key };
+    } else {
+      throw new ReefReviewCapacityError();
+    }
   }
-  tx.set(store, key, { review });
+  tx.set(store, key, recipient ? { review, recipient } : { review });
   return undefined;
 }
 
 function decideReefReview(
   tx: PluginStateOperationTransaction,
   store: number,
-  digest: string,
-  approved: boolean,
+  { digest, approved, pendingOnly }: ReefStateOperations["review.decide"]["input"],
 ): ReviewRequest | undefined {
   const current = parseReefReviewRecord(tx.lookup(store, digest));
-  if (!current) {
+  if (
+    !current ||
+    current.review.approvalDigest !== digest ||
+    (pendingOnly && current.approved !== undefined) ||
+    (current.review.direction === "outbound" &&
+      current.approved !== undefined &&
+      !current.recipient)
+  ) {
     return undefined;
   }
   tx.set(store, digest, { ...current, approved });
   return current.review;
 }
 
-export function lookupReefReviewDecision(
+function lookupReefReviewDecision(
   tx: PluginStateOperationTransaction,
   store: number,
   digest: string,
@@ -161,7 +179,19 @@ export function runReefStateOperation(
     case "review.request":
       return requestReefReview(tx, 0, command.input.maxEntries, command.input.review);
     case "review.decide":
-      return decideReefReview(tx, 0, command.input.digest, command.input.approved);
+      return decideReefReview(tx, 0, command.input);
+    case "review.sendFailure": {
+      const { digest, failure } = command.input;
+      const current = parseReefReviewRecord(tx.lookup(0, digest));
+      if (
+        current?.approved &&
+        current.review.direction === "outbound" &&
+        current.review.approvalDigest === digest
+      ) {
+        tx.set(0, digest, { ...current, sendFailure: failure });
+      }
+      return undefined;
+    }
     case "review.lookup":
       return lookupReefReviewDecision(tx, 0, command.input.digest);
     case "review.list":

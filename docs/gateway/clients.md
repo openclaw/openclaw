@@ -8,13 +8,9 @@ title: "Building a Gateway client"
 doc-schema-version: 1
 ---
 
-Use the published Gateway packages to build operator dashboards, WebChat clients,
-and other third-party applications. This guide covers the client lifecycle around
-the wire contract: authentication, capabilities, reconnect recovery, history,
-subscriptions, and version upgrades.
+Use the published Gateway packages to build operator dashboards, WebChat clients, and other third-party applications. This guide covers authentication, reconnects, history, subscriptions, and upgrades.
 
-For frame shapes, the handshake, errors, and the complete method surface, read the
-[Gateway protocol specification](/gateway/protocol).
+For frame shapes, the handshake, errors, and every method, see the [Gateway protocol specification](/gateway/protocol).
 
 ## Install the packages
 
@@ -24,38 +20,18 @@ Install the verified stable release, `2026.8.1`, with exact version pins:
 npm install --save-exact @openclaw/gateway-client@2026.8.1 @openclaw/gateway-protocol@2026.8.1
 ```
 
-If an existing lockfile still pins either package to the reserved `0.0.0`
-artifact, rerun the command above to replace it. Those reserved artifacts have no
-runnable entrypoint or TypeScript declarations.
+If a lockfile pins either package to `0.0.0`, rerun this command. Those artifacts have no usable code.
 
-Package versions follow the OpenClaw release train and are separate from the wire
-protocol version. The `2026.8.1` packages export wire version `4`; that does not
-guarantee compatibility with every Gateway release. The root `openclaw` CLI has
-its own package versions and dist-tags. Pin and test the client and Gateway
-versions together, and check the [wire-version rules](/gateway/clients#track-protocol-versions)
-before upgrading. The `2026.8.1` client pins protocol package `2026.8.1` exactly.
+- [`@openclaw/gateway-protocol`](https://www.npmjs.com/package/@openclaw/gateway-protocol) provides schemas, validators, TypeScript types, capability names, and error readers. Its tarball includes the machine-readable [`protocol.schema.json`](https://unpkg.com/@openclaw/gateway-protocol@2026.8.1/protocol.schema.json); download it as a file, because you cannot import it.
+- [`@openclaw/gateway-client`](https://www.npmjs.com/package/@openclaw/gateway-client) is the reference connection. Import the package root in Node, or `@openclaw/gateway-client/browser` in a browser.
 
-- [`@openclaw/gateway-protocol`](https://www.npmjs.com/package/@openclaw/gateway-protocol)
-  provides schemas, runtime validators, TypeScript types, client identity and
-  capability registries, structured error readers, and protocol version constants.
-  Its npm tarball also includes the generated
-  [`protocol.schema.json`](https://unpkg.com/@openclaw/gateway-protocol@2026.8.1/protocol.schema.json)
-  machine-readable contract. Download it as a file; it is not an exported package
-  import subpath.
-- [`@openclaw/gateway-client`](https://www.npmjs.com/package/@openclaw/gateway-client)
-  is the reference connection implementation. Import the package root for the Node
-  client and `@openclaw/gateway-client/browser` for the browser-safe protocol,
-  device-auth, and reconnect helpers.
+The packages require Node.js 22.19.0 or newer. You supply storage and signing for the device identity and device token: through `GatewayClientHostDeps` in Node, or through callbacks plus a WebSocket adapter in a browser.
 
-These package releases declare Node.js `>=22.19.0`. The Node entry includes the `ws`
-transport; device identity, signing, and device-token storage remain host-owned
-through `GatewayClientHostDeps`. A browser host supplies a WebSocket adapter plus
-persistent storage and signing callbacks for the device identity and device token.
+Package versions are separate from the wire protocol version. Pin and test the client and Gateway together, and check the [version rules](#track-protocol-versions) before upgrading.
 
 ## Choose scopes and pair the device
 
-A full interactive chat client that also renders approval prompts should request
-`role: "operator"` with these scopes:
+A chat client that also shows approval prompts should request `role: "operator"` with these scopes:
 
 | Scope                | Use it for                                                                                |
 | -------------------- | ----------------------------------------------------------------------------------------- |
@@ -63,41 +39,28 @@ A full interactive chat client that also renders approval prompts should request
 | `operator.write`     | `chat.send` and ordinary session mutations                                                |
 | `operator.approvals` | Listing, displaying, and resolving exec or plugin approvals                               |
 
-Add `operator.questions` only if the client handles interactive questions,
-`operator.pairing` only if it manages paired devices or nodes, and
-`operator.admin` only for administrative operations such as `config.patch`.
-The [operator scopes reference](/gateway/operator-scopes)
-defines the complete method and approval-time rules.
+Add these only if your client needs them:
 
-Do not create a per-client bearer token by hand-editing `openclaw.json`. Configure
-the Gateway's shared bootstrap authentication with `openclaw configure --section
-gateway` or the `openclaw onboard --gateway-auth ...` options, then let device
-pairing mint the client token:
+- `operator.questions` to handle interactive questions
+- `operator.pairing` to manage paired devices or nodes
+- `operator.admin` for administrative operations such as `config.patch`
+
+See the [operator scopes reference](/gateway/operator-scopes) for the full rules.
+
+Set up shared Gateway authentication with `openclaw configure --section gateway` or `openclaw onboard --gateway-auth ...`. Then let device pairing create the client's token. Do not add per-client tokens to `openclaw.json` by hand.
 
 1. Persist an Ed25519 device identity in the client.
-2. Wait for `connect.challenge`, use its `ts` as the device proof's `signedAt`,
-   sign the challenge-bound device payload, and send `connect` with the requested
-   operator role, scopes, and the shared Gateway token or password for bootstrap
-   authentication. A received WebSocket challenge without a non-negative integer
-   `ts` is invalid. Clients that explicitly support Gateways from before
-   `connect.challenge` existed may use local time only on their no-challenge path.
-3. If the Gateway returns structured `PAIRING_REQUIRED` details, show the request
-   ID and pause or retry according to `error.details.recommendedNextStep`.
-4. On the Gateway host, review the request with `openclaw devices list`, then
-   approve that exact current request with `openclaw devices approve <requestId>`.
-5. Reconnect and persist `hello-ok.auth.deviceToken` with the negotiated role and
-   scopes. Use that device token for later connections.
+2. Wait for `connect.challenge`. Sign the device payload, using the challenge's `ts` as `signedAt`. A challenge without a non-negative integer `ts` is invalid.
+3. Send `connect` with the role, scopes, and the shared Gateway token or password.
+4. On a `PAIRING_REQUIRED` error, show the request ID and follow `error.details.recommendedNextStep`.
+5. On the Gateway host, review the request with `openclaw devices list`, then run `openclaw devices approve <requestId>`.
+6. Reconnect. Save `hello-ok.auth.deviceToken` with its role and scopes, and use it for later connections.
 
-Scope or role upgrades create a new pending pairing request. Token rotation cannot
-expand the approved pairing contract. See the
-[Devices CLI](/cli/devices) for approval, rotation, and
-revocation commands.
+Asking for more scopes or a new role creates a new pairing request. Rotating the token cannot add access. See the [Devices CLI](/cli/devices) for approval, rotation, and revocation.
 
 ## Advertise client capabilities
 
-`connect.params.caps` describes optional behavior the client can consume. It does
-not grant authorization. Import names from `GATEWAY_CLIENT_CAPS` instead of
-duplicating string literals:
+`connect.params.caps` lists optional features your client supports. It does not grant access. Import names from `GATEWAY_CLIENT_CAPS`:
 
 ```ts
 import { GATEWAY_CLIENT_CAPS } from "@openclaw/gateway-protocol/client-info";
@@ -105,34 +68,17 @@ import { GATEWAY_CLIENT_CAPS } from "@openclaw/gateway-protocol/client-info";
 const caps = [GATEWAY_CLIENT_CAPS.TOOL_EVENTS];
 ```
 
-The current registry contains `agent-kind`, `approvals`, `exec-approvals`,
-`inline-widgets`, `plugin-approvals`, `run-tool-bindings`, `session-scoped-events`,
-`session-scoped-stream-deltas`, `task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and
-`usage-refreshing`.
-Advertise only capabilities the client actually implements.
+The available capabilities are `agent-kind`, `approvals`, `exec-approvals`, `inline-widgets`, `plugin-approvals`, `run-tool-bindings`, `session-scoped-events`, `session-scoped-stream-deltas`, `task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and `usage-refreshing`. Advertise only what your client implements. Some agent tools are offered only to clients that advertise the capability they need.
 
-`usage-refreshing` allows a cold `usage.status` request to return immediately
-with `refreshing: true` and an empty provider list. A client advertising it must
-keep that payload cache-cold and refetch on a short bounded schedule. Other
-clients retain the blocking cold read.
+With `usage-refreshing`, `usage.status` can return at once with `refreshing: true` and an empty provider list. Do not cache that response; request it again after a short delay.
 
 <Warning>
-`tool-events` gates live tool-execution streaming. The Gateway registers only
-connections that advertise this capability as recipients for a run's structured
-tool events. Without it, the connection receives no live tool events and the
-handshake does not report an error.
+Without `tool-events`, your client receives no live tool events, and the handshake reports no error.
 </Warning>
-
-Capability-gated agent tools are a separate use of the same declaration. If an
-agent tool requires a client capability, the Gateway lists it using the operator
-capabilities recorded for that session. Internal wakes, including a post-restart resume input, retain
-that declaration. Current client capabilities still gate calls, and tools that
-act on a browser require their bound, connected recipient at execution.
 
 ## Validate attachments before sending
 
-Attachment limits are operator-tunable, so do not hardcode them. Read
-`hello-ok.policy.attachments` and validate locally before uploading:
+Operators can change attachment limits. Read `hello-ok.policy.attachments` on every connect and check files before uploading:
 
 ```ts
 const attachments = hello.policy.attachments;
@@ -142,215 +88,93 @@ if (attachments) {
 }
 ```
 
-Both values are decoded per-attachment ceilings. Still check the serialized
-request against `policy.maxPayload`: attachments travel as base64, so a file near
-`maxBytes` can exceed the frame limit on its own. Older gateways omit
-`policy.attachments`; when it is absent, send and handle the server outcome.
-Accepted MIME types and per-message handling are not advertised because they
-depend on the entrypoint and the resolved model. The gateway can return a typed
-rejection, while text-only model runs can omit additional images after their
-offload cap and still complete the request. The values are a connection-time
-snapshot, so re-read them on every reconnect.
+Both limits apply to one decoded file. Attachments travel as base64, so also check the whole request against `policy.maxPayload`.
+
+Older gateways omit `policy.attachments`; send the file and handle the server's answer. The Gateway can still reject a file type, and text-only models can drop extra images.
 
 ## Recover state after reconnect
 
-Treat every successful reconnect as a new projection over durable history and
-current in-memory run state:
+After every reconnect:
 
-1. Re-establish `sessions.subscribe` with your list parameters to receive the
-   current roster in the same response, as described
-   [below](/gateway/clients#subscribe-instead-of-polling-usage). Also re-establish
-   the selected session's `sessions.messages.subscribe` subscription.
-2. Call `chat.history` for the selected `sessionKey` and replace local persisted
-   rows with the returned `messages` projection.
-3. If `inFlightRun` is present, adopt its `runId`, buffered `text`, and optional
-   `plan`. Adopt the run even when `text` is empty.
-4. Treat `sessionInfo.hasActiveRun` as aggregate direct-session activity.
-   `activeRunIds`, when present, is the complete exact active set; an empty array
-   therefore proves the session is idle. When `hasActiveRun` is true and
-   `activeRunIds` is omitted, another runtime owner is active but its exact run
-   identities are unavailable. In incremental merge events, omission means no
-   change, `null` is the event-only tombstone that clears cached exact IDs to
-   unavailable, and an array replaces the cache (including `[]` for proven
-   idle). Correlate only a run ID the client owns locally or received from a
-   request, history response, or event, and never select the first list entry as
-   an owner.
-5. Show an observer headline or run-inspector link only when the observer digest's
-   exact `runId` is present in `activeRunIds`. Aggregate activity alone does not
-   make a retained digest current.
-6. Reconcile subsequent `agent` events by `payload.runId` and `payload.seq`.
-   Maintain the highest accepted sequence independently for each run, ignore an
-   already-seen or lower sequence, and treat a forward gap as a reason to reload
-   authoritative history.
+1. Call `sessions.subscribe` again with your list parameters, as described [below](#subscribe-instead-of-polling-usage). Also subscribe to the selected session with `sessions.messages.subscribe`.
+2. Call `chat.history` for the selected `sessionKey` and replace your saved rows with `messages`.
+3. If `inFlightRun` is present, adopt its `runId`, `text`, and optional `plan`, even when `text` is empty.
+4. Read `sessionInfo.hasActiveRun` and `activeRunIds` to see whether a run is active.
+5. Apply later `agent` events by `payload.runId` and `payload.seq`. Ignore a sequence you have already seen. If you find a gap, reload history.
 
-### Active-run cache matrix
+`payload.seq` counts events in one run. The outer frame's `seq` counts events on the current connection and resets when you reconnect.
 
-Classify the source before applying `activeRunIds`; the same omission has
-different meaning in a full snapshot and an incremental delta.
+<a id="active-run-cache-matrix" />
 
-| Client cache             | Read path                                                       | Class    | Required behavior                                                                                               |
-| ------------------------ | --------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
-| Web session roster       | `sessions.list`, reconnect hydration                            | Snapshot | Replace the row; omission clears cached exact IDs to unavailable.                                               |
-| Web selected session     | `chat.history.sessionInfo`                                      | Snapshot | Replace the row projection; omission clears cached exact IDs.                                                   |
-| Web session events       | `sessions.changed`, `session.message`, lifecycle snapshots      | Delta    | Omission is inert; `null` clears; an array replaces.                                                            |
-| Android session roster   | `sessions.list`, reconnect hydration                            | Snapshot | Replace the list rows; omission clears cached exact IDs.                                                        |
-| Android selected session | `chat.history.sessionInfo`, reconnect recovery                  | Snapshot | Replace `activeRunIds` even while other partial history fields merge.                                           |
-| Android session events   | `sessions.changed`, `session.message`, lifecycle snapshots      | Delta    | Field presence controls replacement; `null` clears and omission is inert.                                       |
-| Apple session roster     | `sessions.list`, reconnect hydration                            | Snapshot | Replace live rows; the offline cache strips transient active-run facts.                                         |
-| Apple selected session   | `chat.history.sessionInfo`, reconnect recovery                  | Snapshot | Replace both the current row and its run-ID projection; omission clears both.                                   |
-| Apple nested event rows  | Identified nested `session` rows in `sessions.changed`          | Delta    | Merge present fields for the same session incarnation; omission is inert, `null` clears, and an array replaces. |
-| Apple incremental events | Partial `sessions.changed`, `session.message`, lifecycle fields | Delta    | Preserve field presence through decoding; omission is inert, `null` clears, and an array replaces.              |
+### Active run IDs
 
-The outer event frame also has an optional `seq`, which orders events on the
-current WebSocket connection. It resets with a new connection. The `seq` inside
-an `agent` event payload is assigned per run and orders that run's lifecycle,
-assistant, plan, tool, and other stream events.
+`activeRunIds` lists every active run. An empty array means the session is idle. If `hasActiveRun` is true and `activeRunIds` is missing, a run is active but its ID is unknown.
+
+How to update a cached value depends on the source:
+
+| Source                                                                  | `activeRunIds` missing | `null`               | Array             |
+| ----------------------------------------------------------------------- | ---------------------- | -------------------- | ----------------- |
+| Full snapshot: `sessions.list`, `chat.history.sessionInfo`              | Clear the cached IDs   | Not sent             | Replace the cache |
+| Incremental event: `sessions.changed`, `session.message`, run lifecycle | Keep the cached IDs    | Clear the cached IDs | Replace the cache |
+
+Match only run IDs you started or received from the Gateway. Do not assume the first ID in the list is yours. Show an observer headline or run link only when its `runId` is in `activeRunIds`.
 
 ## Render generated image artifacts
 
-Assistant-generated images arrive as standard `type: "image"` content blocks.
-Managed blocks include a stable `artifactId`, a Gateway-relative `url`, MIME
-type, dimensions, size, and accessible alt text. Keep that reference in the
-transcript cache; do not persist downloaded bytes or temporary download URLs.
+Generated images arrive as `type: "image"` content blocks with a stable `artifactId`, MIME type, dimensions, size, and alt text. Keep that reference in your cache. Do not store the image bytes or temporary URLs.
 
-Resolve the image through the authenticated WebSocket connection:
+1. Call `artifacts.download` with the `sessionKey`, optional `agentId`, and `artifactId`.
+2. Fetch the returned `url` from the Gateway origin before `expiresAt`. Use the same TLS pin and proxy headers as your connection.
+3. Check that the response is an image and no larger than 12 MiB.
+4. If the URL has expired, call `artifacts.download` once more.
 
-1. Call `artifacts.download` with the current `sessionKey`, optional `agentId`,
-   and the block's `artifactId`.
-2. Use the returned short-lived `url` before `expiresAt`. The URL is scoped to
-   that exact transcript-backed artifact and does not contain a reusable Gateway
-   or device credential.
-3. Fetch it from the Gateway origin using the same TLS pin and reverse-proxy
-   headers as the active connection. Validate the response as an image and
-   enforce a 12 MiB source limit plus a bounded decoded thumbnail.
-4. If the URL expires, repeat `artifacts.download` once. Reconnect or route
-   changes cancel the old load rather than retargeting it to another Gateway.
-
-Older image blocks without `artifactId` remain displayable by existing Control
-UI clients, but native clients should show a readable attachment fallback rather
-than forward a shared owner credential.
+If an older image block has no `artifactId`, show an attachment placeholder.
 
 ## Download inline artifacts over HTTPS
 
-For artifacts embedded in transcripts, `artifacts.download` normally returns
-`encoding: "base64"` and `data` over the existing connection. Clients that can
-reach the Gateway's HTTPS routes can pass `transport: "http"` to receive a
-Gateway-relative `url` and `expiresAt` instead, then fetch the original bytes
-with `GET`. The route also supports `HEAD` and single byte ranges. Managed media
-keeps its existing URL download path.
+`artifacts.download` normally returns base64 `data` over the WebSocket. If your client can reach the Gateway over HTTPS, pass `transport: "http"` to get a relative `url` and `expiresAt` instead. The URL supports `GET`, `HEAD`, and single byte ranges.
 
-Append `?variant=thumbnail` to an inline HTTPS download URL for a best-effort
-PNG preview, bounded to 1200 pixels on its longest side without upscaling.
-Only identified still PNG, JPEG, and WebP images are eligible. GIFs, APNGs,
-animated WebP, other formats, unknown variants, and encoding failures retain
-the original bytes, as do PNG previews that are not smaller than the source.
-Check the response MIME type: a thumbnail is `image/png` even when the
-artifact uses another image format. Omit the query for full-size downloads;
-the RPC schema and WebSocket base64 response are unchanged.
+- Use the Gateway's HTTPS origin and the configured Control UI base path. A reverse proxy must forward `/api/artifacts/download/`.
+- If HTTPS is unavailable, repeat the same call without `transport`.
+- Links expire after five minutes and stop working when the connection that requested them closes. Request a new link after a reconnect.
 
-Use the active Gateway's HTTPS origin and configured Control UI base path. TLS
-can terminate at the Gateway or its reverse proxy; the proxy must forward
-`/api/artifacts/download/` as well as WebSocket upgrades. A `wss://` endpoint
-alone does not establish HTTP reachability. WebSocket-only clients should omit
-`transport`; a client whose HTTP route is unavailable can repeat the same RPC
-without `transport`, preserving every session, run, task, and role filter.
-
-Inline download links expire after five minutes and belong to the issuing live
-connection and exact artifact. Reads recheck access, transcript membership,
-session generation, and content identity. Expiry, disconnection, revocation, or
-replacement makes the link unavailable. Reconnect and request a fresh download
-instead of retaining links across connections. The links contain no reusable
-Gateway credential, and responses disable caching and active document execution.
-
-The Control UI opts in for image and text previews when served from the active
-Gateway's HTTPS origin. If the HTTP fetch fails, it retries through the inline
-RPC on that same connection. Other connections retain their existing transfer
-behavior. Binary artifact previews keep a Download action rather than an
-expiring link. Each click requests fresh download authority; changing the
-connection or closing the preview cancels an in-flight download.
+Add `?variant=thumbnail` for a PNG preview up to 1200 pixels on its longest side. Only still PNG, JPEG, and WebP images get one; other files return the original bytes. Check the response MIME type.
 
 ## Use history metadata and stable anchors
 
-Rows returned by `chat.history` can carry an `__openclaw` metadata envelope:
+Rows from `chat.history` can carry an `__openclaw` object:
 
-- `id` is the transcript entry identity. Use it for anchored history requests,
-  but not as a unique display-row key.
-- `seq` is the positive transcript-record sequence. One stored record can project
-  into more than one display row, so keep siblings with the same `id` and sequence
-  together.
-- `kind` identifies synthetic rows. A compaction boundary uses
-  `kind: "compaction"` and may include `tokensBefore` and `tokensAfter` when a
-  matching checkpoint recorded those metrics.
+| Field  | Meaning                                                                                                             |
+| ------ | ------------------------------------------------------------------------------------------------------------------- |
+| `id`   | Transcript entry ID. Use it as a history anchor, not as a unique row key.                                           |
+| `seq`  | Position in the transcript. One entry can produce several rows, so keep rows with the same `id` and `seq` together. |
+| `kind` | Marks generated rows: `compaction` (may include `tokensBefore` and `tokensAfter`) or `reset`.                       |
 
-  A session reset boundary uses `kind: "reset"`. It has no checkpoint token
-  metrics.
-
-Page backward with the response's `hasMore` and `nextOffset` values. Numeric
-offsets describe the current transcript projection, so do not persist them as
-long-lived bookmarks across reset or compaction. Persist `__openclaw.id` instead.
-To restore around a known row, call `chat.history` with `messageId` and the
-`sessionId` that returned it. The Gateway can resolve that anchor from reset
-archive history; anchored responses intentionally omit numeric paging metadata.
+Page backward with `hasMore` and `nextOffset`. Offsets change after a reset or compaction, so do not save them as bookmarks. Save `__openclaw.id` instead. To return to a saved row, call `chat.history` with `messageId` and the `sessionId` that returned it. Anchored responses have no paging fields.
 
 ## Subscribe instead of polling usage
 
-Install the `sessions.changed` listener, then call `sessions.subscribe` once per
-connection with your `sessions.list` parameters, such as
-`{ limit: 60, ownerFirst: true }`. The response is `{ subscribed: true, list }`,
-where `list` is the normal `SessionsListResult` snapshot. Passing `{}` activates
-the subscription but returns only `{ subscribed: true }`, without a list.
+Do not poll `usage.cost` or `sessions.usage` to keep a session list current. Use them for reports.
 
-The Gateway activates the subscription before reading the snapshot. Events can
-therefore arrive before the response. Track changes received during bootstrap
-and follow the response with a `sessions.list` refresh when needed; do not let
-the snapshot silently overwrite a newer event. Re-establish this flow after
-every reconnect.
+1. Install the `sessions.changed` listener.
+2. Call `sessions.subscribe` once per connection with your `sessions.list` parameters, such as `{ limit: 60, ownerFirst: true }`.
+3. Read the list from the response: `{ subscribed: true, list }`. With `{}`, you subscribe but get no list.
 
-`ownerFirst: true` prepends up to 60 matching sessions owned by the authenticated
-viewer to the normal first page, removing duplicates within that response. It
-applies only when `offset` is zero or omitted. The Gateway derives the viewer
-identity from the authenticated connection, not a client-supplied identity.
-The shared page's pagination metadata is unchanged, so use `nextOffset`, not the
-number of returned rows, when loading another page, and merge rows by session
-key. See [Session list bootstrap](/gateway/protocol/rpc-methods#session-list-bootstrap).
+Events can arrive before the response. Do not let the list overwrite a newer event; refresh with `sessions.list` if needed.
 
-Merge subsequent keyed `sessions.changed` events from their nested `session`
-row, using agent, session key, and session ID together to avoid applying an old
-lifecycle to its replacement. Snapshots are presented for the receiving
-connection and carry current row metadata, usage, and active-run state.
+`ownerFirst: true` adds up to 60 of the viewer's own sessions to the first page. For the next page, use `nextOffset`, not the number of rows, and merge rows by session key. See [Session list bootstrap](/gateway/protocol/rpc-methods#session-list-bootstrap).
 
-Apply snapshots to existing roster members locally. Refresh `sessions.list`
-when a row is missing or the notification is a broad, keyless invalidation.
-Delete events retain the removed session ID and do not carry a replacement row.
-Notifications for aliases of the same session share publication order. Rapid replacement can coalesce intermediate notifications, delivering the
-leading update and then the latest pending update without a follow-up broad
-invalidation. A broad, keyless invalidation is still sent when row metadata
-cannot be prepared.
-Do not poll `usage.cost` or `sessions.usage` to keep a live session list current;
-reserve those methods for on-demand aggregate or detailed reports.
+Apply each `sessions.changed` event from its nested `session` row. Match on agent, session key, and session ID together. Refresh `sessions.list` when the row is missing or the event has no key. Delete events carry the removed session ID and no row. Rapid changes can be combined, so you may not see every intermediate state.
 
 ## Backfill exec approvals
 
-A client with `operator.approvals` should install its event listener as soon as
-`hello-ok` completes, then call `exec.approval.list` to backfill requests that
-predate the connection. Reconcile the list and live
-`exec.approval.requested` / `exec.approval.resolved` events by approval ID so a
-transition racing the list request is neither lost nor resurrected.
+A client with `operator.approvals` should listen for approval events as soon as `hello-ok` completes, then call `exec.approval.list` for requests made before the connection. Merge the list with `exec.approval.requested` and `exec.approval.resolved` events by approval ID.
 
 ## Track protocol versions
 
-The current wire version is `4`. General operator and WebChat clients must
-negotiate the exact current version with `minProtocol: 4` and `maxProtocol: 4`.
-Only authenticated node clients and lightweight checks have the N-1 acceptance
-window, currently protocol `3` through `4`.
+The current wire version is `4`. Operator and WebChat clients must connect with `minProtocol: 4` and `maxProtocol: 4`. Only authenticated nodes and lightweight checks may also use version `3`.
 
-Protocol changes are additive first. `protocol.schema.json` includes `since`
-release-vintage metadata and required scope metadata for core methods, but a wire
-version bump is still an explicit breaking event for third-party clients. Pin the
-package versions you test, upgrade the client and Gateway together when the wire
-version changes, and review the
-[OpenClaw changelog](https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md)
-before each upgrade.
+A wire version change is breaking for third-party clients. Upgrade the client and Gateway together, and read the [changelog](https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md) first. `protocol.schema.json` shows the release that added each core method and the scope it needs.
 
 ## Related
 

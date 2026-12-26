@@ -1,14 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import {
   openExternalUrlSafe,
   reserveExternalWindowForDeferredNavigation,
   resolveSafeExternalUrl,
 } from "./open-external-url.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 describe("resolveSafeExternalUrl", () => {
   const baseHref = "https://openclaw.ai/chat";

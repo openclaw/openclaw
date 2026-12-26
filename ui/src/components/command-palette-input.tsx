@@ -160,7 +160,7 @@ export function CommandPaletteInput(props: {
           ]}
           autofocus
           rows={1}
-          enterkeyhint="enter"
+          enterkeyhint={props.mode === "search" ? "go" : "enter"}
           autocorrect="off"
           autocapitalize="off"
           writingsuggestions="false"

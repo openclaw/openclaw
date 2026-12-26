@@ -97,6 +97,17 @@ describe("plugin lifecycle CLI transport", () => {
     expect(mocks.call).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { capabilities: ["plugin-runtime-version"], sent: { runtimeVersion: true } },
+    { capabilities: [], sent: {} },
+  ])("asks for the loaded plugin version only when advertised: $capabilities", async (hello) => {
+    mocks.call.mockImplementation(({ onHelloOk, params }) => {
+      onHelloOk({ features: { capabilities: hello.capabilities } });
+      return { ...params };
+    });
+    expect(await dispatch("plugins.list", { runtimeVersion: true })).toEqual(hello.sent);
+  });
+
   it("keeps lifecycle admission bounded even when admitted drain may wait indefinitely", async () => {
     const busy = await createPluginRefusalResponse(600_000);
     mocks.call.mockRejectedValue(busy);

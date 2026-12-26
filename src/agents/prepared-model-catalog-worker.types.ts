@@ -1,3 +1,4 @@
+import type { captureDefaultedModelInputs } from "../config/model-provider-rows.js";
 import type { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { Model } from "../llm/types.js";
 import type { ActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
@@ -27,6 +28,7 @@ export type PreparedModelCatalogWorkerInput = Readonly<{
   remoteCatalog: ActiveRemoteModelCatalog | null;
   input: PreparedModelRuntimeInput & { env: NodeJS.ProcessEnv };
   sourceConfigForSecrets: PreparedModelRuntimeInput["config"];
+  defaultedModelInputs?: ReturnType<typeof captureDefaultedModelInputs>;
   configResolutionFacts: ReturnType<typeof serializeConfigResolutionFacts>;
   sourceConfigResolutionFacts: ReturnType<typeof serializeConfigResolutionFacts>;
   authStore: AuthProfileStore;

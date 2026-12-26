@@ -607,10 +607,46 @@ NODE
     }
   });
 
-  it.each([true, false])("uses the apk Node.js installer path on Alpine (root=%s)", (root) => {
-    const result = runSuccessfulInstall(`${strictInstaller}
+  it.each([
+    ["missing", "sudo is required for system installs on Linux"],
+    ["denied", "Could not get administrator privileges with sudo"],
+  ])("explains the NodeSource privilege failure when sudo is %s", (mode, error) => {
+    const denied = mode === "denied";
+    const result = runInstallShell(`${strictInstaller}
+      PATH="$HOME"
       OS=linux
-      require_sudo() { :; }
+      is_root() { return 1; }
+      exec 3>&1
+      ${denied ? `sudo() { printf 'sudo:%s\\n' "$*" >&3; return 1; }` : ""}
+      apt-get() { printf 'apt-get:%s\\n' "$*"; return 1; }
+      mktemp() { printf '%s\\n' "$HOME/nodesource-setup"; }
+      download_validated_script() { printf 'download:%s\\n' "$1"; return 1; }
+      run_quiet_step() { shift; "$@"; }
+      install_node || exit $?
+    `);
+    const output = result.stdout + result.stderr;
+
+    expect(result.status, output).toBe(1);
+    expect(output).toContain(error);
+    expect(output).toContain(
+      "    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash\n",
+    );
+    expect(output).toContain(
+      "If Git is already installed, you can install without administrator access:",
+    );
+    expect(output).toContain("Without Git, ask an administrator to install it first.");
+    expect(output).not.toMatch(/Installing Linux build tools|apt-get:|NodeSource|download:/);
+    expect(result.stdout.split("\n").filter((line) => line.startsWith("sudo:"))).toEqual(
+      denied ? ["sudo:-n true", "sudo:-v"] : [],
+    );
+  });
+
+  it.each(["root", "sudo", "without sudo"])("handles the Alpine apk path (%s)", (mode) => {
+    const root = mode === "root";
+    const result = runInstallShell(`${strictInstaller}
+      ${mode === "without sudo" ? 'PATH="$HOME"' : ""}
+      OS=linux
+      ${mode === "sudo" ? 'sudo() { [[ "$*" == "-n true" ]]; }' : ""}
       install_build_tools_linux() { return 0; }
       is_root() { return ${root ? 0 : 1}; }
       is_alpine_linux() { return 0; }
@@ -620,8 +656,17 @@ NODE
       apk() { :; }
       node_binary_is_supported() { return 0; }
       finish_linux_node_install() { printf 'finish-linux-node\\n'; }
-      install_node
+      install_node || exit $?
     `);
+    const output = result.stdout + result.stderr;
+    if (mode === "without sudo") {
+      expect(result.status, output).toBe(1);
+      expect(output).toContain("sudo is required for system installs on Linux");
+      expect(output).not.toContain("install-cli.sh");
+      return;
+    }
+
+    expect(result.status, output).toBe(0);
     expect(result.stdout).toContain("info:Installing Node.js via apk (Alpine Linux detected)");
     expect(result.stdout).toContain(
       `step:Installing Node.js|${root ? "" : "sudo "}apk add --no-cache nodejs npm`,
@@ -653,24 +698,33 @@ NODE
     expect(result.stdout).not.toContain("pacman:");
   });
 
-  it("uses pacman for Node.js on Arch Linux", () => {
+  it.each(["root", "sudo denied"])("uses pacman for Node.js on Arch Linux (%s)", (mode) => {
+    const root = mode === "root";
     const result = runSuccessfulInstall(`${strictInstaller}
+      PATH="$HOME"
       OS=linux
-      require_sudo() { :; }
       install_build_tools_linux() { return 0; }
-      is_root() { return 0; }
+      is_root() { return ${root ? 0 : 1}; }
       is_arch_linux() { return 0; }
-      pacman() { :; }
+      sudo() { [[ "$1" == pacman ]] && "$@"; }
+      pacman() { printf 'pacman:%s\\n' "$*"; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { :; }
-      run_required_step() { printf 'step:%s|%s\\n' "$1" "\${*:2}"; }
+      run_quiet_step() {
+        printf 'step:%s|%s\\n' "$1" "\${*:2}"
+        shift
+        "$@"
+      }
       finish_linux_node_install() { printf 'finish-linux-node\\n'; }
-      install_node
+      install_node || exit $?
     `);
     expect(result.stdout).toContain(
       "info:Installing Node.js via pacman (Arch-based distribution detected)",
     );
-    expect(result.stdout).toContain("step:Installing Node.js|pacman -Sy --noconfirm nodejs npm");
+    expect(result.stdout).toContain(
+      `step:Installing Node.js|${root ? "" : "sudo "}pacman -Sy --noconfirm nodejs npm`,
+    );
+    expect(result.stdout).toContain("pacman:-Sy --noconfirm nodejs npm");
     expect(result.stdout).toContain("finish-linux-node");
     expect(result.stdout).not.toContain("Installing Node.js via NodeSource");
   });
@@ -728,10 +782,12 @@ NODE
     }
   });
 
-  it("preserves RPM-owned Node packages when their linked SQLite is unsafe", () => {
+  it("preserves RPM-owned Node packages when SQLite is unsafe and sudo is denied", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
+      PATH="$HOME"
       OS=linux
-      require_sudo() { :; }
+      is_root() { return 1; }
+      sudo() { return 1; }
       install_build_tools_linux() { return 0; }
       dnf() { printf 'unexpected-dnf:%s\n' "$*"; return 99; }
       node() {
@@ -742,7 +798,7 @@ NODE
       ui_info() { printf 'info:%s\n' "$*"; }
       ui_success() { printf 'success:%s\n' "$*"; }
       install_node_with_user_prefix() { printf 'prefix-runtime\n'; }
-      install_node
+      install_node || exit $?
     `);
     expect(result.stdout).toContain("prefix-runtime");
     expect(result.stdout).not.toContain("unexpected-dnf:");
@@ -1395,6 +1451,34 @@ EOF
   });
 
   defineInstallerNpmConfigContract(installerContract);
+
+  it.each([
+    { flags: "", destination: "checkout" },
+    { flags: "--git-dir '/explicit git target'", destination: "/explicit git target" },
+  ])("previews the effective Git destination: $destination", ({ flags, destination }) => {
+    const result = runInstallShell(
+      `source "${SCRIPT_PATH}"
+       curl() { exit 91; }
+       wget() { exit 91; }
+       install_openclaw_from_git() { exit 92; }
+       check_existing_openclaw() { return 1; }
+       parse_args --runtime node --install-method git --dry-run --no-prompt ${flags}
+       main`,
+      {
+        OPENCLAW_GIT_DIR: undefined,
+        OPENCLAW_DRY_RUN: undefined,
+        OPENCLAW_INSTALL_METHOD: undefined,
+        TERM: "dumb",
+      },
+    );
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const output = stripVTControlCharacters(result.stdout);
+    expect(output).toContain(
+      `Git directory: ${destination === "checkout" ? process.cwd() : destination}\n`,
+    );
+    expect(output).toContain("Dry run complete (no changes made)");
+  });
 
   it("uses OPENCLAW_HOME for git defaults", () => {
     const tmp = tempDirs.make("openclaw-install-home-");
@@ -2271,16 +2355,19 @@ EOF
     },
   );
 
-  it("installs Homebrew lazily before macOS Git installs", () => {
-    const result = runSuccessfulInstall(`${strictInstaller}
+  it("installs Git through Homebrew when the macOS Git stub fails", () => {
+    runSuccessfulInstall(`${strictInstaller}
       OS=macos
-      install_homebrew() { echo "install_homebrew"; }
-      run_quiet_step() { echo "run_quiet_step:$*"; return 0; }
-      install_git
+      real_git="$(type -P git)"
+      ln -s "$(type -P false)" "$HOME/git"
+      PATH="$HOME/bin:$HOME:$PATH"
+      install_homebrew() { mkdir "$HOME/bin"; }
+      brew() { [[ "$*" == "install git" ]] && ln -s "$real_git" "$HOME/bin/git"; }
+      INSTALL_METHOD=npm check_git
+      INSTALL_METHOD=git
+      check_git || install_git
+      git --version
     `);
-    expect(result.stdout).toMatch(
-      /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
-    );
   });
 
   it("stops when npm is missing even if Node.js is compatible", () => {
@@ -4905,6 +4992,82 @@ describe("install.sh Windows-side OpenClaw on WSL", () => {
     const clean = warn("/usr/bin:/bin");
     expect(clean).toContain("PATH missing npm global bin dir");
     expect(clean).not.toContain("Until then");
+  });
+});
+
+describe("install.sh with another openclaw earlier on PATH", () => {
+  it.each([
+    { name: "another install", linked: false, nvm: false, staged: false },
+    { name: "another install ahead of nvm", linked: false, nvm: true, staged: false },
+    { name: "another install, Gateway stopped", linked: false, nvm: false, staged: true },
+    { name: "a link to the new install", linked: true, nvm: false, staged: false },
+  ])("names the openclaw that comes first: $name", ({ linked, nvm, staged }) => {
+    const home = tempDirs.make("openclaw-install-path-order-");
+    const newBin = join(home, nvm ? ".nvm/versions/node/v24.19.0/bin" : ".npm-global/bin");
+    const firstBin = join(home, "first-bin");
+    for (const [bin, label] of [
+      [newBin, "new"],
+      [firstBin, "other"],
+    ] as const) {
+      mkdirSync(bin, { recursive: true });
+      if (linked && bin === firstBin) {
+        symlinkSync(join(newBin, "openclaw"), join(bin, "openclaw"));
+      } else {
+        writeFileSync(join(bin, "openclaw"), `#!/bin/sh\necho ${label}-openclaw\n`, {
+          mode: 0o755,
+        });
+      }
+    }
+    const env = {
+      HOME: home,
+      PATH: `${firstBin}:${newBin}:/usr/bin:/bin`,
+      SHELL: "/bin/bash",
+      NVM_DIR: nvm ? join(home, ".nvm") : "",
+      NEW_BIN: newBin,
+    };
+    const { stdout } = runSuccessfulInstall(
+      `${strictInstaller}
+      PATH="$NEW_BIN:$PATH"
+      INSTALL_METHOD=npm NO_ONBOARD=1 OPENCLAW_BIN="$NEW_BIN/openclaw"
+      npm_global_bin_dir() { printf '%s\\n' "$NEW_BIN"; }
+      if ${staged}; then
+        verify_mode=stopped NPM_GATEWAY_RELEASE='{"version":"2026.12.18"}'
+        node() { printf '2026.12.18'; }
+      fi
+      finish_install true true "" false`,
+      env,
+    );
+
+    if (staged) {
+      expect(stdout).toContain("OpenClaw 2026.12.18 is prepared for the next Gateway start.");
+      expect(stdout).toContain("The Gateway is still stopped.");
+    } else {
+      expect(stdout.includes("Upgrade complete")).toBe(linked);
+      expect(stdout.includes("Installed; one shell setup step remains")).toBe(!linked);
+    }
+    if (linked) {
+      expect(stdout).not.toContain("Another openclaw");
+      return;
+    }
+    expect(stdout).toContain("Another openclaw comes before the new install on PATH");
+    expect(stdout).toContain(`First on PATH: ${join(firstBin, "openclaw")}\n`);
+    expect(stdout).toContain(`New install: ${join(newBin, "openclaw")}\n`);
+    expect(stdout.includes("For future shells, add the command")).toBe(!nvm);
+    if (nvm) {
+      expect(stdout).toContain(
+        `If a new terminal does not inherit an nvm bin directory on PATH, load nvm after any startup file line that adds ${firstBin}.`,
+      );
+      expect(stdout).toContain(
+        "If the older OpenClaw still comes first in a new terminal, run the command above there.",
+      );
+    } else {
+      expect(stdout).toContain(`after any line that adds ${firstBin}.`);
+    }
+    expect(stdout).not.toMatch(/not on PATH|run: nvm use/);
+    const command = stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
+    expect(runSuccessfulInstall(`openclaw; ${command}; openclaw`, env).stdout).toBe(
+      "other-openclaw\nnew-openclaw\n",
+    );
   });
 });
 

@@ -32,6 +32,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
@@ -160,6 +161,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       message: expect.stringContaining("1.5.24 is older than 1.5.25"),
       desktopMessage: expect.stringContaining("Update it with `agy update`"),
       userMessage: CONTAINMENT_USER_MESSAGE,
+      scope: undefined,
     });
   });
 
@@ -170,6 +172,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       message: expect.stringContaining("not a configured"),
       desktopMessage: expect.stringContaining("not a configured"),
       userMessage: CONTAINMENT_USER_MESSAGE,
+      scope: "harness",
     });
   });
 });
@@ -227,6 +230,22 @@ console.log(fs.readdirSync(dir).sort().join("\\n"));
 });
 
 describe.skipIf(process.platform === "win32")("contained deny hook", () => {
+  it("runs the standalone deny hook in script mode", async () => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+    const launch = await prepareAgyContainedLaunch({
+      stateDir: path.join(root, "state"),
+      command: [cli, "acp"],
+    });
+    const hooks = JSON.parse(
+      await fs.readFile(path.join(launch.geminiDir, "config", "hooks.json"), "utf8"),
+    );
+    const command = hooks["openclaw-contained"].PreToolUse[0].hooks[0].command;
+    expect(command).toMatch(/^BUN_BE_BUN=1 /u);
+    const child = promisify(execFile)("/bin/sh", ["-c", command]);
+    child.child.stdin?.end(JSON.stringify({ toolCall: { name: "run_command" } }));
+    expect(JSON.parse((await child).stdout).decision).toBe("deny");
+  });
+
   async function decide(stdin: string) {
     const stateDir = path.join(root, "state");
     await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });

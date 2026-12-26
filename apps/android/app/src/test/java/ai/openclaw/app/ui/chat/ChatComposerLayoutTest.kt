@@ -5,6 +5,7 @@ import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionHandoff
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.GatewayTalkSetupIssue
@@ -1983,6 +1984,7 @@ class ChatComposerLayoutTest {
 
   private fun withChatSendRequests(
     onSendJob: (Job) -> Unit = {},
+    responseGate: CompletableDeferred<Unit>? = null,
     assertions: (ConcurrentLinkedQueue<JsonObject>) -> Unit,
   ) {
     val sent = ConcurrentLinkedQueue<JsonObject>()
@@ -1995,6 +1997,7 @@ class ChatComposerLayoutTest {
         val payload = Json.parseToJsonElement(requireNotNull(params)).jsonObject
         onSendJob(currentCoroutineContext().job)
         sent.add(payload)
+        responseGate?.await()
         buildJsonObject {
           put("runId", payload.getValue("idempotencyKey"))
           put("status", JsonPrimitive("started"))
@@ -2007,6 +2010,7 @@ class ChatComposerLayoutTest {
       requestField.set(controller, request)
       assertions(sent)
     } finally {
+      responseGate?.complete(Unit)
       requestField.set(controller, originalRequest)
     }
   }
@@ -5590,8 +5594,13 @@ class ChatComposerLayoutTest {
 
   @Test
   fun progressCardDocksBehindIndependentComposerAndExpandsUpward() {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
     val viewModel = showChat()
     showProgressCard(viewModel, listOf("Inspect the Android layout", "Implement the attached panel", "Verify the result"))
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
 
     val card = composeRule.onNodeWithTag("chat-progress-card", useUnmergedTree = true)
     val composer = composeRule.onNodeWithTag("chat-composer-surface")
@@ -5605,6 +5614,7 @@ class ChatComposerLayoutTest {
     val composerAfter = composer.getUnclippedBoundsInRoot()
     val editorAfter = editor.getUnclippedBoundsInRoot()
     val expectedUnderlap = 18.dp
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
     assertTrue(
       "The collapsed progress card must start above the independent composer surface",
       collapsedCard.top < composerBefore.top,
@@ -5627,6 +5637,50 @@ class ChatComposerLayoutTest {
     )
     assertTrue("The progress surface must expand upward", expandedCard.top < collapsedCard.top)
     assertComposerControlsVisible()
+
+    val savedCard = viewModel.chatProgressCard.value
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Collapse progress card")).performClick()
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+    assertEquals(savedCard, viewModel.chatProgressCard.value)
+
+    withChatSendRequests(responseGate = CompletableDeferred()) { requests ->
+      composerEditor().performTextReplacement("Start another task")
+      composeRule.onNodeWithContentDescription(nativeString("Send")).performClick()
+      composeRule.waitUntil {
+        composeRule.runOnIdle { requests.isNotEmpty() && viewModel.pendingRunCount.value > 0 }
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
+      assertEquals(savedCard, viewModel.chatProgressCard.value)
+      val runId =
+        requests
+          .single()
+          .getValue("idempotencyKey")
+          .jsonPrimitive
+          .content
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${controller.sessionKey.value}","runId":"$runId","seq":1,"stream":"lifecycle","data":{"phase":"start"}}""",
+        )
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${controller.sessionKey.value}","runId":"$runId","seq":2,"stream":"lifecycle","data":{"phase":"end"}}""",
+        )
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+      assertEquals(savedCard, viewModel.chatProgressCard.value)
+    }
   }
 
   @Test
@@ -6576,7 +6630,7 @@ class ChatComposerLayoutTest {
         NodeRuntime::class.java
           .getDeclaredField("_gatewayControlPage")
           .apply { isAccessible = true }
-          .get(runtime) as MutableStateFlow<NodeRuntime.GatewayControlPage?>
+          .get(runtime) as MutableStateFlow<GatewayControlPage?>
       pages.value = checkNotNull(pages.value).copy(connectAuth = { _, _ -> JsonObject(emptyMap()) })
     }
     composeRule.onNode(isDialog()).assertExists()
@@ -6911,6 +6965,44 @@ class ChatComposerLayoutTest {
       assertTrue("Composer control must stay inside the viewport's left edge", bounds.left >= viewport.left)
       assertTrue("Composer control must stay inside the viewport's right edge", bounds.right <= viewport.right)
     }
+  }
+
+  @Test
+  fun typingInComposerDoesNotRecomposeChatScreen() {
+    showChat(viewportWidth = 360.dp, viewportHeight = { 640.dp })
+    val agents = ReflectionHelpers.getField<MutableStateFlow<List<GatewayAgentSummary>>>(runtime, "_gatewayAgents")
+    var agentListReads = 0
+    val backing = listOf(GatewayAgentSummary("main", "Atlas", null))
+    val countingAgents =
+      object : AbstractList<GatewayAgentSummary>() {
+        override val size: Int get() = backing.size
+
+        override fun get(index: Int): GatewayAgentSummary = backing[index]
+
+        override fun iterator(): Iterator<GatewayAgentSummary> {
+          agentListReads += 1
+          return backing.iterator()
+        }
+      }
+    composeRule.runOnIdle { agents.value = countingAgents }
+    composeRule.waitForIdle()
+    val readsBeforeTyping = agentListReads
+    assertTrue("Expected initial ChatScreen composition to read gatewayAgents", readsBeforeTyping > 0)
+
+    composerEditor().performTextReplacement("h")
+    composerEditor().performTextReplacement("he")
+    composerEditor().performTextReplacement("hel")
+    composerEditor().performTextReplacement("hell")
+    composerEditor().performTextReplacement("hello")
+    composeRule.waitForIdle()
+
+    composerEditor().assertTextEquals("hello")
+    assertComposerControlsVisible(primaryAction = "Send")
+    assertEquals(
+      "Typing in the composer should not recompose ChatScreen",
+      readsBeforeTyping,
+      agentListReads,
+    )
   }
 
   private fun setApplicationRuntime(value: NodeRuntime?) {

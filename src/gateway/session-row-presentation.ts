@@ -10,6 +10,7 @@ import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-statu
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { isSessionWorking } from "../shared/session-run-state.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -535,11 +536,13 @@ export function prepareProjectedSessionPresentation(
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
+    const run = active(record);
     const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
+      now,
+      run?.active,
     );
-    const run = active(record);
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
@@ -610,7 +613,12 @@ export function prepareProjectedSessionPresentation(
               entryFilter ? canReadLinkedEntry : undefined,
               admitted,
               activeChild,
-              true,
+              (link, id) =>
+                !executionAncestors ||
+                !link.agentId ||
+                !link.storePath ||
+                executionAncestors.has(id) ||
+                isExecutionCandidate(link),
             ).active
           : subagentDescendants(record, Boolean(links?.length), admitted).active;
         temporal = runState(record.key, record.materialized.source, visible);
@@ -655,7 +663,8 @@ export function prepareProjectedSessionPresentation(
       facts[23] = yieldWait.background.count;
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
-      facts.length = 26;
+      facts[26] = yieldWait.goalRunState;
+      facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -927,7 +936,7 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
-      partitionsAvailable?: boolean,
+      sharePartitions?: boolean,
       // Computed only once the request can use the cache: it may build the model vocabulary.
       readSearchIdentity?: () => string | undefined,
     ) {
@@ -951,14 +960,16 @@ export function prepareProjectedSessionPresentation(
         : undefined;
       if (
         !view.selection ||
+        (view.selection.offset > 0 &&
+          !view.selection.hasMore &&
+          sessionToolInventoryPages.has(opts)) ||
         view.activityFacetRevision !== activityFacetRevision ||
         view.rosterFactsRevision !== rosterFactsRevision
       ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const sharedPartitions =
-          partitionsAvailable &&
-          !opts.search &&
+          sharePartitions &&
           !activityFacetRevision &&
           !opts.includeOwnerSessionCounts &&
           publicationState !== undefined;

@@ -48,7 +48,7 @@ describe("SDK reply dispatcher mixed settlement", () => {
     signal,
   }) => {
     await fc.assert(
-      fc.asyncProperty(mixedBatch, async (batch) => {
+      fc.property(mixedBatch, async (batch) => {
         const allStarted = createDeferred();
         const attempts: string[] = [];
         const replies = batch.map(({ outcome, completionRank }, index) => {

@@ -870,15 +870,16 @@ internal fun overviewHeaderRoute(attentionRows: List<HomeAttentionRow>): Setting
 
 /** Top-level sessions only, ranked by their newest child; child sessions are reached through their parent. */
 internal fun overviewRecentSessions(sessions: List<ChatSessionEntry>): List<ChatSessionEntry> {
-  val parentByKey = navigationParentLinks(sessions)
+  val visibleSessions = sessions.filterNot { isActiveMemorySessionKey(it.key) }
+  val parentByKey = navigationParentLinks(visibleSessions)
   val threadActivity = mutableMapOf<String, Long>()
-  sessions.forEach { session ->
+  visibleSessions.forEach { session ->
     val activity = session.lastActivityAt ?: session.updatedAtMs ?: Long.MIN_VALUE
     var root = session.key
     while (true) root = parentByKey[root] ?: break
     threadActivity[root] = maxOf(threadActivity[root] ?: Long.MIN_VALUE, activity)
   }
-  return sessions
+  return visibleSessions
     .filter { it.key !in parentByKey }
     .sortedWith(
       compareByDescending<ChatSessionEntry> { threadActivity[it.key] ?: Long.MIN_VALUE }

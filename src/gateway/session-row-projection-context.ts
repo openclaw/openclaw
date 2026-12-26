@@ -241,7 +241,7 @@ export function createSessionRowProjectionContext(
         : subagentIndex.changedChildren) {
         owner.invalidateChildren?.(key);
         for (const row of matching({ key })) {
-          if (!row.storedEntry) {
+          if (!row.storedEntry || row.entryAcquisitionPending === "config") {
             continue;
           }
           const parents = records.readSessionRowParents(
