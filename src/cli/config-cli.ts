@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { listAgentEntries } from "../agents/agent-scope-config.js";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import {
@@ -242,10 +243,14 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
     const redacted = redactConfigObject(snapshot.config, uiHints);
-    const res = getAtPath(redacted, resolveStoredAgentsEntryKey(redacted, parsedPath));
+    const readRoot =
+      parsedPath[0] === "agents" && parsedPath[1] === "list"
+        ? { agents: { list: listAgentEntries(redacted) } }
+        : redacted;
+    const res = getAtPath(readRoot, resolveStoredAgentsEntryKey(redacted, parsedPath));
     if (res.outOfRange) {
       const { offset, index, length } = res.outOfRange;
-      const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), redacted);
+      const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), readRoot);
       const hint =
         length === 0
           ? "The array is empty."
