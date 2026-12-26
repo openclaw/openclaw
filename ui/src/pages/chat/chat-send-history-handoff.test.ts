@@ -123,11 +123,8 @@ it("sends two turns while an old refresh is pending and reconciles both replies"
     followUp = handleSendChat(host, "Next question");
     await vi.dynamicImportSettled();
     expect(host.chatLoading).toBe(true);
-    expect(
-      requestCalls(host.request, "chat.send").map(
-        ([, params]) => requireRecord(params, "send").message,
-      ),
-    ).toEqual(["Finish now", "Next question"]);
+    const sends = requestCalls(host.request, "chat.send").map(([, params]) => params);
+    expect(sends).toMatchObject([{ message: "Finish now" }, { message: "Next question" }]);
     expect(history).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();

@@ -186,6 +186,8 @@ export function requestSharedHistory(
         : undefined;
     const controller = new AbortController();
     const deadline = new AbortController();
+    const initialTimeout =
+      method === "chat.history" ? HISTORY_REFRESH_TIMEOUT_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
     const subscribers = new Set([consumer]);
     const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
       const initial = prepared;
@@ -219,11 +221,7 @@ export function requestSharedHistory(
           ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
           : await client.request<ChatHistoryResponse>(method, params, {
               signal: retain ? controller.signal : signal,
-              timeoutMs: retain
-                ? CHAT_HISTORY_RETRY_WINDOW_MS
-                : method === "chat.history"
-                  ? HISTORY_REFRESH_TIMEOUT_MS
-                  : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+              timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : initialTimeout,
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {

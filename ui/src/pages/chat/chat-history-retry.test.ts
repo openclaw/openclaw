@@ -316,13 +316,11 @@ describe("shared chat history transient recovery", () => {
         host.sessionKey = "agent:main:other";
       }
       const next = Promise.all([failing, refresh(), refresh()]);
-      await vi.advanceTimersByTimeAsync(
-        change === "same" || change === "queued append" ? 1_999 : 0,
-      );
-      const count = request.mock.calls.length;
+      const paced = change === "same" || change === "queued append";
+      await vi.advanceTimersByTimeAsync(paced ? 1_999 : 0);
+      expect(request).toHaveBeenCalledTimes(paced ? 2 : 3);
       await vi.advanceTimersByTimeAsync(1);
       await next;
-      expect(count).toBe(change === "same" || change === "queued append" ? 2 : 3);
       expect(request).toHaveBeenCalledTimes(3);
       expect(host.chatMessages).toMatchObject(page.messages);
     },
