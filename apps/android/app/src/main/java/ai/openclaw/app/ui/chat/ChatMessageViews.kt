@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -680,9 +681,18 @@ internal fun ChatManagedImage(
     }
 
     else -> {
-      val size = if (pixelWidth > 0 && pixelHeight > 0) Modifier.chatImageSize(pixelWidth, pixelHeight, compact) else Modifier
-      Box(size, contentAlignment = Alignment.Center) {
-        ChatImageStatus(nativeString("Loading image…"))
+      val loading = nativeString("Loading image…")
+      if (pixelWidth > 0 && pixelHeight > 0) {
+        // Even a 48 dp portrait or panorama can fit the indicator at large font scales.
+        Box(Modifier.chatImageSize(pixelWidth, pixelHeight, compact), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(20.dp).semantics { contentDescription = loading },
+            color = ClawTheme.colors.primary,
+            strokeWidth = 2.dp,
+          )
+        }
+      } else {
+        ChatImageStatus(loading)
       }
     }
   }
