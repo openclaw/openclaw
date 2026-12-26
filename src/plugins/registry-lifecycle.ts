@@ -462,10 +462,14 @@ export function isPluginRegistryPreparing(registryView: PluginRegistry): boolean
   return scope?.active === true && scope.registry === registry && !retiredRegistries.has(registry);
 }
 
-export function withPluginRegistryPreparationScope<T>(
+export type PluginRegistryPreparationScope = {
+  run<T>(run: () => T): T;
+  close(): void;
+};
+
+export function openPluginRegistryPreparationScope(
   registryView: PluginRegistry,
-  run: () => T,
-): T {
+): PluginRegistryPreparationScope {
   const registry = getPluginRegistryResourceOwner(registryView);
   if (retiredRegistries.has(registry)) {
     throw new Error("Cannot prepare a retired plugin registry");
@@ -474,25 +478,33 @@ export function withPluginRegistryPreparationScope<T>(
     registry,
     active: true,
   };
-  return preparation.run(scope, () => {
-    let pending = false;
-    try {
-      const result = run();
-      if (isPromiseLike(result)) {
-        pending = true;
-        return Promise.resolve(result).finally(() => {
-          scope.active = false;
-          scope.registry = undefined;
-        }) as T; // SAFETY: Preserves the callback's resolved value and async shape.
-      }
-      return result;
-    } finally {
-      if (!pending) {
-        scope.active = false;
-        scope.registry = undefined;
-      }
+  return {
+    run: (run) => preparation.run(scope, run),
+    close: () => {
+      scope.active = false;
+      scope.registry = undefined;
+    },
+  };
+}
+
+export function withPluginRegistryPreparationScope<T>(
+  registryView: PluginRegistry,
+  run: () => T,
+): T {
+  const scope = openPluginRegistryPreparationScope(registryView);
+  let pending = false;
+  try {
+    const result = scope.run(run);
+    if (isPromiseLike(result)) {
+      pending = true;
+      return Promise.resolve(result).finally(() => scope.close()) as T; // SAFETY: Preserves the callback's resolved value and async shape.
     }
-  });
+    return result;
+  } finally {
+    if (!pending) {
+      scope.close();
+    }
+  }
 }
 
 export function isPluginRegistryActivated(registryView: PluginRegistry): boolean {

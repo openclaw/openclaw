@@ -26,7 +26,11 @@ import {
   restorePluginMetadataSnapshot,
   type PluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot.js";
-import { withPluginRegistryPreparationScope } from "../plugins/registry-lifecycle.js";
+import {
+  openPluginRegistryPreparationScope,
+  withPluginRegistryPreparationScope,
+  type PluginRegistryPreparationScope,
+} from "../plugins/registry-lifecycle.js";
 import { getPluginRegistryVersion } from "../plugins/runtime-state.js";
 import { waitForPluginRegistryRetirement } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -188,6 +192,7 @@ export async function reloadGatewayPlugins(
   let runtimeRestorationFailed = false;
   let overlap = false;
   let candidateServices: PluginServicesHandle | undefined;
+  let candidatePreparation: PluginRegistryPreparationScope | undefined;
   let loaded: Awaited<ReturnType<typeof PluginBootstrap.prepareGatewayPluginLoad>> | undefined;
   let decisionReplacement: ReturnType<typeof prepareDecisionProviderReload> | undefined;
   let memoryReplacement: ReturnType<typeof prepareMemoryRuntimeReload> | undefined;
@@ -514,6 +519,7 @@ export async function reloadGatewayPlugins(
         );
         await channels.stopAdditional(nextRegistry, changedPluginIds);
         await checkpoint();
+        candidatePreparation = openPluginRegistryPreparationScope(nextRegistry);
         const startedServices = await services.start(
           nextRegistry,
           params.nextConfig,
@@ -521,6 +527,7 @@ export async function reloadGatewayPlugins(
             candidateServices = handle;
           },
           memoryReplacement?.restartPluginIds,
+          candidatePreparation,
         );
         await checkpoint();
         const activationErrors: unknown[] = [];
@@ -563,6 +570,7 @@ export async function reloadGatewayPlugins(
           }
           activationErrors.push(error);
         } finally {
+          candidatePreparation.close();
           await Promise.allSettled(activationCleanup);
         }
         await runAfterPluginLifecycleCommit(async () => {
@@ -631,6 +639,7 @@ export async function reloadGatewayPlugins(
           }),
         };
       } catch (error) {
+        candidatePreparation?.close();
         let failure = includeServiceStopFailure(error);
         const onCleanupFailure = (message: string) => (cleanupError: unknown) => {
           failure = new AggregateError([failure, cleanupError], message);
