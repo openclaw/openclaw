@@ -107,7 +107,7 @@ export async function walkScratchTree(
     };
     result.newest = await walk(command.relativePath, entryStat, 0);
   } catch (error) {
-    result.error = String(error);
+    result.error = error instanceof Error ? error.message : String(error);
   }
   return result;
 }

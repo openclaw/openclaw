@@ -308,6 +308,23 @@ it.each(["checkout", "coverage"] as const)(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "reports one error and retains a scratch directory containing a special file",
+  async () => {
+    const f = await fixture();
+    const directory = path.join(f.root, ".openclaw/tmp/proof");
+    const pipe = path.join(directory, "pipe");
+    await fs.mkdir(directory, { recursive: true });
+    await promisify(execFile)("mkfifo", [pipe], { timeout: 5_000 });
+    expect(await f.run()).toMatchObject({
+      deferred: 1,
+      filesRemoved: 0,
+      errors: [`${directory}: Error: scratch contains a special file; entry retained`],
+    });
+    expect((await fs.lstat(pipe)).isFIFO()).toBe(true);
+  },
+);
+
 it("retains an entry when its newest file cannot be established within the scan depth", async () => {
   const f = await fixture();
   const file = await f.file(`.openclaw/tmp/proof/${"nested/".repeat(65)}old`);
