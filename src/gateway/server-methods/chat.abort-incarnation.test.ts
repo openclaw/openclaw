@@ -177,26 +177,33 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
           },
         });
       }
-      await fixture.seedRun({
+      const registering = fixture.seedRun({
         runId: "grandchild",
         childSessionKey: grandchildKey,
         requesterSessionKey: endedKey,
         requesterTurnRunId: "new-turn",
+        completionRequesterSessionId: session?.sessionId,
+        completionRequesterLifecycleRevision: session?.lifecycleRevision,
         task: "grandchild",
         queued: true,
       });
-      fixture.queueRun({
-        groupId: "late",
-        runId: "grandchild",
-        activeRunIds: ["capacity"],
-        start: dispatch,
-      });
+      if (reset) {
+        await registering;
+        fixture.queueRun({
+          groupId: "late",
+          runId: "grandchild",
+          activeRunIds: ["capacity"],
+          start: dispatch,
+        });
+      } else {
+        await expect(registering).rejects.toThrow("its chat is being stopped");
+      }
       gate.release();
       endedMutationGate.release();
       const respond = await abort.pending;
       expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ aborted: true }));
       expect(subagentRuns.get("active")?.endedReason).toBe("subagent-killed");
-      expect(subagentRuns.get("grandchild")?.execution.status).toBe(reset ? "queued" : "terminal");
+      expect(subagentRuns.get("grandchild")?.execution.status).toBe(reset ? "queued" : undefined);
       if (!completed) {
         expect(interrupted).toHaveBeenCalledTimes(reset ? 0 : 1);
         expect(subagentRuns.get("ended")?.execution.status).toBe(reset ? "running" : "terminal");
@@ -204,9 +211,6 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
       releaseSwarmRun("capacity");
       if (reset) {
         await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
-      } else {
-        await Promise.resolve();
-        expect(dispatch).not.toHaveBeenCalled();
       }
     } finally {
       newAdmission?.release();
