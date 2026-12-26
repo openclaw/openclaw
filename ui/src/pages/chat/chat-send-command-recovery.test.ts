@@ -593,10 +593,7 @@ it("keeps a run command's captured recovery scope when defaults change during it
 describe("sending a recalled prompt over a reply draft", () => {
   const replyTarget = { messageId: "budget", text: "Budget review" };
   const draft = { chatMessage: "Draft about the budget", chatReplyTarget: replyTarget };
-  const recallAndSend = async (
-    recalled: string,
-    requestHandlers: Parameters<typeof makeChatHost>[0]["requestHandlers"],
-  ) => {
+  const recallAndSend = async (recalled: string, requestHandlers: Record<string, unknown>) => {
     const host = makeChatHost({ ...draft, requestHandlers });
     recordNonTranscriptInputHistory(host, recalled);
     await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
