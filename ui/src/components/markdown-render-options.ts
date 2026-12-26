@@ -1,6 +1,13 @@
 import type { HumanMention } from "@openclaw/gateway-protocol";
+import type { AgentReference } from "../lib/chat/agent-references.ts";
 
-export type MarkdownHumanMentionToken = { marker: string; profileId: string; label: string };
+export type MarkdownHumanMentionToken = {
+  marker: string;
+  profileId: string;
+  label: string;
+  /** Set for an agent reference: it shares the selected-recipient masking, not its identity. */
+  agentId?: string;
+};
 
 export const MARKDOWN_PARSE_LIMIT = 40_000;
 
@@ -11,6 +18,8 @@ export type MarkdownRenderOptions = {
   fileLinks?: boolean;
   documentFileLinks?: boolean | "select";
   humanMentions?: readonly HumanMention[];
+  /** Persisted agent spans over the markdown source; never derived from prose. */
+  agentMentions?: readonly AgentReference[];
   skillReferences?: readonly (readonly [source: string, label: string])[];
   interactiveImages?: boolean;
   linkFavicons?: boolean;
@@ -39,6 +48,7 @@ export function normalizeMarkdownRenderOptions(
     fileLinks: options.fileLinks ?? false,
     documentFileLinks: options.documentFileLinks ?? false,
     humanMentions: options.humanMentions ?? [],
+    agentMentions: options.agentMentions ?? [],
     skillReferences: options.skillReferences ?? [],
     interactiveImages: options.interactiveImages ?? false,
     linkFavicons: options.linkFavicons ?? false,
