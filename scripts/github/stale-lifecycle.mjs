@@ -345,7 +345,7 @@ function labelHandoff(snapshot, witnesses) {
   }
   const labels = labelsOf(pr);
   const active = PR_HANDOFFS.filter((name) => labels.includes(name));
-  const released = labelTime(snapshot, PR_HANDOFFS, "unlabeled");
+  const released = labelTime(snapshot, active.length ? active : PR_HANDOFFS, "unlabeled");
   const unknown = UNKNOWN_HANDOFF;
   if (!Number.isFinite(released)) {
     return unknown;

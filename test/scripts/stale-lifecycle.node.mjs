@@ -594,6 +594,20 @@ describe("Barnacle maintainer handoffs", () => {
       params.username === "reviewer" ? { data: lookup() } : permission(params);
   }
 
+  it("keeps a new proof handoff after automation removes the preceding ready status", async () => {
+    const seed = requestedChanges();
+    seed.timeline.unshift(statusEvent(READY, WARNING));
+    seed.timeline.push(statusEvent(READY, "2026-09-01T00:00:01Z", "unlabeled"));
+    const h = harness(seed);
+    const held = await runStaleLifecycle(h.options);
+    assert.equal(held.maintainerQueue[0]?.task, "proof decision");
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    assert.equal(
+      (await runStaleLifecycle(h.options)).decisions[0].eligibleAt,
+      "2026-10-21T10:00:00.000Z",
+    );
+  });
+
   it("only lets a verified repository writer release the current handoff", async () => {
     const h = harness(requestedChanges());
     const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
