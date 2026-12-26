@@ -58,6 +58,10 @@ type HelperAuthSession = PendingHelperHandshake & {
   outgoingSequence: number;
 };
 
+function helperProcessKey(peer: FaceTimeHelperPeer): string {
+  return `${peer.processId}\n${peer.processStartedAtMs}`;
+}
+
 function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
   const actual = Object.keys(record);
   return actual.length === keys.length && actual.every((key) => keys.includes(key));
@@ -71,6 +75,7 @@ export class FaceTimeHelperSocketServer {
   readonly #socketAuthSessions = new Map<net.Socket, HelperAuthSession>();
   readonly #authDeadlineTimers = new Map<net.Socket, ReturnType<typeof setTimeout>>();
   readonly #pending = new Map<string, PendingRpc>();
+  readonly #warnedDuplicateProcesses = new Set<string>();
   #started = false;
   #connectionGeneration = 0;
 
@@ -186,8 +191,7 @@ export class FaceTimeHelperSocketServer {
   }
 
   get connectedSockets(): number {
-    return [...this.#socketPeers.values()].filter((peer) => isCallHelper(peer.bundleIdentifier))
-      .length;
+    return this.#callHelperSockets().length;
   }
 
   get connectedHelperBundles(): string[] {
@@ -198,6 +202,23 @@ export class FaceTimeHelperSocketServer {
           .map((peer) => peer.bundleIdentifier),
       ),
     ];
+  }
+
+  // One FaceTime process can hold two copies of the helper: each injection loads a fresh
+  // copy, and a retry after a copy that was slow to connect leaves both running. Both act
+  // on the same calls, so an action sent to both races them and the loser fails the answer.
+  // Act through the first copy each process admitted; a later copy takes over only when
+  // that one disconnects. Events are still accepted from every copy: only the copy loaded
+  // last reports call status, and connection order does not say which one that is.
+  #callHelperSockets(): net.Socket[] {
+    const byProcess = new Map<string, net.Socket>();
+    for (const [socket, peer] of this.#socketPeers) {
+      const key = helperProcessKey(peer);
+      if (!socket.destroyed && isCallHelper(peer.bundleIdentifier) && !byProcess.has(key)) {
+        byProcess.set(key, socket);
+      }
+    }
+    return [...byProcess.values()];
   }
 
   #handleSocket(socket: net.Socket): void {
@@ -441,8 +462,24 @@ export class FaceTimeHelperSocketServer {
       this.#authDeadlineTimers.delete(socket);
     }
     if (isCallHelper(session.bundleIdentifier)) {
+      this.#warnOnSecondCopy(socket);
       this.params.onConnect?.(session.bundleIdentifier);
     }
+  }
+
+  #warnOnSecondCopy(socket: net.Socket): void {
+    const peer = this.#socketPeers.get(socket);
+    if (!peer || this.#callHelperSockets().includes(socket)) {
+      return;
+    }
+    const key = helperProcessKey(peer);
+    if (this.#warnedDuplicateProcesses.has(key)) {
+      return;
+    }
+    this.#warnedDuplicateProcesses.add(key);
+    this.params.logger.warn?.(
+      "[facetime] FaceTime has loaded the OpenClaw helper twice; call actions use one copy. Restart FaceTime to unload the other.",
+    );
   }
 
   #consumeHelperEnvelope(
@@ -515,11 +552,7 @@ export class FaceTimeHelperSocketServer {
   }
 
   async #sendAction(action: string, data: Record<string, unknown>): Promise<HelperActionResult> {
-    const socket = [...this.#sockets].find(
-      (candidate) =>
-        !candidate.destroyed &&
-        DIAL_BUNDLES.has(this.#socketPeers.get(candidate)?.bundleIdentifier ?? ""),
-    );
+    const socket = this.#callHelperSockets()[0];
     if (!socket) {
       throw new FaceTimeHelperUnavailableError(
         "Authenticated FaceTime dialing helper is not connected to the facetime event socket",
@@ -534,11 +567,7 @@ export class FaceTimeHelperSocketServer {
     timeoutMs = 5_000,
     requiredPeerProcessIds: readonly number[] = [],
   ): Promise<HelperActionResult> {
-    const sockets = [...this.#sockets].filter(
-      (candidate) =>
-        !candidate.destroyed &&
-        isCallHelper(this.#socketPeers.get(candidate)?.bundleIdentifier ?? ""),
-    );
+    const sockets = this.#callHelperSockets();
     if (sockets.length === 0) {
       throw new FaceTimeHelperUnavailableError(
         "FaceTime helper is not connected to the facetime event socket",
