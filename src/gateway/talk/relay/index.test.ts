@@ -3462,10 +3462,10 @@ describe("talk realtime gateway relay", () => {
       registerAgentRunContext("other-1", { sessionKey: "agent:main:main" });
       commitAnswer("other-1", "Unrelated typed answer");
       commitAnswer("run-1", "Another chat's answer", "agent:main:other");
-      commitAnswer("wake-1", "42 tests passed");
+      commitAnswer("wake-1", "[[reply_to_current]] 42 tests passed");
       commitAnswer("wake-1", "42 tests passed");
       expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("42 tests passed"),
+        expect.stringMatching(/\n42 tests passed$/),
       );
     } finally {
       deleteSession(command.id);
@@ -3604,11 +3604,12 @@ describe("talk realtime gateway relay", () => {
   });
 
   it.each([
-    { label: "after reconnecting", reset: false, spoken: 1 },
-    { label: "never once its chat is reset", reset: true, spoken: 0 },
+    { label: "after reconnecting", action: undefined, spoken: 1 },
+    { label: "never once its chat is reset", action: "chat-reset", spoken: 0 },
+    { label: "never after Stop in its chat", action: "chat-stop", spoken: 0 },
   ])(
     "handles a late result that waits for the voice to reconnect: $label",
-    async ({ reset, spoken }) => {
+    async ({ action, spoken }) => {
       const sendUserMessage = vi.fn();
       const { captured, bridge, ...fixture } = await createRunRelay({ sendUserMessage });
       relaySessions.get(fixture.session.relaySessionId)?.outputOwnership.orderSpeech();
@@ -3616,8 +3617,14 @@ describe("talk realtime gateway relay", () => {
       await fixture.submit({ error: "OpenClaw tool call timed out" });
       bridge.isConnected.mockReturnValue(false);
       commitAnswer("run-1", "42 tests passed");
-      if (reset) {
+      if (action === "chat-reset") {
         resetChat("agent:main:main");
+      } else if (action === "chat-stop") {
+        notifySessionRunStopped({
+          source: "client-session",
+          sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
+          runIds: ["run-1"],
+        });
       }
       bridge.isConnected.mockReturnValue(true);
       captured.request?.onReady?.();
