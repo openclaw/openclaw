@@ -16,7 +16,10 @@ import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-i
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e-session-urls.ts";
+import {
+  controlUiSessionUrl,
+  navigateToControlUiSession,
+} from "../test-helpers/control-ui-e2e-session-urls.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
@@ -318,7 +321,7 @@ suite.define(() => {
             },
             sourceKey,
           );
-          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sourceKey));
+          await navigateToControlUiSession(page, sourceKey);
           await waitForControlUiGatewayReady(page);
           const { pane, composer, send } = chatControls(page);
           const bubble = (text: string) => pane.locator(".chat-bubble").getByText(text).last();
