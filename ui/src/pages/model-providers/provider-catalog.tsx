@@ -20,9 +20,11 @@ function waysIn(provider: LoginProvider, connected: boolean): string {
   for (const choice of provider.choices) {
     ways.add(
       t(
-        choice.kind === "secret"
-          ? "modelProviders.catalog.token"
-          : "modelProviders.catalog.browserSignIn",
+        choice.kind !== "secret"
+          ? "modelProviders.catalog.browserSignIn"
+          : choice.requiresSetup
+            ? "modelProviders.status.apiKey"
+            : "modelProviders.catalog.token",
       ),
     );
   }

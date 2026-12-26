@@ -11,7 +11,6 @@ import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 
 export type CronScheduleMaintenanceOptions = {
   activeHoursUserTimezone?: string | null;
-  previousActiveHoursUserTimezone?: string | null;
   recomputeExpired?: boolean;
   nowMs?: number;
   repairFutureCronNextRunAtMs?: boolean;
@@ -53,7 +52,7 @@ type CronSchedulerCommand = {
   channelName?: string;
   paused?: boolean;
   nowMs?: number;
-  monotonicMs?: number;
+  monotonicMs: number;
   requests?: CronRunRequestContext[];
   snapshot?: CronSchedulerSnapshot;
 };

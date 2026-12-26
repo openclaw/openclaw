@@ -113,6 +113,15 @@ If you already manage Node yourself:
 
     `--allow-build=openclaw` is required; `approve-builds -g` does not work for global installs.
 
+    If pnpm reports that its global bin directory is not on `PATH`, run
+    `pnpm setup`, open a new terminal, and retry.
+
+    For about a day after a release, pnpm's default
+    [`minimumReleaseAge`](https://pnpm.io/settings/dependency-resolution#minimumreleaseage)
+    can make `openclaw@latest` install the previous release. Wait, or replace
+    `latest` with the version you want. If you set `minimumReleaseAge` yourself,
+    pnpm is strict by default and rejects an explicit version that is too new.
+
   </Tab>
   <Tab title="bun">
     ```bash
@@ -132,7 +141,7 @@ If you already manage Node yourself:
 For contributors or anyone who wants to run from a local checkout:
 
 ```bash
-git clone https://github.com/openclaw/openclaw.git
+git clone --single-branch --filter=blob:none https://github.com/openclaw/openclaw.git
 cd openclaw
 corepack enable
 pnpm install && pnpm build && pnpm ui:build

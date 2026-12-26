@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForChatMenuWarmup } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI chat menu lazy loading" });
 const sessionKey = "agent:main:main";
@@ -81,9 +82,7 @@ suite.define(() => {
         const plusTrigger = pane.getByRole("button", { name: "Add attachment" });
         await sessionTrigger.waitFor({ state: "visible" });
         await plusTrigger.waitFor({ state: "visible" });
-        await page
-          .locator('link[rel="modulepreload"][href*="/new-session-page-entry-"]')
-          .waitFor({ state: "attached" });
+        await waitForChatMenuWarmup(page);
         const loaded = await page.evaluate(() =>
           performance.getEntriesByType("resource").map((entry) => new URL(entry.name).pathname),
         );

@@ -6,6 +6,7 @@ import {
 } from "./session-resources.js";
 export type * from "./types.js";
 
+export const providerAudioOmissions = new WeakMap<object, () => void>();
 export const PROVIDER_CONTEXT_HANDOFF: unique symbol = Symbol("providerContextHandoff");
 export const PROVIDER_MODEL_INPUT: unique symbol = Symbol("providerModelInput");
 export const PROVIDER_DEFERRED_TOOL_NAMES: unique symbol = Symbol("providerDeferredToolNames");
@@ -33,10 +34,17 @@ type TransportMedia = {
 
 const mediaByApi = new Map<string, TransportMedia>([
   ["openai-responses", { audio: "responses" }],
+  ["openai-chatgpt-responses", { audio: "responses" }],
+  ["openclaw-openai-chatgpt-responses-transport", { audio: "responses" }],
   ["openclaw-openai-responses-transport", { audio: "responses" }],
+  ["azure-openai-responses", { audio: "responses" }],
+  ["openclaw-azure-openai-responses-transport", { audio: "responses" }],
   ["openai-completions", { audio: "blocks", video: "configured" }],
   ["google-generative-ai", { audio: "blocks" }],
+  ["openclaw-google-generative-ai-transport", { audio: "blocks" }],
+  ["google-vertex", { audio: "blocks" }],
   ["google-interactions", { audio: "blocks", video: "declared" }],
+  ["mistral-conversations", { audio: "blocks" }],
 ]);
 
 export function transportMedia(api: string | undefined): TransportMedia | undefined {
@@ -52,6 +60,7 @@ export type VideoContent = Omit<Llm.ImageContent, "type"> & { type: "video" };
 export type MediaContent = Llm.ImageContent | AudioContent | VideoContent;
 export type ModelInputContent = Llm.TextContent | MediaContent;
 export type ProviderUserMessage = Omit<Llm.UserMessage, "content"> & {
+  readAudio?: true;
   content: string | ModelInputContent[];
 };
 export type ProviderMessage =
@@ -62,7 +71,9 @@ export type ProviderContext = Omit<Llm.Context, "messages"> & { messages: Provid
 export type ProviderModel<TApi extends Llm.Api = Llm.Api> = Omit<Llm.Model<TApi>, "input"> & {
   input: ModelInputContent["type"][];
 };
-export type ProviderContextHandoff = () => Promise<ProviderContext>;
+export type ProviderContextHandoff = (() => Promise<ProviderContext>) & {
+  hasAudio?: () => boolean;
+};
 export type ProviderStreamOptions = Llm.StreamOptions & {
   [PROVIDER_CONTEXT_HANDOFF]?: ProviderContextHandoff;
   [PROVIDER_MODEL_INPUT]?: ProviderModel["input"];

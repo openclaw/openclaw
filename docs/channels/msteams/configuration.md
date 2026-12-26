@@ -71,8 +71,8 @@ These work for the default account only:
 
 ## History context
 
-- `channels.msteams.historyLimit` sets how many recent channel or group messages the agent sees. It falls back to `messages.groupChat.historyLimit`, then 50. `0` turns it off.
-- In a channel thread, the agent also sees the first post and up to the newest 50 replies when Graph permissions allow.
+- `channels.msteams.historyLimit` caps local channel or group history. Default: `messages.groupChat.historyLimit`, then 50. `0` disables it.
+- With Graph access, channel threads include the first post and up to the newest 50 replies. Replies require all pages and, above 50, valid timestamps.
 - `channels.msteams.contextVisibility` filters thread and quoted messages by sender. See [Context visibility](/channels/groups#context-visibility-and-allowlists).
 - `channels.msteams.dmHistoryLimit` limits DM history in user turns. Override it for one user with `channels.msteams.dms["<user_id>"].historyLimit`.
 
@@ -119,6 +119,7 @@ Keys are under `channels.msteams`. Most can also be set under `accounts.<id>`.
 | `textChunkLimit`                  | `4000`                          | Characters per outbound message. Values above `4000` have no effect.                                                                                                      |
 | `streaming.chunkMode`             | `length`                        | `length`, or `newline` to split at blank lines first.                                                                                                                     |
 | `responsePrefix`                  | -                               | Text added before outbound replies.                                                                                                                                       |
+| `typingIndicator`                 | `true`                          | Set `false` to skip the "typing" indicator and keepalive before a reply. Accepts the same value on an account entry under `channels.msteams.accounts.<id>`.               |
 | `mediaMaxMb`                      | `agents.defaults.mediaMaxMb`    | Media size limit in MB.                                                                                                                                                   |
 | `mediaAllowHosts`                 | Microsoft/Teams domains         | Hosts that inbound attachments can be downloaded from.                                                                                                                    |
 | `mediaAuthAllowHosts`             | depends on `cloud`              | Hosts that receive an Authorization header. See [Media hosts](#media-hosts).                                                                                              |
@@ -129,6 +130,8 @@ Keys are under `channels.msteams`. Most can also be set under `accounts.<id>`.
 | `feedbackEnabled`                 | `true`                          | Thumbs-up and thumbs-down buttons on replies.                                                                                                                             |
 | `feedbackReflection`              | `true`                          | Follow-up after negative feedback.                                                                                                                                        |
 | `feedbackReflectionCooldownMs`    | -                               | Minimum time between those follow-ups.                                                                                                                                    |
+
+With `streaming.chunkMode` set to `newline`, adjacent paragraphs share a message when they fit within `textChunkLimit`, including the blank line between them. For example, with a 14-character limit, `Alpha`, `Beta`, and `Gamma` separated by blank lines produce two messages: `Alpha` and `Beta` together, then `Gamma`.
 
 **Team and channel overrides**
 

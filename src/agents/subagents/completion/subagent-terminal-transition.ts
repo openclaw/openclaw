@@ -33,7 +33,12 @@ import type {
 } from "../registry/subagent-registry-lifecycle-context.js";
 import type { captureSubagentRunResult } from "../registry/subagent-registry-lifecycle-delivery.js";
 import { SubagentRegistryMutationRejectedError } from "../registry/subagent-registry-persistence.js";
-import { isCompletionHeldByYield } from "../registry/subagent-registry-run-pause.js";
+import {
+  getHeldSubagentReply,
+  isCompletionHeldByYield,
+  joinHeldSubagentReply,
+  readHeldReplyText,
+} from "../registry/subagent-registry-run-pause.js";
 import type {
   SubagentCompletionRequest,
   SubagentRunRecord,
@@ -50,6 +55,7 @@ import {
 } from "../registry/subagent-run-timeout.js";
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
 import { isSwarmRunActive } from "../swarm/swarm-scheduler.js";
+import { readJoinedSubagentReplyText } from "./subagent-completion-result.js";
 
 const MISSING_REQUIRED_FINAL_REPLY_ERROR = "subagent run ended before producing a final reply";
 
@@ -92,6 +98,13 @@ function resolveTerminalRequest(
     completionOutcome = { status: "timeout" };
     completionReason = SUBAGENT_ENDED_REASON_COMPLETE;
   }
+  const joinedReply =
+    getHeldSubagentReply(entry) !== undefined ||
+    (previousOutcome?.status === "ok" &&
+      !entry.completion?.terminalReply &&
+      Boolean(entry.completion?.resultText?.trim()) &&
+      typeof existingEndedAt === "number" &&
+      (completeParams.endedAt ?? now) <= existingEndedAt);
   const terminalReply = mergeAgentRunTerminalReplySnapshot(
     entry.completion?.terminalReply,
     entry.completion?.terminalReply &&
@@ -107,7 +120,8 @@ function resolveTerminalRequest(
     completionReason,
     observedStartedAt,
     terminalReply,
-    missingRequiredReply: entry.expectsCompletionMessage === true && !terminalReply,
+    joinedReply,
+    missingRequiredReply: entry.expectsCompletionMessage === true && !terminalReply && !joinedReply,
   };
 }
 
@@ -175,6 +189,7 @@ function planTerminalCompletion(
     suppressSessionEffects: boolean;
     structuredOutput: SubagentRunRecord["structuredOutput"];
     capture: Awaited<ReturnType<typeof captureSubagentRunResult>>;
+    finalAnswer?: string;
     collectorSession?: SubagentKillSession;
   },
 ) {
@@ -186,6 +201,7 @@ function planTerminalCompletion(
     return undefined;
   }
   const entry = structuredClone(currentEntry);
+  const heldReply = getHeldSubagentReply(currentEntry);
   let suppressSessionEffects =
     prepared.suppressSessionEffects || entry.execution.suppressSessionEffects === true;
   let replacedProvisionalKill = false;
@@ -226,6 +242,7 @@ function planTerminalCompletion(
     endedAt,
     observedStartedAt,
     terminalReply,
+    joinedReply,
     missingRequiredReply,
     ...terminal
   } = resolveTerminalRequest(entry, completeParams, prepared.now);
@@ -356,8 +373,24 @@ function planTerminalCompletion(
     completion.capturedAt = completeParams.completionSnapshot.capturedAt;
   }
 
+  if (heldReply) {
+    const finalReply =
+      completeParams.completionSnapshot?.resultText ??
+      readHeldReplyText(terminalReply, prepared.finalAnswer);
+    completion.resultText = joinHeldSubagentReply(heldReply, finalReply);
+    completion.capturedAt = endedAt;
+    if (
+      terminalReply?.disposition === "visible" &&
+      (completion.resultText === terminalReply.text ||
+        readJoinedSubagentReplyText({ resultText: completion.resultText, terminalReply }))
+    ) {
+      completion.terminalReply = terminalReply;
+    }
+  }
+
   if (
     terminalReply &&
+    !joinedReply &&
     (JSON.stringify(terminalReply) !== JSON.stringify(completion.terminalReply) ||
       completion.resultText === undefined)
   ) {
@@ -376,6 +409,7 @@ function planTerminalCompletion(
     executionOutcome.status === "ok" &&
     terminalReply?.disposition === "empty" &&
     terminalReply.code !== "message-tool-not-called" &&
+    !joinedReply &&
     !hasRequesterTurnYielded(entry) &&
     entry.requesterSettleWake === undefined;
   if (closesAsIntentionalNonDelivery) {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { requireArray, requireRecord } from "./event-projector.test-harness.js";
@@ -21,7 +22,12 @@ it(
   "preserves the complete native exec response through the next provider request",
   { timeout: 75_000 },
   async (context) => {
-    const tempDirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+    const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+      context.onTestFinished(async () => {
+        await closeOpenClawStateDatabaseAsync();
+        cleanup();
+      }),
+    );
     const root = await fs.realpath(tempDirs.make("codex-output-fidelity-"));
     const native = await createCodexNativeTestState(root);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

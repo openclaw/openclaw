@@ -12,6 +12,7 @@ export interface AgentToolExecutionContext {
   toolCall: AgentToolCall;
   pendingInput?: AgentToolPendingInput;
   hasUnobservedAsyncToolResults?: boolean;
+  settleEarlierCalls?: () => Promise<boolean>;
 }
 
 const activeToolExecution = new AsyncLocalStorage<AgentToolExecutionContext>();

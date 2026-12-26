@@ -1,4 +1,5 @@
 import { createMemo, lazyModule } from "solid-js";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 
 export type PendingInputStatus =
   | "queued"
@@ -6,8 +7,26 @@ export type PendingInputStatus =
   | "waitingForWorkspaceSync"
   | "cancelled";
 
-export const loadNoticeContent = lazyModule(() => import("./chat-notice-content.ts"));
+export const loadNoticeContent = lazyModule(() =>
+  retryControlUiImport(() => import("./chat-notice-content.ts")),
+);
+
+let failedRead: { error: unknown } | undefined;
 
 export function readNoticeContent() {
-  return loadNoticeContent.peek() ?? createMemo(loadNoticeContent)();
+  const content = loadNoticeContent.peek();
+  if (content) {
+    return content;
+  }
+  if (failedRead) {
+    const { error } = failedRead;
+    failedRead = undefined;
+    throw error;
+  }
+  return createMemo(() =>
+    loadNoticeContent().catch((error: unknown) => {
+      failedRead = { error };
+      throw error;
+    }),
+  )();
 }

@@ -256,6 +256,38 @@ it("keeps an acknowledged manual run ahead of a later timer tick", async ({ sign
   }
 });
 
+it("cancels the retry when Run Now succeeds after a skipped attempt", async () => {
+  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+  const retry = anchorMs + 2 * 60 * 60_000;
+  const everyMs = 24 * 60 * 60_000;
+  let now = anchorMs;
+  const job = recurringJob("retry-after-skip", anchorMs, {
+    schedule: { kind: "every", everyMs, anchorMs },
+    delivery: { mode: "none" },
+  });
+  const state = await prepareJob(job, {
+    nowMs: () => now,
+    runIsolatedAgentJob: vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        provider: "openai",
+        rateLimitResetAt: retry,
+      })
+      .mockResolvedValueOnce({ status: "skipped", error: "Local model offline" })
+      .mockResolvedValueOnce({ status: "ok" }),
+  });
+  const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+  await onTimer(state);
+  now = retry - 10_000;
+  await run(state, job.id, "force");
+  expect(await saved()).toMatchObject({ lastRunStatus: "skipped", nextRunAtMs: retry });
+  now += 5_000;
+  await run(state, job.id, "force");
+  expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
+});
+
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
   const dueAt = nowMs - 2_000;
