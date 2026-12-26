@@ -6,6 +6,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   createOutboundTestPlugin,
+  createPluginRuntimeMock,
   createTestPluginGatewayRuntime,
   createTestRegistry,
   resetPluginRuntimeStateForTest,
@@ -282,6 +283,7 @@ describe("call delivery runtime", () => {
       config,
       coreConfig,
       runtime: {
+        system: createPluginRuntimeMock().system,
         gateway,
         subagent: { complete },
       },
@@ -452,6 +454,7 @@ describe("call delivery runtime", () => {
       config,
       coreConfig: { agents: { entries: { owner: {} } } },
       runtime: {
+        system: createPluginRuntimeMock().system,
         gateway: {
           request: async <T>(method: string) => {
             gatewayRequests.push(method);

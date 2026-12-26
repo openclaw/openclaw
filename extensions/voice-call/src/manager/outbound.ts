@@ -24,7 +24,7 @@ import type { CallEndResult, CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { getCallByProviderCallId } from "./lookup.js";
 import { updateCall } from "./mutations.js";
-import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
+import { addTranscriptEntry, callResultTargets, copyCallRecord, transitionState } from "./state.js";
 import { persistCallRecord } from "./store.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./timer-delays.js";
 import { clearTranscriptWaiter, startMaxDurationTimer, waitForFinalTranscript } from "./timers.js";
@@ -187,6 +187,9 @@ export async function initiateCall(
     }
     await ctx.mutationQueue.enqueue("state", async () => {
       await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+      if (opts.resultTarget) {
+        callResultTargets.set(callRecord, opts.resultTarget);
+      }
       ctx.activeCalls.set(callId, callRecord);
       ctx.pendingCallAdmissions.delete(callId);
     });

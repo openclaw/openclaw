@@ -22,8 +22,8 @@ function createDelivery(
   config: ReturnType<typeof normalizeVoiceCallConfig>,
   messages: CallDeliveryMessage[],
   beforeDeliver?: () => Promise<void>,
+  runtime = createPluginRuntimeMock(),
 ) {
-  const runtime = createPluginRuntimeMock();
   vi.spyOn(runtime.gateway, "request").mockImplementation(async (method, params) => {
     if (method === "sessions.describe") {
       return {
@@ -52,6 +52,7 @@ function createDelivery(
     coreConfig: { agents: { entries: { owner: {} } } },
     runtime: {
       gateway: runtime.gateway,
+      system: runtime.system,
       subagent: { complete: async () => ({ text: "Achieved: plumber booked for Friday." }) },
     },
     manager,
@@ -120,6 +121,59 @@ describe("requester call delivery", () => {
     await delivery.observe(call);
     await delivery.stop();
   }
+
+  it.each(["hangup-user", "no-answer"] as const)(
+    "returns one internal result for %s without reports or a channel send",
+    async (reason) => {
+      const { manager } = await createManagerHarness({ agentId: "owner" });
+      const runtime = createPluginRuntimeMock();
+      const config = normalizeVoiceCallConfig({ reports: { enabled: false } });
+      const messages: CallDeliveryMessage[] = [];
+      const delivery = createDelivery(manager, config, messages, undefined, runtime);
+      const resultTarget = await runtime.system.captureSessionEventTarget("owner", requester);
+      const { callId } = await manager.initiateCall("+15550000001", undefined, {
+        requesterSessionKey: requester,
+        resultTarget,
+      });
+      const call = expectDefined(manager.getCall(callId), "outbound call");
+      if (reason === "hangup-user") {
+        await speech(manager, call, "user", "x".repeat(9000), "long");
+        manager.beforeCallEnd = (ending) =>
+          speech(manager, ending, "user", "Yes, at 7:30", "final");
+      }
+      expect(runtime.system.enqueueSessionEvent).not.toHaveBeenCalled();
+      await manager.processEvent({
+        id: "ended",
+        callId,
+        timestamp: Date.now(),
+        type: "call.ended",
+        reason,
+      });
+      await delivery.observe(call);
+      await delivery.stop();
+      expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();
+      const [text, options] = expectDefined(
+        vi.mocked(runtime.system.enqueueSessionEvent).mock.calls[0],
+        "result event",
+      );
+      expect(options.expectedTarget).toBe(resultTarget);
+      expect(options).toMatchObject({
+        agentId: "owner",
+        sessionKey: requester,
+        presentation: "internal",
+        idempotencyKey: `voice-call:${callId}:result`,
+      });
+      expect(text).toContain(reason);
+      if (reason === "hangup-user") {
+        expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+        expect(text).toContain("Callee: Yes, at 7:30");
+        expect(text).not.toContain("x".repeat(8001));
+      } else {
+        expect(text).toContain("No final speech recorded");
+      }
+      expect(messages).toEqual([]);
+    },
+  );
 
   function setupLive() {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

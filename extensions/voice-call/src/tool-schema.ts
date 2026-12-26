@@ -40,6 +40,12 @@ export const VoiceCallToolSchema = Type.Union([
   Type.Object({
     action: Type.Literal("initiate_call"),
     brief: Type.Optional(VoiceCallBriefToolSchema),
+    resumeOnEnd: Type.Optional(
+      Type.Boolean({
+        description:
+          "Continue this task with the call outcome and available final speech when the call ends. No polling needed.",
+      }),
+    ),
     to: Type.Optional(callTarget),
     message: Type.String({ description: "Verbatim opening; put the ongoing task in brief.task." }),
     mode: Type.Optional(Type.Union([Type.Literal("notify"), Type.Literal("conversation")])),

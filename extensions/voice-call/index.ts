@@ -476,7 +476,27 @@ export default definePluginEntry({
                   if (mode !== undefined && mode !== "notify" && mode !== "conversation") {
                     throw new VoiceCallCommandInputError("mode must be notify or conversation");
                   }
-                  return json(await commands.initiate({ ...(await placeCall()), mode }));
+                  if (
+                    rawParams.resumeOnEnd !== undefined &&
+                    typeof rawParams.resumeOnEnd !== "boolean"
+                  ) {
+                    throw new VoiceCallCommandInputError("resumeOnEnd must be a boolean");
+                  }
+                  if (!rawParams.resumeOnEnd) {
+                    return json(await commands.initiate({ ...(await placeCall()), mode }));
+                  }
+                  if (!requesterSessionKey || !agentId) {
+                    throw new VoiceCallCommandInputError(
+                      "resumeOnEnd requires a requesting session",
+                    );
+                  }
+                  const resultTarget = await api.runtime.system.captureSessionEventTarget(
+                    agentId,
+                    requesterSessionKey,
+                  );
+                  const options = await placeCall();
+                  signal?.throwIfAborted();
+                  return json(await commands.initiate({ ...options, mode, resultTarget }));
                 }
                 case "steer_call":
                   if (mode !== undefined && mode !== "say" && mode !== "guidance") {

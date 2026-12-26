@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceCallRuntime } from "./runtime-entry.js";
@@ -429,6 +430,32 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
     );
   },
 );
+
+it("captures only the invoking session before dialing with resumeOnEnd", async () => {
+  const { system } = createPluginRuntimeMock();
+  const { service, toolFactory } = registerVoiceCall({ system });
+  await service.start(createServiceContext());
+  const sessionKey = "agent:support:main";
+  const tool = toolFactory({ agentId: "support", sessionKey });
+  const args = {
+    action: "initiate_call",
+    message: "Hello",
+    resumeOnEnd: true,
+    requesterSessionKey: "agent:other:main",
+  };
+  expect(Value.Check(VoiceCallToolSchema, { ...args, resumeOnEnd: "false" })).toBe(false);
+  await tool.execute("id", args);
+  expect(system.captureSessionEventTarget).toHaveBeenCalledWith("support", sessionKey);
+  const target = await vi.mocked(system.captureSessionEventTarget).mock.results[0]?.value;
+  expect(target).toBeDefined();
+  expect(vi.mocked(runtimeStub.manager.initiateCall).mock.calls[0]?.[2]?.resultTarget).toBe(target);
+  vi.mocked(system.captureSessionEventTarget).mockRejectedValueOnce(
+    new Error("session unavailable"),
+  );
+  const refused = await tool.execute("refused", args);
+  expect(refused.details.error).toContain("session unavailable");
+  expect(runtimeStub.manager.initiateCall).toHaveBeenCalledOnce();
+});
 
 it("does not expose call or requester session keys to the model", () => {
   expect(JSON.stringify(setup().tool().parameters)).not.toMatch(/sessionKey/i);
