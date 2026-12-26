@@ -1,5 +1,8 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { webkit, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
@@ -301,6 +304,7 @@ suite.define(() => {
       await first.close();
 
       const page = await context.newPage();
+      await page.clock.install();
       const gateway = await installMockGateway(page, {
         sessionKey,
         authMethod: "trusted-proxy",
@@ -378,7 +382,41 @@ suite.define(() => {
       await expectDraft(draft);
       const edited = "Draft edited with the cached chat open";
       await composer.fill(edited);
+      const send = pane.locator(".chat-send-btn--send");
+      const announcement = page.locator(".shell > .sr-only[role=status]");
+      const expectQuietSync = async (step: string) => {
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const content = [pane.locator(".chat-thread .chat-text").last(), composer, send];
+          const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), content, {
+            elements: content,
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, step + ".png"), frame.png);
+        }
+        expect(await rows()).toEqual([transcript]);
+        await expectDraft(edited);
+        expect(await announcement.textContent()).toBe("");
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+      };
+      await page.clock.fastForward(2_100);
+      await expectQuietSync("opening");
+      await page.evaluate(() => {
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        crypto.subtle.digest = async (algorithm, data) => {
+          if (new TextDecoder().decode(data) === "e2e-device-token") {
+            crypto.subtle.digest = digest;
+            await new Promise<void>((release) => {
+              Reflect.set(window, "resumeVerification", release);
+            });
+          }
+          return digest(algorithm, data);
+        };
+      });
       await gateway.resolveDeferred("connect");
+      await page.waitForFunction(() => Reflect.has(window, "resumeVerification"));
+      await expect.poll(() => send.isDisabled()).toBe(true);
+      await expectQuietSync("verification");
+      await page.evaluate(() => Reflect.get(window, "resumeVerification")());
       const opening = await gateway.waitForRequest("sessions.messages.subscribe", {
         match: { key: sessionKey },
       });

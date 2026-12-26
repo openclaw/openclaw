@@ -214,12 +214,8 @@ export function ApplicationShell(props: {
     if (view().floatingUpdateCard.refreshRequired) {
       return "";
     }
-    const kind = shellConnectionStatus();
-    return kind
-      ? gatewayStatusLabel(kind, view().gatewayStatus.queuedCount)
-      : view().gatewayConnected
-        ? t("nav.gateway.connected")
-        : "";
+    const status = view().gatewayStatus;
+    return status.kind ? gatewayStatusLabel(status.kind, status.queuedCount) : "";
   });
   const legacyMacChrome = () =>
     !view().nativeWebChrome && document.documentElement.classList.contains("openclaw-native-macos");

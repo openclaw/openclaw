@@ -114,14 +114,20 @@ export function readShellView(host: ShellViewHost) {
   const navigationSnapshot = context.navigation.snapshot;
   const overlaySnapshot = context.overlays.snapshot;
   const controlUiRefreshRequired = overlaySnapshot.controlUiRefreshRequired;
-  const historyRecovering = (host.routeOutlet?.renderedElements?.("openclaw-chat-pane") ?? []).some(
+  const panes = host.routeOutlet?.renderedElements?.("openclaw-chat-pane") ?? [];
+  const historyRecovering = panes.some(
     (pane) => pane.conversationPresented && pane.historyRecovering,
   );
-  const connectionStatus = resolveGatewayStatus(
-    gatewaySnapshot,
-    controlUiRefreshRequired,
+  const syncingCachedChat =
+    runtime.warmBoot &&
+    !historyRecovering &&
+    panes.some((pane) => pane.conversationPresented && pane.syncingCachedChat) &&
+    !host.storedOutboxes?.total;
+  const connectionStatus = resolveGatewayStatus(gatewaySnapshot, {
+    refreshRequired: controlUiRefreshRequired,
     historyRecovering,
-  );
+    syncingCachedChat,
+  });
   const presentationScope = gatewayPresentationScope(context.gateway);
   const initialConnection =
     !runtime.warmBoot &&
@@ -352,7 +358,9 @@ export function readShellView(host: ShellViewHost) {
     !mobileNavLayout;
   const shellConnectionStatus = !nativeEmbed && !initialConnection ? connectionStatus : null;
   const gatewayStatus: GatewayStatusProps = {
-    kind: shellConnectionStatus ?? (!nativeEmbed && gatewayConnected ? "connected" : null),
+    kind:
+      shellConnectionStatus ??
+      (!nativeEmbed && gatewayConnected && !syncingCachedChat ? "connected" : null),
     lastError: shellConnectionStatus ? gatewaySnapshot.lastError : null,
     queuedCount: shellConnectionStatus
       ? (host.storedOutboxes?.total ?? 0) + (gatewaySnapshot.deferredIntentCount ?? 0)
