@@ -490,7 +490,9 @@ it("keeps the completed edit when its video download stalls", async () => {
       inputVideos: [{ url: "https://example.com/input.mp4" }],
     });
     const result = expect(outcome).resolves.toMatchObject({
-      videos: [{ url: outputUrl, mimeType: "video/mp4", fileName: "video-1.mp4" }],
+      videos: [
+        { url: outputUrl, delivery: "link", mimeType: "video/mp4", fileName: "video-1.mp4" },
+      ],
       metadata: { taskId: "task-1", status: "SUCCEEDED", outputUrls: [outputUrl] },
     });
     await vi.advanceTimersByTimeAsync(30_000);

@@ -515,7 +515,7 @@ describe("createVideoGenerateTool", () => {
       provider: "vydra",
       model: "veo3",
       videos: [
-        { url, mimeType: "video/mp4", fileName: "lobster.mp4" },
+        { url, delivery: "link", mimeType: "video/mp4", fileName: "lobster.mp4" },
         videoAsset(savedVideo, name),
       ],
       metadata: { taskId: "task-1" },
@@ -549,10 +549,11 @@ describe("createVideoGenerateTool", () => {
       const wake = firstMockCallArg(wakeSpy);
       expect(wake).toMatchObject({ handle: { taskId: "task-123" }, status: "ok" });
       expect(wake.attachments).toEqual([
-        { type: "video", url, mimeType: "video/mp4", name: "lobster.mp4" },
+        { type: "video", url, delivery: "link", mimeType: "video/mp4", name: "lobster.mp4" },
         { type: "video", path: savedPath, mimeType: "video/mp4", name, sizeBytes },
       ]);
       expect(wake.mediaUrls).toEqual([url, savedPath]);
+      expect(wake.result).toContain("Video ID: task-1");
       expect(wake.result).toContain(`mediaUrl="${url}"`);
       expect(wake.result).toContain(`path="${savedPath}"`);
       expect(wake.result).toContain(`name="${name}"`);

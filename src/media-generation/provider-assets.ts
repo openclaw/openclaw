@@ -53,7 +53,7 @@ export async function readGeneratedVideoAsset(
       return new Error(`${params.label} exceeds ${limit} bytes`);
     },
   };
-  if (params.fallbackOnIdleTimeout) {
+  if (params.fallbackOnIdleTimeout && params.overflowUrl && canShareVideoUrl(params.overflowUrl)) {
     const { onIdleTimeout } = readOptions;
     readOptions.onIdleTimeout = (timeout) => {
       idleTimeoutError =
@@ -68,12 +68,17 @@ export async function readGeneratedVideoAsset(
       : await readResponseWithLimit(response, maxBytes, readOptions);
     return { buffer, ...asset };
   } catch (error) {
+    const recoveredIdleTimeout = idleTimeoutError !== undefined && error === idleTimeoutError;
     if (
-      (exceededMaxBytes || (idleTimeoutError !== undefined && error === idleTimeoutError)) &&
+      (exceededMaxBytes || recoveredIdleTimeout) &&
       params.overflowUrl &&
       canShareVideoUrl(params.overflowUrl)
     ) {
-      return { url: params.overflowUrl, ...asset };
+      return {
+        url: params.overflowUrl,
+        ...asset,
+        ...(recoveredIdleTimeout ? { delivery: "link" as const } : {}),
+      };
     }
     throw error;
   }

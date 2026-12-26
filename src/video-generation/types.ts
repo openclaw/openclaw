@@ -3,6 +3,7 @@ import type { MediaNormalizationEntry } from "../../packages/media-generation-co
 export type GeneratedVideoAsset = {
   buffer?: Buffer;
   url?: string;
+  delivery?: "link";
   mimeType: string;
   fileName?: string;
   metadata?: Record<string, unknown>;

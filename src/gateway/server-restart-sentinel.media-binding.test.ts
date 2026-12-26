@@ -5,6 +5,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import MarkdownIt from "markdown-it";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import type { AgentGeneratedAttachment } from "../agents/generated-attachments.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
 import * as background from "../agents/tools/media-generate-background-shared.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -26,6 +27,7 @@ import { addTestHook } from "../plugins/hooks.test-helpers.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
+import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
@@ -43,10 +45,16 @@ afterEach(() => {
   resetGlobalHookRunner();
 });
 
+type MediaSessionOptions = {
+  originatingTurn?: boolean;
+  accountId?: string;
+  mediaKind?: "image" | "video";
+};
+
 async function withMediaSession(
   run: (fixture: Awaited<ReturnType<typeof createMediaFixture>>) => Promise<void>,
   channel: "discord" | "webchat" = "discord",
-  options: { originatingTurn?: boolean; accountId?: string } = {},
+  options: MediaSessionOptions = {},
 ) {
   await withOpenClawTestState({ prefix: "media-queue-binding-" }, async (state) => {
     const fixture = await createMediaFixture(state, channel, options);
@@ -61,7 +69,7 @@ async function withMediaSession(
 async function createMediaFixture(
   state: OpenClawTestState,
   channel: "discord" | "webchat",
-  options: { originatingTurn?: boolean; accountId?: string },
+  options: MediaSessionOptions,
 ) {
   const config = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
   await state.writeConfig(config);
@@ -84,7 +92,7 @@ async function createMediaFixture(
       assertAllowed: () => {},
     });
   const originatingTurn = options.originatingTurn ? await acquire() : undefined;
-  const lifecycle = background.createMediaGenerationTaskLifecycle("image");
+  const lifecycle = background.createMediaGenerationTaskLifecycle(options.mediaKind ?? "image");
   const handle = await lifecycle.createTaskRun({
     sessionKey: scope.sessionKey,
     requesterAgentId: "main",
@@ -114,13 +122,13 @@ async function createMediaFixture(
     });
   const drain = drainOnce;
   const attachments = [{ type: "image" as const, path: mediaPath, mimeType: "image/png" }];
-  const wake = () =>
+  const wake = (completionAttachments: AgentGeneratedAttachment[] = attachments) =>
     lifecycle.wakeTaskCompletion({
       handle,
       status: "ok",
       statusLabel: "completed",
       result: "generated lighthouse",
-      attachments,
+      attachments: completionAttachments,
     });
   return {
     state,
@@ -333,10 +341,77 @@ describe("original requester media handoff", () => {
     bytes.set(Buffer.from(header, "hex"));
     return new Response(bytes, { headers: { "content-type": "video/mp4" } });
   };
-  const largeMp4 = () => largeFile("0000001c6674797069736f6d0000020069736f6d69736f326d703431");
+  const mp4Header = "0000001c6674797069736f6d0000020069736f6d69736f326d703431";
+  const largeMp4 = () => largeFile(mp4Header);
+  const smallMp4 = () =>
+    new Response(Buffer.from(mp4Header, "hex"), { headers: { "content-type": "video/mp4" } });
+  const stalledVideo = () => {
+    throw new Error("video response is still stalled");
+  };
   const overDownloadLimit = (contentType: string) => () =>
     new Response("x", { headers: { "content-type": contentType, "content-length": "200000000" } });
   it.each([
+    {
+      name: "returned as a link after an idle stall",
+      respond: stalledVideo,
+      query: "?signature=a_b&copy;=1&sect=2",
+      delivery: "link" as const,
+      shown: true,
+      fetchCount: 0,
+      replay: true,
+    },
+    {
+      name: "returned as a link with an API key",
+      respond: stalledVideo,
+      query: "?api_key=private",
+      delivery: "link" as const,
+      shown: false,
+      fetchCount: 0,
+    },
+    {
+      name: "returned as a link with embedded credentials",
+      respond: stalledVideo,
+      query: "",
+      sourceUrl: "https://user:password@93.184.216.34/video.mp4",
+      delivery: "link" as const,
+      shown: false,
+      fetchCount: 0,
+    },
+    {
+      name: "returned as a link after the requester was replaced",
+      respond: stalledVideo,
+      query: "",
+      delivery: "link" as const,
+      shown: false,
+      fetchCount: 0,
+      replaceRequester: true,
+    },
+    {
+      name: "without link intent",
+      respond: smallMp4,
+      query: "",
+      shown: false,
+      downloaded: "video" as const,
+    },
+    {
+      name: "without link intent that still stalls",
+      respond: stalledVideo,
+      query: "",
+      shown: false,
+    },
+    {
+      name: "marked as an image with link intent",
+      respond: () =>
+        new Response(new Uint8Array(createSolidPngBuffer(1, 1, { r: 255, g: 255, b: 255 })), {
+          headers: { "content-type": "image/png" },
+        }),
+      query: "",
+      delivery: "link" as const,
+      attachmentType: "image" as const,
+      mimeType: "image/png",
+      shown: false,
+      downloaded: "image" as const,
+    },
     {
       name: "over the chat limit",
       respond: largeMp4,
@@ -378,54 +453,182 @@ describe("original requester media handoff", () => {
     },
   ])(
     "handles a hosted video $name in web chat",
-    ({ respond, query, mimeType = "video/mp4", shown }) =>
-      withMediaSession(async ({ scope, original, queueContext, pending, drain }) => {
-        const url = `https://93.184.216.34/video.mp4${query}`;
-        vi.stubGlobal(
-          "fetch",
-          vi.fn(async () => respond()),
-        );
-        const { id } = await queue.enqueueClaimedSessionDelivery(
-          {
-            kind: "agentTurn",
-            sessionKey: scope.sessionKey,
-            messageId: "large-hosted-video",
-            route: { channel: "webchat", to: scope.sessionKey, chatType: "direct" },
-            inputProvenance: {
-              kind: "inter_session",
-              sourceChannel: "internal",
-              sourceTool: "video_generate",
-            },
-            sourceReplyDeliveryMode: "automatic",
+    ({
+      respond,
+      query,
+      sourceUrl,
+      mimeType = "video/mp4",
+      attachmentType,
+      delivery,
+      shown,
+      downloaded,
+      fetchCount = 1,
+      replay = false,
+      replaceRequester = false,
+    }) =>
+      withMediaSession(
+        async ({ scope, original, binding, wake, pending, drain, send, systemWake }) => {
+          const url = sourceUrl ?? `https://93.184.216.34/video.mp4${query}`;
+          const fetch = vi.fn(async () => respond());
+          vi.stubGlobal("fetch", fetch);
+          const attachment: AgentGeneratedAttachment = {
+            type: attachmentType ?? "video",
+            url,
+            mimeType,
+            ...(delivery ? { delivery } : {}),
+          };
+          expect(await wake([attachment])).toEqual({ status: "queued" });
+          const [entry] = await pending();
+          assert(entry, "Expected queued video completion");
+          expect(entry).toMatchObject({
+            requesterBinding: binding,
             expectedMediaUrls: [url],
-            expectedMediaAttachments: { [url]: { type: "video", url, mimeType } },
-            suppressTextDelivery: true,
-          },
-          0,
-          queueContext,
-        );
-        await drain(id);
+            expectedMediaAttachments: { [url]: attachment },
+          });
+          if (replaceRequester) {
+            await replaceSessionEntry(scope, {
+              sessionId: "replacement-requester",
+              lifecycleRevision: "replacement-lifecycle",
+              updatedAt: 2,
+            });
+          }
+          if (replay) {
+            vi.spyOn(queue, "markSessionDeliverySettlement").mockRejectedValueOnce(
+              new SessionDeliveryAcknowledgementFinalizeError(entry.id),
+            );
+          }
+          await drain(entry.id);
 
-        const events = await loadTranscriptEvents({ ...scope, sessionId: original.sessionId });
-        const transcript = JSON.stringify(events);
-        const link = /\[Open video\]\(<[^>]*>\)/u.exec(transcript)?.[0];
-        expect(link ? new MarkdownIt().render(JSON.parse(`"${link}"`)) : undefined).toBe(
-          shown ? `<p><a href="${url.replaceAll("&", "&amp;")}">Open video</a></p>\n` : undefined,
-        );
-        expect(transcript.includes("93.184.216.34")).toBe(shown);
-        const publicPage = renderPublicSessionDocument({
-          messages: events.map((event) => asOptionalRecord(event)?.message),
-          title: "Public",
-          truncated: false,
-          latestUrl: "/latest",
-          canonicalUrl: "https://example.test/public",
-          cardUrl: "https://example.test/card.png",
-          assetBasePath: "",
-        });
-        expect(publicPage).not.toContain("93.184.216.34");
-        expect(publicPage.includes('<span class="attachment">Video</span>')).toBe(shown);
-        expect(await pending()).toHaveLength(shown ? 0 : 1);
-      }, "webchat"),
+          const events = await loadTranscriptEvents({ ...scope, sessionId: original.sessionId });
+          const transcript = JSON.stringify(events);
+          const link = /\[Open video\]\(<[^>]*>\)/u.exec(transcript)?.[0];
+          expect(link ? new MarkdownIt().render(JSON.parse(`"${link}"`)) : undefined).toBe(
+            shown ? `<p><a href="${url.replaceAll("&", "&amp;")}">Open video</a></p>\n` : undefined,
+          );
+          expect(transcript.includes("93.184.216.34")).toBe(shown);
+          const mediaBlocks = events
+            .flatMap((event) => readAssistantDisplayContent(asOptionalRecord(event)?.message))
+            .filter((block) => block.type === "video" || block.type === "image");
+          expect(mediaBlocks).toEqual(
+            downloaded ? [expect.objectContaining({ type: downloaded })] : [],
+          );
+          const publicPage = renderPublicSessionDocument({
+            messages: events.map((event) => asOptionalRecord(event)?.message),
+            title: "Public",
+            truncated: false,
+            latestUrl: "/latest",
+            canonicalUrl: "https://example.test/public",
+            cardUrl: "https://example.test/card.png",
+            assetBasePath: "",
+          });
+          expect(publicPage).not.toContain("93.184.216.34");
+          expect(publicPage).not.toContain("signature=a_b");
+          if (!downloaded) {
+            expect(publicPage.includes('<span class="attachment">Video</span>')).toBe(shown);
+          }
+          if (replay) {
+            expect(await pending()).toMatchObject([
+              {
+                id: entry.id,
+                preparedMediaBlocks: {
+                  [url]: [
+                    {
+                      type: "text",
+                      text: expect.stringContaining("[Open video]"),
+                      publicAttachmentName: "Video",
+                    },
+                  ],
+                },
+              },
+            ]);
+            await drain(entry.id);
+            expect(await loadTranscriptEvents({ ...scope, sessionId: original.sessionId })).toEqual(
+              events,
+            );
+          }
+          const settled = shown || downloaded || replaceRequester;
+          expect(await pending()).toHaveLength(settled ? 0 : 1);
+          if (settled) {
+            await drain(entry.id);
+            expect(await loadTranscriptEvents({ ...scope, sessionId: original.sessionId })).toEqual(
+              events,
+            );
+          }
+          expect(fetch).toHaveBeenCalledTimes(fetchCount);
+          expect(send).not.toHaveBeenCalled();
+          expect(systemWake).not.toHaveBeenCalled();
+          if (replaceRequester) {
+            expect(
+              await loadTranscriptEvents({ ...scope, sessionId: "replacement-requester" }),
+            ).toEqual([]);
+          }
+        },
+        "webchat",
+        { mediaKind: "video" },
+      ),
+  );
+
+  it.each(["link", "unmarked", "mixed", "non-video", "unsafe"] as const)(
+    "preserves queued external media delivery intent: %s",
+    (mode) =>
+      withMediaSession(
+        async ({ wake, pending, drain, send, binding }) => {
+          const url =
+            mode === "unsafe"
+              ? "https://93.184.216.34/video.mp4?api_key=private"
+              : "https://93.184.216.34/video.mp4?signature=a_b&copy;=1";
+          const first = "https://93.184.216.34/first.mp4";
+          const second = "https://93.184.216.34/second.mp4";
+          const last = "https://93.184.216.34/last.mp4";
+          const attachment: AgentGeneratedAttachment = {
+            type: mode === "non-video" ? "image" : "video",
+            url,
+            ...(mode === "unmarked" ? {} : { delivery: "link" as const }),
+          };
+          const attachments: AgentGeneratedAttachment[] =
+            mode === "mixed" || mode === "unsafe" || mode === "unmarked"
+              ? [
+                  { type: "video", url: first },
+                  { type: "video", url: second },
+                  attachment,
+                  { type: "video", url: last },
+                ]
+              : [attachment];
+          expect(await wake(attachments)).toEqual({ status: "queued" });
+          const [entry] = await pending();
+          assert(entry, "Expected queued external video completion");
+          await drain(entry.id);
+          if (mode === "unsafe") {
+            expect(send).not.toHaveBeenCalled();
+            expect(await pending()).toMatchObject([{ id: entry.id }]);
+            expect((await pending())[0]).not.toHaveProperty("deliveryStartedAt");
+            return;
+          }
+          const link = {
+            text: "[Open video](<https://93.184.216.34/video.mp4?signature=a_b\\&copy;=1>)",
+          };
+          const payloads =
+            mode === "mixed"
+              ? [{ mediaUrls: [first, second] }, link, { mediaUrls: [last] }]
+              : mode === "unmarked"
+                ? [{ mediaUrls: [first, second, url, last] }]
+                : mode === "non-video"
+                  ? [{ mediaUrls: [url] }]
+                  : [link];
+          expect(send).toHaveBeenCalledOnce();
+          expect(send.mock.calls[0]?.[0]).toMatchObject({
+            channel: "discord",
+            to: "channel:media-binding",
+          });
+          expect(send.mock.calls[0]?.[0].payloads).toEqual(payloads);
+          expect(send.mock.calls[0]?.[3]).toEqual(chatRef(binding));
+          expect(await pending()).toEqual([]);
+          await drain(entry.id);
+          expect(send).toHaveBeenCalledOnce();
+        },
+        "discord",
+        { mediaKind: "video" },
+      ),
   );
 
   it.each([

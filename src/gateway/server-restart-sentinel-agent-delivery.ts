@@ -38,6 +38,7 @@ import { getMediaDir } from "../media/store.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
+import type { ReplyPayload } from "../shared/reply-payload.types.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { ManagedMediaTooLargeError } from "./managed-image-attachments.errors.js";
@@ -75,6 +76,18 @@ function resolveQueuedAgentRunId(entry: QueuedAgentTurnSessionDelivery) {
   return entry.agentRunAttempt ? `${base}:attempt:${entry.agentRunAttempt}` : base;
 }
 
+function buildVideoLinkBlock(mediaUrl: string, attachment: { name?: string }) {
+  if (!canShareVideoUrl(mediaUrl)) {
+    throw new Error("queued generated-video link is not shareable");
+  }
+  const destination = new URL(mediaUrl).href.replace(/&(?=#?\w+;)|\\/gu, "\\$&");
+  return {
+    type: "text",
+    text: `[Open video](<${destination}>)`,
+    publicAttachmentName: attachment.name ?? "Video",
+  };
+}
+
 function buildLargeVideoLinkBlocks(
   mediaUrl: string,
   attachment: { type?: string; name?: string } | undefined,
@@ -88,14 +101,31 @@ function buildLargeVideoLinkBlocks(
   ) {
     throw error;
   }
-  const destination = new URL(mediaUrl).href.replace(/&(?=#?\w+;)|\\/gu, "\\$&");
-  return [
-    {
-      type: "text",
-      text: `[Open video](<${destination}>)`,
-      publicAttachmentName: attachment.name ?? "Video",
-    },
-  ];
+  return [buildVideoLinkBlock(mediaUrl, attachment)];
+}
+
+function buildQueuedGeneratedMediaPayloads(
+  mediaUrls: string[],
+  attachments: QueuedAgentTurnSessionDelivery["expectedMediaAttachments"],
+): ReplyPayload[] {
+  const payloads: ReplyPayload[] = [];
+  let pendingMediaUrls: string[] = [];
+  for (const mediaUrl of mediaUrls) {
+    const attachment = attachments?.[mediaUrl];
+    if (attachment?.type === "video" && attachment.delivery === "link") {
+      if (pendingMediaUrls.length > 0) {
+        payloads.push({ mediaUrls: pendingMediaUrls });
+        pendingMediaUrls = [];
+      }
+      payloads.push({ text: buildVideoLinkBlock(mediaUrl, attachment).text });
+    } else {
+      pendingMediaUrls.push(mediaUrl);
+    }
+  }
+  if (pendingMediaUrls.length > 0) {
+    payloads.push({ mediaUrls: pendingMediaUrls });
+  }
+  return payloads;
 }
 
 async function persistQueuedGeneratedMedia(params: {
@@ -119,26 +149,32 @@ async function persistQueuedGeneratedMedia(params: {
     let blocks = preparedMediaBlocks[mediaUrl];
     if (!blocks) {
       const attachment = entry.expectedMediaAttachments?.[mediaUrl];
-      blocks = await createManagedOutgoingMediaBlocks({
-        sessionKey: params.canonicalKey,
-        agentId: params.agentId,
-        items: [
-          {
-            url: mediaUrl,
-            ...(attachment?.name ? { filename: attachment.name } : {}),
-            ...(attachment?.mimeType ? { mimeType: attachment.mimeType } : {}),
-            trustedLocal: true,
-            ...(attachment?.durationMs !== undefined ? { durationMs: attachment.durationMs } : {}),
-            ...(attachment?.width !== undefined ? { width: attachment.width } : {}),
-            ...(attachment?.height !== undefined ? { height: attachment.height } : {}),
-          },
-        ],
-        stateDir,
-        localRoots: [
-          getMediaDir(),
-          ...(entry.reviewedTaskId ? [resolveDeliveryQueueMediaDir(stateDir)] : []),
-        ],
-      }).catch((error: unknown) => buildLargeVideoLinkBlocks(mediaUrl, attachment, error));
+      if (attachment?.type === "video" && attachment.delivery === "link") {
+        blocks = [buildVideoLinkBlock(mediaUrl, attachment)];
+      } else {
+        blocks = await createManagedOutgoingMediaBlocks({
+          sessionKey: params.canonicalKey,
+          agentId: params.agentId,
+          items: [
+            {
+              url: mediaUrl,
+              ...(attachment?.name ? { filename: attachment.name } : {}),
+              ...(attachment?.mimeType ? { mimeType: attachment.mimeType } : {}),
+              trustedLocal: true,
+              ...(attachment?.durationMs !== undefined
+                ? { durationMs: attachment.durationMs }
+                : {}),
+              ...(attachment?.width !== undefined ? { width: attachment.width } : {}),
+              ...(attachment?.height !== undefined ? { height: attachment.height } : {}),
+            },
+          ],
+          stateDir,
+          localRoots: [
+            getMediaDir(),
+            ...(entry.reviewedTaskId ? [resolveDeliveryQueueMediaDir(stateDir)] : []),
+          ],
+        }).catch((error: unknown) => buildLargeVideoLinkBlocks(mediaUrl, attachment, error));
+      }
       if (
         !blocks.some(
           (block) =>
@@ -395,6 +431,10 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           }
           return await deadLetterAmbiguous({ receipt: receipt.status ?? "missing" });
         }
+        const payloads = buildQueuedGeneratedMediaPayloads(
+          mediaUrls,
+          entry.expectedMediaAttachments,
+        );
         await markSessionDeliveryAttemptStarted(entry, queueContext);
         const result = await sendDurableMessageBatchCore(
           {
@@ -415,7 +455,7 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
                 sessionKey: canonicalKey,
               },
             },
-            payloads: [{ mediaUrls }],
+            payloads,
             session: buildOutboundSessionContext({
               cfg,
               agentId,

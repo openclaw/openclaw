@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LookupFn } from "../infra/net/ssrf.js";
 import { createHttp1ProxyAgent } from "../infra/net/undici-runtime.js";
 import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
-import { downloadGeneratedVideoAsset } from "./provider-assets.js";
+import { downloadGeneratedVideoAsset, readGeneratedVideoAsset } from "./provider-assets.js";
 
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<
@@ -151,15 +151,23 @@ describe("downloadGeneratedVideoAsset", () => {
   });
 
   it.each([
-    [false, "https://cdn.example/video.mp4", 100, false],
-    [true, "https://cdn.example/video.mp4?signature=example", 100, true],
-    [true, "https://user@cdn.example/video.mp4", 100, false],
-    [true, "https://cdn.example/video.mp4?access_token=private", 100, false],
-    [true, undefined, 100, false],
-    [true, "https://cdn.example/video.mp4", 2_000, false],
+    [false, "https://cdn.example/video.mp4", 100, false, true],
+    [true, "https://cdn.example/video.mp4?signature=example", 100, true, true],
+    [true, "https://user@cdn.example/video.mp4", 100, false, true],
+    [true, "https://cdn.example/video.mp4?access_token=private", 100, false, true],
+    [true, undefined, 100, false, true],
+    [true, "https://cdn.example/video.mp4", 2_000, false, true],
+    [true, undefined, 100, false, false],
+    [true, "https://cdn.example/video.mp4?access_token=private", 100, false, false],
   ] as const)(
-    "recovers only an opted-in idle timeout with a shareable URL (%s, %s, %s)",
-    async (fallbackOnIdleTimeout, overflowUrl, chunkTimeoutMs, returnsUrl) => {
+    "preserves recovery and timeout contracts (%s, %s, %s, %s, %s)",
+    async (
+      fallbackOnIdleTimeout,
+      overflowUrl,
+      chunkTimeoutMs,
+      returnsUrl,
+      validateBinaryResponse,
+    ) => {
       vi.useFakeTimers();
       const cancel = vi.fn();
       const release = vi.fn(async () => undefined);
@@ -172,7 +180,7 @@ describe("downloadGeneratedVideoAsset", () => {
         }),
       );
       const outcome = download({
-        validateBinaryResponse: true,
+        validateBinaryResponse,
         fallbackOnIdleTimeout,
         chunkTimeoutMs,
         overflowUrl,
@@ -181,20 +189,38 @@ describe("downloadGeneratedVideoAsset", () => {
       const result = returnsUrl
         ? expect(outcome).resolves.toEqual({
             url: overflowUrl,
+            delivery: "link",
             mimeType: "video/mp4",
             fileName: "video-1.mp4",
           })
-        : expect(outcome).rejects.toThrow(
-            chunkTimeoutMs < 1_000
-              ? "Example generated video download: response body stalled for 100ms"
-              : "Example generated video download timed out after 1000ms",
-          );
+        : expect(outcome).rejects.toMatchObject({
+            name: validateBinaryResponse || chunkTimeoutMs >= 1_000 ? "Error" : "TimeoutError",
+            message:
+              chunkTimeoutMs >= 1_000
+                ? "Example generated video download timed out after 1000ms"
+                : validateBinaryResponse
+                  ? "Example generated video download: response body stalled for 100ms"
+                  : "Media download stalled: no data received for 100ms",
+          });
       await vi.advanceTimersByTimeAsync(1_000);
       await result;
       expect(cancel).toHaveBeenCalledOnce();
       expect(release).toHaveBeenCalledOnce();
     },
   );
+
+  it("preserves the caller idle error when its link cannot be shared", async () => {
+    vi.useFakeTimers();
+    const error = new Error("caller-owned idle timeout");
+    const outcome = readGeneratedVideoAsset(videoResponse(new ReadableStream()), {
+      label: "Example video",
+      fallbackOnIdleTimeout: true,
+      overflowUrl: "https://user@cdn.example/video.mp4",
+      readOptions: { chunkTimeoutMs: 100, onIdleTimeout: () => error },
+    }).catch((failure: unknown) => failure);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await outcome).toBe(error);
+  });
 
   it("preserves indexed filenames, metadata, and caller-owned response cleanup", async () => {
     const release = vi.fn(async () => undefined);
