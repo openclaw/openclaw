@@ -4,7 +4,9 @@ import {
   format,
   type FormattingOptions,
   modify,
+  type Node as JsoncParserNode,
   parseTree,
+  visit,
 } from "jsonc-parser/lib/esm/main.js";
 import { OcPathEditError } from "../edit-error.js";
 import { emitJsoncObjectEntries, guardedJsoncKeyPath } from "../emit.js";
@@ -82,26 +84,94 @@ export function insertJsoncOcPath(
   }
   const segment = typeof indexOrKey === "number" && indexOrKey < 0 ? -1 : indexOrKey;
   const editPath = [...target.path, segment];
-  return applyJsoncEdit(ast, editPath, newValue, typeof segment === "number", parentPath.file);
-}
-
-function applyJsoncEdit(
-  ast: JsoncAst,
-  path: JsoncEditPath,
-  newValue: JsoncValue,
-  isArrayInsertion: boolean,
-  file: string,
-): JsoncAst {
-  const edits = modify(
-    ast.raw,
-    path,
-    jsoncValueToJson(newValue, `oc://${file}/${path.join("/")}`),
-    { formattingOptions: FORMATTING, isArrayInsertion },
-  );
+  const value = jsoncValueToJson(newValue, `oc://${parentPath.file}/${editPath.join("/")}`);
+  const container = tree && findEffectiveJsoncNode(tree, target.path);
+  const ownLine = container && insertEntryOnOwnLine(ast.raw, container, segment, value);
+  if (ownLine) {
+    return reparse(ownLine);
+  }
+  const edits = modify(ast.raw, editPath, value, {
+    formattingOptions: FORMATTING,
+    isArrayInsertion: typeof segment === "number",
+  });
   if (edits.length === 0) {
     throw new OcPathEditError("unresolved");
   }
   return reparse(applyEdits(ast.raw, edits));
+}
+
+function leadingCommentStart(raw: string, from: number, lineStart: number): number {
+  const comments: Array<readonly [number, number]> = [];
+  visit(
+    raw,
+    {
+      onComment: (offset, length) => {
+        if (offset >= from && offset + length <= lineStart) {
+          comments.push([offset, offset + length]);
+        }
+      },
+    },
+    { allowTrailingComma: true },
+  );
+  let insertAt = lineStart;
+  let cursor = lineStart;
+  for (const [start, end] of comments.toReversed()) {
+    const gap = cursor === insertAt ? /^[ \t]*\r?\n$/ : /^[ \t]*$/;
+    if (!gap.test(raw.slice(end, cursor))) {
+      break;
+    }
+    const commentLine = raw.lastIndexOf("\n", start - 1) + 1;
+    cursor = /^[ \t]*$/.test(raw.slice(commentLine, start)) ? commentLine : start;
+    if (cursor === commentLine) {
+      insertAt = commentLine;
+    }
+  }
+  return insertAt;
+}
+
+function insertEntryOnOwnLine(
+  raw: string,
+  container: JsoncParserNode,
+  segment: string | number,
+  value: unknown,
+): string | undefined {
+  const entries = container.children ?? [];
+  const appending = typeof segment === "string" || segment < 0 || segment >= entries.length;
+  const anchor = appending ? entries.at(-1) : entries[segment];
+  if (!anchor) {
+    return undefined;
+  }
+  const lineStart = raw.lastIndexOf("\n", anchor.offset - 1) + 1;
+  const indent = raw.slice(lineStart, anchor.offset);
+  const anchorEnd = anchor.offset + anchor.length;
+  const newline = raw.indexOf("\n", anchorEnd);
+  if (!/^[ \t]*$/.test(indent) || newline < 0) {
+    return undefined;
+  }
+  const lineEnd = raw[newline - 1] === "\r" ? newline - 1 : newline;
+  const eol = raw.slice(lineEnd, newline + 1);
+  const text = JSON.stringify(value, null, FORMATTING.tabSize).replaceAll("\n", eol + indent);
+  const entry = typeof segment === "string" ? `${JSON.stringify(segment)}: ${text}` : text;
+  if (!appending) {
+    const previous = typeof segment === "number" ? entries[segment - 1] : undefined;
+    const from = previous ? previous.offset + previous.length : container.offset + 1;
+    const insertAt = leadingCommentStart(raw, from, lineStart);
+    return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
+  }
+  const tail = /^[ \t]*(,?)[ \t]*(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/[ \t]*)?$/.exec(
+    raw.slice(anchorEnd, lineEnd),
+  );
+  if (!tail) {
+    return undefined;
+  }
+  const trailingComma = tail[1] === ",";
+  return [
+    raw.slice(0, anchorEnd),
+    trailingComma ? "" : ",",
+    raw.slice(anchorEnd, lineEnd),
+    `${eol}${indent}${entry}${trailingComma ? "," : ""}`,
+    raw.slice(lineEnd),
+  ].join("");
 }
 
 function reparse(nextRaw: string): JsoncAst {
