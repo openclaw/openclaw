@@ -332,6 +332,7 @@ export function readRecentIndex(
     rows[0]!.sequence,
     at,
   );
+  const linked = new Set<string>();
   const add = (id: string) => {
     const found = pages.has(id) || claims.has(id) ? undefined : records.entry(id);
     const [list, max] = found?.record.kind === "claim" ? [claims, MAX_CLAIMS] : [pages, MAX_PAGES];
@@ -339,13 +340,8 @@ export function readRecentIndex(
       return;
     }
     list.set(id, found.label);
-    for (const entity of found.record.kind === "claim"
-      ? (found.record.metadata.entities ?? [])
-      : []) {
-      const page = records.resolve(entity);
-      if (page) {
-        add(page.id);
-      }
+    if (found.record.kind === "claim") {
+      found.record.metadata.entities?.forEach((entity) => linked.add(entity));
     }
   };
   for (const id of new Set(rows.map((row) => row.id))) {
@@ -364,6 +360,13 @@ export function readRecentIndex(
       continue;
     }
     add(id);
+  }
+  // Pages with recent claims take the places that saved pages left free.
+  for (const entity of linked) {
+    const page = pages.size < MAX_PAGES && records.resolve(entity);
+    if (page) {
+      add(page.id);
+    }
   }
   // Another recent record may lie behind the limits.
   if (

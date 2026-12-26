@@ -623,6 +623,26 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   expect(scanned).toContain(`- fact: ${text}`);
 });
 
+it("lists a saved page before the pages that newer claims link to", async () => {
+  const f = await memoryFixture(tempDirs);
+  const names = Array.from({ length: 13 }, (_, n) => `Harbour project ${n}`);
+  for (const title of names) {
+    await f.service.save_page(
+      { requestId: randomUUID(), type: "project", title, body: "Synthetic" },
+      f.tool,
+    );
+  }
+  await f.save("Newest page");
+  for (const title of names.slice(1)) {
+    await claim(f, `A decision about ${title}.`, title);
+  }
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("- note: Newest page");
+  expect(index).toContain("- project: Harbour project 12");
+});
+
 it("keeps a recent page when many newer claims follow it", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");
