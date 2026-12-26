@@ -517,7 +517,10 @@ extension ChatTranscriptPresentation.Inputs {
             var liveToolRunIDs = state.activeRunIDs
             if let streamingTextRunID = state.streamingTextRunID {
                 #if os(iOS)
-                if !self.history.calls.contains(where: { $0.runID == streamingTextRunID && !$0.isComplete }) {
+                if !self.history.calls.contains(where: {
+                    $0.runID == streamingTextRunID && !$0.isComplete && !ChatToolActivityItem(live: $0)
+                        .isHiddenFromTranscript
+                }) {
                     liveToolRunIDs.remove(streamingTextRunID)
                 }
                 #else

@@ -442,6 +442,19 @@ extension ChatToolActivityItem {
         self.call.name == "sessions_yield" && self.isConfirmedHandoff
     }
 
+    #if os(iOS)
+    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield", "progress_card"]
+    #else
+    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield"]
+    #endif
+
+    var isHiddenFromTranscript: Bool {
+        #if os(iOS)
+        if self.callName == "progress_card" { return true }
+        #endif
+        return self.isYieldContext
+    }
+
     /// Yield context is never a tool detail: a running or result-less call and a confirmed receipt
     /// hide; any other yield result stays visible (web chat-sessions-yield.ts:276-300).
     var isYieldContext: Bool {
@@ -483,12 +496,20 @@ extension OpenClawChatMessage {
         return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedSessionsYield)
     }
 
-    /// Whether this row has a tool row to show: hidden yield context alone leaves nothing.
+    #if os(iOS)
+    var recordsOnlyProgressUpdates: Bool {
+        let names = self.recordedToolNames
+        return !names.isEmpty && names.allSatisfy { $0 == "progress_card" } &&
+            !self.content.contains { ["thinking", "redacted_thinking"].contains($0.type?.lowercased() ?? "") }
+    }
+    #endif
+
+    /// Whether this row has a tool row to show: hidden calls alone leave nothing.
     var hasDisplayableToolActivity: Bool {
         let names = self.recordedToolNames
         guard !names.isEmpty else { return false }
-        // Only yield context can hide, so any other tool keeps the row without building items.
-        guard names.allSatisfy({ $0 == "sessions_yield" }) else { return true }
+        // Any other tool keeps the row without building items.
+        guard names.allSatisfy(ChatToolActivityItem.transcriptHiddenToolNames.contains) else { return true }
         return !ChatToolActivity.items(message: self).isEmpty
     }
 
@@ -533,20 +554,20 @@ extension OpenClawChatMessage {
         #endif
     }
 
-    /// One lowercased display name per tool block, or the result row's tool. A result
+    /// One lowercased operation name per tool block, or the result row's tool. A result
     /// named only by its call's ID takes that call's name.
     private var recordedToolNames: [String] {
-        func displayName(_ name: String?, _ args: AnyCodable?) -> String {
-            ToolDisplayRegistry.displayCall(name: name, args: args).name?
+        func operationName(_ name: String?, _ args: AnyCodable?) -> String {
+            ToolDisplayRegistry.operationName(name: name, args: args)?
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         }
-        if self.isToolResult { return [displayName(self.toolName, nil)] }
+        if self.isToolResult { return [operationName(self.toolName, nil)] }
         return self.content.compactMap { block -> String? in
-            if block.isToolCall { return displayName(block.name, block.arguments) }
+            if block.isToolCall { return operationName(block.name, block.arguments) }
             guard block.isToolResult else { return nil }
-            if let name = block.name { return displayName(name, nil) }
+            if let name = block.name { return operationName(name, nil) }
             let call = self.content.first { $0.isToolCall && $0.id != nil && $0.id == block.id }
-            return call.map { displayName($0.name, $0.arguments) } ?? ""
+            return call.map { operationName($0.name, $0.arguments) } ?? ""
         }
     }
 }
@@ -580,7 +601,7 @@ enum ChatToolActivity {
         message: OpenClawChatMessage,
         liveTools: [OpenClawChatPendingToolCall] = []) -> [ChatToolActivityItem]
     {
-        var items = self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
+        var items = self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isHiddenFromTranscript }
         if message.isCatalogTruncated {
             for index in items.indices where items[index].resultText != nil || items[index].outcomeText != nil {
                 items[index].isCatalogTruncated = true
