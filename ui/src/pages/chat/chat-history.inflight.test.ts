@@ -222,10 +222,12 @@ it.each([
   "without input",
   "partial",
   "partial reload",
+  "partial mixed result",
   "partial parallel result",
 ])("restores both native tool boundaries on a %s page", async (page) => {
   const partial = page.startsWith("partial");
   const parallelResult = page === "partial parallel result";
+  const mixedResult = parallelResult || page === "partial mixed result";
   const parts = [SWATCH_OPENING, "Cobalt marks the next swatch."];
   const runId = SWATCH_RUN;
   const chatRunState = createChatRunState();
@@ -239,11 +241,17 @@ it.each([
       chatRunState.recordProgressEvent(runId, start);
     }
   }
+  if (parallelResult) {
+    const extra = toolEvent("read-2");
+    extra.seq += 2;
+    extra.data.textLengthBeforeTool = chatRunState.resolveBuffer(runId).text.length;
+    chatRunState.recordProgressEvent(runId, extra);
+  }
   const text = [...parts, "Final result."].join("\n\n");
   buffer(text);
   const snapshot = projectInFlightRunSnapshot({ chatRunState, runId, startedAtMs: 1000 });
   const rows = swatchRows(...parts).slice(page === "without input" ? 1 : 0);
-  if (parallelResult) {
+  if (mixedResult) {
     const preamble = rows.at(-2)!;
     const call = rows.at(-1)!;
     if (!Array.isArray(preamble.content) || !Array.isArray(call.content)) {
@@ -254,19 +262,23 @@ it.each([
       2,
       {
         ...call,
-        content: [...preamble.content, ...call.content],
+        content: [
+          ...preamble.content,
+          ...call.content,
+          ...(parallelResult ? [{ type: "toolcall", id: "read-2", name: "read" }] : []),
+        ],
       },
-      {
+      ...(parallelResult ? ["read-2", "read-1"] : ["read-1"]).map((id) => ({
         role: "user",
         provider: "claude-cli",
-        content: [{ type: "tool_result", tool_use_id: "read-1", content: "Cobalt" }],
+        content: [{ type: "tool_result", tool_use_id: id, content: "Cobalt" }],
         __openclaw: {
-          id: "result-1",
+          id: "result-" + id,
           importedFrom: "claude-cli",
           cliSessionId: "swatches",
-          externalId: "result-1",
+          externalId: "result-" + id,
         },
-      },
+      })),
     );
   }
   const maxBytes = jsonUtf8Bytes(rows) + jsonUtf8Bytes({ ...snapshot, events: [] });
@@ -294,11 +306,14 @@ it.each([
     request
       .mockResolvedValueOnce({
         ...history,
-        messages: rows.slice(-2),
+        messages: rows.slice(parallelResult ? -3 : -2),
         hasMore: true,
         olderCursor: "before-cobalt",
       })
-      .mockResolvedValueOnce({ messages: rows.slice(0, -2), sessionInfo: history.sessionInfo });
+      .mockResolvedValueOnce({
+        messages: rows.slice(0, parallelResult ? -3 : -2),
+        sessionInfo: history.sessionInfo,
+      });
   }
   vi.stubGlobal("window", globalThis);
   try {
@@ -323,6 +338,7 @@ it.each([
         "read-0",
         parts[1],
         "read-1",
+        parallelResult && "read-2",
         "Final result.",
       ].filter(Boolean),
     );

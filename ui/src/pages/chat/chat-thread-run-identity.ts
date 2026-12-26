@@ -281,6 +281,13 @@ export function applyPersistedToolInvocationBounds(
       }
     }
   }
+  const persistedCallIds = new Set(
+    segments.flatMap((segment) =>
+      segment.persisted && !segment.itemId && segment.runId === activeRunId && segment.toolCallId
+        ? [segment.toolCallId]
+        : [],
+    ),
+  );
   for (const tool of tools) {
     const refs = extractToolMessageRefs(tool.item.message);
     const matching = refs.map((ref) =>
@@ -291,18 +298,7 @@ export function applyPersistedToolInvocationBounds(
       tool.bounds = first;
     }
     const [ref] = refs;
-    if (
-      refs.length !== 1 ||
-      !ref?.runId ||
-      ref.runId !== activeRunId ||
-      !segments.some(
-        (segment) =>
-          segment.persisted &&
-          !segment.itemId &&
-          segment.runId === ref.runId &&
-          segment.toolCallId === ref.id,
-      )
-    ) {
+    if (!persistedCallIds.size || refs.length !== 1 || !ref?.runId || ref.runId !== activeRunId) {
       continue;
     }
     const { minimum, maximum } = insertionIndexesForBounds(items, tool.bounds);
@@ -319,12 +315,20 @@ export function applyPersistedToolInvocationBounds(
           ),
       );
     const [saved] = imports;
-    if (imports.length === 1 && saved) {
-      const index = items.indexOf(saved);
-      tool.bounds =
-        saved.kind === "message" && extractText(saved.message)?.trim()
-          ? { afterKey: saved.key, beforeKey: items[index + 1]?.key }
-          : { afterKey: items[index - 1]?.key, beforeKey: saved.key };
+    if (imports.length !== 1 || saved?.kind !== "message") {
+      continue;
     }
+    const savedRefs = extractToolMessageRefs(saved.message);
+    if (
+      !savedRefs.some(
+        (call) => (!call.runId || call.runId === ref.runId) && persistedCallIds.has(call.id),
+      )
+    ) {
+      continue;
+    }
+    const index = items.indexOf(saved);
+    tool.bounds = extractText(saved.message)?.trim()
+      ? { afterKey: saved.key, beforeKey: items[index + 1]?.key }
+      : { afterKey: items[index - 1]?.key, beforeKey: saved.key };
   }
 }
