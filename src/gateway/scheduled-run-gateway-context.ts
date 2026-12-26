@@ -6,6 +6,7 @@
  * no context and fail mid-run. RPC admission keeps its caller scope; accepted
  * scheduler-owned execution replaces that scope for work that can outlive the request.
  */
+import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import { runOutsideAgentPluginRefresh } from "../agents/plugin-runtime-refresh.js";
 import { withoutGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
@@ -67,7 +68,8 @@ export function createScheduledGatewayRunner(
     await withoutGatewayToolCallerIdentity(() =>
       runWithoutOwnedSessionTranscriptWrites(() =>
         runWithSpawnBroker(spawnBroker, async () => {
-          const runScheduled = () => runOutsideAgentPluginRefresh(run);
+          const runScheduled = () =>
+            runOutsideAgentPluginRefresh(() => withAgentQuestionAnswerAuthority(undefined, run));
           const runWithRegistry = () =>
             withPluginRuntimeRegistryScope(resolvePluginRegistry?.(), () =>
               runWithReadOnlyWorkers(() =>
