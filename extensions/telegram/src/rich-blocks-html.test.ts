@@ -1,5 +1,5 @@
 import { assert, describe, expect, it } from "vitest";
-import { measureInputRichBlocks, type InputRichBlock } from "./rich-block-model.js";
+import { measureInputRichBlocks, type InputRichBlock, type RichText } from "./rich-block-model.js";
 import { splitTelegramRichBlocks } from "./rich-block-split.js";
 import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
 
@@ -209,6 +209,70 @@ describe("block HTML islands", () => {
 });
 
 describe("inline HTML islands", () => {
+  const url = "https://example.org/guide";
+  const pairs = [
+    ["<b>", "</b>", "bold"],
+    ["<i>", "</i>", "italic"],
+    ["<s>", "</s>", "strikethrough"],
+    ["<u>", "</u>", "underline"],
+    ["<tg-spoiler>", "</tg-spoiler>", "spoiler"],
+    ["<code>", "</code>", "code"],
+    ['<a href="https://example.org/guide">', "</a>", "url"],
+  ] as const;
+
+  it.each(pairs)("carries %s across Markdown blocks", (open, close, type) => {
+    const body = "first\n\nsecond\n\n- item\n\n# heading\n\n| Head |\n| --- |\n| cell |\n\n> quote";
+    for (const nested of [false, true]) {
+      const wrap = (text: string): RichText => {
+        const inner: RichText = type === "url" ? { type, text, url } : { type, text };
+        return nested ? { type: "italic", text: inner } : inner;
+      };
+      const pair = open + body + close;
+      const input = nested ? "<i>" + pair + "</i>" : pair;
+      expect(blocksFor("before " + input + " after")).toMatchObject([
+        { type: "paragraph", text: ["before ", wrap("first")] },
+        { type: "paragraph", text: ["\n", wrap("second")] },
+        { type: "list", items: [{ blocks: [{ type: "paragraph", text: wrap("item") }] }] },
+        { type: "heading", size: 1, text: wrap("heading") },
+        { type: "table", cells: [[{ text: wrap("Head") }], [{ text: wrap("cell") }]] },
+        { type: "blockquote", blocks: [{ type: "paragraph", text: [wrap("quote"), " after"] }] },
+      ]);
+    }
+  });
+
+  it.each(pairs)("keeps %s visible without its closer", (open) => {
+    expect(blocksFor(open + "one\n\n<b>two</b>\n\n<code>three</code>")).toEqual([
+      { type: "paragraph", text: open + "one" },
+      { type: "paragraph", text: ["\n", { type: "bold", text: "two" }] },
+      { type: "paragraph", text: ["\n", { type: "code", text: "three" }] },
+    ]);
+  });
+
+  it("keeps HTML literal in a table covered by split code", () => {
+    const blocks = blocksFor("<code>first\n\n| Head |\n| --- |\n| <b>cell</b> |\n\nlast</code>");
+    expect(blocks[1]).toMatchObject({
+      type: "table",
+      cells: [
+        [{ text: { type: "code", text: "Head" } }],
+        [{ text: { type: "code", text: "<b>cell</b>" } }],
+      ],
+    });
+  });
+
+  it("keeps only authored inner links inside a split anchor", () => {
+    const inner = "https://example.org/inner";
+    const { blocks } = markdownToTelegramRichBlocks(
+      '<a href="https://example.org/guide">one\n\nexample.com\n\n[two](https://example.org/inner)\n\nthree</a>',
+      { skipEntityDetection: true },
+    );
+    expect(blocks).toEqual([
+      { type: "paragraph", text: { type: "url", url, text: "one" } },
+      { type: "paragraph", text: ["\n", { type: "url", url, text: "example.com" }] },
+      { type: "paragraph", text: ["\n", { type: "url", url: inner, text: "two" }] },
+      { type: "paragraph", text: ["\n", { type: "url", url, text: "three" }] },
+    ]);
+  });
+
   it.each<[string, string, string[], string[]]>([
     [
       "supported inline tags",
