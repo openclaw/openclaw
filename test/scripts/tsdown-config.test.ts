@@ -1112,9 +1112,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toEqual([]);
       }
-      const reachable = new Set(
-        [...chunks.values()].filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName),
-      );
+      const reachable = new Set(Object.keys(entries).map((entry) => `${entry}.js`));
       for (const name of reachable) {
         const chunk = chunks.get(name);
         if (!chunk) {
@@ -1127,6 +1125,16 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         }
       }
       expect(chunks.size).toBe(reachable.size);
+      // Root-build runtime assets (highlight.js, the bash grammar) have no config repair reader.
+      // The source-module URL map is unpacked build metadata.
+      expect(
+        bundles.flatMap((bundle) =>
+          bundle.chunks
+            .filter((file) => file.type === "asset")
+            .map((file) => file.fileName)
+            .filter((name) => !name.startsWith(".source-module-urls/")),
+        ),
+      ).toEqual([]);
       const script = `
         import assert from "node:assert/strict";
         import path from "node:path";
