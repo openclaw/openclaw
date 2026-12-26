@@ -469,65 +469,77 @@ describe("SQLite session branches", () => {
 
   async function createBranchReadHarness() {
     const { env, scope } = await createSession();
-    const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
+    const run = transcriptWorker.runSessionBranchSummaryWorkerRequest;
     const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
-    const viewer = new AbortController();
     const list = (signal?: AbortSignal) => listSessionBranches({ ...scope, signal });
-    const startHeld = async (signal?: AbortSignal) => {
+    const startHeld = async () => {
       const [entered, release] = [createTestCheckpoint(), createDeferredCore()];
+      const [index, viewer] = [reads.mock.calls.length, new AbortController()];
       reads.mockImplementationOnce(async (...args) => {
-        const snapshot = await read(...args);
+        const snapshot = await run(...args);
         entered.resolve();
         await release.promise;
         return snapshot;
       });
-      const reply = list(signal);
+      const reply = list(viewer.signal);
       await entered.waitBefore(reply, "Branch scan did not finish");
-      return { reply, release: release.resolve };
+      return {
+        leave: async () => {
+          viewer.abort();
+          expect(await reply).toEqual({ status: "failed" });
+          return reads.mock.calls[index]![1]!;
+        },
+        finish: async () => {
+          release.resolve();
+          await reads.mock.results[index]!.value;
+        },
+      };
     };
     const append = (content: string) =>
       appendTranscriptMessage(scope, { eventId: content, message: { role: "user", content } });
-    return { append, env, list, reads, startHeld, viewer };
+    return { append, env, list, reads, startHeld };
   }
 
-  it("serves a retry from the scan that its viewer stopped waiting for", async () => {
-    const { list, reads, startHeld, viewer } = await createBranchReadHarness();
-    const scan = await startHeld(viewer.signal);
-    viewer.abort();
-    await expect(scan.reply).resolves.toEqual({ status: "failed" });
-    scan.release();
-    await reads.mock.results[0]!.value;
-    requireBranches(await list());
-    expect(reads).toHaveBeenCalledOnce();
+  it("serves a retry from its abandoned scan after an older scan settles", async () => {
+    const { append, list, reads, startHeld } = await createBranchReadHarness();
+    const older = await startHeld();
+    await older.leave();
+    await append("second");
+    const newer = await startHeld();
+    await older.finish();
+    await newer.leave();
+    await newer.finish();
+    expectActiveBranch(await list(), "second", "second");
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 
   it("never delays or replaces a newer branch read with an older one", async () => {
-    const { append, list, reads, startHeld, viewer } = await createBranchReadHarness();
-    const abandoned = await startHeld(viewer.signal);
-    viewer.abort();
+    const { append, list, reads, startHeld } = await createBranchReadHarness();
+    const older = await startHeld();
+    await older.leave();
     await append("second");
-    const second = await startHeld();
-    abandoned.release();
-    await reads.mock.results[0]!.value;
-    await append("third");
-    expectActiveBranch(await list(), "third", "third");
-    second.release();
-    expectActiveBranch(await second.reply, "second", "second");
-    expectActiveBranch(await list(), "third", "third");
-    expect(reads).toHaveBeenCalledTimes(3);
+    expectActiveBranch(await list(), "second", "second");
+    await older.finish();
+    expectActiveBranch(await list(), "second", "second");
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 
-  it("never dispatches a queued branch scan after its viewer times out", async () => {
-    const { env, list, viewer } = await createBranchReadHarness();
+  it("frees session store workers from abandoned and queued branch scans", async () => {
+    const { append, env, list, startHeld } = await createBranchReadHarness();
     await waitForSessionTranscriptIndexReconcilesInStateDir(env.OPENCLAW_STATE_DIR);
-    const { path: databasePath } = openOpenClawAgentDatabase({ agentId, env });
+    const database = { agentId, env, path: openOpenClawAgentDatabase({ agentId, env }).path };
+    const [kept, viewer] = [await startHeld(), new AbortController()];
+    const keptSignal = await kept.leave();
+    await append("second");
+    const extra = await startHeld();
+    expect((await extra.leave()).aborted).toBe(true);
+    expect(keptSignal.aborted).toBe(false);
     const release = createDeferredCore<boolean>();
     const { pool } = sessionStoreLane;
     const hold = () =>
       transcriptWorker.withSessionHistoryWorkerDatabase(
-        { agentId, env, path: databasePath },
-        (owner) =>
-          owner.searchTranscripts({ agentId, env, query: "answer" }, () => release.promise),
+        database,
+        (owner) => owner.searchTranscripts({ agentId, query: "answer" }, () => release.promise),
         sessionStoreLane,
       );
     const held = Array.from({ length: pool.getSnapshot().maxWorkers }, hold);
@@ -535,12 +547,13 @@ describe("SQLite session branches", () => {
       await vi.waitFor(() => expect(pool.getSnapshot().activeTasks).toBe(held.length));
       const reply = list(viewer.signal);
       await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length + 1));
+      expect(keptSignal.aborted).toBe(true);
       viewer.abort();
       await expect(reply).resolves.toEqual({ status: "failed" });
       await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length));
     } finally {
       release.resolve(false);
-      await Promise.all(held);
+      await Promise.all([...held, kept.finish(), extra.finish()]);
     }
   });
 

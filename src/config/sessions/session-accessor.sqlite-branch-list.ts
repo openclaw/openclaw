@@ -13,68 +13,84 @@ import { prepareSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite
 import type { SessionBranchListParams, SessionBranchListResult } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import type { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
-type PendingBranchRead = {
+type BranchRead = {
   writeToken: string | undefined;
   snapshot: Promise<SessionBranchSummaryReadResult>;
   controller: AbortController;
   callers: number;
-  dispatched: boolean;
+  superseded?: boolean;
+  pool?: typeof sessionStoreLane.pool;
 };
 
-type BranchReads = Record<"started" | "settled" | "published", number> & {
-  shared?: PendingBranchRead;
-};
-const branchReads = new Map<string, BranchReads>();
+const branchReads = new Map<string, Set<BranchRead>>();
+// One scan per process may outlive its callers. It gives way when a new read needs its worker.
+let abandonedRead: BranchRead | undefined;
 
 function startBranchRead(
   key: string,
   writeToken: string | undefined,
   request: SessionBranchSummaryReadRequest,
-): PendingBranchRead {
+): BranchRead {
   const controller = new AbortController();
-  const reads = branchReads.get(key) ?? { started: 0, settled: 0, published: 0 };
-  branchReads.set(key, reads);
-  const order = ++reads.started;
-  const read = async () => {
-    const { runSessionBranchSummaryWorkerRequest } =
-      await import("./session-transcript-worker-runtime.js");
+  const reads = branchReads.get(key) ?? new Set();
+  const olderReads = [...reads];
+  const load = async () => {
+    const [{ runSessionBranchSummaryWorkerRequest }, { sessionStoreLane }] = await Promise.all([
+      import("./session-transcript-worker-runtime.js"),
+      import("./session-transcript-worker-resources.js"),
+    ]);
+    const { pendingTasks, maxWorkers } = sessionStoreLane.pool.getSnapshot();
+    if (abandonedRead?.callers === 0 && pendingTasks >= maxWorkers) {
+      abandonedRead.controller.abort();
+    }
     const snapshot = await runSessionBranchSummaryWorkerRequest(request, controller.signal, () => {
-      pending.dispatched = true;
+      read.pool = sessionStoreLane.pool;
     });
-    if (snapshot.status === "ok" && order > reads.published) {
-      reads.published = order;
+    if (snapshot.status === "ok" && !read.superseded && !controller.signal.aborted) {
+      for (const older of olderReads) {
+        older.superseded = true;
+      }
       cacheSessionBranchSummaries(request.database.path, request.sessionKey, writeToken, snapshot);
     }
     return snapshot;
   };
-  const pending = { writeToken, snapshot: read(), controller, callers: 0, dispatched: false };
-  reads.shared ??= pending;
-  const unshare = () => {
-    if (reads.shared === pending) {
-      reads.shared = undefined;
-    }
-  };
+  const read: BranchRead = { writeToken, snapshot: load(), controller, callers: 0 };
+  branchReads.set(key, reads.add(read));
   const settle = () => {
-    unshare();
-    if (++reads.settled === reads.started) {
+    reads.delete(read);
+    if (reads.size === 0 && branchReads.get(key) === reads) {
       branchReads.delete(key);
     }
+    if (abandonedRead === read) {
+      abandonedRead = undefined;
+    }
   };
-  controller.signal.addEventListener("abort", unshare, { once: true });
-  void pending.snapshot.then(settle, settle);
-  return pending;
+  controller.signal.addEventListener("abort", settle, { once: true });
+  void read.snapshot.then(settle, settle);
+  return read;
 }
 
-async function awaitBranchRead(key: string, pending: PendingBranchRead, signal?: AbortSignal) {
-  pending.callers++;
+async function readSharedBranches(
+  key: string,
+  writeToken: string | undefined,
+  request: SessionBranchSummaryReadRequest,
+  signal?: AbortSignal,
+) {
+  const active = [...(branchReads.get(key) ?? [])].find((read) => read.writeToken === writeToken);
+  const read = active ?? startBranchRead(key, writeToken, request);
+  read.callers++;
   try {
-    return await racePromiseWithAbortSignal(pending.snapshot, signal);
+    return await racePromiseWithAbortSignal(read.snapshot, signal);
   } finally {
-    const servesRetry = pending.dispatched && branchReads.get(key)?.shared === pending;
-    if (--pending.callers === 0 && signal?.aborted && !servesRetry) {
-      pending.controller.abort();
+    if (--read.callers === 0 && signal?.aborted) {
+      const load = read.pool?.getSnapshot();
+      const idle = load && load.pendingTasks <= load.maxWorkers;
+      if (!idle || (abandonedRead ??= read) !== read) {
+        read.controller.abort();
+      }
     }
   }
 }
@@ -121,25 +137,28 @@ export async function listSessionBranches(
     );
     const options = toDatabaseOptions(resolved);
     const database = { agentId: options.agentId, path: resolveOpenClawAgentSqlitePath(options) };
+    const writeToken = readSqliteDatabaseWriteTokenForPath(database.path);
+    const cached = readCachedSessionBranchSummaries(database.path, sourceKey, writeToken);
+    if (writeToken !== undefined && cached?.writeToken === writeToken) {
+      return { status: "ok", branches: cached.branches };
+    }
     const key = JSON.stringify([database.path, sourceKey]);
-    for (let restored = false; ; restored = true) {
-      const writeToken = readSqliteDatabaseWriteTokenForPath(database.path);
-      const cached = readCachedSessionBranchSummaries(database.path, sourceKey, writeToken);
-      if (writeToken !== undefined && cached?.writeToken === writeToken) {
-        return { status: "ok", branches: cached.branches };
-      }
-      let pending = branchReads.get(key)?.shared;
-      if (!pending || pending.writeToken !== writeToken) {
-        const request = { database, sessionKey: sourceKey, previous: cached };
-        pending = startBranchRead(key, writeToken, request);
-      }
+    const load = async () => {
+      const read = () =>
+        readSharedBranches(
+          key,
+          writeToken,
+          {
+            database,
+            sessionKey: sourceKey,
+            previous: cached,
+          },
+          params.signal,
+        );
       try {
-        const snapshot = await awaitBranchRead(key, pending, params.signal);
-        return snapshot.status === "ok"
-          ? { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) }
-          : snapshot;
+        return await read();
       } catch (error) {
-        if (restored || !(error instanceof SessionTranscriptColdError)) {
+        if (!(error instanceof SessionTranscriptColdError)) {
           throw error;
         }
         const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
@@ -150,8 +169,14 @@ export async function listSessionBranches(
           undefined,
           params.signal,
         );
+        return read();
       }
+    };
+    const snapshot = await load();
+    if (snapshot.status !== "ok") {
+      return snapshot;
     }
+    return { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) };
   } catch {
     return { status: "failed" };
   }
