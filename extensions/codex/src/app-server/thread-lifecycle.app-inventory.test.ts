@@ -11,6 +11,7 @@ import {
 } from "./client-runtime.js";
 import { CodexAppServerRpcError } from "./client.js";
 import { threadStartResult } from "./codex-app-server.test-fixtures.js";
+import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import type { CodexPluginConfig } from "./config.js";
 import {
   appInfo,
@@ -145,6 +146,7 @@ describe("Codex app inventory across physical process restart", () => {
       const disabledThreadApps = new Set<string>();
       const abort = new AbortController();
       const faults: {
+        startupDeadlineMs?: number;
         missingInventoryThreadId?: string;
         missingAccountInventory?: boolean;
         missingOnResume?: boolean;
@@ -410,6 +412,7 @@ describe("Codex app inventory across physical process restart", () => {
       const provider = () =>
         prepareProvider({
           requestTimeoutMs: appServer.requestTimeoutMs,
+          startupDeadlineMs: faults.startupDeadlineMs,
           signal: abort.signal,
           client: fake.client,
           configCwd: workspaceDir,
@@ -419,6 +422,7 @@ describe("Codex app inventory across physical process restart", () => {
         });
       return {
         ...fake,
+        provider,
         close,
         loadedThreads,
         reloadUserConfig,
@@ -912,6 +916,56 @@ describe("Codex app inventory across physical process restart", () => {
       expect(refreshes(calls.slice(loaded))).toEqual(disconnected ? [true] : []);
     },
   );
+
+  it("leaves startup time for a replacement when a forced lookup stalls", async () => {
+    const f = await continuation(false, "warm", pluginConfig);
+    const release = createDeferred<void>();
+    const refresh = vi.fn(() => release.promise);
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    f.process.faults.beforeAccountRefresh = refresh;
+    f.appServer.requestTimeoutMs = 60_000;
+    const remainingMs = 800;
+    f.process.faults.startupDeadlineMs = performance.now() + remainingMs;
+    const startup = setTimeout(
+      () => f.process.abort.abort(new Error("startup elapsed")),
+      remainingMs,
+    );
+    try {
+      const second = await f.process.run();
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(f.process.abort.signal.aborted).toBe(false);
+      expect(second.threadId).not.toBe(f.first.threadId);
+      expect(f.process.loadedThreads.get(second.threadId)?.["features.apps"]).toBe(false);
+      expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
+    } finally {
+      clearTimeout(startup);
+      release.resolve();
+    }
+  });
+
+  it("retains the original v2 connector fingerprint on warm reuse and after reopening the store", async () => {
+    const f = await continuation(false, "warm", pluginConfig);
+    const config = await f.process.provider().build({ threadId: f.first.threadId });
+    expect(Object.values(config.policyContext.pluginAppIds).flat()).toContain(appId);
+    const original = fingerprintCodexPolicy({
+      version: 2,
+      inputFingerprint: config.inputFingerprint,
+      configPatch: config.configPatch ?? null,
+      policyContext: config.policyContext,
+    });
+    expect(f.readBinding()?.pluginAppsFingerprint).toBe(original);
+    const boundary = f.calls.length;
+    expect((await f.process.run()).threadId).toBe(f.first.threadId);
+    expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
+    f.process.close();
+    f.restartStore();
+    expect(f.readBinding()?.pluginAppsFingerprint).toBe(original);
+    const cold = await f.createProcess(f.first.threadId);
+    expect((await cold.run()).threadId).toBe(f.first.threadId);
+    expect(f.readBinding()?.pluginAppsFingerprint).toBe(original);
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]).toBeDefined();
+    expect(f.calls.slice(boundary).some(({ method }) => method === "thread/start")).toBe(false);
+  });
 
   it("preserves a cold denial across equivalent manifest and connector ownership", async () => {
     const f = await continuation(

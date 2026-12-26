@@ -53,6 +53,7 @@ type BuildCodexPluginThreadConfigWithinDeadlineParams = Omit<
 > & {
   policy: ResolvedCodexPluginsPolicy;
   requestTimeoutMs: number;
+  startupDeadlineMs?: number;
   signal: AbortSignal;
   request: CodexPluginThreadConfigDeadlineRequest;
   failClosedOnTimeout?: boolean;
@@ -102,11 +103,31 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
 async function buildCodexPluginThreadConfigWithinDeadline(
   params: BuildCodexPluginThreadConfigWithinDeadlineParams,
 ): Promise<CodexPluginThreadConfig> {
-  const { requestTimeoutMs, signal, request, failClosedOnTimeout, transform, ...buildParams } =
-    params;
+  const {
+    requestTimeoutMs,
+    startupDeadlineMs,
+    signal,
+    request,
+    failClosedOnTimeout,
+    transform,
+    ...buildParams
+  } = params;
   signal.throwIfAborted();
-  const timeoutMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs);
-  const deadlineMs = performance.now() + timeoutMs;
+  const startedAt = performance.now();
+  const budgetMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs);
+  const timeoutMs =
+    buildParams.freshInventory && startupDeadlineMs !== undefined
+      ? Math.min(
+          budgetMs,
+          Math.max(
+            0,
+            Math.floor(
+              (startupDeadlineMs - startedAt) / CODEX_PLUGIN_THREAD_CONFIG_TIMEOUT_DIVISOR,
+            ),
+          ),
+        )
+      : budgetMs;
+  const deadlineMs = startedAt + timeoutMs;
   const searchDeadlineMs = deadlineMs - timeoutMs / 2;
   let requestTimedOut = false;
   const boundedRequest: CodexPluginRuntimeRequest = async (method, requestParams) => {
@@ -123,6 +144,9 @@ async function buildCodexPluginThreadConfigWithinDeadline(
     }
   };
   try {
+    if (timeoutMs === 0) {
+      throw new CodexPluginThreadConfigDeadlineError();
+    }
     return await withAbortableTimeout({
       signal,
       timeoutMs,
@@ -180,6 +204,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
   );
   return (params: {
     requestTimeoutMs: number;
+    startupDeadlineMs?: number;
     signal: AbortSignal;
     client: Pick<CodexAppServerClient, "request">;
     configCwd?: string;

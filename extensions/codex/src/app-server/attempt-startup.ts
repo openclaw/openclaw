@@ -491,6 +491,7 @@ export async function startCodexAttemptThread(params: {
                 historyDeltaItems: params.historyDeltaItems,
                 signal,
                 pluginThreadConfig: createPluginThreadConfig?.({
+                  startupDeadlineMs: startupStartedAt + params.startupTimeoutMs,
                   requestTimeoutMs: params.appServer.requestTimeoutMs,
                   signal,
                   client: activeStartupClient,

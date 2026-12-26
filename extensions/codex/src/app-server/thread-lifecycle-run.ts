@@ -15,6 +15,7 @@ import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import { resolveCodexExplicitAppEnablement } from "./plugin-thread-app-admission.js";
 import {
+  differsOnlyByCodexAppOwnershipAlias,
   isCodexPluginThreadBindingStale,
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
@@ -476,7 +477,7 @@ export async function startOrResumeThread(
     };
     const buildLoadedPluginThreadConfig = async (
       current: CodexAppServerThreadBinding,
-      appliedFingerprint?: string,
+      appliedConfig?: CodexPluginThreadConfig,
     ): Promise<CodexPluginThreadConfig | undefined> => {
       if (
         !params.pluginThreadConfig?.requiresCurrentPolicyCheck &&
@@ -503,12 +504,20 @@ export async function startOrResumeThread(
         return undefined;
       }
       throwIfAborted();
-      if (!appliedFingerprint || prebuiltPluginThreadConfig?.fingerprint !== appliedFingerprint) {
+      if (!appliedConfig || !prebuiltPluginThreadConfig) {
+        return prebuiltPluginThreadConfig;
+      }
+      if (
+        prebuiltPluginThreadConfig.fingerprint !== appliedConfig.fingerprint &&
+        (params.params.scheduledRuntimeAuthority ||
+          !differsOnlyByCodexAppOwnershipAlias(appliedConfig, prebuiltPluginThreadConfig))
+      ) {
         return prebuiltPluginThreadConfig;
       }
       const recovered = await recoverLostApps(current);
-      return recovered?.diagnostics.some(({ code }) => code === "plugin_config_timeout")
-        ? prebuiltPluginThreadConfig
+      return recovered === prebuiltPluginThreadConfig ||
+        recovered?.diagnostics.some(({ code }) => code === "plugin_config_timeout")
+        ? appliedConfig
         : recovered;
     };
     const webSearchBindingChanged =

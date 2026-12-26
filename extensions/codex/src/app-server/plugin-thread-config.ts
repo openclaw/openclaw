@@ -454,17 +454,34 @@ function finishPluginThreadConfig(
       version: CODEX_PLUGIN_THREAD_CONFIG_FINGERPRINT_VERSION,
       inputFingerprint: config.inputFingerprint,
       configPatch: config.configPatch ?? null,
-      policyContext: buildPluginAppPolicyContext(
-        policyContext.apps,
-        Object.fromEntries(
-          Object.entries(policyContext.pluginAppIds).map(([key, ids]) => [
-            key,
-            [...new Set(ids.map(codexAppIdentityKey))].toSorted(),
-          ]),
-        ),
-      ),
+      policyContext,
     }),
   };
+}
+
+export function differsOnlyByCodexAppOwnershipAlias(
+  applied: CodexPluginThreadConfig,
+  loaded: CodexPluginThreadConfig,
+): boolean {
+  const owners = (context: PluginAppPolicyContext) =>
+    fingerprintCodexPolicy(
+      Object.fromEntries(
+        Object.entries(context.pluginAppIds).map(([key, ids]) => [
+          key,
+          [...new Set(ids.map(codexAppIdentityKey))].toSorted(),
+        ]),
+      ),
+    );
+  return (
+    owners(applied.policyContext) === owners(loaded.policyContext) &&
+    finishPluginThreadConfig({
+      ...loaded,
+      policyContext: buildPluginAppPolicyContext(
+        loaded.policyContext.apps,
+        applied.policyContext.pluginAppIds,
+      ),
+    }).fingerprint === applied.fingerprint
+  );
 }
 
 export function buildDisabledAppsConfigPatch(): JsonObject & { apps: JsonObject } {

@@ -88,7 +88,7 @@ export type CodexResumeThreadContext = CodexThreadRequestContext & {
   prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
   buildLoadedPluginThreadConfig?: (
     binding: CodexAppServerThreadBinding,
-    appliedFingerprint?: string,
+    appliedConfig?: CodexPluginThreadConfig,
   ) => Promise<CodexPluginThreadConfig | undefined>;
   prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult;
   prepareResume: () => Promise<CodexThreadResumePreparation>;
@@ -263,7 +263,7 @@ export async function resumeExistingCodexThread(
       pluginThreadConfig?.fingerprint ?? resumeBinding.pluginAppsFingerprint;
     const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(
       resumeBinding,
-      ordinaryResume && !resumeBinding.preserveNativeModel ? appliedFingerprint : undefined,
+      ordinaryResume && !resumeBinding.preserveNativeModel ? pluginThreadConfig : undefined,
     );
     if (loadedPluginThreadConfig && loadedPluginThreadConfig.fingerprint !== appliedFingerprint) {
       ordinaryAppConfigChanged = ordinaryResume;
