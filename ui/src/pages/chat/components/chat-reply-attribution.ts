@@ -176,7 +176,7 @@ export function resolveGroupReplyLine(
   if (isDirectAnswer(group)) {
     return NO_REPLY_LINE;
   }
-  return group.replyToSender
+  return group.replyToSender || group.replyToMessage
     ? resolveSource(
         group.replyToMessage?.message,
         group.replyToSender,

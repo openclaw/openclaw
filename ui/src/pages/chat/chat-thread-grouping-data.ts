@@ -290,6 +290,9 @@ export function groupPreparedChatMessages(
         assistantGroupIsIndependentBoundary(item) ||
         item.messages.some((source) => assistantMessageIsDeliveredSend(source.message))
       ) {
+        if (item.role === "assistant" && item.messages.some((source) => source.hasVisibleContent)) {
+          directAnswer = undefined;
+        }
         continue;
       }
       const currentRun = item.messages.some((source) => source.replyTarget?.kind === "current")

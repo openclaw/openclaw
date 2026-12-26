@@ -8,6 +8,7 @@ import {
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
 import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
 export function safeNormalizeMessage(message: unknown): NormalizedMessage | null {
   if (!asRecord(message)) {
@@ -131,7 +132,7 @@ export function isDirectAnswer(
   ) {
     return false;
   }
-  const promptRun = userTurnRunId(source.message);
+  const promptRun = persistedSteerTargetRunId(source.message) ?? userTurnRunId(source.message);
   return !promptRun || !group.runId || promptRun === group.runId;
 }
 

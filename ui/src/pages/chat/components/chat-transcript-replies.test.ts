@@ -505,6 +505,32 @@ it.each<ReplyContext>([
     ["Alice"],
   ],
   [
+    "an earlier question is identified only by its client and run",
+    [
+      turn("p1", "user", "Earlier", alice),
+      turn("p2", "user", "Check status", {
+        idempotencyKey: "run-a:user",
+        transport: { clients: [{ id: "cli", mode: "cli", displayName: "Task helper" }] },
+      }),
+      unrelated,
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    ["via CLI (Task helper)"],
+  ],
+  [
+    "an accepted steer immediately precedes the answer",
+    [
+      prompt,
+      turn("p3", "user", "Also check permissions", {
+        ...bob,
+        idempotencyKey: "steer:user",
+        steerTargetRunId: "run-a",
+      }),
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    [],
+  ],
+  [
     "a background task resumes without a matching prompt",
     [
       turn("p1", "user", "Earlier", alice),
@@ -535,6 +561,17 @@ it.each<ReplyContext>([
       prompt,
       deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
       turn("a5", "assistant", "Foreground answer", { runId: "run-a" }),
+    ],
+    ["Alice"],
+  ],
+  [
+    "a delivery interrupts two sections of the same answer",
+    [
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
+      turn("a5", "assistant", "Ready", { runId: "run-a" }),
     ],
     ["Alice"],
   ],
