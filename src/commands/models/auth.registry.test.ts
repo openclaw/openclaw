@@ -222,7 +222,7 @@ it("offline ambiguous device-code alias names the exact methods to select", asyn
       prompter: createWizardPrompter({}),
     }),
   ).rejects.toThrow(
-    /blocked by `plugins\.allow`.*"allowlist-device-fixture".*--method device or --method device-enterprise/,
+    /blocked by `plugins\.allow`.*"allowlist-device-fixture".*sign in with `--provider fixture-copilot --method device` or `--provider fixture-copilot --method device-enterprise`/,
   );
 });
 
@@ -358,7 +358,7 @@ it("offline allowlist hint covers aliases and method labels", async () => {
       workspaceDir: root,
       mode: "offline",
     }),
-  ).toMatch(/and retry/);
+  ).toMatch(/and the same method\. If that method is not accepted, use `--method device`\.$/);
 });
 
 it("offline allowlist diagnostic names an alias with an explicit method", async () => {
@@ -432,7 +432,9 @@ it("offline allowlist diagnostic names an alias with an explicit method", async 
       workspaceDir: root,
       mode: "offline",
     }),
-  ).toMatch(/and retry/);
+  ).toMatch(
+    /rerun without `--provider` to choose a sign-in\. If that method is not accepted, leave it out too\.$/,
+  );
   expect(
     resolveAllowlistBlockedProviderHint({
       provider: "fixture-qwencloud",
@@ -441,7 +443,9 @@ it("offline allowlist diagnostic names an alias with an explicit method", async 
       workspaceDir: root,
       mode: "offline",
     }),
-  ).toMatch(/and retry/);
+  ).toMatch(
+    /rerun without `--provider` to choose a sign-in\. If that method is not accepted, leave it out too\.$/,
+  );
 });
 
 it("offline allowlist diagnostic names a catalog-only provider", async () => {
@@ -528,8 +532,18 @@ it("allowlist diagnostic keeps an alias's method and matches Gateway preflight",
   });
   writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
     id: "allowlist-method-fixture",
-    providers: ["fixture-target", "Fixture-Mixed", "fixture-lower"],
-    providerAuthAliases: { "fixture-alias": "fixture-target" },
+    providers: [
+      "fixture-target",
+      "fixture-search",
+      "fixture-scoped",
+      "Fixture-Mixed",
+      "fixture-lower",
+    ],
+    setup: { providers: [{ id: "fixture-search" }] },
+    providerAuthAliases: {
+      "fixture-alias": "fixture-target",
+      "fixture-scoped": { provider: "fixture-target", baseUrls: ["https://scoped.example/v1"] },
+    },
     providerAuthChoices: [
       choice("fixture-target", "api-key"),
       choice("fixture-target", "oauth", "device-code"),
@@ -550,9 +564,14 @@ it("allowlist diagnostic keeps an alias's method and matches Gateway preflight",
   expect(hint("offline", "fixture-alias")).toContain(`${target}\`.`);
   expect(hint("offline", "fixture-alias", " API-Key ")).toContain(`${target} --method api-key\`.`);
   expect(hint("offline", "fixture-alias", "device-code")).toContain(`${target} --method oauth\`.`);
-  expect(hint("offline", "fixture-alias", "no-such-method")).toContain(
-    `${target} --method api-key\` or \`--provider fixture-target --method oauth\`.`,
+  expect(hint("offline", "fixture-alias", "Fixture API key")).toContain(
+    "then retry with `--provider fixture-target` and the same method. If that method is not accepted, use `--method api-key` or `--method oauth`.",
   );
+  for (const provider of ["fixture-search", "fixture-scoped"]) {
+    expect(hint("offline", provider)).toContain(
+      'Add "allowlist-method-fixture" to `plugins.allow`, then rerun without `--provider` to choose a sign-in.',
+    );
+  }
   expect(hint("offline", "Fixture-Mixed", "device")).toContain("to enable sign-in");
   expect(hint("gateway", "fixture-lower", "device")).toContain("to enable sign-in");
   expect(hint("gateway", "fixture-mixed", "device")).toBeUndefined();

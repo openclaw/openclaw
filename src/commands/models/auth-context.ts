@@ -178,8 +178,8 @@ export function resolveAllowlistBlockedProviderHint(params: {
       (choice) => normalizeProviderId(choice.providerId) === normalized,
     );
     const entries = policyIds.map((id) => `"${id}"`).join(", ");
-    const hint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
-    const blockOnlyHint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` and retry.`;
+    const blocked = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\``;
+    const hint = `${blocked} to enable sign-in.`;
     if (params.mode === "gateway") {
       return choices.some(
         (choice) =>
@@ -199,66 +199,48 @@ export function resolveAllowlistBlockedProviderHint(params: {
     if (choices.length === 0 && isCredentialOnlySetupProvider) {
       return undefined;
     }
-    if (choices.length === 0) {
-      const authTarget = blockedOwners
-        .flatMap((id) => Object.entries(snapshot.byPluginId.get(id)?.providerAuthAliases ?? {}))
-        .find(([alias]) => normalizeProviderId(alias) === normalized)?.[1];
-      const targetChoices =
-        typeof authTarget === "string"
-          ? allChoices.filter(
-              (choice) =>
-                normalizeProviderId(choice.providerId) === normalizeProviderId(authTarget),
-            )
-          : [];
-      if (targetChoices.length > 0) {
-        const matching = targetChoices.filter(
-          (choice) => method && matchesProviderLoginMethod(choice, method),
+    const canSignInAsRequested =
+      choices.length > 0 && !isCliProvider(normalized, params.config, snapshot);
+    const authTarget = blockedOwners
+      .flatMap((id) => Object.entries(snapshot.byPluginId.get(id)?.providerAuthAliases ?? {}))
+      .find(([alias]) => normalizeProviderId(alias) === normalized)?.[1];
+    const aliasTarget = typeof authTarget === "string" ? authTarget : undefined;
+    const signInProvider = canSignInAsRequested ? normalized : aliasTarget;
+    const providerChoices = allChoices.filter(
+      (choice) =>
+        signInProvider &&
+        normalizeProviderId(choice.providerId) === normalizeProviderId(signInProvider),
+    );
+    if (providerChoices.length === 0) {
+      const ownerHasSignIn = allChoices.some((choice) => {
+        const plugin = snapshot.byPluginId.get(choice.pluginId);
+        return (
+          blockedOwners.includes(choice.pluginId) &&
+          Boolean(plugin?.setup?.providers?.length || plugin?.providerAuthAliases)
         );
-        const methodFlags = method
-          ? [
-              ...new Set(
-                (matching.length > 0 ? matching : targetChoices).map(
-                  (choice) => ` --method ${choice.methodId.toLowerCase()}`,
-                ),
-              ),
-            ].toSorted((a, b) => a.localeCompare(b))
-          : [""];
-        const commands = methodFlags.map((flag) => `\`--provider ${authTarget}${flag}\``);
-        return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\`, then sign in with ${commands.join(" or ")}.`;
-      }
+      });
+      return ownerHasSignIn
+        ? `${blocked}, then rerun without \`--provider\` to choose a sign-in.${method ? " If that method is not accepted, leave it out too." : ""}`
+        : undefined;
     }
-    if (method === "device-code") {
-      const ambiguousMethods = [
-        ...new Set(
-          choices
-            .filter((choice) => matchesProviderLoginMethod(choice, method))
-            .map((choice) => choice.methodId.toLowerCase()),
-        ),
-      ].toSorted((a, b) => a.localeCompare(b));
-      if (ambiguousMethods.length > 1) {
-        const methodsText = ambiguousMethods.map((id) => `--method ${id}`).join(" or ");
-        return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\`, then select ${methodsText} because the offline device-code alias is ambiguous.`;
-      }
-    }
-    const methodConfirmed =
-      !method || choices.some((choice) => matchesProviderLoginMethod(choice, method));
-    if (
-      choices.length > 0 &&
-      methodConfirmed &&
-      !isCliProvider(normalized, params.config, snapshot)
-    ) {
+    const methodFlags = (matching: typeof providerChoices) =>
+      [...new Set(matching.map((choice) => `--method ${choice.methodId.toLowerCase()}`))].toSorted(
+        (a, b) => a.localeCompare(b),
+      );
+    const confirmed = method
+      ? methodFlags(providerChoices.filter((choice) => matchesProviderLoginMethod(choice, method)))
+      : [];
+    if (canSignInAsRequested && (!method || confirmed.length === 1)) {
       return hint;
     }
-    const blockedOwnerHasChoice = allChoices.some((choice) =>
-      blockedOwners.includes(choice.pluginId),
+    if (method && confirmed.length === 0) {
+      const declared = methodFlags(providerChoices).map((flag) => `\`${flag}\``);
+      return `${blocked}, then retry with \`--provider ${signInProvider}\` and the same method. If that method is not accepted, use ${declared.join(" or ")}.`;
+    }
+    const commands = (method ? confirmed.map((flag) => ` ${flag}`) : [""]).map(
+      (flags) => `\`--provider ${signInProvider}${flags}\``,
     );
-    const blockedOwnerHasAuthSetup = blockedOwners.some((id) => {
-      const plugin = snapshot.byPluginId.get(id);
-      return Boolean(plugin?.setup?.providers?.length || plugin?.providerAuthAliases);
-    });
-    return blockedOwnerHasChoice && (choices.length > 0 || blockedOwnerHasAuthSetup)
-      ? blockOnlyHint
-      : undefined;
+    return `${blocked}, then sign in with ${commands.join(" or ")}.`;
   } catch {
     return undefined;
   }
