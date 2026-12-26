@@ -306,7 +306,9 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   connId: string;
   markName: string;
 }): void {
-  getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  session.outputOwnership.unplayedMarks.delete(params.markName);
+  session.bridge.acknowledgeMark(params.markName);
 }
 
 export function submitTalkRealtimeRelayToolResult(params: {

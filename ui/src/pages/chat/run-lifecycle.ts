@@ -154,6 +154,8 @@ type ChatAbortRunState = ChatAbortTargetState & {
   refreshCurrentChat?: () => Promise<void>;
 };
 
+type TalkStopSettlement = (stoppedRunId: string | null, result: ChatAbortRequestResult) => void;
+
 type ChatAbortHost = ChatAbortRunState &
   ChatInputHistoryState & {
     pendingAbort?: PendingChatAbort | null;
@@ -162,16 +164,8 @@ type ChatAbortHost = ChatAbortRunState &
     autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
-    realtimeTalk?: ChatAbortTalk;
+    beginTalkStop?: (sessionKey: string, runId: string | null) => TalkStopSettlement | undefined;
   };
-
-type ChatAbortTalk = {
-  readonly snapshot: {
-    realtimeTalkSession: {
-      markConsultsStopped(sessionKey: string, runId: string | null): (() => void) | undefined;
-    } | null;
-  };
-};
 
 function setChatError(state: ChatAbortRunState, error: string | null) {
   state.lastError = error;
@@ -351,7 +345,7 @@ async function abortChatRun(
   state: ChatAbortRunState,
   intent?: ChatAbortIntent,
   scope?: "session",
-  talk?: ChatAbortTalk,
+  beginTalkStop?: (runId: string | null) => TalkStopSettlement | undefined,
 ) {
   const client = state.client;
   if (!client || !state.connected) {
@@ -359,15 +353,10 @@ async function abortChatRun(
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
   const target = scope ? { ...captured, runId: null } : captured;
-  const unmarkTalk = talk?.snapshot.realtimeTalkSession?.markConsultsStopped(
-    state.sessionKey,
-    target.runId,
-  );
+  const onSettled = beginTalkStop?.(target.runId);
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
-  if (!result.ok || !result.stopped) {
-    unmarkTalk?.();
-  }
+  onSettled?.(target.runId, result);
   return settleChatAbortResponse(state, captured, result, stopTiming);
 }
 
@@ -452,7 +441,9 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     host.pendingAbort = pendingAbort;
     return;
   }
-  await abortChatRun(host, undefined, opts?.scope, host.realtimeTalk);
+  await abortChatRun(host, undefined, opts?.scope, (runId) =>
+    host.beginTalkStop?.(host.sessionKey, runId),
+  );
 }
 
 function clearTimer(timer: TimerHandle | number | null | undefined) {

@@ -115,33 +115,56 @@ describe("handleAbortChat", () => {
   });
 
   it.each([
-    { response: { ok: true, abortedRunId: "run-1", status: "aborted" }, unmarked: false },
-    { response: { ok: true, abortedRunId: null, status: "no-active-run" }, unmarked: true },
-  ])(
-    "marks the Talk call's lookups before Stop is sent and unmarks them=$unmarked after it",
-    async ({ response, unmarked }) => {
-      const order: string[] = [];
-      const request = vi.fn(async (method: string) => {
-        order.push(method);
-        return response;
-      });
-      const unmark = vi.fn(() => order.push("unmark"));
-      const markConsultsStopped = vi.fn((sessionKey: string, runId: string | null) => {
-        order.push(`mark:${sessionKey}:${runId}`);
-        return unmark;
-      });
-      const host = makeAbortHost({
-        client: createTestGatewayClient(request),
-        realtimeTalk: { snapshot: { realtimeTalkSession: { markConsultsStopped } } },
-      });
-      await handleAbortChat(host, { preserveDraft: true, scope: "session" });
-      expect(order).toEqual([
-        "mark:agent:main:null",
-        "sessions.abort",
-        ...(unmarked ? ["unmark"] : []),
-      ]);
+    {
+      label: "a chat Stop is accepted",
+      response: { status: "aborted" },
+      settled: [null, true, false],
     },
-  );
+    {
+      label: "a chat Stop is rejected",
+      response: new Error("Stop failed"),
+      settled: [null, false],
+    },
+    {
+      label: "an exact Stop stops the run",
+      runId: "run-1",
+      response: { ok: true, aborted: true, runIds: ["run-1"] },
+      settled: ["run-1", true, false],
+    },
+    {
+      label: "an exact Stop finds the run already ended",
+      runId: "run-1",
+      response: { ok: true, aborted: false, runIds: [] },
+      settled: ["run-1", true, true],
+    },
+  ])("tells the voice call how Stop settled when $label", async ({ runId, response, settled }) => {
+    const order: string[] = [];
+    const request = vi.fn(async (method: string) => {
+      order.push(method);
+      if (response instanceof Error) {
+        throw response;
+      }
+      return response;
+    });
+    const settle = vi.fn();
+    const beginTalkStop = vi.fn(() => {
+      order.push("begin");
+      return settle;
+    });
+    const host = makeAbortHost({
+      client: createTestGatewayClient(request),
+      chatRunId: runId ?? null,
+      beginTalkStop,
+    });
+    await handleAbortChat(host, { preserveDraft: true, scope: runId ? undefined : "session" });
+    expect(beginTalkStop).toHaveBeenCalledExactlyOnceWith("agent:main", runId ?? null);
+    expect(order[0]).toBe("begin");
+    expect(settle).toHaveBeenCalledOnce();
+    const [stoppedRunId, result] = settle.mock.calls[0]!;
+    expect([stoppedRunId, result.ok, ...(result.ok ? [result.refreshHistory] : [])]).toEqual(
+      settled,
+    );
+  });
 
   it("refreshes an exact Stop when no active run remains", async () => {
     const request = vi.fn(async () => ({ ok: true, aborted: false, runIds: [] }));

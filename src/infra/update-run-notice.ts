@@ -70,7 +70,7 @@ const NOISE_LINE =
   /^\s+at |^Node\.js v\d|^\s*\^+\s*$|^…$|^\s*(?:openclaw: )?warning\b|^\[openclaw\] (?!Reason:|error:)/iu;
 
 export function createPluginMaintenanceRetry(
-  action: "update" | "reload",
+  action: "update" | "reload" | "load",
   ids: readonly unknown[],
   consent = false,
 ) {
@@ -81,7 +81,14 @@ export function createPluginMaintenanceRetry(
   );
   const named = ids.length > 0 && safeIds.length === ids.length;
   let message = "";
-  if (action === "reload") {
+  if (action === "load") {
+    const doctor = `Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why`;
+    const next = "After fixing it, restart the Gateway.";
+    message = named ? `${doctor} ${ids.join(", ")} didn't load. ${next}` : "";
+    if (!message || message.length > 200) {
+      message = `${doctor}. ${next}`;
+    }
+  } else if (action === "reload") {
     const command = formatCliCommand(`openclaw plugins reload ${ids.join(" ")}`);
     message = named ? `Run \`${command}\` to retry activation.` : "";
     if (!message || message.length > 200) {
