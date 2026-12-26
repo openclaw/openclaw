@@ -40,6 +40,7 @@ import {
   resolvePodmanSandboxConfigHash,
   resolvePodmanSandboxContainerPrefix,
   resolvePodmanSandboxRuntimeInfo,
+  resolvePodmanUnsyncedRootArgs,
 } from "./podman-runtime.js";
 import {
   completeSandboxRegistryReservation,
@@ -254,17 +255,16 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
-  const start = (rootIsReadOnly: boolean) =>
-    execContainer(
-      rootIsReadOnly && podmanRuntimeInfo?.unsyncedRootArgs
-        ? {
-            ...engine,
-            globalArgs: [...(engine.globalArgs ?? []), ...podmanRuntimeInfo.unsyncedRootArgs],
-          }
-        : engine,
+  const start = async (rootIsReadOnly: boolean) => {
+    const unsyncedRootArgs = rootIsReadOnly
+      ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo)
+      : [];
+    return execContainer(
+      { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
       ["start", containerId],
       { assertCurrent: params.assertCurrent },
     );
+  };
   const now = Date.now();
   const needsSetupReservation =
     Boolean(params.cfg.docker.setupCommand?.trim()) ||

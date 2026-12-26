@@ -1,6 +1,9 @@
+import fs from "node:fs/promises";
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import {
@@ -24,8 +27,8 @@ export type PodmanSandboxRuntimeInfo = {
   rootless: boolean;
   target: SandboxContainerEngineTarget;
   version: string;
-  /** Global arguments that start a container without a flush of the whole host disk when it stops. */
-  unsyncedRootArgs?: string[];
+  /** Set when Podman can start a container without a flush of the whole host disk when it stops. */
+  volatileStorageConfigFile?: string;
 };
 
 function hashPodmanTarget(kind: "machine" | "socket", ...parts: string[]): string {
@@ -256,7 +259,7 @@ async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo
   const result = await probePodman([
     "info",
     "--format",
-    '{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}\t{{json .Store.GraphOptions}}\t{{index .Store.GraphStatus "Supports volatile"}}',
+    "{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}\t{{json .Store}}",
   ]);
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
@@ -267,24 +270,47 @@ async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo
     serviceIsRemote = "",
     remoteSocketPath = "",
     version = "",
-    storageOptions = "",
-    supportsVolatile = "",
-  ] = result.stdout.trim().split("\t", 6);
+    storeJson = "null",
+  ] = result.stdout.trim().split("\t", 5);
   let machine = false;
   let target: SandboxContainerEngineTarget = { key: "local", globalArgs: [] };
   if (serviceIsRemote === "true") {
     ({ machine, target } = await assertSupportedPodmanConnection(remoteSocketPath));
   }
   // `--storage-opt` replaces every configured storage option, and a remote client has no such flag.
+  const store = serviceIsRemote === "true" ? null : asOptionalRecord(JSON.parse(storeJson));
   const canSkipSync =
-    serviceIsRemote !== "true" && storageOptions === "{}" && supportsVolatile === "true";
+    Object.keys(asOptionalRecord(store?.graphOptions) ?? {}).length === 0 &&
+    asOptionalRecord(store?.graphStatus)?.["Supports volatile"] === "true";
+  const storageConfigFile = store?.configFile;
   return {
     machine,
     rootless: rootless === "true",
     target,
     version,
-    ...(canSkipSync ? { unsyncedRootArgs: ["--storage-opt", "overlay.mountopt=volatile"] } : {}),
+    ...(canSkipSync && typeof storageConfigFile === "string"
+      ? { volatileStorageConfigFile: storageConfigFile }
+      : {}),
   };
+}
+
+export async function resolvePodmanUnsyncedRootArgs(
+  info: PodmanSandboxRuntimeInfo | undefined,
+): Promise<string[]> {
+  if (!info?.volatileStorageConfigFile) {
+    return [];
+  }
+  // Podman does not report `disable-volatile`, and the operator can edit these files at any time.
+  for (const file of ["/etc/containers/storage.conf", info.volatileStorageConfigFile]) {
+    const exists = await fs.access(file).then(
+      () => true,
+      (error: unknown) => !hasErrnoCode(error, "ENOENT"),
+    );
+    if (exists) {
+      return [];
+    }
+  }
+  return ["--storage-opt", "overlay.mountopt=volatile"];
 }
 
 export async function validateSandboxContainerEngineTarget(
