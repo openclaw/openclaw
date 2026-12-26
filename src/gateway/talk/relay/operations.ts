@@ -6,6 +6,7 @@ import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc
 import { createDeferredCore } from "../../../shared/deferred.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
+  REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE,
   resolveRealtimeVoiceAgentControlIntent,
 } from "../../../talk/agent-run-control-shared.js";
 import {
@@ -305,7 +306,9 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   connId: string;
   markName: string;
 }): void {
-  getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  session.outputOwnership.unplayedMarks.delete(params.markName);
+  session.bridge.acknowledgeMark(params.markName);
 }
 
 export function submitTalkRealtimeRelayToolResult(params: {
@@ -346,9 +349,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const options = quiet ?? params.options;
   const resultToSubmit =
     stopped && !quiet
-      ? buildRealtimeVoiceAgentCancelProviderResult(
-          "The person stopped this request in the chat. Do not restart it.",
-        )
+      ? buildRealtimeVoiceAgentCancelProviderResult(REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE)
       : params.result;
   const { result, onAccepted: onLateResultAccepted } =
     final && !cancelledAgentCall && !stopped && options?.suppressResponse !== true
@@ -568,6 +569,7 @@ export function prepareTalkRealtimeRelayAgentControl(
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
       runTarget,
+      fromChatWindow: true,
       getToolAuthorityOverlayAsync: () => {
         if (!session.getToolAuthorityOverlay) {
           throw new Error("Relay steering caller authority is unavailable");
