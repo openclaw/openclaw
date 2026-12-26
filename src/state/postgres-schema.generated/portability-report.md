@@ -13,19 +13,19 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   141 |        141 |        0 |
-| state    | column        |  1465 |       1463 |        2 |
-| state    | index         |   302 |        302 |        0 |
-| state    | foreignKey    |    34 |         34 |        0 |
-| state    | check         |   305 |        305 |        0 |
+| state    | table         |   151 |        151 |        0 |
+| state    | column        |  1555 |       1553 |        2 |
+| state    | index         |   318 |        318 |        0 |
+| state    | foreignKey    |    37 |         37 |        0 |
+| state    | check         |   324 |        324 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
-| agent    | table         |    52 |         51 |        1 |
-| agent    | column        |   472 |        429 |       43 |
-| agent    | index         |   115 |        108 |        7 |
-| agent    | foreignKey    |    32 |         31 |        1 |
-| agent    | check         |    81 |         78 |        3 |
+| agent    | table         |    66 |         65 |        1 |
+| agent    | column        |   590 |        547 |       43 |
+| agent    | index         |   138 |        131 |        7 |
+| agent    | foreignKey    |    37 |         36 |        1 |
+| agent    | check         |    95 |         92 |        3 |
 | agent    | trigger       |     9 |          5 |        4 |
 | agent    | virtualTable  |     2 |          0 |        2 |
 | agent    | internalTable |    10 |          0 |       10 |
@@ -36,6 +36,7 @@
 - audit_identity_keys.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - capture_events.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - config_revision_keys.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- continuation_fold_cohort_targets.amount_unknown: 0/1 boolean candidate retained as bigint.
 - cron_job_runtime_authorities.recovery_required: 0/1 boolean candidate retained as bigint.
 - macos_port_guardian_records.pid: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - managed_outgoing_image_records.cleanup_pending: 0/1 boolean candidate retained as bigint.
@@ -54,6 +55,9 @@
 
 ## agent: omissions and semantic notes
 
+- agent_effect_operations.in_flight_active: 0/1 boolean candidate retained as bigint.
+- agent_turn_effect_inventory.has_ended_unknown: 0/1 boolean candidate retained as bigint.
+- agent_turn_effect_inventory.sealed: 0/1 boolean candidate retained as bigint.
 - context_engine_turn_outbox.enqueue_sequence: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - memory_index_chunks.chunk_rowid: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - memory_index_sources.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.

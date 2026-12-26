@@ -41,6 +41,7 @@ import {
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "../../src/state/openclaw-state-db-schema-v41-approval-profile.js";
+import { withLegacyStateIndexesV42 } from "../../src/state/openclaw-state-db-schema-v43-indexes.js";
 import {
   getOpenClawStateFeatureSchemaSql,
   listOpenClawStateFeatureSchemas,
@@ -94,6 +95,31 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     beforeWebPushOpenClawIdGrants,
   );
   add("state-before-subagent-maintenance-protected", "state", beforeSubagentMaintenanceProtected);
+  // Continuation (karmaterminal): the fork's v43 builds ran its lineage step before upstream's v43
+  // retired the meeting index, and the earlier ones lacked upstream's in-place Web Push grant table
+  // and maintenance_protected column. Their updaters still hash these layouts after a build swap.
+  const forkV43 = withLegacyStateIndexesV42(OPENCLAW_STATE_SCHEMA_SQL);
+  const forkV43BeforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(forkV43);
+  add(
+    "state-fork-v43-before-web-push-openclaw-id-grants",
+    "state",
+    forkV43BeforeWebPushOpenClawIdGrants,
+  );
+  const forkV43BeforeSubagentMaintenanceProtectedWithWebPushGrants =
+    withLegacySubagentMaintenanceProtected(forkV43);
+  add(
+    "state-fork-v43-before-subagent-maintenance-protected-with-web-push-grants",
+    "state",
+    forkV43BeforeSubagentMaintenanceProtectedWithWebPushGrants,
+  );
+  const forkV43BeforeSubagentMaintenanceProtected = withLegacySubagentMaintenanceProtected(
+    forkV43BeforeWebPushOpenClawIdGrants,
+  );
+  add(
+    "state-fork-v43-before-subagent-maintenance-protected",
+    "state",
+    forkV43BeforeSubagentMaintenanceProtected,
+  );
   // Continuation (karmaterminal): earlier fork v42 builds shipped without fold-cohort targets or
   // fold-cohort tables, and before upstream's in-place Web Push grants and maintenance_protected.
   const beforeFoldCohortTargets = withLegacyContinuationFoldCohortTargets(
@@ -225,6 +251,15 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
           beforeSubagentMaintenanceProtectedWithWebPushGrants,
         ],
         ["before-subagent-maintenance-protected", beforeSubagentMaintenanceProtected],
+        ["fork-v43-before-web-push-openclaw-id-grants", forkV43BeforeWebPushOpenClawIdGrants],
+        [
+          "fork-v43-before-subagent-maintenance-protected-with-web-push-grants",
+          forkV43BeforeSubagentMaintenanceProtectedWithWebPushGrants,
+        ],
+        [
+          "fork-v43-before-subagent-maintenance-protected",
+          forkV43BeforeSubagentMaintenanceProtected,
+        ],
         ["before-continuation-fold-cohort-targets", beforeFoldCohortTargets],
         ["before-continuation-fold-cohorts", beforeFoldCohorts],
         ["before-session-inbox", beforeSessionInbox],
