@@ -758,18 +758,28 @@ describe.each([
         }
         return;
       }
+      using restore = vi.spyOn(managedWorktrees, "restore");
       await client.request("chat.send", {
         sessionKey,
         message: "Continue the protected task.",
         deliver: false,
         idempotencyKey: randomUUID(),
       });
-      expect(await failed.promise).toContain("worktree was removed");
+      expect(await failed.promise).toContain("Ask an admin to recover those files");
+      expect(restore).not.toHaveBeenCalled();
       await vi.waitFor(
         async () =>
-          expect(JSON.stringify(await client.request("chat.history", { sessionKey }))).toContain(
-            "worktree was removed and could not be restored.",
-          ),
+          expect(await client.request("chat.history", { sessionKey, limit: 1 })).toMatchObject({
+            messages: [
+              {
+                openclawRunError: {
+                  presentation: {
+                    description: expect.stringContaining("Ask an admin to recover those files"),
+                  },
+                },
+              },
+            ],
+          }),
         { timeout: 10_000 },
       );
       const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
@@ -786,14 +796,14 @@ describe.each([
       expect(requests).toHaveLength(requestsBeforeRemoval);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
-        session: { worktreeState: "removed-snapshot" },
+        session: { worktreeState: "unavailable" },
       });
       expect(await client.request("sessions.list", { rowMode: "sidebar" })).toMatchObject({
         sessions: (incognito ? expect.not : expect).arrayContaining([
           expect.objectContaining({
             key: sessionKey,
             ...(!incognito && {
-              worktreeState: "removed-snapshot",
+              worktreeState: "unavailable",
             }),
           }),
         ]),
