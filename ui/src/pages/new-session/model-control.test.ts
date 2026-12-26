@@ -549,6 +549,55 @@ it("does not borrow the primary runtime's levels when the inherited row is all f
   expect(thinkingLevel).toBe("");
 });
 
+it("keeps confirmed Ultra of a non-reasoning model active across a catalog refresh", async () => {
+  const { control, load, publish, choose, offered } = setupRemembered();
+  const harness = () =>
+    rememberedCatalog(["off", "ultra"]).map((entry) => Object.assign(entry, { reasoning: false }));
+  load();
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  await publish(harness());
+  choose("ultra");
+
+  await publish([...harness(), ...effortModels]);
+  await waitForFast(() => expect(offered().modelCatalog).toHaveLength(3));
+  flush();
+
+  expect(control.thinkingLevel).toBe("ultra");
+});
+
+it.each(["switch", "failed refresh", "roster reload"])(
+  "keeps a withheld effort out of a model without effort metadata after a %s",
+  async (next) => {
+    const { control, load, request, emitCatalogChanged, stored, save } = setupRemembered();
+    const unknown = testModel("demo", "unknown", {});
+    save({ model: "demo/deep", thinkingLevel: "high" });
+    request.mockResolvedValue({
+      models: [...rememberedCatalog(["low", "high"]), ...effortModels, unknown],
+    });
+    load();
+    await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+    control.selectModel("demo/low");
+
+    control.selectModel("demo/unknown");
+    if (next === "failed refresh") {
+      const reads = request.mock.calls.length;
+      request.mockRejectedValue(new Error("refresh failed"));
+      emitCatalogChanged();
+      control.invalidate(false);
+      load();
+      await waitForFast(() => expect(request.mock.calls.length).toBeGreaterThan(reads));
+      await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    }
+    if (next === "roster reload") {
+      load();
+    }
+    flush();
+
+    expect(control.thinkingLevel).toBe("");
+    expect(stored()).toBe("high");
+  },
+);
+
 it("remembers an effort that a restricted catalog withdraws", async () => {
   const { control, load, request, emitCatalogChanged, choose, stored, save } = setupRemembered();
   const restricted = (ids: string[]) => ({

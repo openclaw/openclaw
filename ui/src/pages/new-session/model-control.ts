@@ -169,7 +169,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               } else if (this.pendingPreference) {
                 this.selected = this.pendingPreference.model ?? "";
                 this.agentRuntime = this.pendingPreference.agentRuntime;
-                this.thinkingLevel = this.pendingPreference.thinkingLevel ?? "";
+                this.thinkingLevel = this.effortWithheld
+                  ? ""
+                  : (this.pendingPreference.thinkingLevel ?? "");
                 this.fastMode = this.pendingPreference.fastMode;
                 this.cyberAccessProgram = this.pendingPreference.cyberAccessProgram;
               }
