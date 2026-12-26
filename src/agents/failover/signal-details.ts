@@ -1,5 +1,49 @@
+import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+
+const REJECTED_INPUT =
+  /\b(?:invalid (?:request|choice|value)|unsupported value|param(?:eter)? incorrect)\s*:?\s*$/iu;
+
+export function withoutRejectedInput(raw: string, depth = 0): string {
+  if (depth > 4 || !raw.includes('"') || !/supported values(?: are)?:/iu.test(raw)) {
+    return raw;
+  }
+  let text = "";
+  let offset = 0;
+  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw)) {
+    const prefix = raw.slice(offset, startIndex);
+    let value = json;
+    if (
+      REJECTED_INPUT.test(prefix) &&
+      /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(raw.slice(endIndex + 1))
+    ) {
+      const data = safeParseJson(json);
+      const record = asOptionalRecord(data);
+      if (
+        Array.isArray(data) ||
+        (record &&
+          !record.error &&
+          (record.attempts == null || typeof record.attempts === "number"))
+      ) {
+        value = "(omitted)";
+      }
+    } else {
+      const message = parseApiErrorInfo(json, "rejection")?.message;
+      if (message) {
+        const prose = withoutRejectedInput(message, depth + 1);
+        if (prose !== message) {
+          value = json.replaceAll(JSON.stringify(message), () => JSON.stringify(prose));
+        }
+      }
+    }
+    text += prefix + value;
+    offset = endIndex + 1;
+  }
+  return text + raw.slice(offset);
+}
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
 const MAX_FAILOVER_DETAIL_CHARS = 1_000;

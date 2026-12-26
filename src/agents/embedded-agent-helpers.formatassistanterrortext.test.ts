@@ -13,7 +13,11 @@ import {
   createCapturedPluginRegistration,
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+  isRateLimitAssistantError,
+} from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
@@ -22,6 +26,7 @@ import {
 import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
 import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
+import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import {
   formatBillingErrorMessage,
   getApiErrorPayloadFingerprint,
@@ -483,6 +488,85 @@ describe("formatAssistantErrorText", () => {
         );
       }
     }
+  });
+
+  it.each([
+    { statusCode: "HTTP 503" },
+    { response: { status: 429 } },
+    { status: "RESOURCE_EXHAUSTED" },
+  ])("does not treat echoed %j as a provider outage", (status) => {
+    const value = JSON.stringify({ ...status, message: "high" });
+    const message = "Invalid request: " + value + ". Supported values are: low.";
+    const detail = { param: "reasoning.effort", message };
+    const proxy = {
+      message: "Invalid request.",
+      attempts: [
+        {
+          status: 422,
+          details: {
+            error: { message: "422 Unprocessable Entity: " + JSON.stringify({ error: detail }) },
+          },
+        },
+      ],
+    };
+    for (const body of [detail, proxy]) {
+      const error = new APIError(
+        400,
+        { type: "invalid_request_error", ...body },
+        undefined,
+        new Headers(),
+      );
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      const signal = buildAssistantFailoverSignal(assistant);
+      expect(classifyAssistantFailoverReason(assistant)).toBe("format");
+      expect(isRateLimitAssistantError(assistant)).toBe(false);
+      expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
+    }
+  });
+
+  it("keeps transient markers inside rejected values separate from service errors", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(
+          "Invalid request: ",
+          "Unsupported value ",
+          "Invalid choice ",
+          "Parameter incorrect: ",
+        ),
+        fc.constantFrom("HTTP 503", "RESOURCE_EXHAUSTED", "HTTP 429", "timed out"),
+        fc.string({ maxLength: 40 }),
+        fc.boolean(),
+        (prefix, status, note, array) => {
+          const item = { status, message: 'nested ["input"] } ' + note };
+          const echoed = JSON.stringify(array ? [item] : item);
+          const base = prefix + echoed + ". Supported values are: low.";
+          const classify = (message: string) => {
+            const error = new APIError(
+              400,
+              { type: "invalid_request_error", param: "reasoning.effort", message },
+              undefined,
+              new Headers(),
+            );
+            return classifyAssistantFailoverReason(
+              makeAssistantMessageFixture(projectProviderError(error)),
+            );
+          };
+          expect(classify(base)).toBe("format");
+          expect(classify(base + " HTTP 429 Too Many Requests.")).toBe("rate_limit");
+          expect(classify(base + " HTTP 503 Service Unavailable.")).toBe("overloaded");
+        },
+      ),
+      { numRuns: 64, seed: 26122026 },
+    );
+  });
+
+  it.each([429, 503])("retains HTTP %i outside an echoed input", (status) => {
+    const message = 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.';
+    const error = new APIError(status, { message }, undefined, new Headers({ "retry-after": "2" }));
+    const assistant = makeAssistantMessageFixture(projectProviderError(error));
+    const signal = buildAssistantFailoverSignal(assistant);
+    expect(signal).toMatchObject({ status, retryAfterMs: 2_000 });
+    expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(true);
   });
 
   it("ignores retry instructions anywhere inside a rejected input", async () => {

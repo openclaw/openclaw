@@ -13,7 +13,7 @@ import {
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
-import { extractFailoverSignalDetails } from "../failover/signal-details.js";
+import { extractFailoverSignalDetails, withoutRejectedInput } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
@@ -95,7 +95,10 @@ export function resolveAssistantFailoverFacts(
   };
 }
 export function isRateLimitAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
-  return msg?.stopReason === "error" && isRateLimitErrorMessage(msg.errorMessage ?? "");
+  return (
+    msg?.stopReason === "error" &&
+    isRateLimitErrorMessage(withoutRejectedInput(msg.errorMessage ?? ""))
+  );
 }
 export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isBillingErrorMessage(msg.errorMessage ?? "");

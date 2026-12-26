@@ -56,6 +56,7 @@ import {
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
+import { withoutRejectedInput } from "./signal-details.js";
 import type {
   FailoverClassification,
   FailoverReason,
@@ -127,12 +128,13 @@ function isTransportHtmlErrorStatus(status: number | undefined): boolean {
   );
 }
 function classifyFailoverClassificationFromMessage(
-  raw: string,
+  message: string,
   provider?: string,
   errorType?: string,
   status?: number,
   requestBodyTooLarge = false,
 ): FailoverClassification | null {
+  const raw = withoutRejectedInput(message);
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }

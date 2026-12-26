@@ -26,6 +26,7 @@ import {
   isTooManyConcurrentRequestsErrorMessage,
   MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
+import { withoutRejectedInput } from "./signal-details.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
 type RateLimitWindow =
@@ -73,19 +74,21 @@ function hasTransientRetryEvidence(
   signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">,
 ): boolean {
   const status = resolveRetrySignalStatus(signal);
+  const message = withoutRejectedInput(signal.message ?? "");
+  const details = signal.details?.map((detail) => withoutRejectedInput(detail));
   const wrappedStatus =
-    extractAuthWrappedTransientHttpStatus(signal.message) ??
-    signal.details?.reduce<number | undefined>(
+    extractAuthWrappedTransientHttpStatus(message) ??
+    details?.reduce<number | undefined>(
       (found, detail) => found ?? extractAuthWrappedTransientHttpStatus(detail),
       undefined,
     );
   return (
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
     (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
-    INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||
-    MALFORMED_SSE_MESSAGE_RE.test(signal.message ?? "") ||
-    TRANSIENT_RETRY_EVIDENCE_RE.test(signal.message ?? "") ||
-    Boolean(signal.details?.some(isTooManyConcurrentRequestsErrorMessage)) ||
+    INCOMPLETE_ASSISTANT_STREAM_RE.test(message) ||
+    MALFORMED_SSE_MESSAGE_RE.test(message) ||
+    TRANSIENT_RETRY_EVIDENCE_RE.test(message) ||
+    Boolean(details?.some(isTooManyConcurrentRequestsErrorMessage)) ||
     isTransientNetworkError({ code: signal.code })
   );
 }
