@@ -1646,6 +1646,39 @@ describe("sidebar projection memo", () => {
     expect(sessions.refresh).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { savedGrouping: "none", grouping: "category", visible: 30, first: 15, more: 30 },
+    { savedGrouping: "category", grouping: "none", visible: 45, first: 30, more: 45 },
+  ] as const)(
+    "starts an open page cached under $savedGrouping at the first page of $grouping",
+    async ({ savedGrouping, grouping, visible, first, more }) => {
+      const rows = Array.from({ length: visible }, (_, index) => session(`row-${index}`));
+      const mounted = await mount(rows);
+      const { sidebar } = mounted;
+      const buttons = () => sidebar.querySelectorAll(".sidebar-session-pagination__button");
+      setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, grouping);
+      const owner = await restoreCachedRows(
+        mounted,
+        rows,
+        {
+          totalRowCount: 60,
+          visibleRowCount: visible,
+          visibleLimit: visible,
+          collapsedVisibleRowCount: savedGrouping === "none" ? 30 : 15,
+        },
+        savedGrouping,
+      );
+      const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+      expect(owner.sidebarSnapshot).not.toBeNull();
+      expect(shown()).toBe(first);
+      await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+      (buttons()[0] as HTMLButtonElement).click();
+      await settleLitElement(sidebar);
+      expect(shown()).toBe(more);
+      expect(buttons()).toHaveLength(2);
+    },
+  );
+
   it("does not page the live Other for a flat list cached without grouping", async () => {
     const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
     const mounted = await mount(rows.slice(0, 5));

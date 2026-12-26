@@ -357,7 +357,7 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
   };
 }
 
-/** Pages open cached sections: those saved closed, and those whose limit changed since. */
+/** Pages open cached sections saved closed or under another grouping, or whose limit changed. */
 export function pageSnapshotNavigation(
   saved: ReturnType<typeof restoreSnapshotNavigation>,
   collapsedSections: ReadonlySet<string>,
@@ -383,7 +383,7 @@ export function pageSnapshotNavigation(
     if (
       section.id === "work" ||
       isSidebarSectionCollapsed(section, collapsedSections) ||
-      (section.visibleRowCount > 0 && limit === undefined)
+      (section.visibleRowCount > 0 && limit === undefined && initialLimit === undefined)
     ) {
       return section;
     }
