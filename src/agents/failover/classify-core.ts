@@ -455,7 +455,7 @@ function isStructuredServerErrorMessage(raw: string): boolean {
 }
 
 function isCliSessionExpiredErrorMessage(raw: string): boolean {
-  return /\b(?:session (?:not found|does not exist|expired|invalid)|conversation (?:not found|does not exist|expired|invalid)|no conversation found|no previous sessions found|no such session|invalid session|(?:session|conversation) id not found)\b/.test(
+  return /\b(?:session (?:not found|does not exist|expired|invalid)|conversation (?:not found|does not exist|expired|invalid)|no conversation found|no previous sessions found for this project|no such session|invalid session|(?:session|conversation) id not found)\b/.test(
     normalizeLowercaseStringOrEmpty(raw),
   );
 }
