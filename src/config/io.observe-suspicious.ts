@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { unsetConfigValueAtPath } from "./config-paths.js";
 import { INCLUDE_KEY } from "./includes.js";
 import { runConfigIoAsync, runConfigIoSync, type ConfigIoOperation } from "./io.effects.js";
+import { AUTO_MANAGED_CONFIG_META_PATHS } from "./io.meta.js";
 import { readConfigBaselineContent } from "./io.observe-state.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 
@@ -65,12 +67,42 @@ function retainsListItems(before: readonly unknown[], after: readonly unknown[])
   return true;
 }
 
-function retainsSettings(before: unknown, after: unknown, root = true): boolean {
+// A ConfigMap can omit writer stamps. Compare the same settings for both
+// key retention and size, without stripping user-owned migration progress.
+function comparisonSettings(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { $schema: _schema, ...settings } = value;
+  if (isRecord(settings.meta)) {
+    const meta = structuredClone(settings.meta);
+    settings.meta = meta;
+    for (const path of AUTO_MANAGED_CONFIG_META_PATHS) {
+      unsetConfigValueAtPath(settings, [...path]);
+    }
+    if (isRecord(meta.migrations) && Object.keys(meta.migrations).length === 0) {
+      delete meta.migrations;
+    }
+    if (Object.keys(meta).length === 0) {
+      delete settings.meta;
+    }
+  }
+  return settings;
+}
+
+function retainsSettings(before: unknown, after: unknown): boolean {
   if (Array.isArray(before)) {
     return Array.isArray(after) && before.length <= after.length && retainsListItems(before, after);
   }
   if (!isRecord(before)) {
-    return true;
+    // An empty object or blank string can clear a setting even when its key survives.
+    return (
+      before === after ||
+      before === null ||
+      (after != null &&
+        typeof after !== "object" &&
+        (typeof after !== "string" || after.trim() !== ""))
+    );
   }
   if (!isRecord(after) || !isDeepStrictEqual(before[INCLUDE_KEY], after[INCLUDE_KEY])) {
     return false;
@@ -78,8 +110,7 @@ function retainsSettings(before: unknown, after: unknown, root = true): boolean 
   return Object.keys(before).every(
     (key) =>
       key === INCLUDE_KEY ||
-      (root && (key === "meta" || key === "$schema")) ||
-      (Object.hasOwn(after, key) && retainsSettings(before[key], after[key], false)),
+      (Object.hasOwn(after, key) && retainsSettings(before[key], after[key])),
   );
 }
 
@@ -106,14 +137,17 @@ export function createConfigObservationCheck(
     const reasons = resolveConfigShapeAnomalies(baseline, params);
     const shrank = baseline.bytes >= 512 && params.bytes < Math.floor(baseline.bytes * 0.5);
     if (shrank || inherited) {
-      const before =
+      const before = comparisonSettings(
         params.valid && baseline.hash
           ? yield* readConfigBaselineContent(deps, configPath, baseline.hash)
-          : null;
+          : null,
+      );
+      const after = before && comparisonSettings(params.parsed);
       if (
-        before === null ||
-        !retainsSettings(before, params.parsed) ||
-        Buffer.byteLength(JSON.stringify(params.parsed), "utf8") <
+        !before ||
+        !after ||
+        !retainsSettings(before, after) ||
+        Buffer.byteLength(JSON.stringify(after), "utf8") <
           Math.floor(Buffer.byteLength(JSON.stringify(before), "utf8") * 0.5)
       ) {
         reasons.unshift(

@@ -33,6 +33,7 @@ import {
   restoreConfigHealthBaselineForRolledBackWrite,
 } from "./io.observe.js";
 import { hashConfigRaw, normalizeConfigIoDeps } from "./io.read-helpers.js";
+import { resolveAgentModelPrimaryValue } from "./model-input.js";
 import { createSnapshot } from "./mutate.test-support.js";
 import { withTempHomeConfig } from "./test-helpers.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
@@ -486,6 +487,64 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
+  it.each([
+    { change: "writer version", migrations: undefined, accepted: true },
+    { change: "writer migration", migrations: { modelPolicyAllowlist: true }, accepted: true },
+    { change: "webhook migration", migrations: { webhookListeners: true }, accepted: false },
+  ])(
+    "compares compact settings without optional writer metadata ($change)",
+    async ({ migrations, accepted }) => {
+      const { configPath, io } = acceptedWriteFixture();
+      const gateway = { mode: "local" };
+      const config = { gateway, meta: { lastTouchedVersion: "2026.12.21", migrations } };
+      const verbose = JSON.stringify(config, null, 2).padEnd(798);
+      const compact = JSON.stringify({ gateway });
+      expect(Buffer.byteLength(compact)).toBeLessThan(
+        Buffer.byteLength(JSON.stringify(config)) / 2,
+      );
+      fs.writeFileSync(configPath, verbose);
+      await promoteCurrent(io);
+
+      fs.writeFileSync(configPath, compact);
+      const source = await io.readConfigFileSnapshot();
+      expect(source.valid).toBe(true);
+      await expectPromotion(io, source, accepted);
+      await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
+    },
+  );
+
+  it.each([
+    { model: {}, primary: undefined },
+    { model: { primary: " " }, primary: undefined },
+    { model: "", primary: undefined },
+    { model: "local-fixture/next", primary: "local-fixture/next" },
+  ])(
+    "retains the recovery copy if compaction clears the model ($model)",
+    async ({ model, primary }) => {
+      const { configPath, io } = acceptedWriteFixture();
+      const config = verboseConfig();
+      const verbose = JSON.stringify(
+        { ...config, agents: { defaults: { model: "local-fixture/chat" } } },
+        null,
+        10,
+      );
+      fs.writeFileSync(configPath, verbose);
+      const original = await promoteCurrent(io);
+      expect(resolveAgentModelPrimaryValue(original.config.agents?.defaults?.model)).toBe(
+        "local-fixture/chat",
+      );
+
+      const compact = JSON.stringify({ ...config, agents: { defaults: { model } } });
+      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+      fs.writeFileSync(configPath, compact);
+      const source = await io.readConfigFileSnapshot();
+      expect(source.valid).toBe(true);
+      expect(resolveAgentModelPrimaryValue(source.config.agents?.defaults?.model)).toBe(primary);
+      await expectPromotion(io, source, primary !== undefined);
+      await expectRaw(`${configPath}.last-good`, primary ? compact : verbose);
+    },
+  );
+
   it.each(["section", "nested setting", "array item", "duplicate", "metadata only"] as const)(
     "checks for dropped settings on a valid compact rewrite (%s)",
     async (change) => {
@@ -563,10 +622,14 @@ describe("last-known-good promotion after accepted writes", () => {
     { change: "compact", accepted: true },
     { change: "reformatted", accepted: true },
     { change: "lost entry", accepted: false },
+    { change: "lost entry after rotation", accepted: false, rotation: 1 },
     { change: "unmatched copy", accepted: false },
+    { change: "rotated once", accepted: true, rotation: 1 },
+    { change: "last retained copy", accepted: true, rotation: 4 },
+    { change: "outside rotation", accepted: false, rotation: 5 },
   ])(
     "rechecks an inherited warning after an older writer's edit ($change)",
-    async ({ change, accepted }) => {
+    async ({ change, accepted, rotation }) => {
       const { configPath, env, io, root } = acceptedWriteFixture();
       const config = verboseConfig();
       const verbose = JSON.stringify(config, null, 10);
@@ -575,7 +638,7 @@ describe("last-known-good promotion after accepted writes", () => {
       const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
       const health = () => readConfigHealthStateFromStore(deps).entries?.[configPath];
       expect(health()?.lastKnownGood?.hash).toBe(hashConfigRaw(verbose));
-      if (change === "lost entry") {
+      if (change.startsWith("lost entry")) {
         config.channels.telegram.allowFrom.pop();
       }
       const edited = JSON.stringify(
@@ -585,7 +648,11 @@ describe("last-known-good promotion after accepted writes", () => {
       );
       expect(Buffer.byteLength(edited) < Buffer.byteLength(verbose) / 2).toBe(change === "compact");
       fs.writeFileSync(configPath, edited);
-      const copy = change === "unmatched copy" ? `${verbose}\n` : verbose;
+      if (rotation) {
+        fs.writeFileSync(`${configPath}.bak`, JSON.stringify(config));
+        fs.writeFileSync(`${configPath}.bak.${rotation}`, verbose);
+      }
+      const copy = change === "unmatched copy" || rotation ? `${verbose}\n` : verbose;
       if (copy !== verbose) {
         fs.writeFileSync(`${configPath}.last-good`, copy);
       }

@@ -1,5 +1,6 @@
 import type fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { CONFIG_BACKUP_COUNT } from "./backup-rotation.js";
 import { resolveConfigIoEffect, type ConfigIoOperation } from "./io.effects.js";
 import type {
   ConfigHealthEntry,
@@ -25,12 +26,19 @@ export function readConfigHealthEntry(
   return isRecord(entry) ? entry : {};
 }
 
+// A previous writer may have rotated the only matching copy. These files
+// provide comparison bytes only, never a replacement recovery target.
+const baselineSuffixes = [
+  ".last-good",
+  ...Array.from({ length: CONFIG_BACKUP_COUNT }, (_, i) => (i === 0 ? ".bak" : `.bak.${i}`)),
+];
+
 export function* readConfigBaselineContent(
   deps: ConfigFingerprintDeps,
   configPath: string,
   hash: string,
 ): ConfigIoOperation<Record<string, unknown> | null> {
-  for (const suffix of [".last-good", ".bak"]) {
+  for (const suffix of baselineSuffixes) {
     try {
       const file = `${configPath}${suffix}`;
       const raw = yield* resolveConfigIoEffect({
