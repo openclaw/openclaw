@@ -52,13 +52,13 @@ export const sessionTitleRequests = {
     );
     const owner = { request, started: creating.delete(key) };
     pending.set(key, owner);
-    const settle = () => {
+    const settle = (persisted: boolean) => {
       pending.delete(key);
-      if (owner.started) {
+      if (owner.started || persisted) {
         onStateChanged?.();
       }
     };
-    void request.then(settle, settle);
+    void request.then(settle, () => settle(false));
     return request;
   },
 };
