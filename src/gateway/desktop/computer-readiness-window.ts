@@ -11,10 +11,11 @@ export function markerBits(field: string) {
 
 function markerImage(field: string) {
   const tiles = "C" + markerBits(field) + "C";
-  const width = tiles.length * 9;
+  const tileWidth = 16;
+  const width = tiles.length * tileWidth;
   const pixels = new Uint8Array(width * 22 * 4).fill(255);
   for (let i = 0; i < pixels.length; i += 4) {
-    const tile = tiles[Math.floor(((i / 4) % width) / 9)];
+    const tile = tiles[Math.floor(((i / 4) % width) / tileWidth)];
     if (tile !== "0") {
       pixels.fill(0, i, i + (tile === "C" ? 1 : 3));
     }
@@ -113,6 +114,7 @@ $marker = New-Object Windows.Forms.PictureBox
 $marker.Top = 80
 $marker.SizeMode = 'AutoSize'
 $marker.Image = [Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($fixture.marker)))
+$form.ClientSize = [Drawing.Size]::new($marker.Image.Width, $form.ClientSize.Height)
 $form.Controls.AddRange(@($cancel, $field, $marker))
 $form.ActiveControl = $cancel
 $form.Add_Shown({if ($cancel.Focused) { [Console]::WriteLine('ready') }})
@@ -154,9 +156,10 @@ function run(args) {
   const cancel = alert.addButtonWithTitle('Cancel')
   const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 26))
   field.setAccessibilityLabel(args[1])
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 60))
-  const marker = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 36, 234, 22))
-  marker.image = $.NSImage.alloc.initWithData($.NSData.alloc.initWithBase64EncodedStringOptions(args[2], 0))
+  const image = $.NSImage.alloc.initWithData($.NSData.alloc.initWithBase64EncodedStringOptions(args[2], 0))
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, image.size.width, 60))
+  const marker = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 36, image.size.width, 22))
+  marker.image = image
   view.addSubview(marker)
   view.addSubview(field)
   alert.accessoryView = view
