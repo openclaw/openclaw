@@ -68,6 +68,11 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOrig
   ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
   readSessionEntryReadOnlyInWorker,
 }));
+const loadProviderScopedThinkingCatalog = vi.hoisted(() => vi.fn());
+vi.mock("../model-catalog.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../model-catalog.runtime.js")>()),
+  loadProviderScopedThinkingCatalog,
+}));
 const transcriptRecorder = vi.hoisted(() => ({
   noteToolResultTaint: vi.fn(),
   noteToolEvent: vi.fn(),
@@ -118,6 +123,10 @@ function cliRunResult(meta: Partial<EmbeddedAgentRunResult["meta"]> = {}): Embed
   } as EmbeddedAgentRunResult;
 }
 
+const sonnetFork = (provider: string) => ({
+  modelRef: { provider, model: "claude-sonnet-5-5" },
+  ownOutputLimit: false,
+});
 const runDispatch = (overrides: Partial<CliDispatchParams> = {}) =>
   runEmbeddedAgentViaCliBackendIfEligible(baseRunParams(overrides));
 const profiles = {
@@ -158,6 +167,7 @@ beforeEach(() => {
   resolveCliRuntimeExecutionProvider.mockReturnValue(undefined);
   retireSessionMcpRuntime.mockResolvedValue(true);
   runCliAgent.mockResolvedValue(cliRunResult());
+  loadProviderScopedThinkingCatalog.mockReset().mockResolvedValue([]);
   transcriptRecorder.noteToolEvent.mockReset();
   transcriptRecorder.noteAssistantText.mockReset();
   transcriptRecorder.flushAssistantSnapshot.mockReset();
@@ -487,9 +497,60 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     ["a raw model run", { modelRun: true }],
     ["a plugin tool grant", { runtimePluginToolGrant: { pluginId: "p", toolNames: ["p_note"] } }],
     ["a caller output cap", { streamParams: { maxTokens: 512 } }],
+    ["a message-tool-only reply", { sourceReplyDeliveryMode: "message_tool_only" }],
+    ["a run without the dispatch opt-in", { cliBackendDispatch: undefined }],
+    ["a provider without a CLI backend", { provider: "proxy" }],
   ] as const)("refuses dispatch for %s", async (_label, overrides) => {
-    expect(await runDispatch(overrides as Partial<CliDispatchParams>)).toBeUndefined();
+    const run = {
+      sessionForkRequest: { ...sonnetFork("anthropic"), ownOutputLimit: true },
+      ...overrides,
+    } as Partial<CliDispatchParams>;
+    expect(await runDispatch(run)).toBeUndefined();
+    expect(run.thinkLevel).toBeUndefined();
+    expect(loadProviderScopedThinkingCatalog).not.toHaveBeenCalled();
     expect(runCliAgent).not.toHaveBeenCalled();
+  });
+
+  it.each(["api-key", "mixed", "aws-sdk"])(
+    "leaves a fork's level unset for %s auth",
+    async (mode) => {
+      resolveModelAuthMode.mockReturnValue(mode);
+      expect(await runDispatch({ sessionForkRequest: sonnetFork("anthropic") })).toBeUndefined();
+      expect(loadProviderScopedThinkingCatalog).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { name: "the model default", expected: "high" },
+    { name: "a level the native menu offers", menu: { high: null }, expected: "medium" },
+    { name: "its ref's setting", levels: true, expected: "low" },
+    { name: "a legacy ref's setting", ref: "claude-cli", levels: true, expected: "max" },
+    { name: "the session's level", levels: true, session: "xhigh" as const, expected: "xhigh" },
+    { name: "no level outside a fork", levels: true, ref: null, expected: undefined },
+  ])("runs a dispatched fork at $name", async ({ menu, levels, ref, session, expected }) => {
+    const model = "claude-sonnet-5-5";
+    loadProviderScopedThinkingCatalog.mockImplementation(async ({ provider }) => [
+      { provider, id: model, name: model, reasoning: true, thinkingLevelMap: menu },
+    ]);
+    await runDispatch({
+      agentId: "main",
+      model,
+      thinkLevel: session,
+      sessionForkRequest: ref === null ? undefined : sonnetFork(ref ?? "anthropic"),
+      config: {
+        agents: {
+          defaults: {
+            models: levels
+              ? {
+                  [`anthropic/${model}`]: { params: { thinking: "low" } },
+                  [`claude-cli/${model}`]: { params: { thinking: "max" } },
+                }
+              : {},
+          },
+        },
+      },
+    });
+    expect(runCliAgent.mock.calls[0]?.[0].thinkLevel).toBe(expected);
   });
 
   it("runs a session fork on the subscription CLI under its source session's policy", async () => {
@@ -581,9 +642,11 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         toolsAllow: undefined,
         toolExecutionAllow: ["read"],
         requestedRouteResolution: "resolved",
+        thinkLevel: "low",
       });
       const cliParams = runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
       expect(cliParams.requesterModel).toEqual({ provider: "anthropic", model: "claude-opus-4-8" });
+      expect(cliParams.thinkLevel).toBe("low");
       if (!sameNativeSession || !nativeFileExists) {
         expect(cliParams.controlOperation).toBeUndefined();
         expect(cliParams.cliSessionId).toBeUndefined();
