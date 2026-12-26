@@ -203,7 +203,10 @@ describe("renderChatComposer controls", () => {
     ["empty", { draft: "", getPendingAttachmentReads: () => 2 }],
     ["whitespace", { draft: "  " }],
     ["text", { draft: "Correction" }],
-    ["mixed", { attachments: [{ id: "ready", mimeType: "image/png", fileName: "ready.png" }] }],
+    [
+      "mixed",
+      activeRun({ attachments: [{ id: "ready", mimeType: "image/png", fileName: "ready.png" }] }),
+    ],
   ] as const)("pending %s shows preparation until Stop or the read ends", (_, overrides) => {
     const { container, props } = renderComposer(
       activeRun({ pendingAttachmentReads: 1, ...overrides }),
@@ -247,7 +250,7 @@ describe("renderChatComposer controls", () => {
     });
     if (mode === "dictation") {
       const dictation = getChatComposerState(props.paneId).dictation;
-      assert.isDefined(dictation);
+      assert.isOk(dictation);
       vi.spyOn(dictation, "active", "get").mockReturnValue(true);
     }
     for (const phase of ["offer", "compressing"] as const) {
