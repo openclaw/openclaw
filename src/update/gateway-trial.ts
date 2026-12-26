@@ -120,14 +120,14 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
             { mode: "tools" },
           );
         }
-        const completed = step.status === "completed";
         step.settlePluginConvergence =
-          completed && pluginIds.length === 0 && pluginConvergenceSettled(result.plugins);
+          step.status === "completed" &&
+          pluginIds.length === 0 &&
+          pluginConvergenceSettled(result.plugins);
         getAsyncWorkSignal()?.throwIfAborted();
-        const failed = listFailedPluginIds().filter((id) => !pluginIds.includes(id));
-        if (completed && failed.length > 0) {
+        if (step.settlePluginConvergence && listFailedPluginIds().length > 0) {
           action = "load";
-          pluginIds = failed;
+          pluginIds = listFailedPluginIds();
           throw new Error(`Plugins not loaded: ${pluginIds.join(", ")}.`);
         }
         step.endedAtMs = Date.now();
