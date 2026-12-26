@@ -121,7 +121,7 @@ export async function readSessionCommunicationLineage(
     }
     if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
       throw new Error(
-        `Session ${child.sessionKey} cannot exchange messages: the session that created it was deleted or replaced. Create a new session to continue.`,
+        `Session ${endpoint.sessionKey} cannot exchange messages: a session it was created from was deleted or replaced. Create a new session to continue.`,
       );
     }
     if (options.includeScheduled && (policyChild !== child || scope.runId || !spawner)) {

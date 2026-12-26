@@ -676,7 +676,7 @@ describe("sessions_send communication boundary", () => {
             parentSessionId: previousSessionId ?? "missing-original",
           }),
         ),
-        "Session agent:main:child cannot exchange messages: the session that created it was deleted or replaced.",
+        "Session agent:main:child cannot exchange messages: a session it was created from was deleted or replaced.",
       );
     },
   );
@@ -709,7 +709,7 @@ describe("sessions_send communication boundary", () => {
       orphaned.callGateway.mockClear();
       await denied(
         orphaned,
-        "Session agent:main:first cannot exchange messages: the session that created it was deleted or replaced.",
+        "Session agent:main:second cannot exchange messages: a session it was created from was deleted or replaced.",
       );
     },
   );
