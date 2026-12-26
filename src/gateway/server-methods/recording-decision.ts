@@ -8,7 +8,7 @@ import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
-import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
+import { findModelInCatalog, findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
@@ -42,10 +42,11 @@ import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection
 import { preparedRecordingCatalog } from "./models-list-context.js";
 
 type Recording = NonNullable<ModelsListResult["recording"]>;
-type Target = ChatMetadataReadParams["turnModel"];
-type Decision = { recording: Recording; target?: Target; pending?: boolean };
+type Choice = ModelsListResult["models"][number];
+type Decision = { recording: Recording; currentModel?: Choice; pending?: boolean };
 
 export function recordingDecision(input: {
+  present: (row: Choice) => Choice | undefined;
   waiting?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
@@ -144,8 +145,25 @@ export function recordingDecision(input: {
         ? { cfg, provider }
         : undefined,
     );
-  const pinnedRuntime = runtimeFor(requested.provider, requested.model);
-  unavailable.target = { ...requested, pinnedRuntime };
+  const select = (ref: typeof requested) => {
+    let row = findSelectedCatalogEntry({ catalog: catalog.models, ...ref });
+    const bindings = facts?.projector.cliRuntimeBindings;
+    const cli = row ? undefined : bindings?.find((item) => item.runtime === ref.provider);
+    if (cli) {
+      row = findModelInCatalog(catalog.models, cli.provider, ref.model);
+    }
+    const runtime = cli?.runtime ?? runtimeFor(ref.provider, ref.model);
+    if (!row || !runtime || isDefaultAgentRuntimeId(runtime) || row.agentRuntime?.id === runtime) {
+      return row;
+    }
+    const match = row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
+    if (match) {
+      const { id, provider, name, alias, tags, providerName, providerIcon } = row;
+      return { id, provider, name, alias, tags, providerName, providerIcon, ...match };
+    }
+    return !cli && session && facts ? input.present(facts.project(row, runtime)) : undefined;
+  };
+  unavailable.currentModel = select(requested);
   if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {
     return unavailable;
   }
@@ -180,12 +198,10 @@ export function recordingDecision(input: {
     return unavailable;
   }
   const { provider, model } = attempt;
-  const row = findSelectedCatalogEntry({ catalog: catalog.models, provider, model });
-  const runtime = runtimeFor(provider, model);
   const choice =
-    isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
-      ? row
-      : row?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
+    provider === requested.provider && model === requested.model
+      ? unavailable.currentModel
+      : select(attempt);
   const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
   if (!choice || !supportsRecordingRuntime(runtimeId)) {
     return unavailable;

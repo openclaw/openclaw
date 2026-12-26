@@ -26,6 +26,7 @@ import {
   requestModelsList,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
+import { prepareChatComposerMetadata } from "./models-list-session.js";
 
 function modelEntry(
   provider: string,
@@ -529,16 +530,18 @@ it.each([true, false])(
           ],
           recording: { supported: audio },
         });
-        const probeFallback = { provider, model: host.id };
-        const direct = { ...probeFallback, pinnedRuntime: "openclaw" };
+        const turnModel = { provider, model: host.id };
         const sessionEntry = { agentRuntimeOverride: "openclaw", providerOverride: provider };
-        const scope = { agentId: "main", sessionKey: "agent:main:saved", sessionEntry };
-        const expected = { agentRuntime: { id: "openclaw" }, input: host.input };
-        for (const turnModel of [direct, { provider, model: "probe", probeFallback }]) {
-          const readScope = { ...scope, turnModel };
-          const { read } = await prepareModelsListResult({ ...params, readScope });
-          expect(read().models[0]).toMatchObject(expected);
-        }
+        const sessionKey = "agent:main:saved";
+        const readScope = { agentId: "main", sessionKey, turnModel, sessionEntry };
+        const saved = await prepareModelsListResult({ ...params, readScope });
+        const active = { agentRuntime: { id: "openclaw" }, input: host.input };
+        const agentRuntime = { id: nativeRuntime };
+        expect(saved.read().models[0]).toMatchObject({ agentRuntime, runtimeChoices: [active] });
+        context.readPreparedModelsList = async () => saved.read();
+        const options = { context, client: null };
+        const read = await prepareChatComposerMetadata(options, readScope, () => {});
+        expect(read(cfg).currentModel).toMatchObject(active);
       },
       { agentEnv: "main" },
     );

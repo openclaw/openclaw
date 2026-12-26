@@ -179,7 +179,6 @@ function prepareDefaultModelPickerRuntimes(
 export function prepareModelPickerRuntimeProjection(
   params: PickerRuntimeProjectionInput & {
     agentId: string;
-    pinnedRuntime?: string;
     requestedRuntimes?: readonly string[];
     defaultRuntimes?: readonly string[];
     previewDefaultBase: boolean;
@@ -193,7 +192,6 @@ export function prepareModelPickerRuntimeProjection(
     agentId,
     entry,
     variants,
-    pinnedRuntime,
     requestedRuntimes,
     defaultRuntimes,
     decisions,
@@ -211,8 +209,8 @@ export function prepareModelPickerRuntimeProjection(
           resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
         }).runtime
       : undefined;
-  const baseRuntime = !pinnedRuntime && requestedRuntimes?.length ? scopedRuntime : undefined;
-  const preparedHost = decisions.evaluateEntry(entry, variants, pinnedRuntime ?? baseRuntime);
+  const baseRuntime = requestedRuntimes?.length ? scopedRuntime : undefined;
+  const preparedHost = decisions.evaluateEntry(entry, variants, baseRuntime);
   const host = baseRuntime ? { ...preparedHost, requestedRuntimeId: undefined } : preparedHost;
   const readScoped = requestedRuntimes?.length
     ? prepareModelPickerRuntimeChoices({

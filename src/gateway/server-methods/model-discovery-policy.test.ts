@@ -168,7 +168,7 @@ describe("operator model discovery at registered reads", () => {
       await state.writeConfig(f.cfg);
       setRuntimeConfigSnapshot(f.cfg);
       const native = source === "native";
-      const runtime = source === "alternate" ? "openclaw" : undefined;
+      const runtime = source === "alternate" || source === "auto" ? "openclaw" : undefined;
       using ownership = vi.spyOn(sessionRuntime, "readSessionRuntimeOwnershipAsync");
       if (native) {
         const modelRef = { provider: "example", model: "custom" };
@@ -187,7 +187,7 @@ describe("operator model discovery at registered reads", () => {
         modelOverrideFallbackOriginModel: source === "auto" ? "restricted-model" : undefined,
       });
       const voice: ModelsListResult["models"][number] = { ...primary, id: "custom", name: "Voice" };
-      if (source === "alternate") {
+      if (runtime) {
         voice.available = false;
         voice.agentRuntime = { id: "other", source: "model" };
         const agentRuntime = { id: "openclaw", source: "model" } as const;
@@ -197,9 +197,9 @@ describe("operator model discovery at registered reads", () => {
       }
       const accountSelection = { kind: "automatic", label: "Automatic" } as const;
       f.context.readPreparedModelsList = async ({ readScope }) => {
-        expect(readScope?.turnModel?.pinnedRuntime).toBe(runtime);
+        expect(readScope?.sessionEntry?.agentRuntimeOverride).toBe(runtime);
         if (native) {
-          expect(readScope?.turnModel).toEqual({ provider: "example", model: "custom" });
+          expect(readScope?.sessionEntry?.modelOverride).toBe("primary");
         }
         if (source === "auto") {
           const probe = { model: "restricted-model", probeFallback: { model: "custom" } };

@@ -1,8 +1,7 @@
 import type { ChatComposerMetadataResult } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
-import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
-import { findModelInCatalog, findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { ensureGatewayPreparedModelRuntimeReady } from "../../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -27,41 +26,21 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 export async function prepareSessionModelsList({
   context,
   client,
-  request: input,
+  request,
   authority,
-  recovery,
+  retained,
   audioInput,
   publicationScope,
   assertCurrent,
 }: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
   request: PreparedModelsListRequest;
   authority?: AdmittedRunOperatorAuthority;
-  recovery?: Promise<void>;
+  retained?: ModelsListResult;
   audioInput?: "file" | "clip" | "legacy";
   publicationScope: ChatMetadataReadParams;
   assertCurrent: () => void;
 }) {
-  const { agentId, params, readScope } = input;
-  const config = context.getRuntimeConfig();
-  const runtimeOwnership =
-    readScope && params.view !== "provider-config"
-      ? await readSessionRuntimeOwnershipAsync({ ...readScope, config, assertCurrent })
-      : undefined;
-  const modelRef = runtimeOwnership ? runtimeOwnership.modelRef : readScope?.turnModel;
-  const changed = readScope?.turnModel?.replacedOverride ? modelRef : undefined;
-  const route = changed && { cfg: config, provider: changed.provider };
-  const pinnedRuntime = modelRef && resolveSessionCatalogRuntime(readScope?.sessionEntry, route);
-  const scope: ChatMetadataReadParams | undefined =
-    readScope && modelRef ? { ...readScope, turnModel: { ...modelRef, pinnedRuntime } } : readScope;
-  const request = scope === readScope ? input : { ...input, readScope: scope };
-  const retained =
-    recovery && !params.refresh
-      ? await context.readPreparedModelsList?.(request, { retainedOnly: true })
-      : undefined;
-  if (recovery && !retained) {
-    await recovery;
-    assertCurrent();
-  }
+  const { agentId, params, readScope: scope } = request;
   const prepared =
     retained ??
     (params.refresh !== true ? await context.readPreparedModelsList?.(request) : undefined);
@@ -82,7 +61,26 @@ export async function prepareSessionModelsList({
     )
       ? await context.loadGatewayModelCatalogSnapshot?.({ agentId, readOnly: true })
       : undefined;
+  const runtimeOwnership =
+    scope && params.view !== "provider-config"
+      ? await readSessionRuntimeOwnershipAsync({
+          ...scope,
+          config: context.getRuntimeConfig(),
+          assertCurrent,
+        })
+      : undefined;
   return (currentConfig: OpenClawConfig) => {
+    const native = runtimeOwnership?.modelRef;
+    const runtime = native && resolveSessionCatalogRuntime(scope?.sessionEntry);
+    const prepare = preparedRecordingCatalog.get(result.models)?.project;
+    const rows =
+      native && runtime && prepare
+        ? result.models.map((row) =>
+            row.provider === native.provider && row.id === native.model
+              ? prepare(row, runtime)
+              : row,
+          )
+        : result.models;
     const projected =
       params.view !== "provider-config"
         ? {
@@ -98,7 +96,7 @@ export async function prepareSessionModelsList({
               : {}),
             models: projectSessionModelCatalog(
               scope ?? { agentId },
-              result.models,
+              rows,
               currentConfig,
               runtimeOwnership,
             ),
@@ -126,20 +124,28 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
-      const { recording, target, pending } = recordingDecision({
+      const { recording, currentModel, pending } = recordingDecision({
+        present: (row) => {
+          const models = projectSessionModelCatalog(
+            scope ?? { agentId },
+            [row],
+            currentConfig,
+            runtimeOwnership,
+          );
+          return (policy ? policy.catalog({ models }).models : models)[0];
+        },
         waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,
         agentId,
-        scope,
+        scope: native && scope ? { ...scope, turnModel: native } : scope,
         draft: params.sessionKey ? undefined : params.recordingTarget,
         operatorModelPolicy: presentation?.modelPolicy,
         result,
         catalog,
       });
-      const bindings = preparedRecordingCatalog.get(result.models)?.projector.cliRuntimeBindings;
       const models = { ...catalog, recording };
-      return { catalog: models, restricted: Boolean(policy), target, pending, bindings };
+      return { catalog: models, restricted: Boolean(policy), currentModel, pending };
     }
     return { catalog, restricted: Boolean(policy) };
   };
@@ -155,32 +161,26 @@ export async function prepareChatComposerMetadata(
   const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId });
   void recovery.catch(() => undefined);
   const params = { agentId, sessionKey, view: "configured", preparedOnly: true } as const;
+  const request = { agentId, requesterProfileId, readScope, includeManualSelection: true, params };
+  const retained = await context.readPreparedModelsList?.(request, { retainedOnly: true });
+  if (!retained) {
+    await recovery;
+    assertCurrent();
+  }
   const read = await prepareSessionModelsList({
     context,
     client,
-    recovery,
-    request: { agentId, requesterProfileId, readScope, includeManualSelection: true, params },
+    retained,
+    request,
     publicationScope: readScope,
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, target, bindings, pending } = read(cfg);
+    const { catalog, currentModel: row, pending } = read(cfg);
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
     const locked = readScope.sessionEntry?.modelSelectionLocked;
-    let row = target && findSelectedCatalogEntry({ catalog: models, ...target });
-    const cli = row ? undefined : bindings?.find((binding) => binding.runtime === target?.provider);
-    if (cli && target) {
-      row = findModelInCatalog(models, cli.provider, target.model);
-    }
-    const runtime = cli?.runtime ?? target?.pinnedRuntime;
-    const base = row?.agentRuntime?.id ?? "openclaw";
-    if (row && !isDefaultAgentRuntimeId(runtime) && base !== runtime) {
-      const match = row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
-      const { id, provider, name, alias, tags, providerName, providerIcon } = row;
-      row = match && { id, provider, name, alias, tags, providerName, providerIcon, ...match };
-    }
     const active = row && projectModelFastModeCatalog({ models: [row] }, client);
     return {
       currentModel: (active && projectModelsProviderPresentation(active, cfg).models[0]) ?? null,

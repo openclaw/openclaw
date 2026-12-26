@@ -1,4 +1,5 @@
 import type {
+  ModelChoice,
   ModelsListResult,
   ModelsListParams,
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
@@ -65,5 +66,9 @@ export type PreparedModelsListRequest = {
 
 export const preparedRecordingCatalog = new WeakMap<
   ModelsListResult["models"],
-  { projector: ReturnType<typeof createModelCatalogDecisions>; params: ModelCatalogDecisionParams }
+  {
+    projector: ReturnType<typeof createModelCatalogDecisions>;
+    params: ModelCatalogDecisionParams;
+    project: (model: ModelChoice, runtime: string) => ModelChoice;
+  }
 >();

@@ -103,8 +103,10 @@ it("retains unchanged providers during discovery and immediately applies auth an
   const turnModel = { provider: model.provider, model: model.id };
   const sessionEntry = { agentRuntimeOverride: "openclaw" };
   const scope = { agentId: "main", sessionKey: "agent:main:rebuild", turnModel, sessionEntry };
-  const preview = async () =>
-    (await prepareChatComposerMetadata({ context, client: null }, scope, () => {}))(activeConfig);
+  const unsaved = { agentId: "main", sessionKey: "agent:main:empty" };
+  const preview = async (chat: typeof unsaved = scope) =>
+    (await prepareChatComposerMetadata({ context, client: null }, chat, () => {}))(activeConfig);
+  expect((await preview(unsaved)).currentModel?.id).toBe(model.id);
   const currentModel = { id: model.id, agentRuntime: { id: "openclaw" } };
   expect(await preview()).toMatchObject({ currentModel });
   expect(await read()).toContain("openai/gpt-5.4");
@@ -131,6 +133,9 @@ it("retains unchanged providers during discovery and immediately applies auth an
     activeConfig = structuredClone(config);
     expectDefined(activeConfig.agents, "agents").entries = { main: {}, other: { name: "Other" } };
     expect(await preview()).toMatchObject(pending);
+    const next = { model: "openai/other", modelPolicy: { allow: ["openai/other"] } };
+    activeConfig = { ...config, agents: { ...config.agents, defaults: next } };
+    expect(await preview(unsaved)).toMatchObject(pending);
     activeConfig = config;
     mocks.preparedAuthStore = { version: 1, profiles: {} };
     vi.stubEnv("OPENAI_API_KEY", "fixture-fallback");

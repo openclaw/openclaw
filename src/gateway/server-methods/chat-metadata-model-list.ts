@@ -121,9 +121,8 @@ export function retainPublishedModelsList(
     config.agents?.defaults?.modelPolicy,
     config.agents?.entries?.[agentId]?.modelPolicy,
   ];
-  const changed = !isDeepStrictEqual(selection(previous), selection(current));
   if (
-    changed ||
+    !isDeepStrictEqual(selection(previous), selection(current)) ||
     (fallback &&
       !retained.some(({ provider, id }) => buildModelCatalogRef(provider, id) === fallback))
   ) {
@@ -142,7 +141,7 @@ export function retainPublishedModelsList(
       const pending = pendingProviders?.filter(keep);
       const { config, agentId, authStore } = current;
       const scope = (cfg: OpenClawConfig) => [cfg.plugins, cfg.models?.mode];
-      if (!recording || changed || !isDeepStrictEqual(scope(config), scope(previous.config))) {
+      if (!recording || !isDeepStrictEqual(scope(config), scope(previous.config))) {
         return pending;
       }
       const agentDir = resolveEffectiveAgentDir(config, agentId);
@@ -164,8 +163,11 @@ export function retainPublishedModelsList(
       const supplied = Object.keys(vars).filter((id) => vars[id]?.some(present));
       const candidates = keys.concat(profiles, supplied).map(normalizeProviderId);
       const policy = parseConfiguredModelVisibilityEntries({ cfg: config, agentId });
-      const added = (id: string) => !policy.hasEntries || policy.providerWildcards.has(id);
-      const rotating = candidates.filter((id) => (kept.has(id) || added(id)) && !keep(id));
+      const visible = (id: string) =>
+        policy.configPath === null ||
+        policy.providerWildcards.has(id) ||
+        policy.exactModelRefs.some((ref) => ref.startsWith(id + "/"));
+      const rotating = candidates.filter((id) => visible(id) && !keep(id));
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
   };
