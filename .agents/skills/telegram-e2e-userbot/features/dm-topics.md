@@ -10,11 +10,11 @@ user's existing TDLib driver to open BotFather's Test Server Mini App, enables
 scenario send targets that topic. Cleanup deletes the run-owned topic and
 switches Threaded Mode off before releasing the credential.
 
-Prepare Playwright's Chromium before leasing. Set an explicit browser cache and
-keep the variable for the runner, whose TDLib driver has an isolated `HOME`:
+Prepare Playwright's Chromium before leasing. The runner finds the default browser
+cache by itself; for another location, export `PLAYWRIGHT_BROWSERS_PATH` for both
+the install and the runner:
 
 ```bash
-export PLAYWRIGHT_BROWSERS_PATH=0
 pnpm exec playwright install chromium
 ```
 
@@ -60,3 +60,8 @@ Require `testDmTopic.cleanup.status: restored` and
 and native topic creation are authoritative: Test Bot API `getMe.has_topics_enabled`
 can lag, so it is not a readiness or cleanup gate. A failed cleanup retains the
 credential rather than releasing authority whose restoration is unconfirmed.
+
+When Telegram refuses the topic, setup reports the refusal, cleanup only switches
+Threaded Mode off, and the credential is released. After a timeout or another unclear
+answer, cleanup looks for the topic and deletes it; if it finds none, the credential
+stays retained.

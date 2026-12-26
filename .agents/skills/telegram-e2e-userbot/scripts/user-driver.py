@@ -80,6 +80,26 @@ class TdRequestError(DriverError):
     pass
 
 
+# TDLib resends a flood-limited query for up to 60 seconds before it answers.
+CREATION_TIMEOUT_SECONDS = 75
+
+
+def creation_refused(error):
+    """Whether Telegram's answer proves that a create request made nothing."""
+    if not isinstance(error, TdRequestError):
+        return False
+    message = error.tdlib_message
+    if error.tdlib_code == 429:
+        # TDLib also reports repeated 5xx answers and lost connections as 429, with its
+        # own backoff (1, 2, 4 ... 64) as the delay. Only another delay is Telegram's.
+        delay = re.search(r"retry after (\d+)$", message)
+        return bool(delay) and int(delay[1]) not in {1, 2, 4, 8, 16, 32, 64}
+    # TDLib answers these 400s after Telegram has already accepted the creation.
+    return error.tdlib_code in {400, 403} and not re.search(
+        r"Invalid result received|RANDOM_ID_DUPLICATE", message
+    )
+
+
 def read_json(path):
     try:
         return json.loads(path.read_text())
@@ -1194,9 +1214,11 @@ def prepare_owned_group(driver, manifest_path, chat_id=None):
         created = driver.client.request({
             "@type": "createNewBasicGroupChat", "user_ids": [int(identity["sutBotId"])],
             "title": record["title"], "message_auto_delete_time": 0,
-        })
-    except TdRequestError:
-        record["status"] = "create-failed"
+        }, timeout=CREATION_TIMEOUT_SECONDS)
+    except DriverError as error:
+        record["creationError"] = str(error)
+        if creation_refused(error):
+            record["status"] = "create-failed"
         write_json_private(manifest_path, record)
         raise
     record.update(status="created", groupId=str(created["chat_id"]), creation=created)
@@ -1226,7 +1248,10 @@ def cleanup_owned_group(driver, manifest_path):
         write_json_private(manifest_path, record)
         return {"ok": True, **record}
     if record["status"] != "created":
-        raise DriverError("Test group creation is unconfirmed; preserve the lease for reconciliation.")
+        raise DriverError(
+            "Test group creation is unconfirmed; preserve the lease for reconciliation."
+            + creation_error_suffix(record)
+        )
     chat = driver.client.request({"@type": "getChat", "chat_id": int(record["groupId"])})
     if chat["type"]["@type"] != "chatTypeBasicGroup" or not chat["can_be_deleted_for_all_users"]:
         raise DriverError("The leased QA user cannot delete its test group for all members.")
@@ -1263,8 +1288,12 @@ def forum_identity(driver, test_server):
     }
 
 
+def creation_error_suffix(record):
+    return f" Creation failed with: {record['creationError']}" if record.get("creationError") else ""
+
+
 def public_forum_record(record):
-    keys = ("ok", "status", "groupId", "forumTopicId", "title", "topicTitle")
+    keys = ("ok", "status", "groupId", "forumTopicId", "title", "topicTitle", "creationError")
     if record.get("creationUncertain"):
         keys += ("testerUserId", "createdAt", "error", "deletion", "deletionReadback")
     return {key: record[key] for key in keys if key in record}
@@ -1291,7 +1320,8 @@ def prepare_forum(driver, manifest_path, test_server):
                 "user_ids": [],
                 "title": record["title"],
                 "message_auto_delete_time": 0,
-            }
+            },
+            timeout=CREATION_TIMEOUT_SECONDS,
         )
         record.update(status="basic-group-created", basicGroupId=str(basic["chat_id"]))
         write_json_private(manifest_path, record)
@@ -1299,7 +1329,8 @@ def prepare_forum(driver, manifest_path, test_server):
             {
                 "@type": "upgradeBasicGroupChatToSupergroupChat",
                 "chat_id": int(record["basicGroupId"]),
-            }
+            },
+            timeout=CREATION_TIMEOUT_SECONDS,
         )
         if (
             upgraded["type"].get("@type") != "chatTypeSupergroup"
@@ -1349,7 +1380,8 @@ def prepare_forum(driver, manifest_path, test_server):
                     "color": 0x6FB9F0,
                     "custom_emoji_id": 0,
                 },
-            }
+            },
+            timeout=CREATION_TIMEOUT_SECONDS,
         )
         record.update(status="topic-created", forumTopicId=int(topic["forum_topic_id"]))
         write_json_private(manifest_path, record)
@@ -1369,8 +1401,10 @@ def prepare_forum(driver, manifest_path, test_server):
         record.update(status="ready", ok=True)
         write_json_private(manifest_path, record)
         return public_forum_record(record)
-    except (DriverError, KeyError, TypeError, ValueError):
-        record["status"] = "setup-failed"
+    except (DriverError, KeyError, TypeError, ValueError) as error:
+        record.update(status="setup-failed", creationError=str(error))
+        if not record.get("basicGroupId") and creation_refused(error):
+            record["creationRejected"] = True
         write_json_private(manifest_path, record)
         raise
 
@@ -1412,7 +1446,7 @@ def cleanup_forum(driver, manifest_path, test_server):
     identity = forum_identity(driver, test_server)
     if any(record.get(key) != identity[key] for key in ("testerUserId", "sutBotId")):
         raise DriverError("Forum cleanup record belongs to a different identity.")
-    if record.get("status") == "deleted":
+    if record.get("status") in {"deleted", "not-created"}:
         return public_forum_record(record)
     if record.get("status") == "deletion-pending-verification":
         return verify_forum_deletion(driver, manifest_path, record)
@@ -1432,8 +1466,17 @@ def cleanup_forum(driver, manifest_path, test_server):
                 for chat_id in matches["chat_ids"]
             ]
             exact = [chat for chat in chats if chat.get("title") == record["title"]]
+            if not exact and record.get("creationRejected"):
+                record.pop("creationUncertain")
+                record.pop("error", None)
+                record.update(status="not-created", ok=True)
+                write_json_private(manifest_path, record)
+                return public_forum_record(record)
             if len(exact) != 1:
-                raise DriverError("Creation remains uncertain: exact-title search did not find one chat.")
+                raise DriverError(
+                    "Creation remains uncertain: exact-title search did not find one chat."
+                    + creation_error_suffix(record)
+                )
             group_id = exact[0]["id"]
             record["groupId"] = str(group_id)
             write_json_private(manifest_path, record)
@@ -1509,7 +1552,10 @@ def set_bot_threaded_mode(driver, identity, enabled):
             capture_output=True, text=True,
         )
         if result.returncode != 0:
-            raise DriverError("BotFather Threaded Mode action failed.")
+            # The helper's own line carries no page text or URL; other output might.
+            reason = next((line for line in reversed(result.stderr.splitlines())
+                           if line.startswith("BotFather ")), "")
+            raise DriverError(reason or "BotFather Threaded Mode action failed.")
         state = json.loads(result.stdout)
         if state.get("after") is not enabled:
             raise DriverError("BotFather Threaded Mode was not confirmed.")
@@ -1524,6 +1570,7 @@ def set_bot_threaded_mode(driver, identity, enabled):
 def public_dm_topic_record(record):
     return {key: record[key] for key in (
         "ok", "status", "chatId", "forumTopicId", "topicTitle", "threadedMode",
+        "creationRejected", "creationError",
     ) if key in record}
 
 
@@ -1551,11 +1598,12 @@ def prepare_dm_topic(driver, manifest_path):
             "@type": "createForumTopic", "chat_id": chat_id, "name": record["topicTitle"],
             "is_name_implicit": False,
             "icon": {"@type": "forumTopicIcon", "color": 0x6FB9F0, "custom_emoji_id": 0},
-        })
-    except TdRequestError as error:
-        if error.tdlib_code == 400:
+        }, timeout=CREATION_TIMEOUT_SECONDS)
+    except DriverError as error:
+        record["creationError"] = str(error)
+        if creation_refused(error):
             record.update(status="creation-rejected", creationRejected=True)
-            write_json_private(manifest_path, record)
+        write_json_private(manifest_path, record)
         raise
     record.update(ok=True, status="ready", forumTopicId=int(topic["forum_topic_id"]))
     write_json_private(manifest_path, record)
@@ -1592,7 +1640,9 @@ def cleanup_dm_topic(driver, manifest_path):
                 matches = [topic["info"] for topic in listed["topics"]
                            if topic["info"]["name"] == record["topicTitle"]]
                 if len(matches) != 1:
-                    raise DriverError("DM topic creation remains uncertain.")
+                    raise DriverError(
+                        "DM topic creation remains uncertain." + creation_error_suffix(record)
+                    )
                 topic_id = matches[0]["forum_topic_id"]
             driver.client.request({
                 "@type": "deleteForumTopic", "chat_id": int(record["chatId"]),

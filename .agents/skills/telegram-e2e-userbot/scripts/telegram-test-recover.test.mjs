@@ -178,6 +178,24 @@ console.log(JSON.stringify({ ok: true, command }));
   assertHeldLeaseCalls(f.methods, "release");
 });
 
+test("an unconfirmed cleanup names its cause and keeps the lease", async (context) => {
+  const f = await fixture(context);
+  restoreCredential(f.root, f.directory);
+  fs.writeFileSync(
+    path.join(f.root, "uv"),
+    `#!${process.execPath}
+if (!process.argv.includes("cleanup-dm-topic")) process.exit(1);
+console.log(JSON.stringify({ ok: false, status: "uncertain-creation", error: "create failed (500)" }));
+`,
+    { mode: 0o700 },
+  );
+  const result = await f.run(f.directory, "cleanup");
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /recovery was not confirmed\. create failed \(500\)/u);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assertHeldLeaseCalls(f.methods);
+});
+
 test("recovery accepts another spelling of the configured temporary root", async (context) => {
   const f = await fixture(context);
   const alias = path.join(f.root, "tmp-alias");
