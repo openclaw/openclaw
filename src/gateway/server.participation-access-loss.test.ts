@@ -1054,6 +1054,9 @@ it.skipIf(process.platform === "win32").for([
           rmSync(release, { force: true });
           replies.release("hold-busy-chat");
         }
+        await expect(
+          fixture.sender.request("agent.wait", { runId: "hold-busy-chat" }, { signal }),
+        ).resolves.toMatchObject({ status: "ok" });
         const history = JSON.stringify(
           await fixture.sender.request("chat.history", { sessionKey }, { signal }),
         );
