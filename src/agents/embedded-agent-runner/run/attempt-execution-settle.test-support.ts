@@ -39,6 +39,7 @@ export function createFixture(mocks: {
     getCurrentAttemptAssistant: vi.fn(() => undefined),
     getHeartbeatToolResponse: vi.fn(() => undefined),
     getItemLifecycle: vi.fn(() => ({ startedCount: 0, completedCount: 0, activeCount: 0 })),
+    getLastAssistantMessageStartIndex: vi.fn(() => 0),
     getLastAssistantTextMessageIndex: vi.fn(() => undefined),
     getKeptAnswer: vi.fn(() => undefined),
     getLastAssistantUsage: vi.fn(() => undefined),

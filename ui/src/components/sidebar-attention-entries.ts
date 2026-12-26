@@ -19,10 +19,12 @@ type SidebarInboxEntryBase<
   severity: Severity;
 };
 
-export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
+export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals"> & {
   type: "attention";
   kind:
     | Exclude<SidebarAttentionKind, "outbox">
+    | "reefFriend"
+    | "reefReview"
     | "automationReset"
     | "nodeSecurity"
     | "pluginHealth"
@@ -38,9 +40,9 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   meta?: { context?: string; status: string };
   arrivedAtMs?: number;
   action:
-    | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
+    | { kind: "navigate"; routeId: NavigationRouteId; search?: string; hash?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
-    | { kind: "gatewayHealth"; facts: string[]; canAsk: boolean; repair?: boolean }
+    | { kind: "gatewayHealth"; facts: string[]; canOpenChat: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdStandby" }
     | { kind: "openClawIdBrowserApproval"; remote: boolean; enrollment?: boolean; label: string };

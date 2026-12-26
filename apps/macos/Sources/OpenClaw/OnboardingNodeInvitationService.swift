@@ -95,7 +95,7 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
             self.hostname = pending.join.hostname
             return .compareCode(
                 claw: pending.join.hostname, device: description.displayName, code: pending.join.code, approvalURL: nil)
-        case .connect: return .signIn
+        case .connect, .reconnect: return .signIn
         case .makeReachable: throw CocoaError(.featureUnsupported)
         }
     }

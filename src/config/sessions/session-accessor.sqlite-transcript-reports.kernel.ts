@@ -25,12 +25,13 @@ import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { projectSessionUsageSnapshot } from "./session-entry-usage.js";
 import {
   hasSettledTranscriptAssistant,
+  readCustomReportRunId,
   selectTranscriptReport,
 } from "./session-transcript-report-policy.js";
 import {
+  readIndexedTranscriptReport,
   readTranscriptReportNavigation,
   readTranscriptReportEvent,
-  readUnconditionalReportParent,
 } from "./session-transcript-report-read.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { SessionTranscriptWriterClaimReboundError } from "./transcript-write-context.js";
@@ -48,30 +49,30 @@ export function prepareTranscriptReportSelection(
   selection: TranscriptReportSelection,
   generation?: string | null,
 ): PreparedTranscriptReport {
-  if (selection.kind === "custom" && selection.customTypes.length === 0) {
-    const appendParentId = readUnconditionalReportParent(database, resolved.sessionId);
-    if (appendParentId !== undefined) {
-      return { appendParentId, suppressed: false, latest: undefined };
-    }
-  }
   const runId = selection.kind === "custom" ? selection.customRunId : undefined;
   const ids = generation && runId ? reportRunIds(database.db) : undefined;
-  return selectTranscriptReport(
-    readTranscriptReportNavigation(database, resolved.sessionId).facts(),
-    (seq) => {
-      const key = ids && JSON.stringify([resolved.sessionId, generation, seq]);
-      const known = key ? ids?.get(key) : undefined;
-      if (known !== undefined && known !== runId) {
-        return undefined;
-      }
-      const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
-      const stored = asOptionalRecord(event?.details)?.runId;
-      if (key && key.length <= 1024 && typeof stored === "string" && stored.length <= 256) {
-        ids?.set(key, stored);
-      }
-      return event;
-    },
-    selection,
+  const readEvent = (seq: number) => {
+    const key = ids && JSON.stringify([resolved.sessionId, generation, seq]);
+    const known = key ? ids?.get(key) : undefined;
+    if (known !== undefined && known !== runId) {
+      return undefined;
+    }
+    const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
+    const stored = readCustomReportRunId(event);
+    if (key && key.length <= 1024 && stored !== undefined && stored.length <= 256) {
+      ids?.set(key, stored);
+    }
+    return event;
+  };
+  return (
+    (selection.kind === "custom"
+      ? readIndexedTranscriptReport(database, resolved.sessionId, selection, readEvent)
+      : undefined) ??
+    selectTranscriptReport(
+      readTranscriptReportNavigation(database, resolved.sessionId).facts(),
+      readEvent,
+      selection,
+    )
   );
 }
 

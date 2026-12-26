@@ -91,7 +91,7 @@ export function parseSqliteTargetSuffixIndex(fileName: string, prefix: string): 
     : undefined;
 }
 
-function resolveAgentIdFromSqliteDatabasePath(databasePath: string): string | undefined {
+export function resolveAgentIdFromSqliteDatabasePath(databasePath: string): string | undefined {
   if (path.basename(databasePath) !== "openclaw-agent.sqlite") {
     return undefined;
   }

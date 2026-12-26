@@ -1,9 +1,13 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
+export function isWindowsNodePlatform(platform?: string | null): boolean {
+  return normalizeLowercaseStringOrEmpty((platform ?? "").trim()).startsWith("win");
+}
+
 export function buildNodeShellCommand(command: string, platform?: string | null) {
   const normalized = normalizeLowercaseStringOrEmpty((platform ?? "").trim());
-  if (normalized.startsWith("win")) {
+  if (isWindowsNodePlatform(platform)) {
     return ["cmd.exe", "/d", "/s", "/c", command];
   }
   if (normalized === "darwin" || normalized.startsWith("macos")) {

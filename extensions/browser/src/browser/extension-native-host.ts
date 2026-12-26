@@ -101,7 +101,10 @@ export async function runBrowserNativeHost(params: {
   callerOrigin: string;
   expectedOrigins: string[];
   input: AsyncIterable<Buffer>;
-  buildPairing: (boundProfile?: string) => Promise<{ pairingString: string; topology: string }>;
+  buildPairing: (
+    boundProfile?: string,
+    authVersion?: 3,
+  ) => Promise<{ pairingString: string; topology: string }>;
   ensureRelay: (port: number) => Promise<BrowserNativeRelayEnsureStatus>;
   stateDir?: string;
 }): Promise<BrowserNativeBootstrapResponse> {
@@ -138,7 +141,7 @@ export async function runBrowserNativeHost(params: {
           const relay = await params.ensureRelay(decoded.request.relayPort);
           response = { v: 1, ok: true, nonce: decoded.request.nonce, relay };
         } else {
-          const pairing = await params.buildPairing(boundProfile);
+          const pairing = await params.buildPairing(boundProfile, decoded.request.authVersion);
           response =
             pairing.topology === "direct-remote"
               ? { v: 1, ok: false, code: "manual_required" }

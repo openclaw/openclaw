@@ -1,11 +1,17 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as nodeSqlite from "../../../node-sqlite.mjs";
 import { runDoctorLintCli as runDoctorLintCliEntry } from "../../commands/doctor-lint.js";
+import { withTempHome } from "../../config/home-env.test-harness.js";
 import { parseReleasedDoctorLintReport } from "../../infra/test-fixtures/update-doctor-lint.v2026-9-5.js";
 import { ExitError } from "../../runtime.js";
 import { UpdateSchemaRefusalError } from "../../state/openclaw-update-schema-refusal.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
+import { expectedCliError } from "../expected-cli-error.js";
+import * as installation from "../install-completeness.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
@@ -96,6 +102,22 @@ beforeEach(() => vi.resetAllMocks());
 afterEach(restoreMocksAndGlobals);
 
 describe("registered maintenance commands", () => {
+  it("offers onboarding for a fresh install and recovery for a missing config", async () => {
+    await withTempHome("doctor-fresh-", async (home) => {
+      const state = path.join(home, ".openclaw");
+      for (const dir of ["bin", "logs", "tools"]) {
+        await mkdir(path.join(state, dir));
+      }
+      await runCli("doctor");
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("openclaw onboard"));
+      expectNoCalls(doctorCommand);
+
+      await writeFile(path.join(state, "openclaw.json.bak"), "{}");
+      await runCli("doctor");
+      expect(doctorCommand).toHaveBeenCalledOnce();
+    });
+  });
+
   it("bounds a leaked handle only for the executable's Doctor", async () => {
     const { withCliProcessScope } = await import("../runtime-cleanup-scope.js");
     await runCli("doctor --fix --non-interactive");
@@ -116,7 +138,7 @@ describe("registered maintenance commands", () => {
   it.each(["", "--lint", "--post-upgrade", "--session-sqlite inspect"])(
     "rejects model choices without repair: %s",
     async (options) => {
-      await runCli("doctor " + options + " --replace-model " + mapping);
+      await withCliTty(true, () => runCli(`doctor ${options} --replace-model ${mapping}`));
       expectNoCalls(doctorCommand);
       expectFailure("--replace-model requires", false);
     },
@@ -184,6 +206,23 @@ describe("registered maintenance commands", () => {
     },
   );
 
+  it.each(["--client-credentials", "--client-credentials macos-identity"])(
+    "refuses incomplete npx credential repair before dispatch (%s)",
+    async (source) => {
+      const hint = "npm cache npx rm 3f9c1a2b4d5e6789\nThen rerun your original npx command.";
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(expectedCliError(hint));
+      await runCli(`doctor ${source} --fix --non-interactive --json`);
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(jsonFailure(hint));
+      expectNoCalls(runtime.error);
+      expect(runtime.exit).toHaveBeenCalledWith(2);
+      expectNoCalls(
+        mocks.prepareStartupClientCredentials,
+        mocks.prepareLegacyMacIdentityCredentials,
+        doctorCommand,
+      );
+    },
+  );
+
   it("dispatches the separate macOS identity source without Gateway runtime preparation", async () => {
     await runCli("doctor --client-credentials macos-identity --repair --non-interactive --json");
     expect(mocks.prepareLegacyMacIdentityCredentials).toHaveBeenCalledExactlyOnceWith(
@@ -208,36 +247,49 @@ describe("registered maintenance commands", () => {
   });
 
   it.each([
-    ["--state-sqlite compact", doctorCommand, "maintenance failed"],
-    ["--lint", runDoctorLintCli, "lint failed"],
+    ["--state-sqlite compact", doctorCommand, "maintenance failed", undefined],
+    ["--lint", runDoctorLintCli, "lint failed", "work"],
+    ["--lint", runDoctorLintCli, "lint failed", "default"],
     [
       "--client-credentials --repair --non-interactive",
       mocks.prepareStartupClientCredentials,
       "credential preparation failed",
+      undefined,
     ],
-  ] as const)("redacts credentials in %s JSON failures", async (args, handler, message) => {
-    const token = "sk-abcdefghijklmnopqrstuv";
-    handler.mockRejectedValueOnce(new Error(`${message}: Authorization: Bearer ${token}`));
-    await runCli(`doctor ${args} --json`);
-    const expected = jsonFailure(expect.stringContaining(`${message}: Authorization: Bearer`));
-    expect(runtime.writeJson).toHaveBeenCalledWith(
-      args === "--lint" ? expect.objectContaining(expected) : expected,
-    );
-    if (args === "--lint") {
+  ] as const)(
+    "redacts credentials in %s JSON failures",
+    async (args, handler, message, profile) => {
+      const token = "sk-abcdefghijklmnopqrstuv";
+      handler.mockRejectedValueOnce(new Error(`${message}: Authorization: Bearer ${token}`));
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+        runCli(`doctor ${args} --json`),
+      );
+      const expected = jsonFailure(expect.stringContaining(`${message}: Authorization: Bearer`));
+      expect(runtime.writeJson).toHaveBeenCalledWith(
+        args === "--lint" ? expect.objectContaining(expected) : expected,
+      );
+      if (args === "--lint") {
+        expect(
+          parseReleasedDoctorLintReport(JSON.stringify(runtime.writeJson.mock.calls.at(-1)?.[0])),
+        ).toMatchObject({
+          ok: false,
+          checksRun: 0,
+          findings: [
+            {
+              severity: "error",
+              message: expect.stringContaining(message),
+              fixHint: expect.stringContaining(`openclaw --profile ${profile} doctor --lint`),
+            },
+          ],
+        });
+      }
       expect(
-        parseReleasedDoctorLintReport(JSON.stringify(runtime.writeJson.mock.calls.at(-1)?.[0])),
-      ).toMatchObject({
-        ok: false,
-        checksRun: 0,
-        findings: [{ severity: "error", message: expect.stringContaining(message) }],
-      });
-    }
-    expect(
-      JSON.stringify([...runtime.writeJson.mock.calls, ...runtime.error.mock.calls]),
-    ).not.toContain(token);
-    expect(runtime.error.mock.calls).toHaveLength(args === "--state-sqlite compact" ? 1 : 0);
-    expect(runtime.exit).toHaveBeenCalledWith(2);
-  });
+        JSON.stringify([...runtime.writeJson.mock.calls, ...runtime.error.mock.calls]),
+      ).not.toContain(token);
+      expect(runtime.error.mock.calls).toHaveLength(args === "--state-sqlite compact" ? 1 : 0);
+      expect(runtime.exit).toHaveBeenCalledWith(2);
+    },
+  );
 
   it("preserves structured recovery fields in Doctor JSON failures", async () => {
     doctorCommand.mockRejectedValueOnce(
@@ -275,6 +327,11 @@ describe("registered maintenance commands", () => {
 
   it.each([
     ["--state-sqlite compact --lint --json", "shared-state SQLite maintenance", true],
+    ["--lint --state-sqlite compact", "shared-state SQLite maintenance", true],
+    ["--lint --client-credentials invalid", "Unknown --client-credentials source", true],
+    ["--lint --client-credentials", "--client-credentials requires", true],
+    ["--lint --client-credentials --fix --non-interactive", "can only be combined", true],
+    [`--lint --replace-model ${mapping}`, "--replace-model requires", true],
     ["--session-sqlite-agent main", "session SQLite options require --session-sqlite", false],
     ["--lint --post-upgrade --json", "operations are mutually exclusive", true],
     ["--session-sqlite inspect --github-issue --json", "--github-issue requires", true],
@@ -285,7 +342,7 @@ describe("registered maintenance commands", () => {
     ["--lint --session-sqlite recover", "cannot be combined with --session-sqlite recover", true],
     ["--json --repair", "--json runs read-only lint checks", true],
   ] as const)("rejects incompatible Doctor options %s", async (args, message, json) => {
-    await runCli(`doctor ${args}`);
+    await withCliTty(false, () => runCli(`doctor ${args}`));
     expectNoCalls(doctorCommand, runDoctorLintCli);
     expectFailure(message, json);
   });

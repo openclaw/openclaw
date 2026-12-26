@@ -66,6 +66,7 @@ export type ResolveOutboundSessionRouteParams = {
   accountId?: string | null;
   target: string;
   deliveryPurpose?: "heartbeat-owner";
+  requireExactSession?: boolean;
   currentSessionKey?: string;
   resolvedTarget?: ResolvedMessagingTarget;
   replyToId?: string | null;

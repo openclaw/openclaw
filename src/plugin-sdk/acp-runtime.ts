@@ -94,3 +94,4 @@ export const testing = new Proxy({} as typeof managerTesting & typeof registryTe
 });
 
 export { consumeAcpTurnStream } from "../acp/control-plane/manager.turn-stream.js";
+export { createAcpToolTracker } from "../acp/tool-status.js";

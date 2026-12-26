@@ -42,6 +42,10 @@ public enum OpenClawIDDeviceRoute {
         guard let previous = try await store.load(hostname: hostname) else {
             throw OpenClawIDDeviceRouteError.trustUnavailable
         }
+        func gone(_ body: Data) throws -> Never {
+            throw try OpenClawIDRetirementError.retired(.verify(
+                response: body, hostname: hostname, discoveryOrigin: discoveryOrigin, previous: previous))
+        }
         var response: Data?
         if let node {
             let path = "/v1/claws/\(previous.clawID)/node/descriptor"
@@ -53,6 +57,7 @@ public enum OpenClawIDDeviceRoute {
                         identity: node, method: "GET", path: path, body: Data(), now: now()),
                     forHTTPHeaderField: "openclaw-signature")
                 let result = try await http.send(request)
+                if result.status == 410 { try gone(result.body) }
                 if (200...299).contains(result.status) { response = result.body }
             }
         }
@@ -62,7 +67,7 @@ public enum OpenClawIDDeviceRoute {
             else { throw OpenClawIDDeviceRouteError.signInRequired }
             do {
                 response = try await OpenClawIDDiscoveryAccount(origin: discoveryOrigin, http: http, now: now)
-                    .descriptorAndSnapshot(session, clawID: previous.clawID)
+                    .descriptorAndSnapshot(session, clawID: previous.clawID, gone: gone)
             } catch OpenClawIDNodeEnrollmentError.discoveryRejected(404) where admission == .member {
                 throw OpenClawIDNodeEnrollmentError.notAdmitted
             }

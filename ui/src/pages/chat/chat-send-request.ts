@@ -31,11 +31,27 @@ import { reconcileChatAccessProgram } from "./chat-session.ts";
 import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
+export function prepareChatSendSettings(
+  state: ChatHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  sessionId: string | undefined,
+  row = chatProviderReviewRow(state, sessionKey, agentId),
+) {
+  return row &&
+    !row.providerReview &&
+    (!sessionId || row.sessionId === sessionId) &&
+    visibleSessionMatches(state, sessionKey, agentId)
+    ? reconcileChatAccessProgram(state, row, sessionKey)
+    : undefined;
+}
+
 export async function requestChatSend(
   state: ChatHost,
   params: {
     message: string;
     detachedCommand?: true;
+    resentOnReconnect?: true;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -53,6 +69,7 @@ export async function requestChatSend(
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    settingsPrepared?: boolean;
     widgetPrompt?: true;
   },
   pickerScope: "live" | "stored" = "live",
@@ -98,12 +115,8 @@ export async function requestChatSend(
   let payload: unknown;
   const client = state.client!;
   try {
-    if (
-      row &&
-      (!sessionId || row.sessionId === sessionId) &&
-      visibleSessionMatches(state, sessionKey, selectedAgentId)
-    ) {
-      const repair = reconcileChatAccessProgram(state, row, sessionKey);
+    if (!params.settingsPrepared && row) {
+      const repair = prepareChatSendSettings(state, sessionKey, selectedAgentId, sessionId, row);
       if (repair) {
         if (!(await repair)) {
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
@@ -192,7 +205,11 @@ export async function requestChatSend(
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
-        ...(params.detachedCommand ? { detachedCommand: true } : {}),
+        ...(params.detachedCommand
+          ? { detachedCommand: true }
+          : params.resentOnReconnect
+            ? { resentOnReconnect: true }
+            : {}),
         retainSentResultOnAbort: true,
       },
     );

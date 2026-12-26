@@ -26,6 +26,7 @@ import {
   formatAcpInheritedToolDenyError,
 } from "../inherited-tool-deny.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
+import { readPendingSubagentResults } from "../subagents/registry/subagent-pending-results.js";
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
 import type { SpawnSubagentParams } from "../subagents/spawn/subagent-spawn-contract.js";
@@ -37,6 +38,7 @@ import {
 } from "../subagents/swarm/swarm-code-mode.js";
 import {
   bindCollectorSpawnTool,
+  canSpawnCollectors,
   captureCollectorSpawnGuard,
   captureCollectorPluginContext,
 } from "../subagents/swarm/swarm-collector-capability.js";
@@ -157,6 +159,22 @@ export function createSessionsSpawnTool(
   const threadAvailable = threadAvailability.subagent || threadAvailability.acp;
   const requesterAgentId =
     opts?.requesterAgentIdOverride ?? parseAgentSessionKey(opts?.agentSessionKey)?.agentId;
+  const spawnResponse = <T extends { status: string; note?: string }>(result: T) => {
+    const pending = readPendingSubagentResults({
+      sessionKey: opts?.agentSessionKey,
+      agentId: requesterAgentId,
+      config: effectiveConfig,
+    });
+    return jsonResult(
+      pending
+        ? {
+            ...result,
+            ...pending.counts,
+            note: [result.note, pending.note].filter(Boolean).join(" "),
+          }
+        : result,
+    );
+  };
   const swarmConfig = resolveSwarmConfig(effectiveConfig, requesterAgentId);
   const sessionToolsVisibility = resolveEffectiveSessionToolsVisibility({
     cfg: effectiveConfig,
@@ -253,7 +271,7 @@ export function createSessionsSpawnTool(
             params.runtime === "acp" ||
             (!collect && params.expectsCompletionMessage === false))
         ) {
-          return jsonResult({ status: "forbidden", error: ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR });
+          return spawnResponse({ status: "forbidden", error: ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR });
         }
         const assertActive = collect
           ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
@@ -261,7 +279,7 @@ export function createSessionsSpawnTool(
         assertActive();
         const participationError = resolveParticipationSpawnError(params, opts, requesterAgentId);
         if (participationError) {
-          return jsonResult({ status: "forbidden", error: participationError });
+          return spawnResponse({ status: "forbidden", error: participationError });
         }
         if (params.outputSchema !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "outputSchema" requires collect=true.');
@@ -299,7 +317,7 @@ export function createSessionsSpawnTool(
         const runTimeoutSeconds = readNonNegativeIntegerParam(params, "runTimeoutSeconds");
         const taskNameResult = normalizeSubagentTaskName(params.taskName);
         if (taskNameResult.error) {
-          return jsonResult({
+          return spawnResponse({
             status: "error",
             error: taskNameResult.error,
           });
@@ -335,7 +353,7 @@ export function createSessionsSpawnTool(
           visible: params.visible === true,
         });
         if (requesterPolicyError) {
-          return jsonResult({ status: "forbidden", error: requesterPolicyError });
+          return spawnResponse({ status: "forbidden", error: requesterPolicyError });
         }
         const resumeSessionId = readToolStringParam(params, "resumeSessionId");
         const modelOverride = normalizeToolModelOverride(readToolStringParam(params, "model"));
@@ -351,7 +369,7 @@ export function createSessionsSpawnTool(
         const streamTo = runtime === "acp" && params.streamTo === "parent" ? "parent" : undefined;
         const lightContext = params.lightContext === true;
         const spawnResult = <T extends { status: string }>(result: T) =>
-          jsonResult(
+          spawnResponse(
             requestedAgentId && (result.status === "error" || result.status === "forbidden")
               ? { ...result, role: requestedAgentId }
               : result,
@@ -586,7 +604,21 @@ export function createSessionsSpawnTool(
         );
 
         recordAcceptedSessionSpawn(result, result.context, collect);
-        return spawnResult(result);
+        // Point fan-out at Swarm only when this turn can actually spawn and collect collectors.
+        const suggestCollectors =
+          !collect &&
+          result.status === "forbidden" &&
+          result.error?.includes("subagents.maxChildrenPerAgent") === true &&
+          swarmConfig.enabled &&
+          canSpawnCollectors(tool);
+        return spawnResult(
+          suggestCollectors
+            ? {
+                ...result,
+                error: `${result.error} For parallel fan-out, spawn collector children with collect=true and a shared groupId, then read results with agents_wait; collectors use the separate tools.swarm group limits.`,
+              }
+            : result,
+        );
       }),
     ),
   };

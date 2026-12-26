@@ -57,7 +57,11 @@ import {
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
-import { INCOMPLETE_RECORDING_MESSAGE, recordingAdmissionError } from "./attachment-normalize.js";
+import {
+  INCOMPLETE_RECORDING_MESSAGE,
+  initialAudioInspection,
+  recordingAdmissionError,
+} from "./attachment-normalize.js";
 import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
@@ -292,14 +296,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
       return;
     }
-    if (hasRecording && attachments) {
+    const attachmentMaxBytes = resolveChatAttachmentMaxBytes(cfg);
+    const inspectAudio = attachments && initialAudioInspection(attachments, attachmentMaxBytes);
+    if (inspectAudio?.length) {
       diagnostics?.mark("recordingInspection");
       const { initialRecordingError } = await import("../chat-attachments.js");
-      const error = await initialRecordingError(
-        attachments,
-        resolveChatAttachmentMaxBytes(cfg),
-        signal,
-      );
+      const error = await initialRecordingError(inspectAudio, attachmentMaxBytes, signal);
       commitGuard();
       if (error) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, error);

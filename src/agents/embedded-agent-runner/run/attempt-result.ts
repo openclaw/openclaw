@@ -70,6 +70,7 @@ export function createAttemptCarryover() {
 
 export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
+  lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
   ultrafastFallback?: UltrafastFallback;
@@ -154,6 +155,7 @@ export function completeEmbeddedAttemptResult(
     terminal: input.state.terminal,
     requestBoundaryCompacted: prompt.requestBoundaryCompacted,
     engineCompactionRequested: prompt.engineCompactionRequested,
+    boundarySummaryFailure: prompt.boundarySummaryFailure,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -179,6 +181,7 @@ export function completeEmbeddedAttemptResult(
   };
   const terminal = projectAgentRunAttemptTerminal(state.terminal);
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
+  const assistant = resolveCurrentAttemptAssistant(state);
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
   const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
@@ -226,7 +229,7 @@ export function completeEmbeddedAttemptResult(
             ? { harnessId: attempt.runtimePlan.observability.harnessId }
             : {}),
           assistantTexts,
-          lastAssistant: state.lastAssistant,
+          lastAssistant: assistant,
           usage: state.attemptUsage,
         },
         {
@@ -272,7 +275,6 @@ export function completeEmbeddedAttemptResult(
   const finalPresentation = input.preparedStreamRuntime.stream.getFinalPresentation(
     keptAnswer?.assistant ?? terminalAssistant,
   );
-  const assistant = resolveCurrentAttemptAssistant(state);
   let textToolCall: ReturnType<typeof classifyPlainTextToolCall>;
   if (
     state.terminal.kind === "ok" &&
@@ -358,6 +360,7 @@ export function completeEmbeddedAttemptResult(
     bootstrapPromptWarningSignaturesSeen: bootstrapPromptWarning.warningSignaturesSeen,
     bootstrapPromptWarningSignature: bootstrapPromptWarning.signature,
     answerSegments: subscription.answerSegments,
+    lastAssistantMessageStartIndex: subscription.getLastAssistantMessageStartIndex(),
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),

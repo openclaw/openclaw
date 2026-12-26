@@ -15,7 +15,10 @@ vi.mock("../../system-agent/setup-inference.js", () => ({
 vi.mock("./auth-refresh.js", () => ({
   refreshRunningGatewayAuthState: async () => "refreshed",
 }));
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+});
 
 it.each([
   { name: "applied account", appliedHash: "saved", profile: "replacement", activated: true },
@@ -38,6 +41,8 @@ it.each([
           appliedConfigHash: appliedHash,
         });
       }
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       await modelsAuthActivateCommand({ profileId: "replacement", agent: "main" }, runtime);
       const output = runtime.log.mock.calls.flat().join("\n");
       expect(output).toContain("Connection verified");
@@ -46,7 +51,7 @@ it.each([
       } else {
         expect(output).not.toContain("Saved sign-in activated");
         expect(output).toContain("verified and saved");
-        expect(output).toContain("openclaw gateway restart");
+        expect(output).toContain("`openclaw --profile default gateway restart`");
       }
     } finally {
       await state.cleanup();

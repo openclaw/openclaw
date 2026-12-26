@@ -23,6 +23,7 @@ import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.j
 import { loadSqliteTrajectoryRuntimeEvents } from "../../../trajectory/runtime-store.sqlite.js";
 import {
   createOperationalRunInstanceRef,
+  InactiveAdmittedRunError,
   prepareAgentRunAdmission,
 } from "../../admitted-run-context.js";
 import { resolveSessionGitCoauthorPrompt } from "../../git-coauthor-prompt.js";
@@ -42,7 +43,6 @@ import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
 } from "../../session-placement-admission.js";
-import { withSessionSkillResources } from "../../session-placement-skill-resources.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import * as workspaceSandbox from "../../workspace-sandbox.js";
 import { requireGit } from "../../worktrees/git.js";
@@ -98,7 +98,7 @@ async function writeRetrySettings(directory: string, maxRetries: number, maxRetr
 }
 
 it.each(dispatchCases)(
-  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram, native access $nativeAccess, preliminary $preliminaryProvider, final $nativeResultProvider, transcript target $transcriptTargetInvalidation/$targetField",
+  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, retired during projection $retireDuringProjection, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram, native access $nativeAccess, preliminary $preliminaryProvider, final $nativeResultProvider, transcript target $transcriptTargetInvalidation/$targetField",
   async ({
     nativeAccess,
     preliminaryProvider,
@@ -114,6 +114,7 @@ it.each(dispatchCases)(
     realManagedWorkspace,
     hostMedia,
     retirePlacement,
+    retireDuringProjection,
     configuredContextEngine,
     diffBaseline,
     retryCount,
@@ -425,9 +426,7 @@ it.each(dispatchCases)(
       const runtimePluginToolGrant = { pluginId: "owner-tools", toolNames: ["owner_only"] };
       const skillsSnapshot =
         skillCatalog === "none"
-          ? remoteSkills
-            ? { prompt: "", skills: [] }
-            : undefined
+          ? undefined
           : await buildSkillSnapshot(workspaceDir, {
               agentId,
               bundledSkillsDir: state.path("missing-bundled-skills"),
@@ -648,7 +647,11 @@ it.each(dispatchCases)(
           },
           activePrompt: { persisted: false, internal: false },
           onUserMessagePersisted: vi.fn(),
-          settleOwnedTranscriptProjection: vi.fn(),
+          settleOwnedTranscriptProjection: vi.fn(async () => {
+            if (retireDuringProjection) {
+              admission.close();
+            }
+          }),
           suppressNextUserMessagePersistence: false,
         },
         terminalRetryState: { beforeFinalizeRevisionAttempts: 0 },
@@ -755,19 +758,7 @@ it.each(dispatchCases)(
               return createHost(...args);
             })
         : undefined;
-      const dispatch = () => prepareAndDispatchEmbeddedRunAttempt(input);
-      const pending =
-        remoteSandbox?.readOnlyResourceMounts && skillsSnapshot
-          ? withSessionSkillResources(
-              {
-                source: skillsSnapshot,
-                snapshot: skillsSnapshot,
-                mounts: remoteSandbox.readOnlyResourceMounts,
-                assertCurrent: admission.assertCurrent,
-              },
-              dispatch,
-            )
-          : dispatch();
+      const pending = prepareAndDispatchEmbeddedRunAttempt(input);
       void pending.catch(() => {});
       const expectNoDispatch = () => {
         for (const operation of [resolvePlacementSandbox, localBackend, runAttempt]) {
@@ -775,6 +766,14 @@ it.each(dispatchCases)(
         }
       };
       try {
+        if (retireDuringProjection) {
+          await expect(pending).rejects.toThrow(
+            "embedded attempt reached dispatch without an active admitted run",
+          );
+          await expect(pending).rejects.toBeInstanceOf(InactiveAdmittedRunError);
+          expectNoDispatch();
+          return;
+        }
         if (transcriptTargetInvalidation) {
           await expect(pending).rejects.toBe(targetChecked);
           if (interrupted) {

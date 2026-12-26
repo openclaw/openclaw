@@ -3,6 +3,7 @@ import {
   OBSERVATION,
   OWN_SESSION_WRITE,
   PROFILE_DEPENDENT,
+  SIDECAR_CONTROL_PLANE_WRITE,
 } from "./core-descriptor-options.js";
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 
@@ -26,6 +27,7 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     CONTROL_PLANE_WRITE,
   ],
+  ["openclawId.formerPeople", "openclaw-id", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
   ["openclawId.reset", "openclaw-id", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
   ["chat.steerNow", "chat", "operator.write", "2026.11", OWN_SESSION_WRITE],
   ["toolUsage.status", "tool-usage", "operator.admin", "2026.11"],
@@ -80,4 +82,12 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     { ...CONTROL_PLANE_WRITE, ...PROFILE_DEPENDENT },
   ],
+  [
+    "users.github.publishingPreference",
+    "users",
+    "operator.read",
+    "2026.12",
+    SIDECAR_CONTROL_PLANE_WRITE,
+  ],
+  ["health.ping", "health-ping", "operator.read", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

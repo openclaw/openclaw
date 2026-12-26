@@ -1,4 +1,5 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
+import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import {
   maxTranscriptScrollOffset,
   transcriptRowLayoutHeight,
@@ -15,7 +16,10 @@ type ReadingPositionHost = {
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
   readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
-  readonly messageElements: { readonly elements: ReadonlyMap<string, HTMLElement> };
+  readonly messageElements: {
+    readonly elements: ReadonlyMap<string, HTMLElement>;
+    readonly workingIndicators: ReadonlySet<HTMLElement>;
+  };
   readonly initialRange: {
     readonly pending: boolean;
     readonly rowIndexes: ReadonlyMap<string, number>;
@@ -51,6 +55,17 @@ const inFlow = (row: Element | null | undefined): row is HTMLElement =>
 
 const painted = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
+
+// Matches the rule in chat/layout.css that holds the indicator still while the column moves.
+const HELD_INDICATOR = ".chat-virtual-row[data-streaming-row] .chat-agent-run-body > :last-child";
+
+function contentAbove(indicator: HTMLElement): HTMLElement | undefined {
+  let element = indicator.previousElementSibling;
+  while (element instanceof HTMLElement && !element.offsetHeight) {
+    element = element.previousElementSibling;
+  }
+  return element instanceof HTMLElement ? element : undefined;
+}
 
 function hasLateContent(element: Element): boolean {
   for (const child of element.children) {
@@ -198,20 +213,130 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight) {
       return;
     }
-    if (!this.host.initialRange.pending) {
-      this.host.offsetState.syncNativeOffset?.(true);
+    const { virtualizer, offsetState, layout, initialRange } = this.host;
+    if (!initialRange.pending) {
+      offsetState.syncNativeOffset?.(true);
     }
+    const command = offsetState.scrollCommand;
+    const automaticEnd = command?.target === "end" && command.behavior === "auto";
+    const following =
+      !initialRange.pending &&
+      !offsetState.pendingScrollOffset &&
+      !offsetState.touchActive &&
+      element.scrollTop > 0 &&
+      (command ? automaticEnd : this.host.followsEnd);
+    let resized = false;
+    let streaming = false;
+    const appeared = this.trackContent();
     for (const entry of entries) {
+      const row = entry.target;
       const box = entry.borderBoxSize?.[0];
+      if (!(row instanceof HTMLElement) || !(box ? box.inlineSize : row.offsetWidth)) {
+        continue;
+      }
+      const height = box?.blockSize ?? row.offsetHeight;
+      const previous = layout.rowHeights.get(row);
+      layout.rowHeights.set(row, height);
       if (
-        entry.target instanceof HTMLElement &&
-        (box ? box.inlineSize : entry.target.offsetWidth)
+        !following ||
+        previous === height ||
+        (previous === undefined && !automaticEnd) ||
+        !inFlow(row)
       ) {
-        this.host.layout.rowHeights.set(entry.target, box?.blockSize ?? entry.target.offsetHeight);
+        continue;
+      }
+      const key = row.dataset.virtualRowKey ?? "";
+      const index = initialRange.rowIndexes.get(key);
+      if (index === undefined || virtualizer.elementsCache.get(key) !== row) {
+        continue;
+      }
+      offsetState.measuringOffset = true;
+      try {
+        virtualizer.resizeItem(index, Math.max(height, layout.rowMinimum(index)));
+      } finally {
+        offsetState.measuringOffset = false;
+      }
+      resized = true;
+      streaming ||= row.dataset.streamingRow === "true";
+    }
+    if (resized) {
+      this.commitRange();
+      if (!automaticEnd || command.offset !== undefined) {
+        const before = element.scrollTop;
+        this.scrollTo("end");
+        if (streaming) {
+          this.easeGrowth(element.scrollTop - before, appeared);
+        }
       }
     }
     this.reconcile();
   };
+
+  private growth?: Animation;
+  private reveals: Animation[] = [];
+  private readonly tails = new WeakMap<HTMLElement, HTMLElement | undefined>();
+
+  private trackContent(): ReadonlySet<HTMLElement> {
+    const appeared = new Set<HTMLElement>();
+    for (const indicator of this.host.messageElements.workingIndicators) {
+      const previous = this.tails.get(indicator);
+      const current = contentAbove(indicator);
+      this.tails.set(indicator, current);
+      if (current && previous?.isConnected && previous !== current) {
+        appeared.add(current);
+      }
+    }
+    return appeared;
+  }
+
+  private easeGrowth(delta: number, appeared: ReadonlySet<Element>): void {
+    const column = this.host.renderer.columnElement;
+    if (
+      !column ||
+      delta < 8 ||
+      resolveScrollBehavior() !== "smooth" ||
+      !document.getSelection()?.isCollapsed
+    ) {
+      return;
+    }
+    const remaining =
+      this.growth?.playState === "running"
+        ? Number.parseFloat(getComputedStyle(column).top) || 0
+        : 0;
+    this.cancelGrowth();
+    let offset = Math.min(120, remaining + delta * 0.85);
+    const timing = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
+    const revealed: HTMLElement[] = [];
+    for (const indicator of this.host.messageElements.workingIndicators) {
+      const row = indicator.closest(".chat-virtual-row");
+      if (!row || !indicator.matches(HELD_INDICATOR)) {
+        continue;
+      }
+      // Held indicators stay inside their row. New content slides out from under them; anything
+      // already visible moves only within the free space above its indicator.
+      const above = this.tails.get(indicator);
+      const added = above !== undefined && appeared.has(above);
+      const edge = above
+        ? above.getBoundingClientRect()[added ? "top" : "bottom"]
+        : row.getBoundingClientRect().top;
+      offset = Math.min(offset, Math.max(0, indicator.getBoundingClientRect().top - edge));
+      if (added) {
+        revealed.push(above);
+      }
+    }
+    this.reveals = revealed.map((element) =>
+      element.animate({ clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] }, timing),
+    );
+    this.growth = column.animate({ "--chat-follow-offset": [`${offset}px`, "0px"] }, timing);
+  }
+
+  private cancelGrowth(): void {
+    this.growth?.cancel();
+    for (const reveal of this.reveals) {
+      reveal.cancel();
+    }
+    this.reveals = [];
+  }
 
   private overscrolled(): boolean {
     const element = this.host.scrollElement;
@@ -339,7 +464,10 @@ export class TranscriptReadingPosition {
     }
   }
 
-  release(): void {
+  release(preserveEnd = false): void {
+    if (!preserveEnd) {
+      this.cancelGrowth();
+    }
     if (this.anchor) {
       this.anchor.pinned = false;
     }
@@ -582,6 +710,8 @@ export class TranscriptReadingPosition {
   }
 
   reset(): void {
+    this.cancelGrowth();
+    this.growth = undefined;
     this.settle(true);
     this.shiftVirtual(-this.host.layout.rowShift);
     if (this.settleFrame !== null) {
@@ -622,18 +752,21 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollTo(target: number): void {
+  private scrollTo(target: number | "end"): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
     const before = element.scrollTop;
-    if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
+    if (target !== "end" && target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    writeTranscriptScroll(element, target, "instant");
+    writeTranscriptScroll(element, target === "end" ? Number.MAX_SAFE_INTEGER : target, "instant");
+    if (target === "end" && element.scrollTop === before) {
+      return;
+    }
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
-    this.host.offsetState.syncNativeOffset?.();
+    this.host.offsetState.syncNativeOffset?.(target === "end");
   }
 }

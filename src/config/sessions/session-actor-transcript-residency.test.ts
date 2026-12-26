@@ -223,6 +223,11 @@ it("keeps settled append bodies in receipts and storage without evicting navigat
         "slow SQLite transaction hold",
         expect.objectContaining({
           operation: "session.actor.appendTranscriptEvent",
+          statementTiming: expect.objectContaining({
+            statements: expect.arrayContaining([
+              expect.objectContaining({ id: expect.stringMatching(/^[0-9a-f]{16}$/) }),
+            ]),
+          }),
           context: {
             payloadBytes: Buffer.byteLength(JSON.stringify(event)),
             actorResident: index > 0,

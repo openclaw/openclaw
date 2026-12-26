@@ -3,6 +3,8 @@
   "categories": ["models"],
   "name": "Amazon Bedrock Mantle",
   "description": "OpenClaw Amazon Bedrock Mantle provider plugin for OpenAI Responses, Chat Completions, and Anthropic Messages routing.",
+  "homepage": "https://aws.amazon.com/bedrock/",
+  "termsOfServiceUrl": "https://aws.amazon.com/service-terms/",
   "activation": {
     "onStartup": false
   },

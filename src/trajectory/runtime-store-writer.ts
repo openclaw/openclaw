@@ -206,6 +206,8 @@ function buildSqliteTrajectoryRuntimeSink(
   if (!marker || marker.sessionId !== params.sessionId) {
     return null;
   }
+  const sessionKey =
+    "sessionKey" in marker ? resolveSqliteSessionKey(marker.sessionKey, marker.agentId) : undefined;
   const env = { ...params.env };
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const databaseOptions =
@@ -313,7 +315,7 @@ function buildSqliteTrajectoryRuntimeSink(
             );
             inFlight = undefined;
             if (identity) {
-              publishTrajectoryRuntimeWindowFacts(identity, input.sessionId, committed);
+              publishTrajectoryRuntimeWindowFacts(identity, input.sessionId, committed, sessionKey);
               void scheduleSqliteTrajectoryRuntimeRetention({
                 identity,
                 options: databaseOptions,
@@ -330,6 +332,7 @@ function buildSqliteTrajectoryRuntimeSink(
         await appendPostgresTrajectoryRuntimeEvents(
           databaseOptions,
           input,
+          sessionKey,
           params.assertCommitAllowed,
           (outcome) => {
             if (outcome === "committed") {
@@ -401,6 +404,7 @@ function buildSqliteTrajectoryRuntimeSink(
 async function appendPostgresTrajectoryRuntimeEvents(
   options: OpenClawAgentDatabaseOptions,
   input: SqliteTrajectoryRuntimeAppend,
+  sessionKey: string | undefined,
   assertCommitAllowed: (() => void) | undefined,
   settle: (outcome: "committed" | "unknown") => void,
 ): Promise<void> {
@@ -457,7 +461,12 @@ async function appendPostgresTrajectoryRuntimeEvents(
           }
         }
         if (fileIdentity) {
-          publishTrajectoryRuntimeWindowFacts(fileIdentity, input.sessionId, committedWindow);
+          publishTrajectoryRuntimeWindowFacts(
+            fileIdentity,
+            input.sessionId,
+            committedWindow,
+            sessionKey,
+          );
         }
         return true;
       });
