@@ -22,7 +22,7 @@ type BranchRead = {
   controller: AbortController;
   callers: number;
   superseded?: boolean;
-  pool?: { getSnapshot(): { pendingTasks: number; maxWorkers: number } };
+  mayOutlive?: boolean;
 };
 
 const branchReads = new Map<string, Set<BranchRead>>();
@@ -43,7 +43,7 @@ function startBranchRead(
       import("./session-transcript-worker-resources.js"),
     ]);
     const snapshot = await runSessionBranchSummaryWorkerRequest(request, controller.signal, () => {
-      read.pool = sessionStoreLane.pool;
+      read.mayOutlive = sessionStoreLane.pool.getSnapshot().maxWorkers > 1;
     });
     if (snapshot.status === "ok" && !read.superseded && !controller.signal.aborted) {
       for (const older of olderReads) {
@@ -83,8 +83,7 @@ async function readSharedBranches(
     return await racePromiseWithAbortSignal(read.snapshot, signal);
   } finally {
     if (--read.callers === 0 && signal?.aborted) {
-      const load = read.pool?.getSnapshot();
-      if (!load || load.pendingTasks > load.maxWorkers || (abandonedRead ??= read) !== read) {
+      if (!read.mayOutlive || (abandonedRead ??= read) !== read) {
         read.controller.abort();
       }
     }
