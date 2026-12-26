@@ -23,9 +23,11 @@ import {
   isSameOpenClawAgentDatabasePath,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
+import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import type {
-  OpenClawAgentDatabaseExecution,
+  AgentDatabaseExecutionFileIdentity,
   AgentDatabaseExecutionState,
+  OpenClawAgentDatabaseExecution,
 } from "./openclaw-agent-execution-contract.js";
 import { createAgentDatabaseExecution } from "./openclaw-agent-execution-owner.js";
 import {
@@ -42,14 +44,12 @@ import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context
 
 export { supportsOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution-scope.js";
 
-// References are derived; the canonical agent and shared resource owners govern retirement.
 const executionState = resolveGlobalSingleton<AgentDatabaseExecutionState>(
   Symbol.for("openclaw.agentDatabaseExecutionOwners"),
   () => ({ owners: new Map(), idle: new Set() }),
 );
 const executions = executionState.owners;
 
-/** Observe initial schema and registry publication through an already-captured physical path. */
 export function getPendingOpenClawAgentDatabasePreparation(
   physicalPath: string,
   admission: "read" | "write" = "write",
@@ -60,14 +60,12 @@ export function getPendingOpenClawAgentDatabasePreparation(
     : pending;
 }
 
-/** Borrow the opener's original file fact without granting read or write admission. */
 export function readPendingOpenClawAgentDatabaseIdentity(pathname: string) {
   const owner = executions.get(pathname);
   const identity = owner?.getOpeningIdentity();
   return owner && identity ? { agentId: owner.agentId, identity } : undefined;
 }
 
-/** Only the deleted agent's store needs a fresh, exclusive cleanup owner. */
 export async function captureAgentDeletionDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
 ): Promise<OpenClawAgentDatabaseExecution> {
@@ -88,30 +86,35 @@ export async function captureAgentDeletionDatabaseExecution(
   return captureOpenClawAgentDatabaseExecutionAsync(options);
 }
 
-/** Finish native initialization before publishing a newly available agent to readers. */
-export async function prepareOpenClawAgentDatabaseExecution(
+export async function prepareOpenClawAgentDatabaseIdentity(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: () => void,
   signal?: AbortSignal,
-): Promise<void> {
-  assertCurrent();
+  onRegistryChange?: AgentDatabaseRequestExecutionSource["onRegistryChange"],
+): Promise<AgentDatabaseExecutionFileIdentity | undefined> {
+  const assertPrepared = () => {
+    signal?.throwIfAborted();
+    assertCurrent();
+  };
+  assertPrepared();
   let execution: OpenClawAgentDatabaseExecution | undefined;
   try {
-    await runOpenClawAgentWorkerWrite(
+    return await runOpenClawAgentWorkerWrite(
       options,
       async () => {
-        assertCurrent();
-        // Preparation joins the retained creator only after its writer turn begins.
-        // Ordinary borrowers cannot initialize that creator's unpublished target.
+        assertPrepared();
         execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
-        assertCurrent();
-        return execution.prepare(
-          createSessionWorkerExecutionSource(
-            assertCurrent,
-            `Agent ${options.agentId} database preparation admission expired`,
-          ),
+        assertPrepared();
+        const source = createSessionWorkerExecutionSource(
+          assertPrepared,
+          `Agent ${options.agentId} database preparation admission expired`,
+        );
+        await execution.prepare(
+          onRegistryChange ? { ...source, onRegistryChange } : source,
           signal,
         );
+        assertPrepared();
+        return execution.fileIdentity;
       },
       undefined,
       signal,
@@ -121,7 +124,14 @@ export async function prepareOpenClawAgentDatabaseExecution(
   }
 }
 
-/** Borrow before callers yield; native opening stays lazy and release joins owned work. */
+export async function prepareOpenClawAgentDatabaseExecution(
+  options: OpenClawAgentDatabaseOptions,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  await prepareOpenClawAgentDatabaseIdentity(options, assertCurrent, signal);
+}
+
 export function captureOpenClawAgentDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
   constraints: AgentDatabaseExecutionCaptureConstraints = {},
@@ -130,7 +140,6 @@ export function captureOpenClawAgentDatabaseExecution(
   return captureAgentDatabaseExecution(options, constraints, inheritCreationIdentity);
 }
 
-/** Warm canonical captures reuse admitted identity; unknown targets are observed asynchronously. */
 export async function captureOpenClawAgentDatabaseExecutionAsync(
   options: OpenClawAgentDatabaseOptions,
   constraints: AgentDatabaseExecutionCaptureConstraints = {},

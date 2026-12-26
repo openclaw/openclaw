@@ -405,7 +405,9 @@ export class ChatWizardHost {
     const answer = parseWizardAnswer(step, text);
     if (!answer) {
       return {
-        text: ["I could not match that answer.", renderWizardStep(step)].join("\n"),
+        text: ["That answer doesn’t match any option for this step.", renderWizardStep(step)].join(
+          "\n",
+        ),
         configWritten: false,
       };
     }
@@ -484,7 +486,6 @@ export class ChatWizardHost {
       assertPersistentEffectCurrent: () => void,
     ) => Promise<HostedWizardRunResult>;
   }): Promise<ChatWizardResult> {
-    // A masked channel handoff belongs only to the immediately preceding wizard.
     this.lastSensitiveChannel = undefined;
     const completion: ActiveWizardBridge["completion"] = {
       status: "applied",
@@ -493,7 +494,6 @@ export class ChatWizardHost {
         : {}),
     };
     const session = new WizardSession(async (prompter, _signal, owner) => {
-      // Publish the bridge before a setup callback can use its retained authority.
       await Promise.resolve();
       const assertPersistentEffectCurrent = () => {
         owner.assertPersistentEffectCurrent();
@@ -598,10 +598,10 @@ export class ChatWizardHost {
         this.bridge = null;
         const target =
           bridge.kind === "channel"
-            ? `Say \`open channel wizard\` and I'll hand you to the masked terminal wizard for ${bridge.label}, or run \`openclaw channels add --channel ${bridge.label}\` yourself later.`
+            ? `Say \`open channel wizard\` to open the masked terminal wizard for ${bridge.label}, or run \`openclaw channels add --channel ${bridge.label}\` later.`
             : bridge.kind === "gateway"
-              ? "Say `open gateway wizard` and I'll hand you to the masked terminal wizard, or run `openclaw configure --section gateway` yourself later."
-              : "Say `open search wizard` and I'll hand you to the masked terminal wizard, or run `openclaw configure --section web` yourself later.";
+              ? "Say `open gateway wizard` to open the masked terminal wizard, or run `openclaw configure --section gateway` later."
+              : "Say `open search wizard` to open the masked terminal wizard, or run `openclaw configure --section web` later.";
         return {
           text: [
             "Sensitive input is not accepted in the OpenClaw chat because terminal input is visible.",

@@ -1,11 +1,13 @@
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
+import { isValidSchemaMinReader } from "../infra/database-engine/schema-floor.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
+import { readFiniteSqliteNumber } from "../infra/sqlite-number.js";
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
@@ -15,12 +17,10 @@ export type ExistingAgentSchemaMeta = {
   agentId: string | null;
   role: string | null;
   schemaVersion: number | null;
-  /** Absent for the implicit floor derived from the writer's version markers. */
   minReader?: number;
 };
 
 export const agentSchemaMetadataKey: SqliteDatabaseAdmissionKey<ExistingAgentSchemaMeta> = {
-  // Fixed ownership is reusable until tracked DDL can remove or rebuild its storage.
   name: "agent.schema-metadata",
   lifetime: "process",
   schemaDependent: true,
@@ -55,7 +55,6 @@ function schemaMetadataKey(
   return { name: `agent.schema-metadata:${admissionId}`, read: agentSchemaMetadataKey.read };
 }
 
-/** The metadata writer publishes its committed format facts without a readback. */
 export function publishAgentSchemaMetadata(
   db: EngineConnection,
   metadata: ExistingAgentSchemaMeta,
@@ -67,7 +66,6 @@ export function publishAgentSchemaMetadata(
   }
 }
 
-/** Read ownership metadata without loading runtime schema or migration owners. */
 export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgentSchemaMeta | null {
   const schema = getAdmittedSqliteSchemaFacts(db);
   const historical =
@@ -88,7 +86,6 @@ export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgent
   if (!tableExists(db, "schema_meta")) {
     return null;
   }
-  // Unknown DDL can recreate the same table without its row; catalog text cannot carry this proof.
   let row;
   try {
     row = db
@@ -107,20 +104,20 @@ export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgent
   if (!row) {
     return null;
   }
-  const schemaVersion = typeof row.schema_version === "number" ? row.schema_version : null;
+  const schemaVersion = readFiniteSqliteNumber(row.schema_version) ?? null;
   const physical = isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db) : undefined;
   const minReader = isPostgresSqlConnection(db)
     ? physical && physical.minReader !== physical.version
       ? physical.minReader
       : undefined
-    : row.min_reader;
+    : typeof row.min_reader === "bigint"
+      ? Number(row.min_reader)
+      : row.min_reader;
   if (
     minReader != null &&
     (typeof minReader !== "number" ||
-      !Number.isSafeInteger(minReader) ||
-      minReader < (schemaVersion === 0 ? 0 : 1) ||
       schemaVersion === null ||
-      minReader > schemaVersion)
+      !isValidSchemaMinReader(schemaVersion, minReader))
   ) {
     throw new SqliteSchemaMismatchError(
       "OpenClaw agent database min_reader must be a safe integer between 1 and schema_version (or 0 for schema version 0). Run openclaw doctor --fix before using it.",

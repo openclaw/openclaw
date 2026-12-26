@@ -1,4 +1,5 @@
 import { logWarn } from "../../logger.js";
+import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -47,8 +48,6 @@ export class WorkerWorkspaceReconciliationError extends Error {
   override name = "WorkerWorkspaceReconciliationError";
 }
 
-// Journal-terminal launches get a short cleanup grace before failure is surfaced.
-// This never limits a live launch or a turn still holding its claim.
 const TERMINAL_WORKER_CLEANUP_GRACE_MS = 30_000;
 
 export async function prepareWorkerTurnFailure(
@@ -75,11 +74,9 @@ export async function prepareWorkerTurnFailure(
   }
   const pendingWorkspaceResult = await findPendingWorkerWorkspaceResult(placements, claim);
   if (pendingWorkspaceResult) {
-    if (claim.owner.kind === "local") {
-      // Record terminal reconciliation before teardown releases the claim.
+    if (claim.owner.kind === "local" && !isGatewayRestartDraining()) {
       await placements.failWorkspaceResultAndReleaseTurn(pendingWorkspaceResult, error);
     } else {
-      // Recovery owns the live claim and its durably fenced file results.
       await placements.handoffWorkspaceResultRecovery(claim);
     }
     if (!nodeLoss || !partialWritten) {
@@ -147,12 +144,8 @@ export async function failHandedOffTurn(params: {
       current.activeOwnerEpoch === params.placement.activeOwnerEpoch &&
       params.placements.validateTurnClaim(params.turnClaim);
     if (exactDrainOwner) {
-      // Another lifecycle owner already closed admission for this exact turn.
-      // Release its claim without stealing that owner's reconciliation or teardown.
       await releaseClaimIfOwned(params.placements, params.turnClaim);
     }
-    // A different drain owner may belong to a replacement placement. Never
-    // tear down an environment after losing the exact source-generation CAS.
     return;
   }
   if (drained.state !== "draining") {
@@ -170,7 +163,6 @@ export async function failHandedOffTurn(params: {
       current.turnClaim === null
     );
   };
-  // Cleanup and diagnostic recovery join the same write, including an unknown outcome.
   let recordingFailure: Promise<string | undefined> | undefined;
   const recordFailure = (assertCurrent?: () => void): Promise<string | undefined> => {
     if (recordingFailure) {
@@ -219,7 +211,6 @@ export async function failHandedOffTurn(params: {
       if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
         throw error;
       }
-      // Leave the durable draining or reconciling row for startup reconciliation.
       return undefined;
     }
   };
@@ -246,7 +237,6 @@ export async function failHandedOffTurn(params: {
     ],
     ["environment destroy", () => params.environments.destroy(draining.environmentId)],
   ] as const) {
-    // Recovery or replacement may have closed this drain while cleanup awaited.
     if (!isCurrentDrain()) {
       await recordingFailure;
       return;

@@ -1,14 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onSettled, Repeat, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onSettled, Repeat, Show } from "solid-js";
 import type { ControlUiLinkReaderDocument } from "../../../src/shared/control-ui-link-reader.js";
 import { registerLinkReaderEnglish } from "../i18n/locales/en-link-reader.ts";
 import { takeGraphemes } from "../lib/graphemes.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
-import { formatDateTimeMs, formatRelativeTimestamp } from "../lib/reactive/format.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import { ChecksContent } from "./link-reader-checks.tsx";
+import { DateLabel } from "./link-reader-date-label.tsx";
+import { LinkReaderExternalAction } from "./link-reader-external-action.tsx";
 import { Diff, FileContent } from "./link-reader-files.tsx";
 import {
   LinkReaderMarkdown,
@@ -19,7 +20,9 @@ import {
 import type { ReaderReadyView, ReaderSection } from "./link-reader-panel-view.ts";
 import { linkReaderAuthorHref, safePreviewImage } from "./link-reader-response.ts";
 import type { LinkReaderTarget } from "./link-reader-target.ts";
+import { IconButton } from "./solid/icon-button.tsx";
 import { Icon } from "./solid/icon.tsx";
+import { Popover } from "./solid/popover.tsx";
 
 type ControlUiLinkReaderComment = NonNullable<ControlUiLinkReaderDocument["comments"]>[number];
 type SectionKey = "overview" | ReaderSection;
@@ -27,34 +30,8 @@ type SectionState = "idle" | "loading" | "error";
 
 registerEnglishCatalog(registerLinkReaderEnglish);
 
-// Recent activity reads as "2h ago"; older dates stay absolute and drop the seconds.
-const RELATIVE_DATE_MS = 7 * 24 * 60 * 60 * 1000;
-// Document order, which differs from the navigation: checks sit above the description.
 const SECTION_ORDER = ["checks", "overview", "files", "discussion"] as const;
 
-function DateLabel(props: { value: string | undefined }) {
-  return (
-    <Show when={props.value}>
-      {(value) => {
-        const time = () => new Date(value()).getTime();
-        return (
-          <time
-            datetime={value()}
-            title={Number.isNaN(time()) ? value() : formatDateTimeMs(time())}
-          >
-            {Number.isNaN(time())
-              ? value()
-              : Date.now() - time() < RELATIVE_DATE_MS
-                ? formatRelativeTimestamp(time())
-                : formatDateTimeMs(time(), { dateStyle: "medium" })}
-          </time>
-        );
-      }}
-    </Show>
-  );
-}
-
-/** A person: their picture when the source provides one, otherwise their initial. */
 function Avatar(props: { name: string; imageUrl?: string }) {
   return (
     <span class="lr-avatar" aria-hidden="true">
@@ -83,10 +60,8 @@ function TruncationNote(props: { truncated: boolean | undefined; label: string }
   );
 }
 
-/** One section shell for every load state, so its heading never moves when content arrives. */
 function ListSection(props: {
   kind: "files" | "comments";
-  /** Loaded rows; undefined until the section arrives. */
   count: number | undefined;
   total?: number;
   truncated?: boolean;
@@ -99,7 +74,6 @@ function ListSection(props: {
   const section = () => (props.kind === "files" ? "files" : "discussion");
   const sectionLabel = () => t("linkReader." + section());
   const loaded = () => props.count !== undefined;
-  // File diffs are the heaviest section: they load when the reader reaches them.
   createIntersectionObserver(
     () =>
       props.kind === "files" && !loaded() && props.state === "idle" && element ? [element] : [],
@@ -150,7 +124,7 @@ function ListSection(props: {
               </p>
             }
           >
-            {/* One placeholder row per expected row: arrival replaces them in place. */}
+            {}
             <div
               class={[
                 "lr-section-skeleton",
@@ -160,7 +134,7 @@ function ListSection(props: {
               ]}
               role="status"
             >
-              {/* Waiting file diffs are not loading yet; only a request in flight is announced. */}
+              {}
               <Show when={props.state === "loading" || props.kind === "comments"}>
                 <span class="sr-only">
                   {t("linkReader.sectionLoading", { section: sectionLabel() })}
@@ -200,7 +174,6 @@ function ListSection(props: {
   );
 }
 
-/** Checks placeholder with the loaded summary's geometry, so arrival does not move the page. */
 function DeferredChecks(props: {
   state: SectionState;
   onLoad: () => void;
@@ -242,13 +215,15 @@ export function LinkReaderContent(props: {
   loadImage?: LoadImage;
   sections?: ReaderReadyView["sections"];
   onLoadSection?: (section: ReaderSection) => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  refreshDisabled?: boolean;
+  notice?: string;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
-  /** The element that scrolls this document; the navigation follows its position. */
   scrollPort?: () => HTMLElement | undefined;
 }) {
   const elements: Partial<Record<SectionKey, HTMLElement>> = {};
   let navigation!: HTMLElement;
-  // Presentation state: the full check list opens on request, never because a run failed.
   const [checksExpanded, setChecksExpanded] = createSignal(false);
   const [current, setCurrent] = createSignal<SectionKey>("overview");
   onSettled(() => {
@@ -261,7 +236,6 @@ export function LinkReaderContent(props: {
       const line = navigation.getBoundingClientRect().bottom + 24;
       let next: SectionKey = "overview";
       for (const key of SECTION_ORDER) {
-        // A collapsed check summary is part of the overview, not a place of its own.
         if (key === "checks" && !checksExpanded()) {
           continue;
         }
@@ -270,7 +244,6 @@ export function LinkReaderContent(props: {
           next = key;
         }
       }
-      // A short last section never reaches the top; the end of the document selects it.
       if (port.scrollTop > 0 && port.scrollTop + port.clientHeight >= port.scrollHeight - 2) {
         next = elements.discussion?.isConnected
           ? "discussion"
@@ -297,7 +270,6 @@ export function LinkReaderContent(props: {
         .join(", ") + (unnamed ? " +" + unnamed : "")
     ).trim();
   };
-  // The mark on the Checks tab is named only when it says something: failed, running or passed.
   const checksStatusLabel = () => {
     const state = props.detail.checks?.state;
     return state === "failure"
@@ -308,7 +280,6 @@ export function LinkReaderContent(props: {
           ? t("linkReader.checkSuccess")
           : undefined;
   };
-  // Signed totals such as "+64" sit apart from named facts such as the branch.
   const totals = () => (props.detail.metadata ?? []).filter((item) => item.tone);
   const facts = () => (props.detail.metadata ?? []).filter((item) => !item.tone);
   function SectionLink(link: {
@@ -431,6 +402,10 @@ export function LinkReaderContent(props: {
     );
   }
 
+  const notice = () => (props.refreshing ? undefined : props.notice);
+  const noticeId = createUniqueId();
+  const subtitle = () => props.detail.subtitle ?? props.target.reader.label;
+  const reference = createMemo(() => / (?:#\d+|· [\da-f]{12})$/i.exec(subtitle()));
   return (
     <article class="lr-document">
       <header class="lr-document-header">
@@ -443,8 +418,48 @@ export function LinkReaderContent(props: {
               </span>
             )}
           </Show>
-          <span class="lr-eyebrow">{props.detail.subtitle ?? props.target.reader.label}</span>
-          <DateLabel value={props.detail.badge?.timestamp ?? props.detail.createdAt} />
+          <span class="lr-eyebrow" title={subtitle()}>
+            <span>{subtitle().slice(0, reference()?.index)}</span>
+            <span>{reference()?.[0]}</span>
+          </span>
+          <span class="sr-only" role="status">
+            {props.refreshing ? t("linkReader.refreshingSaved") : notice()}
+          </span>
+          <Show
+            when={notice()}
+            keyed
+            fallback={<DateLabel value={props.detail.badge?.timestamp ?? props.detail.createdAt} />}
+          >
+            {(message) => (
+              <Popover
+                id={noticeId}
+                label={message}
+                triggerClass="lr-notice"
+                class="lr-notice-popover"
+                placement="bottom-end"
+                sameRoot
+                lazy="while-open"
+              >
+                {message}
+              </Popover>
+            )}
+          </Show>
+          <span class="lr-actions">
+            <Show when={props.onRefresh}>
+              {(refresh) => (
+                <IconButton
+                  size={28}
+                  class="lr-refresh"
+                  label={t("linkReader.refresh")}
+                  icon={props.refreshing ? "loaderCircle" : "refresh"}
+                  busy={props.refreshing}
+                  disabled={props.refreshDisabled || props.refreshing}
+                  onClick={() => refresh()()}
+                />
+              )}
+            </Show>
+            <LinkReaderExternalAction target={props.target} />
+          </span>
         </div>
         <h1>{props.detail.title}</h1>
         <div class="lr-byline">
@@ -520,7 +535,7 @@ export function LinkReaderContent(props: {
                       },
                     ]}
                   >
-                    {/* A signed total such as "+64" reads on sight; its label stays for assistive tech. */}
+                    {}
                     <dt class={{ "sr-only": /^[+−-]\d/.test(item.value) }}>{item.label}</dt>
                     <dd>{item.value}</dd>
                   </div>
@@ -540,7 +555,6 @@ export function LinkReaderContent(props: {
           <SectionLink
             section="checks"
             label={t("linkReader.checks")}
-            // A state mark, present from the first paint: a late count would move the tabs after it.
             status={props.detail.checks?.state ?? "loading"}
             statusLabel={checksStatusLabel()}
             onActivate={() => {

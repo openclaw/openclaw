@@ -18,8 +18,6 @@ import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types
 import { initialDoctorHealthContribution } from "./doctor-health-contributions-selection.test-support.js";
 
 vi.hoisted(() => {
-  // Shared-worker setup can import path helpers before this Windows simulation.
-  // Re-evaluate that graph so it consumes this file’s node:path mock.
   vi.resetModules();
 });
 
@@ -44,6 +42,13 @@ vi.mock("../state/openclaw-state-db.js", () => ({
     fixture.beforeAdmission?.();
     return runSqliteImmediateTransactionSync(database.db, () => operation(database));
   },
+}));
+// mock-isolation: The read-only plan before the write transaction reads the same fixture.
+vi.mock("../state/openclaw-state-db-readonly.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/openclaw-state-db-readonly.js")>()),
+  withExistingOpenClawStateDatabaseCurrentReadOnly: <T>(
+    operation: (database: OpenClawStateDatabase) => T,
+  ): T | undefined => (fixture.database ? operation(fixture.database) : undefined),
 }));
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: fixture.note }));
 vi.mock("../commands/doctor-state-integrity.js", () => ({ noteStateIntegrity: vi.fn() }));

@@ -1,4 +1,3 @@
-// Real-browser proof of frozen goal timing on the chat composer.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it } from "vitest";

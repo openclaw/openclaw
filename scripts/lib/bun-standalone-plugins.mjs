@@ -96,25 +96,24 @@ export function planStandalonePlugins(sourceRoot, pluginIds) {
   };
 }
 
-/** Apply artifact membership before discovery, image metadata, or dependency scanning. */
 export function pruneStandalonePluginDirectories(runtimeRoot, selection) {
+  const prunedSourceDirs = [];
   for (const directory of selection.omittedDirs) {
     for (const parent of ["dist/extensions", "extensions"]) {
       fs.rmSync(path.join(runtimeRoot, parent, directory), { recursive: true, force: true });
     }
   }
   if (selection.omitted.length) {
-    // Source-only helper directories (for example test-support) are not runtime plugins.
     const retained = new Set(selection.embeddedDirs);
     const sourceExtensions = path.join(runtimeRoot, "extensions");
     if (fs.existsSync(sourceExtensions)) {
       for (const entry of fs.readdirSync(sourceExtensions, { withFileTypes: true })) {
         if (entry.isDirectory() && !retained.has(entry.name)) {
           fs.rmSync(path.join(sourceExtensions, entry.name), { recursive: true });
+          prunedSourceDirs.push(entry.name);
         }
       }
     }
-    // Cached help/channel options describe the full source build. Normal rendering uses this artifact.
     fs.rmSync(path.join(runtimeRoot, "dist/cli-startup-metadata.json"), { force: true });
   }
   const packagePath = path.join(runtimeRoot, "package.json");
@@ -126,9 +125,9 @@ export function pruneStandalonePluginDirectories(runtimeRoot, selection) {
     ...selection.omittedDirs.map((dir) => `!dist/extensions/${dir}/**`),
   ];
   fs.writeFileSync(packagePath, JSON.stringify(manifest, null, 2) + "\n");
+  return prunedSourceDirs;
 }
 
-/** Share hash-checked plugin chunk ownership and retained-import rescue with loose packaging. */
 export async function selectStandalonePluginModules(runtimeRoot, moduleEntries, selection) {
   if (!selection.omitted.length) {
     return moduleEntries;
@@ -298,7 +297,6 @@ export async function stageStandalonePluginLoader({ runtimeRoot, outputRoot, bui
       naming: "index.cjs",
       target: "bun",
       format: "cjs",
-      // Generated source comments otherwise include the random staging directory.
       minify: { whitespace: true, syntax: false, identifiers: false },
     });
     if (!result.success) {

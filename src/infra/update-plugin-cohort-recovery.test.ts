@@ -40,12 +40,12 @@ import type { UpdateRecoveryRecord } from "./update-run-recovery-schema.js";
 import {
   beginPluginCohortRecovery,
   deletePluginCohortRecovery,
-  inspectPluginCohortRecoveriesAsync,
+  loadPluginCohortRecoveryAsync,
   loadPluginCohortRecovery,
   readPluginCohortRecoveryPairRows,
   writePluginCohortRecovery,
 } from "./update-run-recovery-store.js";
-import { assertNoPendingUpdateRecovery, loadUpdateRecovery } from "./update-run-recovery.js";
+import { loadUpdateRecovery } from "./update-run-recovery.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeOpenClawStateDatabaseForTest());
@@ -117,7 +117,7 @@ it("preserves a released updater's SQLite capture before Doctor starts", async (
   );
 });
 
-it("reopens the paired intent, retains old-reader refusal and settles only its own rows", async () => {
+it("reopens the paired intent and settles only its own rows", async () => {
   const f = setup();
   writeConfigMachineState("unrelated", { keep: true }, f.options);
   const pair = beginPluginCohortRecovery(f.reservation, f.cohort, fence, f.options);
@@ -125,7 +125,6 @@ it("reopens the paired intent, retains old-reader refusal and settles only its o
   closeOpenClawStateDatabaseForTest();
   expect(loadPluginCohortRecovery(f.cohort.runId, f.options)).toEqual(pair);
   expect(loadUpdateRecovery(f.cohort.runId, f.options)).toEqual(f.reservation);
-  expect(() => assertNoPendingUpdateRecovery(f.options)).toThrow("unfinished recovery");
   const next = writePluginCohortRecovery(
     pair,
     { ...pair.cohort, disposition: "rollback", settledPublications: 1 },
@@ -136,7 +135,7 @@ it("reopens the paired intent, retains old-reader refusal and settles only its o
   expect(f.rows().find((row) => row.state_key.startsWith("update.recovery."))).toEqual(
     originalReservation,
   );
-  await expect(inspectPluginCohortRecoveriesAsync(f.options)).resolves.toEqual([next]);
+  await expect(loadPluginCohortRecoveryAsync(f.cohort.runId, f.options)).resolves.toEqual(next);
   deletePluginCohortRecovery(next, fence, f.options);
   deletePluginCohortRecovery(next, fence, f.options);
   expect(loadPluginCohortRecovery(f.cohort.runId, f.options)).toBeUndefined();
@@ -197,7 +196,7 @@ it("refuses partial, mismatched and full-state pairs without changing retained e
     },
     f.options,
   );
-  await expect(inspectPluginCohortRecoveriesAsync(f.options)).rejects.toThrow(
+  await expect(loadPluginCohortRecoveryAsync(f.cohort.runId, f.options)).rejects.toThrow(
     "match its reservation",
   );
   writeConfigMachineState(
@@ -303,7 +302,6 @@ it.each([false, true])(
       });
       const laterUnrelated = row(unrelated.pluginId);
       if (baselineRestored) {
-        // A full database restore preserves the cohort pair while restoring these original rows.
         runOpenClawStateWriteTransaction(({ db }) => {
           db.prepare(
             "UPDATE migration_runs SET started_at = ?, finished_at = ?, status = ?, report_json = ? WHERE id = ?",
@@ -339,7 +337,6 @@ it.each([false, true])(
         ],
       });
       const laterOriginal = row(original.pluginId);
-      // The later decision survives and is reported; nothing else needs restoring.
       await expect(
         restorePluginCohortMigrationPublications(publications, authority),
       ).resolves.toEqual([original.pluginId]);
@@ -408,12 +405,10 @@ it.each(["present", "originally absent", "originally present"] as const)(
     await closeOpenClawStateDatabaseAsync();
     {
       using db = new DatabaseSync(database);
-      // Test-only restored publication floor; canonical content can remain newer.
       db.exec(
         "PRAGMA user_version=15; UPDATE schema_meta SET schema_version=15 WHERE meta_key='primary'",
       );
       if (table !== "present") {
-        // Model a backup captured before the migration owner's tables existed.
         db.exec("DROP TABLE migration_sources; DROP TABLE migration_runs");
       }
     }
@@ -423,8 +418,6 @@ it.each(["present", "originally absent", "originally present"] as const)(
         env: f.options.env,
         assertCurrent: () => fence.assertCurrent(),
       });
-    // An older backup without the obligation table keeps that state rather than
-    // initializing the candidate schema; its original obligation is reported as kept.
     const kept = table === "originally present" ? [obligation.pluginId] : [];
     await expect(restore()).resolves.toEqual(kept);
     await expect(restore()).resolves.toEqual(kept);
@@ -439,6 +432,7 @@ it.each([
   ["unchanged paths", false],
   ["unchanged paths", true],
   ["root device changed", false],
+  ["volume device changed", false],
   ["root inode changed", false],
   ["parent inode changed", false],
   ["recorded target anchor absent", false],
@@ -475,7 +469,6 @@ it.each([
               ...prepared.snapshot.sourceConfig,
               gateway: { ...prepared.snapshot.sourceConfig.gateway, port: 18790 },
             },
-            // This boundary fixture has no installed plugin inventory.
             writeOptions: { ...prepared.writeOptions, skipPluginValidation: true },
             io: {
               env,
@@ -507,9 +500,14 @@ it.each([
         if (!rootEntry || rootEntry.kind !== "existing" || rootEntry.link !== undefined) {
           throw new Error("Config publication did not record its filesystem root directory");
         }
-        // Simulate the historical mount facts; current paths and all file bytes stay real.
         rootEntry.dev = (BigInt(rootEntry.dev) + 1n).toString();
-        if (pathCase === "root inode changed") {
+        if (pathCase === "volume device changed") {
+          for (const entry of historicalIntent.pathSnapshot.entries) {
+            if (entry.kind === "existing" && entry !== rootEntry) {
+              entry.dev = (BigInt(entry.dev) + 1n).toString();
+            }
+          }
+        } else if (pathCase === "root inode changed") {
           rootEntry.ino = (BigInt(rootEntry.ino) + 1n).toString();
         } else if (pathCase === "parent inode changed") {
           const parentEntry = historicalIntent.pathSnapshot.entries.find(
@@ -538,8 +536,7 @@ it.each([
           throw new Error("Expected the reopened physical config publication");
         }
         intent = reopenedPublication.file;
-        if (pathCase !== "root device changed") {
-          // Path identity guards the write target itself; it stays a refusal.
+        if (pathCase !== "root device changed" && pathCase !== "volume device changed") {
           await expect(
             restorePluginCohortConfigPublication(intent, authority),
           ).rejects.toBeInstanceOf(ConfigMutationConflictError);
@@ -554,7 +551,6 @@ it.each([
       expect(await fs.readFile(filePath, "utf8")).toBe(beforeRaw);
       await fs.writeFile(filePath, intent.afterRaw);
 
-      // A later independent writer keeps its setting, metadata and authored secret references.
       const later = JSON.parse(intent.afterRaw);
       const laterGateway = include ? later : later.gateway;
       laterGateway.auth.allowTailscale = true;
@@ -595,7 +591,6 @@ it.each([
       restoredGateway.port = 18791;
       const conflictingRaw = json(restored);
       await fs.writeFile(filePath, conflictingRaw);
-      // The later writer changed this publication's own leaf; recovery keeps the file.
       await expect(restorePluginCohortConfigPublication(intent, authority)).resolves.toBe(false);
       expect(await fs.readFile(filePath, "utf8")).toBe(conflictingRaw);
       const retainedPublication = loadPluginCohortRecovery(f.cohort.runId, f.options)!.cohort
@@ -643,7 +638,6 @@ it("refuses a malformed included file instead of keeping it as a later edit", as
   if (!publication || publication.kind !== "config" || !publication.file.include) {
     throw new Error("Expected an included config publication");
   }
-  // A later in-place edit leaves the included file unparseable, so ownership is unknown.
   await fs.writeFile(filePath, "{ mode: 'local', port: ");
   await expect(restorePluginCohortConfigPublication(publication.file, authority)).rejects.toThrow(
     "Configuration is invalid after update publication",

@@ -1,6 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { SOURCE_PAGE_MAX_BYTES } from "../../gateway/session-transcript-source-pages.js";
+import {
+  resolveTranscriptStandInThresholdBytes,
+  SOURCE_PAGE_MAX_BYTES,
+} from "../../gateway/session-transcript-source-pages.js";
+import {
+  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
+  oversizedTranscriptStandIn,
+} from "../../sessions/transcript-display-row.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
@@ -21,9 +28,30 @@ export type SessionActorMemoryHistoryRow = SessionActorMemoryWindow["events"][nu
   serializedBytes: number;
 };
 
-/** Derived selections borrow immutable event payloads from the actor's current command. */
-export function createSessionActorMemoryHistoryNavigation(window: SessionActorMemoryWindow) {
-  const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
+export function memoryHistoryDisplayRowBytes(row: SessionActorMemoryHistoryRow, threshold: number) {
+  return row.serializedBytes > threshold
+    ? MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES
+    : row.serializedBytes;
+}
+
+export function memoryHistoryDisplayEvent(row: SessionActorMemoryHistoryRow, threshold: number) {
+  if (row.serializedBytes <= threshold) {
+    return row.event;
+  }
+  const record = isRecord(row.event) ? row.event : undefined;
+  const payload = isRecord(record?.message) ? record.message : undefined;
+  return oversizedTranscriptStandIn({
+    id: row.node?.id,
+    parentId: row.node?.parentId,
+    type: record?.type === "message" ? "message" : undefined,
+    role: typeof payload?.role === "string" ? payload.role : undefined,
+  });
+}
+
+export function createSessionActorMemoryHistoryNavigation(
+  window: SessionActorMemoryWindow,
+  tree = scanSessionTranscriptTree(window.events.map((row) => row.event)),
+) {
   const nodes = new Map(tree.nodes.map((node) => [window.events[node.index], node]));
   let messagePosition = 0;
   const active = selectSessionTranscriptActiveEntries({
@@ -66,7 +94,6 @@ export function createSessionActorMemoryHistoryNavigation(window: SessionActorMe
       ? [row]
       : [],
   );
-  // Reset-window reads keep every retained role, so tool calls arrive with their results.
   const retainedMessages = candidates.flatMap(({ row, event }) =>
     retained.has(event) && row.messagePosition !== null ? [row] : [],
   );
@@ -100,7 +127,6 @@ export function createSessionActorMemoryHistoryNavigation(window: SessionActorMe
   };
 }
 
-/** Admit raw history sizes before projecting or detaching the selected response. */
 export function resolveSessionActorMemoryHistoryStart(
   rows: SessionActorMemoryHistoryRow[],
   start: number,
@@ -113,15 +139,14 @@ export function resolveSessionActorMemoryHistoryStart(
 ): number {
   let selected = end;
   let bytes = initialBytes;
+  const standInAboveBytes = resolveTranscriptStandInThresholdBytes(maxBytes);
   while (selected > start && end - selected < maxMessages) {
     const row = rows[selected - 1]!;
-    if (allowOversized && selected === end && row.serializedBytes > SOURCE_PAGE_MAX_BYTES) {
-      throw new Error(`Chat history message exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte page limit`);
-    }
-    if ((!allowOversized || selected < end) && bytes + row.serializedBytes > maxBytes) {
+    const rowBytes = memoryHistoryDisplayRowBytes(row, standInAboveBytes);
+    if ((!allowOversized || selected < end) && bytes + rowBytes > maxBytes) {
       break;
     }
-    bytes += row.serializedBytes;
+    bytes += rowBytes;
     selected--;
   }
   if (requireComplete && selected !== start) {

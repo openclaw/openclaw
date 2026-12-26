@@ -1,6 +1,7 @@
 import { getPublicKey, verifyEvent, type Event } from "nostr-tools";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("nostr-tools", async (importOriginal) => {
@@ -315,59 +316,131 @@ describe("Buzz bus lifecycle", () => {
     await start;
   });
 
-  it("bounds replay dispatch when a relay ignores the historical limit", async () => {
-    relayMocks.roomHistoryEvents = Array.from({ length: 1_033 }, (_, index) =>
-      relayEvent(9, {
-        id: index.toString(16).padStart(64, "0"),
-        pubkey: SENDER_PUBLIC_KEY,
-        created_at: 1_700_000_000 + index,
-        content: `historical message ${index}`,
-        tags: [["h", CHANNEL_ID]],
-      }),
-    );
-    const onMessage = vi.fn(async () => {});
-    const onFatalError = vi.fn();
+  it.each(["historical", "live"] as const)(
+    "recovers %s overflow without cancelling an admitted turn",
+    async (delivery) => {
+      const events = Array.from({ length: 1_033 }, (_, index) =>
+        relayEvent(9, {
+          id: index.toString(16).padStart(64, "0"),
+          pubkey: SENDER_PUBLIC_KEY,
+          created_at: 1_700_000_000 + index,
+          content: `message ${index}`,
+          tags: [["h", CHANNEL_ID]],
+        }),
+      );
+      const dropped = events.at(-1)!;
+      const turn = createDeferred<void>();
+      const completed = createDeferred<void>();
+      const failed = createDeferred<never>();
+      void failed.promise.catch(() => {});
+      const delivered = new Set<string>();
+      let turnSignal: AbortSignal | undefined;
+      const onMessage = vi.fn(
+        async (message: BuzzInboundMessage, _bus: unknown, signal: AbortSignal) => {
+          delivered.add(message.id);
+          if (delivered.size === events.length) {
+            completed.resolve();
+          }
+          if (message.id === events[0]!.id) {
+            turnSignal = signal;
+            await turn.promise;
+          }
+        },
+      );
+      const onFatalError = vi.fn((error: Error) => failed.reject(error));
+      const onHistoryError = vi.fn();
+      const options = { onMessage, onFatalError, onHistoryError, since: () => 1_700_000_000 };
+      relayMocks.roomHistoryQueryEvents = events;
+      try {
+        if (delivery === "historical") {
+          relayMocks.roomHistoryEvents = events;
+          await startTestBus(options);
+        } else {
+          await startTestBus(options);
+          events.forEach((event) => findSubscription(9)?.handlers.onevent(event));
+        }
+        await Promise.race([completed.promise, failed.promise]);
+        expect(onMessage).toHaveBeenCalledTimes(1_033);
+        expect(
+          relayMocks.subscriptions.find(({ filter }) => filter.until !== undefined)?.filter,
+        ).toMatchObject({
+          "#h": [CHANNEL_ID],
+          since: dropped.created_at,
+          until: dropped.created_at,
+        });
+        expect(onMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ id: dropped.id }),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(turnSignal?.aborted).toBe(false);
+        expect(onFatalError).not.toHaveBeenCalled();
+        expect(onHistoryError).not.toHaveBeenCalled();
+        expect(relayMocks.close).not.toHaveBeenCalled();
+      } finally {
+        turn.resolve();
+        relayMocks.roomHistoryQueryEvents = undefined;
+      }
+    },
+  );
 
-    await expect(startTestBus({ onMessage, onFatalError })).rejects.toThrow(
-      "Buzz inbound replay exceeded the 1024-message pending limit",
-    );
-    expectError(onFatalError, "Buzz inbound replay exceeded the 1024-message pending limit");
-    expect(onFatalError).toHaveBeenCalledOnce();
-    expect(onMessage).not.toHaveBeenCalled();
-    expect(relayMocks.close).toHaveBeenCalled();
-  });
-
-  it.each(["queue", "dedupe claim"] as const)(
+  it.for(["queue", "dedupe claim"] as const)(
     "rejects revoked membership across the %s",
-    async (boundary) => {
+    async (boundary, { signal }) => {
       const remainingSecret = Uint8Array.from(Buffer.from("02".repeat(32), "hex"));
       const remainingPublicKey = getPublicKey(remainingSecret);
       relayMocks.membershipEvents[0]!.tags.push(["p", remainingPublicKey, "", "member"]);
       const running = createDeferred<void>();
+      const runningCount = boundary === "queue" ? 8 : 0;
+      const started = createDeferred<void>();
+      const remainingHandled = createDeferred<void>();
+      const revokedRejected = createDeferred<void>();
+      const failed = createDeferred<never>();
+      void failed.promise.catch(() => {});
+      if (runningCount === 0) {
+        started.resolve();
+      }
       const handled: string[] = [];
-      const onMessageError = vi.fn();
+      const onMessageError = vi.fn(() => revokedRejected.resolve());
       await startTestBus({
         onMessage: async (message) => {
           handled.push(message.text);
+          if (handled.length === runningCount) {
+            started.resolve();
+          }
+          if (message.text === "remaining-member") {
+            remainingHandled.resolve();
+          }
           if (message.text.startsWith("running-")) {
             await running.promise;
           }
         },
         onMessageError,
+        onFatalError: (error) => failed.reject(error),
       });
       const subscription = findSubscription(9);
       try {
-        const runningCount = boundary === "queue" ? 8 : 0;
         for (let index = 0; index < runningCount; index += 1) {
           subscription?.handlers.onevent(
             senderMessage(`running-${index}`, { created_at: 1_700_000_000 + index }),
           );
         }
-        await vi.waitFor(() => expect(handled).toHaveLength(runningCount));
+        await withinTest(Promise.race([started.promise, failed.promise]), signal);
+        expect(handled).toHaveLength(runningCount);
         subscription?.handlers.onevent(
           senderMessage("queued-before-removal", { created_at: 1_700_000_010 }),
         );
-        const removeSender = () =>
+        const removeSender = () => {
+          const membership = relayMocks.membershipEvents[0]!;
+          relayMocks.membershipEvents = [
+            {
+              ...membership,
+              id: "membership-after-removal",
+              created_at: 1_700_000_011,
+              tags: membership.tags.filter((tag) => tag[0] !== "p" || tag[1] !== SENDER_PUBLIC_KEY),
+            },
+          ];
           subscription?.handlers.onevent(
             relayEvent(40_099, {
               id: "remove-queued-sender",
@@ -376,6 +449,7 @@ describe("Buzz bus lifecycle", () => {
               tags: [["h", CHANNEL_ID]],
             }),
           );
+        };
         if (boundary === "dedupe claim") {
           queueMicrotask(removeSender);
         } else {
@@ -385,7 +459,14 @@ describe("Buzz bus lifecycle", () => {
           senderMessage("remaining-member", { created_at: 1_700_000_012 }, remainingSecret),
         );
         running.resolve();
-        await vi.waitFor(() => expect(handled).toContain("remaining-member"));
+        await withinTest(
+          Promise.race([
+            Promise.all([remainingHandled.promise, revokedRejected.promise]),
+            failed.promise,
+          ]),
+          signal,
+        );
+        expect(handled).toContain("remaining-member");
         expect(handled).not.toContain("queued-before-removal");
         expectError(onMessageError, expect.stringContaining("no longer a room member"));
       } finally {

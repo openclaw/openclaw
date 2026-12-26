@@ -27,6 +27,7 @@ import * as fetchTimeout from "../../utils/fetch-timeout.js";
 import { formatAgentInternalEventsForPrompt } from "../internal-events.js";
 import {
   defineMediaGenerationDuplicateTests,
+  defineMediaGenerationReferenceIdentityTests,
   withHeldMediaGenerationResult,
 } from "./media-generation-lifecycle.test-support.js";
 import { createMusicGenerateTool } from "./music-generate-tool.js";
@@ -88,8 +89,6 @@ function musicTool(
   );
 }
 
-const unusedGenerator = () =>
-  vi.fn<() => Promise<never>>().mockRejectedValue(new Error("not used"));
 const prompt = "night-drive synthwave";
 
 function textOf(result: { content?: { type: string; text?: string }[] }) {
@@ -97,10 +96,17 @@ function textOf(result: { content?: { type: string; text?: string }[] }) {
   return first?.type === "text" ? (first.text ?? "") : "";
 }
 
-function registerMusicProvider(overrides: Partial<MusicGenerationProvider> = {}) {
-  listMusicGenerationProvidersMock.mockReturnValue([
-    { id: "minimax", defaultModel: "music-2.6", models: ["music-2.6"], ...overrides },
-  ]);
+function registerMusicProvider(overrides: Partial<MusicGenerationProvider>) {
+  const provider: MusicGenerationProvider = {
+    id: "minimax",
+    defaultModel: "music-2.6",
+    models: ["music-2.6"],
+    capabilities: {},
+    generateMusic: vi.fn(),
+    ...overrides,
+  };
+  listMusicGenerationProvidersMock.mockReturnValue([provider]);
+  return provider;
 }
 
 const mediaActivityMocks = vi.hoisted(() => ({ listOperations: vi.fn() }));
@@ -115,11 +121,6 @@ const taskExecutorMocks = vi.hoisted(() => ({
 const configMocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn(() => ({})),
 }));
-
-const generatedWav = Buffer.from(
-  "UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEA",
-  "base64",
-);
 
 const mediaStoreMocks = vi.hoisted(() => ({
   deleteMediaBuffer: vi.fn(),
@@ -189,7 +190,6 @@ function expectMusicGenerateTool(
 }
 
 beforeEach(() => {
-  vi.restoreAllMocks();
   listMusicGenerationProvidersMock.mockReturnValue([]);
   [
     musicGenerationRuntimeMocks.generateMusic,
@@ -200,10 +200,7 @@ beforeEach(() => {
     ...Object.values(taskExecutorMocks),
     musicGenerateBackgroundMocks.musicGenerationTaskLifecycle.wakeTaskCompletion,
   ].forEach((mock) => mock.mockReset());
-  probeMediaFilesWithinBudgetMock.mockImplementation(async (inputs: readonly unknown[]) =>
-    inputs.map(() => ({})),
-  );
-  mediaActivityMocks.listOperations.mockReturnValue(undefined);
+  mediaStoreMocks.saveMediaBuffer.mockResolvedValue(savedMedia("night-drive.mp3", 11));
   resetGeneratedMediaTaskActivityForTests();
   vi.mocked(fetchTimeout.buildTimeoutAbortSignal).mockClear();
   musicGenerateBackgroundMocks.musicGenerationTaskLifecycle.wakeTaskCompletion.mockResolvedValue({
@@ -224,21 +221,13 @@ it("returns null when generation tools are disabled", () => {
 });
 
 it("runs explicit deployment refs and preserves timeout-only music defaults", async () => {
-  const tracks = [{ buffer: Buffer.from("music"), mimeType: "audio/mpeg" }];
-  const provider = {
+  const provider = registerMusicProvider({
     id: "music-plugin",
+    defaultModel: undefined,
     models: [],
-    capabilities: {},
     isConfigured: () => true,
-    generateMusic: vi.fn(async () => ({ tracks })),
-  };
-  listMusicGenerationProvidersMock.mockReturnValue([provider]);
-  mockGeneratedMusic({
-    provider: "music-plugin",
-    model: "deployment",
-    tracks,
   });
-  mediaStoreMocks.saveMediaBuffer.mockResolvedValue(savedMedia("deployment.mp3", 5));
+  mockGeneratedMusic({ provider: "music-plugin", model: "deployment" });
   const tool = musicTool(
     null,
     {
@@ -347,14 +336,10 @@ it("keeps provider lyrics and generated attachment metadata from becoming delive
 it("preserves the selected stored filename in background completion", async () => {
   taskExecutorMocks.createOperation.mockReturnValue({ taskId: "task-123" });
   const wakeSpy = musicGenerateBackgroundMocks.musicGenerationTaskLifecycle.wakeTaskCompletion;
-  const stored = savedMedia(
-    "anthem---8db91a41-5c79-4b34-8ab9-cd9d11f77a44.wav",
-    generatedWav.byteLength,
-    "audio/wav",
-  );
+  const stored = savedMedia("anthem---8db91a41-5c79-4b34-8ab9-cd9d11f77a44.wav", 204, "audio/wav");
   const generate = mockGeneratedMusic({
     model: "lyria-3-pro-preview",
-    tracks: [{ buffer: generatedWav, mimeType: "audio/wav", fileName: "track-1.wav" }],
+    tracks: [musicAsset("music-bytes", "track-1.wav", "audio/wav")],
   });
   mediaStoreMocks.saveMediaBuffer.mockResolvedValueOnce(stored);
 
@@ -383,6 +368,7 @@ it("preserves the selected stored filename in background completion", async () =
     expect(taskExecutorMocks.completeOperation).not.toHaveBeenCalled();
     expect(mediaStoreMocks.saveMediaBuffer).not.toHaveBeenCalled();
     await complete();
+    expect(mediaStoreMocks.saveMediaBuffer.mock.calls[0]?.[4]).toBe("anthem.wav");
     expect(generateMusicOptions()).toMatchObject({
       autoProviderFallback: false,
       timeoutMs: 120_000,
@@ -399,7 +385,7 @@ it("preserves the selected stored filename in background completion", async () =
         path: stored.path,
         mimeType: "audio/wav",
         name: "anthem.wav",
-        sizeBytes: generatedWav.byteLength,
+        sizeBytes: stored.size,
       },
     ]);
   });
@@ -408,13 +394,12 @@ it("preserves the selected stored filename in background completion", async () =
 it("stops loading later music references when the caller aborts a pending reference", async () => {
   registerMusicProvider({
     capabilities: { edit: { enabled: true, maxInputImages: 2 } },
-    generateMusic: unusedGenerator(),
   });
   const generate = musicGenerationRuntimeMocks.generateMusic;
   const reference = createDeferred<Awaited<ReturnType<typeof webMedia.loadWebMedia>>>();
   const referenceStarted = createDeferred();
   const loadMedia = vi
-    .spyOn(webMedia, "loadWebMedia")
+    .mocked(webMedia.loadWebMedia)
     .mockResolvedValue(imageReference("second-image"));
   loadMedia.mockImplementationOnce(() => {
     referenceStarted.resolve();
@@ -462,9 +447,7 @@ defineMediaGenerationDuplicateTests({
       defaultModel: "lyria-3-clip-preview",
       models: ["lyria-3-clip-preview", "lyria-3-pro-preview"],
       capabilities: { generate: { supportsInstrumental: true } },
-      generateMusic: unusedGenerator(),
     });
-    mediaStoreMocks.saveMediaBuffer.mockResolvedValue(savedMedia("proof.mp3", 11));
     return mockGeneratedMusic();
   },
   cases: [
@@ -488,25 +471,75 @@ defineMediaGenerationDuplicateTests({
   ],
 });
 
+defineMediaGenerationReferenceIdentityTests({
+  kind: "music",
+  primary: "minimax/music-2.6",
+  references: ["image"],
+  tasks: taskExecutorMocks,
+  createTool: (options) => expectMusicGenerateTool(createMusicGenerateTool(options)),
+  requesterOrigin: requester.requesterOrigin,
+  setupProviders: async () => {
+    const actual = await vi.importActual<typeof webMedia>("../../media/web-media.js");
+    vi.mocked(webMedia.loadWebMedia).mockImplementation(actual.loadWebMedia);
+    registerMusicProvider({ capabilities: { edit: { enabled: true, maxInputImages: 1 } } });
+    return mockGeneratedMusic({ provider: "minimax", model: "music-2.6" });
+  },
+});
+
 it("lists provider capabilities", async () => {
   registerMusicProvider({
     capabilities: {
-      generate: {
-        maxTracks: 1,
-        supportsLyrics: true,
-        supportsInstrumental: true,
-        supportsDuration: true,
-        supportsFormat: true,
-        supportedFormats: ["mp3"],
-      },
+      generate: { supportsInstrumental: true, supportsFormat: true, supportedFormats: ["mp3"] },
     },
-    generateMusic: unusedGenerator(),
   });
 
   const result = await musicTool().execute("call-1", { action: "list" });
   const text = textOf(result);
   expect(text).toContain("supportedFormats=mp3");
   expect(text).toContain("instrumental");
+});
+
+it("lists exact duration rules separately for generation and editing", async () => {
+  const provider = registerMusicProvider({
+    capabilities: {
+      generate: {
+        supportsDuration: true,
+        maxDurationSeconds: 240,
+        durationConstraintsByModel: {
+          clip: { minSeconds: 1, maxSeconds: 190, integer: true },
+          automatic: false,
+          audio: { minSeconds: 5, maxSeconds: 240 },
+        },
+      },
+      edit: {
+        enabled: true,
+        maxInputImages: 1,
+        durationConstraintsByModel: { clip: false },
+        supportsFormat: false,
+        supportedFormats: ["wav"],
+      },
+    },
+  });
+  const list = async () => textOf(await musicTool().execute("call-music-list", { action: "list" }));
+  const text = await list();
+  expect(text).toContain(
+    "generate: duration, maxDurationSeconds=240, durationSecondsByModel=audio:5-240; automatic:unsupported; clip:1-190 (integer)",
+  );
+  expect(text).toContain("edit: maxInputImages=1, durationSecondsByModel=clip:unsupported");
+  expect(text).not.toContain("supportedFormats=wav");
+  const generate = provider.capabilities.generate!;
+  generate.durationConstraintsByModel = Object.fromEntries(
+    Object.entries(generate.durationConstraintsByModel!).toReversed(),
+  );
+  expect(await list()).toBe(text);
+  provider.capabilities.edit!.enabled = false;
+  const disabled = await list();
+  expect(disabled).not.toContain("maxInputImages");
+  expect(disabled).not.toContain("clip:unsupported");
+  generate.durationConstraintsByModel = { ["model".repeat(60)]: false };
+  const bounded = await list();
+  expect(bounded).toContain("durationSecondsByModel=varies by model");
+  expect(bounded).not.toContain("modelmodel");
 });
 
 it("warns when optional provider overrides are ignored", async () => {
@@ -516,11 +549,7 @@ it("warns when optional provider overrides are ignored", async () => {
   ];
   const warning =
     "Ignored unsupported overrides for google/lyria-3-clip-preview: durationSeconds=30, format=wav.";
-  mockGeneratedMusic({
-    ignoredOverrides,
-    tracks: [musicAsset("music-bytes", "molty-anthem.mp3")],
-  });
-  mediaStoreMocks.saveMediaBuffer.mockResolvedValueOnce(savedMedia("molty-anthem.mp3", 11));
+  mockGeneratedMusic({ ignoredOverrides });
 
   const result = await musicTool("google/lyria-3-clip-preview").execute("call-google-generate", {
     prompt: "OpenClaw anthem",
@@ -540,28 +569,18 @@ it("warns when optional provider overrides are ignored", async () => {
 });
 
 it("rejects fractional duration seconds before generation", async () => {
-  const generateMusic = mockGeneratedMusic({ provider: "minimax", model: "music-2.6" });
-
   await expect(musicTool().execute("call-1", { prompt, durationSeconds: 45.5 })).rejects.toThrow(
     "durationSeconds must be a positive integer",
   );
-  expect(generateMusic).not.toHaveBeenCalled();
+  expect(musicGenerationRuntimeMocks.generateMusic).not.toHaveBeenCalled();
 });
 
 it("passes web_fetch SSRF policy when loading reference images", async () => {
   registerMusicProvider({
     capabilities: { edit: { enabled: true, maxInputImages: 1 } },
-    generateMusic: unusedGenerator(),
   });
-  vi.spyOn(webMedia, "loadWebMedia").mockResolvedValue(imageReference("image"));
-  mockGeneratedMusic({
-    provider: "minimax",
-    model: "music-2.6",
-    tracks: [{ buffer: Buffer.from("music"), mimeType: "audio/mpeg" }],
-  });
-  mediaStoreMocks.saveMediaBuffer.mockResolvedValueOnce(
-    savedMedia("generated-night-drive.mp3", 11),
-  );
+  vi.mocked(webMedia.loadWebMedia).mockResolvedValue(imageReference("image"));
+  mockGeneratedMusic({ provider: "minimax", model: "music-2.6" });
   const tool = musicTool(undefined, {
     config: {
       ...musicConfig({ primary: "minimax/music-2.6", timeoutMs: 180_000 }),

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import process from "node:process";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   composeReleaseChildAttemptEvidence,
   resolveReleaseAttemptJobs,
@@ -73,7 +74,6 @@ async function seal() {
     workflowSha,
   };
   validateReleaseChildRunProvenance(run, expected);
-  // Partial reruns can stay queued while the exact publisher job below is running.
   if (
     run.run_attempt !== runAttempt ||
     run.head_repository?.full_name !== repository ||
@@ -95,10 +95,25 @@ async function seal() {
   }
   const attempts = [];
   let publisher;
-  for (let attempt = 1; attempt <= runAttempt; attempt += 1) {
+  const observed = new Map();
+  let retries = 0;
+  while (attempts.length < runAttempt) {
+    const attempt = attempts.length + 1;
     const allJobs = await client.getRunAttemptJobs(runId, attempt, { requireComplete: true });
     if (allJobs.some((job) => String(job.run_id) !== runId || job.run_attempt !== attempt)) {
       throw new Error("Child evidence job inventory belongs to another attempt");
+    }
+    if (observed.size) {
+      const byId = new Map(allJobs.map((job) => [job.id, job]));
+      for (const [id, prior] of observed) {
+        const job = byId.get(id);
+        if (
+          job?.name !== prior.name ||
+          (prior.status === "completed" && job.conclusion !== prior.conclusion)
+        ) {
+          throw new Error(`Child evidence job identity changed in attempt ${attempt}`);
+        }
+      }
     }
     const resolvedJobs = resolveReleaseAttemptJobs(allJobs, attempt, {
       allowRunning: attempt === runAttempt,
@@ -108,11 +123,32 @@ async function seal() {
       if (publishers.length !== 1 || publishers[0].status !== "in_progress") {
         throw new Error("Child evidence publisher job identity is ambiguous or inactive");
       }
+      if (publisher && publisher.id !== publishers[0].id) {
+        throw new Error(`Child evidence publisher job identity changed in attempt ${attempt}`);
+      }
       publisher = publishers[0];
     }
-    const jobs = resolvedJobs.filter((job) => job.name !== PUBLISHER_JOB);
-    if (jobs.some((job) => job.status !== "completed")) {
-      throw new Error("Child evidence cannot seal while predecessor jobs are active");
+    const activeJobs = resolvedJobs.filter(
+      (job) => job.name !== PUBLISHER_JOB && job.status !== "completed",
+    );
+    if (activeJobs.length > 0) {
+      if (attempt === runAttempt && retries < 5) {
+        for (const job of resolvedJobs) {
+          observed.set(job.id, job);
+        }
+        await sleep(1000 * 2 ** retries);
+        retries += 1;
+        continue;
+      }
+      const examples = activeJobs
+        .slice(0, 5)
+        .map(
+          (job) =>
+            `${JSON.stringify(job.name.slice(0, 160))} (id=${JSON.stringify(job.id)}, status=${JSON.stringify(job.status)})`,
+        );
+      throw new Error(
+        `Child evidence cannot seal while predecessor jobs are active in attempt ${attempt} (${activeJobs.length}): ${examples.join(", ")}`,
+      );
     }
     attempts.push({ runAttempt: attempt, jobs: allJobs });
   }
@@ -127,8 +163,6 @@ async function seal() {
       .filter(([key]) => key !== "dispatch_id")
       .map(([key, value]) => [key, String(value)]),
   );
-  // The uploader is still active. Consumers must independently require its success
-  // and the completed child conclusion before accepting these predecessor facts.
   const receipt = canonicalizeJsonValue({
     schema: "openclaw.full-release-child-evidence/v1",
     repository,

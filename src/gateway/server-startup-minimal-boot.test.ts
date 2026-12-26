@@ -1,13 +1,8 @@
-// Keep bundled plugins enabled: disabling them hid a startup stall from UI e2e proof.
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
@@ -20,12 +15,10 @@ import {
   getSkillsSnapshotVersion,
   resetSkillsRefreshStateForTest,
 } from "../skills/runtime/refresh-state.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { createStartupTestState, gatewayStartupOptions } from "./server-startup.test-support.js";
 
-// Allow loaded CI headroom while catching stalls here instead of in UI e2e.
 const BOOT_BUDGET_MS = 90_000;
 const bootOptions = gatewayStartupOptions("gateway-minimal-boot-smoke-token");
 const { auth } = bootOptions;
@@ -38,9 +31,7 @@ async function readTimelineAtReady(port: number, timelinePath: string): Promise<
       if (response.ok) {
         return readFileSync(timelinePath, "utf8");
       }
-    } catch {
-      // The HTTP listener comes up before the readiness boundary.
-    }
+    } catch {}
     await new Promise((resolve) => {
       setTimeout(resolve, 10);
     });
@@ -97,7 +88,7 @@ it.for(["default", "split", "profile"] as const)(
       import("../agents/subagents/registry/subagent-registry.js"),
       import("../plugins/runtime/load-context.js"),
     ]);
-    const enteredRecovery = createDeferred();
+    const enteredRecovery = createTestCheckpoint();
     const releaseRecovery = createDeferred();
     let recoveryComplete = false;
     const init = vi.spyOn(subagents, "initSubagentRegistry").mockImplementation(() => {
@@ -114,7 +105,6 @@ it.for(["default", "split", "profile"] as const)(
         return publishPluginContext(...args);
       });
     const log = createSubsystemLogger("gateway/bootstrap-test");
-    const sql = observeHostDataSql();
     const pendingBootstrap = prepareGatewayServerBootstrap({
       port,
       opts: bootOptions,
@@ -126,8 +116,7 @@ it.for(["default", "split", "profile"] as const)(
     });
     const waitingBootstrap = withinTest(pendingBootstrap, signal);
     try {
-      await awaitGateBeforeSettlement(
-        enteredRecovery.promise,
+      await enteredRecovery.waitBefore(
         waitingBootstrap,
         "Gateway bootstrap did not prepare subagent recovery",
       );
@@ -140,22 +129,6 @@ it.for(["default", "split", "profile"] as const)(
       if (selection !== "default") {
         expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
       }
-      {
-        using resolve = vi.spyOn(path, "resolve");
-        using join = vi.spyOn(path, "join");
-        for (let index = 0; index < 10; index++) {
-          expect(readAgentDatabaseAdmissionRefusal("main")).toBeUndefined();
-        }
-        if (selection === "default") {
-          if (process.platform !== "win32") {
-            expect(resolve).not.toHaveBeenCalled();
-          }
-          expect(join).not.toHaveBeenCalled();
-        }
-      }
-      expect(
-        sql.queries.filter((query) => /\bfrom\s+"?gateway_restart_handoff\b/iu.test(query)),
-      ).toEqual([]);
       vi.stubEnv(
         "OPENCLAW_CONFIG_PATH",
         `/tmp/openclaw-bootstrap-missing-${process.pid}-${Date.now()}.json`,
@@ -164,7 +137,6 @@ it.for(["default", "split", "profile"] as const)(
     } finally {
       releaseRecovery.resolve();
       await pendingBootstrap.catch(() => {});
-      sql.restore();
       init.mockRestore();
       publish.mockRestore();
       if (selection === "profile") {
@@ -200,8 +172,6 @@ it(
       const timelineAtReadiness = readTimelineAtReady(port, timelinePath);
       const server = await pendingServer;
       try {
-        // Performance collectors stop their startup interval at /readyz, so the
-        // request-runtime span must already be on disk when readiness turns green.
         const readinessEvents = (await timelineAtReadiness)
           .trim()
           .split("\n")

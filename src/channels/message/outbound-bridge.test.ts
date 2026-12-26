@@ -1,4 +1,3 @@
-// Outbound bridge tests cover channel message handoff from core to outbound adapters.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createChannelMessageAdapterFromOutbound } from "./outbound-bridge.js";
@@ -204,7 +203,6 @@ describe("createChannelMessageAdapterFromOutbound", () => {
     };
     const adapter = createChannelMessageAdapterFromOutbound({
       outbound: {
-        deliveryCapabilities: { durableFinal: { media: true } },
         sendMedia: vi.fn(async () => ({ channel: "demo", messageId: "legacy-id", receipt })),
       },
     });
@@ -265,7 +263,6 @@ describe("createChannelMessageAdapterFromOutbound", () => {
       sentAt: 123,
     };
     const adapter = createChannelMessageAdapterFromOutbound({
-      capabilities: { poll: true },
       outbound: {
         sendPoll: vi.fn(async () => ({ messageId: "card-1", receipt })),
       },

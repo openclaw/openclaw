@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -83,7 +84,6 @@ vi.mock("../../config/io.js", async (original) => ({
 }));
 vi.mock("../../daemon/runtime-paths.js", async (original) => ({
   ...(await original<typeof import("../../daemon/runtime-paths.js")>()),
-  // This fixture models system Node; runtime audit tests own version-manager policy.
   isVersionManagedNodePath: () => false,
   resolvePreferredNodePath: async () => process.execPath,
   resolveNodeRuntimeInfo: async () => ({
@@ -133,6 +133,11 @@ vi.mock("../../daemon/exec-file.js", async (importOriginal) => ({
   execFileUtf8: async (
     ...[command, args, options]: Parameters<typeof import("../../daemon/exec-file.js").execFileUtf8>
   ) => {
+    if (command === "loginctl") {
+      expect(args).toEqual(["show-user", os.userInfo().username, "-p", "Linger"]);
+      expect(options?.timeout).toBe(5_000);
+      return nativeResult("Linger=yes");
+    }
     if (
       command !== "systemctl" ||
       args[0] !== "--user" ||
@@ -287,7 +292,6 @@ async function fixture(
   if (cliBinDir) {
     expect(plan.environment.PATH?.split(path.delimiter)).toContain(cliBinDir);
   }
-  // The updater invokes the candidate's dist entry after the initial CLI install.
   process.argv = [process.execPath, entry];
   native.source =
     edit === "foreign-unit"
@@ -502,6 +506,11 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
         throw new Error(response().error ?? String(error), { cause: error });
       });
     }
+    if (mode === "explicit install") {
+      expect(response().warnings ?? []).not.toContainEqual(
+        expect.stringContaining("enable-linger"),
+      );
+    }
     const unit = await read(f.source);
     expect(unit).toContain("KillMode=mixed");
     expect(/^Delegate=yes$/m.test(unit)).toBe(!mode.includes("updater"));
@@ -531,8 +540,6 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     const execute = native.systemctl.getMockImplementation()!;
     const events: string[] = [];
     let nativeBoundary = false;
-    // The real executors assert the caller's live authority and the inherited native
-    // service authority before dispatch (systemd-exec.ts, exec-file.ts).
     native.systemctl.mockImplementation(async (env, args, ...rest) => {
       nativeBoundary = true;
       try {
@@ -553,8 +560,6 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     });
     expect(systemctlCalls("restart")).toHaveLength(1);
     expect(events.filter((event) => event.endsWith("at native boundary"))).toEqual([]);
-    // The definition install, which here also restarts the Gateway, starts right
-    // after both admissions are reread.
     const definitionInstall = events.indexOf("systemctl daemon-reload");
     expect(events.slice(definitionInstall - 2, definitionInstall)).toEqual([
       "restore admission",
@@ -672,11 +677,7 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     const edited = f.original.replace("[Service]", "[Service]\nNice=7");
     const before = await fs.readdir(path.dirname(f.source));
     native.systemctl.mockImplementation(async (_env, args: string[]) => {
-      if (
-        args.includes(
-          "After,Wants,RestartUSec,KillMode,LoadState,TimeoutStopUSec,ControlGroup,Delegate,DelegateSubgroup",
-        )
-      ) {
+      if (args[0] === "show" && args.some((arg) => arg.split(",").includes("DelegateSubgroup"))) {
         await fs.writeFile(f.source, edited);
       }
       return nativeResult("", args[0] === "show" ? 1 : 0);
@@ -730,7 +731,6 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
       await writeFixture(source, original, 0o600);
 
       if (updater) {
-        // Published drivers invoke the candidate installer with this existing marker.
         await install();
         expect(response().ok).toBe(true);
       } else {

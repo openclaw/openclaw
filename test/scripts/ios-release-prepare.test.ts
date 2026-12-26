@@ -1,4 +1,3 @@
-// iOS release prepare tests cover release-signing guardrails.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

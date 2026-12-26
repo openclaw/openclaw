@@ -1,7 +1,6 @@
-// Tests context passed to session lifecycle hooks.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -30,7 +29,7 @@ import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { emitResetCommandHooks } from "./commands-reset-hooks.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { initSessionState as initSessionStateRaw } from "./session.js";
@@ -84,11 +83,10 @@ vi.mock("../../plugin-sdk/browser-maintenance.js", () => ({
   closeTrackedBrowserTabsForSessions: sessionCleanupMocks.closeTrackedBrowserTabsForSessions,
 }));
 
-const suiteTempDirs = createSuiteTempRootTracker({ prefix: "openclaw-session-hooks-" });
+const suiteTempDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-hooks-");
 
-async function createStorePath(prefix: string): Promise<string> {
-  const root = await suiteTempDirs.make(prefix);
-  return path.join(root, "sessions.json");
+function createStorePath(): string {
+  return path.join(suiteTempDirs.make(), "sessions.json");
 }
 
 async function writeStore(storePath: string, store: Record<string, SessionEntry>): Promise<void> {
@@ -98,17 +96,12 @@ async function writeStore(storePath: string, store: Record<string, SessionEntry>
   }
 }
 
-async function createStoredSession(params: {
-  prefix: string;
-  sessionKey: string;
-  sessionId: string;
-  updatedAt?: number;
-}) {
-  const storePath = await createStorePath(params.prefix);
+async function createStoredSession(params: { sessionKey: string; sessionId: string }) {
+  const storePath = createStorePath();
   await writeStore(storePath, {
     [params.sessionKey]: {
       sessionId: params.sessionId,
-      updatedAt: params.updatedAt ?? Date.now(),
+      updatedAt: Date.now(),
     },
   });
   return { storePath };
@@ -147,14 +140,6 @@ function holdRolloverHooks(completed: string[]) {
 }
 
 describe("session hook context wiring", () => {
-  beforeAll(async () => {
-    await suiteTempDirs.setup();
-  });
-
-  afterAll(async () => {
-    await suiteTempDirs.cleanup();
-  });
-
   beforeEach(() => {
     resetGatewayWorkAdmission();
     hookRunnerMocks.hasHooks.mockReset();
@@ -190,7 +175,7 @@ describe("session hook context wiring", () => {
     const projectionRepair = reason === "reset" || reason === "idle";
     const sessionKey = "agent:main:memory-reset";
     const sessionId = "memory-reset-session";
-    const storePath = await createStorePath(`memory-${reason}`);
+    const storePath = createStorePath();
     const workspaceDir = path.join(path.dirname(storePath), "workspace");
     const automatic = reason === "daily" || reason === "idle";
     const cfg: OpenClawConfig = {
@@ -297,7 +282,7 @@ describe("session hook context wiring", () => {
     "does not publish a memory snapshot from a %s lifecycle commit",
     async (outcome) => {
       const sessionKey = "agent:main:memory-conflict";
-      const storePath = await createStorePath("memory-conflict");
+      const storePath = createStorePath();
       const scope = { agentId: "main", sessionId: "retiring", sessionKey, storePath };
       await writeStore(storePath, {
         [sessionKey]: { sessionId: scope.sessionId, updatedAt: Date.now() - 86_400_000 },
@@ -349,7 +334,7 @@ describe("session hook context wiring", () => {
   ] as const)(
     "initializes independent first turns while a $kind session is still preparing ($dmScope)",
     async ({ kind, dmScope }, { signal }) => {
-      const storePath = await createStorePath("independent-first-turns");
+      const storePath = createStorePath();
       const key = "agent:main:dashboard:first";
       const sessionId = "admitted-first-session";
       await writeStore(
@@ -414,12 +399,11 @@ describe("session hook context wiring", () => {
   it("allows a first-turn hook to admit session work without borrowing the initialization writer", async ({
     signal,
   }) => {
-    const storePath = await createStorePath("first-turn-hook-admission");
+    const storePath = createStorePath();
     const sessionKey = "agent:main:dashboard:hook-source";
     const completed = createDeferredCore();
     hookRunnerMocks.runSessionStart.mockImplementation(async () => {
       try {
-        // The plugin runtime's runWithWorkAdmission API requests this broad writer barrier.
         const admission = await beginSessionEffect({
           scope: storePath,
           identities: ["agent:main:dashboard:hook-target"],
@@ -440,9 +424,8 @@ describe("session hook context wiring", () => {
   });
 
   it("runs an unawaited session_start hook outside the reply turn that emitted it", async () => {
-    // The hook outlives the turn; resuming that retired admission would reject its own turn.
     const sessionKey = "agent:main:hook-after-turn";
-    const storePath = await createStorePath("openclaw-session-hook-after-turn");
+    const storePath = createStorePath();
     await writeStore(storePath, {});
     const turnSettled = createDeferred();
     const hookAdmission = createDeferred<unknown>();
@@ -469,7 +452,7 @@ describe("session hook context wiring", () => {
   it("starts the first reply lifecycle for a session created by admission without resetting it", async () => {
     const sessionKey = "agent:main:dashboard:admitted-goal";
     const sessionId = "admitted-session";
-    const storePath = await createStorePath("openclaw-session-hook-admission");
+    const storePath = createStorePath();
     const now = Date.now();
     const seed: SessionEntry = {
       sessionId,
@@ -542,7 +525,6 @@ describe("session hook context wiring", () => {
       const sessionKey = "agent:main:telegram:direct:held-rollover";
       const sessionId = "old-held-session";
       const { storePath } = await createStoredSession({
-        prefix: "held-rollover",
         sessionKey,
         sessionId,
       });

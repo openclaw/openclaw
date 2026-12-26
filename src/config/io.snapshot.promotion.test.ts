@@ -76,7 +76,6 @@ const verboseConfig = () => ({
   },
 });
 
-// Covers last-known-good promotion admission for suspicious snapshots (#152509).
 describe("config observe recovery promotion", () => {
   it("keeps a newer last-known-good observation when a rolled-back write restores its baseline", async () => {
     const home = tempDirs.make("openclaw-config-lgg-rollback-newer-");
@@ -88,8 +87,6 @@ describe("config observe recovery promotion", () => {
     const healthy = await makeSnapshot(configPath, healthyConfig);
     await expectPromotion(createConfigIO(deps), healthy);
 
-    // An accepted write grows the file beyond twice its size and advances the
-    // last-known-good baseline, publishing the compensation record.
     const grown = await makeSnapshot(configPath, grownConfig(healthyConfig));
     const capture = await captureConfigHealthBaselineForWrite(deps, configPath);
     const compensation = await advanceConfigHealthBaselineForAcceptedWrite(deps, capture, {
@@ -102,8 +99,6 @@ describe("config observe recovery promotion", () => {
       throw new Error("expected the accepted size-growth write to advance the baseline");
     }
 
-    // A newer observation replaces the candidate baseline before the rollback
-    // compensation runs, so the restore must keep the newer baseline.
     const newer = await makeSnapshot(configPath, grownConfig(healthyConfig, 300));
     await expectPromotion(createConfigIO(deps), newer);
     await expectRaw(resolveLastKnownGoodConfigPath(configPath), newer.raw);
@@ -181,8 +176,6 @@ describe("last-known-good promotion after accepted writes", () => {
       expect(Buffer.byteLength(healthyRaw) < 512).toBe(anomaly === "gateway-mode");
       await promoteCurrent(io);
 
-      // Missing gateway mode must survive writer stamping below the size-drop
-      // threshold; an ordinary edit is not approval of either earlier anomaly.
       seedConfig(configPath, {
         meta: { lastTouchedVersion: "2026.4.22" },
         gateway: { ...(anomaly === "size" ? { mode: "local" } : {}), port: 18789 },
@@ -335,10 +328,7 @@ describe("last-known-good promotion after accepted writes", () => {
               ...store,
               async read() {
                 const snapshot = await store.read();
-                // Commit an ordinary observation after the actual snapshot, forcing
-                // the worker's conditional patch to miss rather than faking a conflict.
                 if (
-                  observe &&
                   !observedDuringAdvance &&
                   args[1] === configPath &&
                   fs.readFileSync(configPath, "utf8") !== verboseRaw
@@ -371,7 +361,6 @@ describe("last-known-good promotion after accepted writes", () => {
         expect(outcomes).toEqual([{ status: "conflict" }, { status: "applied" }]);
       }
       expect(Buffer.byteLength(verboseRaw)).toBeGreaterThan(Buffer.byteLength(canonicalRaw) * 2);
-      // The accepted edit stays promotable despite the intervening observation.
       await promoteCurrent(io);
       expect(fs.readFileSync(lastGoodPath, "utf8")).toBe(canonicalRaw);
       fs.writeFileSync(
@@ -462,7 +451,6 @@ describe("last-known-good promotion after accepted writes", () => {
           Buffer.byteLength(originalRaw, "utf-8") * 2,
         );
 
-        // Observe between publication and baseline advancement, before compensation settles.
         let observedPublishedCandidate = false;
         const observePublishedConfig = () => {
           observedPublishedCandidate = true;

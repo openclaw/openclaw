@@ -1,16 +1,15 @@
 /* @vitest-environment jsdom */
 
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { findButton } from "../test-helpers/dom-probe.ts";
-import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
+import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import {
   showConfirmChoiceDialog,
   showConfirmDialog,
   type ConfirmDialogOptions,
 } from "./confirm-dialog.ts";
 
-let restoreDialogPolyfill: () => void;
 const prompt = { title: "Continue?", confirmLabel: "Confirm" };
 
 function setCheckbox(selector: string, checked: boolean) {
@@ -28,13 +27,8 @@ async function show(options: Partial<ConfirmDialogOptions> = {}) {
 }
 
 describe("showConfirmDialog", () => {
-  beforeEach(() => {
-    restoreDialogPolyfill = installDialogPolyfill();
-  });
-
   afterEach(() => {
     document.body.replaceChildren();
-    restoreDialogPolyfill();
   });
 
   it("renders accessible copy and resolves the selected action", async () => {
@@ -114,7 +108,6 @@ describe("showConfirmDialog", () => {
       setCheckbox('input[type="checkbox"]', true);
       flush();
       expect(selected.disabled).toBe(false);
-      // A stale enabled appearance must not bypass the live click guard.
       allowed = false;
       selected.click();
       expect(dialog.open).toBe(true);

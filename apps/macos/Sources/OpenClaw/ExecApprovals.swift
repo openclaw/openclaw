@@ -76,6 +76,7 @@ struct ExecApprovalsResolvedDefaults: Codable, Sendable {
     var ask: ExecAsk
     var askFallback: ExecSecurity
     var autoAllowSkills: Bool
+    var allowAlways: Bool?
 }
 
 enum ExecApprovalHelpers {

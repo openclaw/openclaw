@@ -37,6 +37,7 @@ suite.define(() => {
           kind: "direct",
           sharingRole: "owner",
           label: "Review the backend",
+          worktree: { id: "example", branch: "feature/review", repoRoot: "/workspace/example" },
           status: "done",
           hasActiveRun: false,
           hasActiveSubagentRun: false,
@@ -84,7 +85,6 @@ suite.define(() => {
             .count(),
         ).toBe(0);
         detailsChunk.resolve();
-        // Optional metadata can be empty; the visible panel and cleared loader prove arrival.
         await detailsDialog.locator(".chat-details-session").waitFor({ state: "attached" });
         expect(
           await detailsDialog.getByRole("status", { name: "Loading…", exact: true }).count(),
@@ -170,6 +170,7 @@ suite.define(() => {
         };
         const waitingParent: GatewaySessionRow = {
           ...runningParent,
+          yieldWaitReasons: ["children"],
           hasActiveRun: false,
           activeRunIds: [],
           endedAt: now + 3,

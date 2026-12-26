@@ -25,6 +25,7 @@ import {
   extractTranslationPlaceholders,
 } from "./lib/control-ui-i18n-sync-plan.ts";
 import { loadControlUiPluginCatalogs } from "./lib/control-ui-plugin-i18n-catalog.ts";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { collectSourceFileContents } from "./lib/source-file-scan-cache.mts";
 
@@ -39,7 +40,7 @@ const I18N_ASSETS_DIR = path.join(ROOT, "ui", "src", "i18n", ".i18n");
 const FALLBACK_BASELINE_PATH = path.join(I18N_ASSETS_DIR, "catalog-fallbacks.json");
 const FALLBACK_BASELINE_VERSION = 1;
 const AUTOMATIONS_FEATURE_KEYS =
-  `sessionsView.showCronSessions sessionsView.subagentPrefix sessionsView.automationPrefix agents.cronPanel.schedulerSubtitle agents.cronPanel.agentJobsTitle configForm.sections.cron.label configView.sections.cron subtitles.automation memoryPage.dreaming.intro nav.automationFailure palette.items.scheduled`.split(
+  `sessionsView.showCronSessions sessionsView.subagentPrefix sessionsView.automationPrefix agents.cronPanel.schedulerSubtitle agents.cronPanel.agentJobsTitle configForm.sections.cron.label configView.sections.cron subtitles.automation nav.automationFailure palette.items.scheduled`.split(
     " ",
   );
 
@@ -215,9 +216,6 @@ async function buildCatalogFallbackBaseline(
     for (const [index, entry] of CONTROL_UI_LOCALE_ENTRIES.entries()) {
       const memoryPath = path.join(I18N_ASSETS_DIR, `${entry.locale}.tm.jsonl`);
       if (!existsSync(memoryPath)) {
-        // A newly registered source-only locale has no memory until its own refresh
-        // worker creates it; sibling workers must not block that bootstrap. The
-        // aggregate sync and check still require every locale's memory.
         if (options.allowCatalogDrift) {
           continue;
         }
@@ -225,10 +223,8 @@ async function buildCatalogFallbackBaseline(
       }
       const memory = loadControlUiTranslationMemory(memoryPath);
       prepared ??= prepareControlUiCatalogSource(sourceFlat);
-      // Match the source + translation-memory materialization served by the runtime Vite module.
       const localeMap = materializePreparedControlUiLocaleCatalog(prepared, memory);
       if (index === CONTROL_UI_LOCALE_ENTRIES.length - 1) {
-        // Analysis retains locale flats, but no longer needs the prepared hashes.
         prepared = undefined;
       }
       const localeFlat = flattenControlUiCatalog(localeMap, entry.locale);
@@ -318,8 +314,6 @@ export async function verifyControlUiPluginCatalogs(repoRoot = ROOT) {
         throw new Error(`${plugin.id}: unsupported locale ${locale}`);
       }
       const flat = flattenControlUiCatalog(translations, `${plugin.id}:${locale}`);
-      // An object at an English leaf suppresses the runtime's English fallback.
-      // Historical child keys may remain only when they cannot mask current copy.
       for (const key of sourceFlat.keys()) {
         let value: unknown = translations;
         for (const part of key.split(".")) {
@@ -330,8 +324,6 @@ export async function verifyControlUiPluginCatalogs(repoRoot = ROOT) {
         }
       }
       unusedTranslations += [...flat.keys()].filter((key) => !sourceFlat.has(key)).length;
-      // Plugin catalogs are authored inputs, not generated core catalogs. Validate
-      // current keys in source order without deleting retained historical translations.
       localeFlats.set(
         locale,
         new Map(
@@ -435,7 +427,6 @@ async function main() {
     checkOnly: command === "verify",
     write: command === "baseline",
   });
-  // Foreign catalogs are repaired by the post-merge locale workflow.
   await verifyControlUiSourceCatalogShape();
   for (const summary of await verifyControlUiPluginCatalogs()) {
     process.stdout.write(
@@ -444,7 +435,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   await main().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

@@ -1,4 +1,3 @@
-/* Discrete display transitions keep the closed surface painted during its exit. */
 .chat-details:has(> .chat-details-desktop-body) {
   container-type: inline-size;
   flex-direction: column;
@@ -10,41 +9,17 @@
   display: flex;
 }
 
-/* A cached pane can reserve the column before the lazy body arrives. */
-.chat-details[data-desktop]:has(> .chat-details-desktop-body):not(
-    :has(.chat-details-desktop-empty, .chat-details-desktop-loading, .lazy-view-error)
-  ) {
-  background-color: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-
-/* Real sections replace both placeholders; while facts load, show only the skeleton. */
 .chat-details-desktop-body__content:has(
-  [data-details-group],
-  [data-progress-card-placement="details"],
-  .chat-details__muted,
-  .chat-details__creator,
-  .lazy-view-error
-) {
-  & > .chat-details-desktop-loading,
-  & > .chat-details-desktop-empty {
-    display: none;
-  }
-}
-
-.chat-details-desktop-body__content:has(> .chat-details-desktop-loading)
-  > .chat-details-desktop-empty {
+    [data-details-group],
+    [data-progress-card-placement="details"],
+    .chat-details__muted,
+    .chat-details__creator,
+    .lazy-view-error,
+    .chat-summary__automation-error,
+    .chat-details-processes__error
+  )
+  > .chat-details-desktop-loading {
   display: none;
-}
-
-.chat-details-desktop-empty {
-  display: flex;
-  align-items: center;
-  min-height: 38px;
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--details-meta-font-size);
 }
 
 .chat-details-desktop-loading {
@@ -54,17 +29,17 @@
   align-items: center;
   gap: 10px;
   height: 38px;
-}
 
-.chat-details-desktop-loading > .skeleton {
-  width: 96px;
-  height: 10px;
-  border-radius: var(--radius-sm);
-}
+  & > .skeleton {
+    width: 96px;
+    height: 10px;
+    border-radius: var(--radius-sm);
+  }
 
-.chat-details-desktop-loading > .skeleton:first-child {
-  width: 14px;
-  height: 14px;
+  & > .skeleton:first-child {
+    width: 14px;
+    height: 14px;
+  }
 }
 
 .chat-details-desktop-body {
@@ -81,13 +56,11 @@
   --details-row-gap: 8px;
   --details-row-list-gap: 0px;
   --details-section-padding: 10px;
-  /* Follows the surface it sits on, so docked and floating panels read the same. */
   --details-separator: color-mix(in srgb, var(--text) 8%, var(--details-surface));
   --details-fade-top: 0px;
   --details-fade-bottom: 0px;
   font-variant-numeric: tabular-nums;
   flex: 0 1 auto;
-  /* Keep the compact row's floor when first facts replace it with a growing section. */
   min-height: 46px;
   min-width: 0;
   overflow: hidden auto;
@@ -117,12 +90,9 @@
 }
 
 .chat-details-desktop-body__content {
-  /* Subtract the native gutters before the first layout measurement. */
   padding: 4px calc(16px + 50% - 50cqi);
 }
 
-@supports selector(::-webkit-scrollbar) {
-  .chat-details-desktop-body::-webkit-scrollbar-track {
-    margin-block: 16px;
-  }
+.chat-details-desktop-body::-webkit-scrollbar-track {
+  margin-block: 16px;
 }

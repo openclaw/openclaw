@@ -8,11 +8,18 @@ import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   catalogHost,
   catalogProvider as provider,
   expectCatalog,
 } from "./session-catalog.fixtures.test-support.js";
+
+// mock-isolation: HOME policy must not execute the user's login shell.
+vi.mock("../../infra/shell-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/shell-env.js")>()),
+  prepareShellPathFromLoginShell: vi.fn(async () => null),
+}));
 
 // mock-isolation: HOME policy uses the real home path but must not open its profile database.
 vi.mock("../../state/user-profile-list.js", async (importOriginal) => ({
@@ -121,9 +128,5 @@ it.each([
     }),
   );
 
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ message: "local Test sessions are unavailable in isolated state" }),
-  );
+  expectRpcError(respond, { message: "local Test sessions are unavailable in isolated state" });
 });

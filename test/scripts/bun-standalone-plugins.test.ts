@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { build } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { planStandalonePackageManager } from "../../scripts/lib/bun-standalone-package-manager.mjs";
 import {
@@ -22,6 +23,7 @@ import {
   resolveOfficialExternalPluginInstall,
 } from "../../src/plugins/official-external-plugin-catalog.js";
 import { cleanupTempDirs } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const temporary: string[] = [];
 afterEach(() => {
@@ -31,11 +33,7 @@ afterEach(() => {
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-plugins-"));
   temporary.push(root);
-  const write = (name: string, contents: string) => {
-    const filename = path.join(root, name);
-    fs.mkdirSync(path.dirname(filename), { recursive: true });
-    fs.writeFileSync(filename, contents);
-  };
+  const { write } = fixtureFiles(root);
   const plugin = (id: string, requiresPlugins: string[] = [], dirName = id) => {
     for (const parent of ["dist/extensions", "extensions"]) {
       write(
@@ -61,6 +59,24 @@ function fixture() {
 }
 
 describe("standalone plugin selection", () => {
+  it.each([
+    ["extensions/lobster/src/lobster-runner.ts", "@clawdbot/lobster/core"],
+    ["extensions/msteams/src/sdk.ts", "@azure/identity"],
+    ["packages/ai/src/providers/openai-chatgpt-responses.ts", "proxy-from-env"],
+  ])("lets the compiler embed the package %s loads on demand", async (entry, specifier) => {
+    const { metafile } = await build({
+      entryPoints: [entry],
+      bundle: true,
+      format: "esm",
+      metafile: true,
+      packages: "external",
+      platform: "node",
+      write: false,
+    });
+    const imports = Object.values(metafile.outputs).flatMap((output) => output.imports);
+    expect(imports).toContainEqual({ path: specifier, kind: "dynamic-import", external: true });
+  });
+
   it("defaults to the complete built inventory, and rejects unknown or un-installable omissions", () => {
     const { root, plugin } = fixture();
     plugin("qa-channel");

@@ -1,25 +1,187 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  runWithSessionMcpToolCallAuthority,
+  withSessionMcpCallerAuthority,
+} from "../agents/agent-bundle-mcp-request-context.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
+import { memorySessionActorRegistry } from "../config/sessions/session-actor-memory-registry.js";
+import {
+  captureSessionActorStorageOwner,
+  getSessionActorStorageBinding,
+  readCapturedSessionActorEntry,
+  runWithSessionActorStorage,
+} from "../config/sessions/session-actor-storage-binding.js";
 import { composePreparedOnlySessionSource } from "../config/sessions/session-source-authority.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 
 const startTurn = vi.hoisted(() => vi.fn());
-const waitForTurn = vi.hoisted(() => vi.fn());
 
 // mock-isolation: Keep real dispatch/caller owners; control only turn acceptance and settlement.
 vi.mock("./agent-turn/agent-turn-service.js", () => ({
-  createAgentTurnService: () => ({ startTurn, waitForTurn }),
+  createAgentTurnService: () => ({ startTurn }),
 }));
 
 describe("in-process agent caller lifetime", () => {
   beforeEach(() => {
     startTurn.mockReset();
-    waitForTurn.mockReset();
+  });
+
+  it("keeps configured MCP calls of an accepted agent turn independent of the launching tool call", async () => {
+    await withOpenClawTestState({ label: "agent-mcp-handoff" }, async () => {
+      const context = createContext();
+      const release = createDeferredCore();
+      const serverRequest = vi.fn(async () => "fixture result");
+      const expired = (current: () => boolean) => () => {
+        if (!current()) {
+          throw new Error("Tool call authorization expired");
+        }
+      };
+      let continuation: Promise<string> | undefined;
+      let launchingCallCurrent = true;
+      startTurn.mockImplementation(({ io }) => {
+        continuation = (async () => {
+          io.emitAcceptance([true, { runId: "mcp-child", status: "accepted" }, undefined]);
+          await release.promise;
+          await expect(
+            runWithSessionMcpToolCallAuthority(
+              expired(() => false),
+              async () => await withSessionMcpCallerAuthority(serverRequest)(),
+            ),
+          ).rejects.toThrow("Tool call authorization expired");
+          return await withSessionMcpCallerAuthority(serverRequest)();
+        })();
+        void continuation.catch(() => {});
+        return continuation;
+      });
+      try {
+        const launchingCall = expired(() => launchingCallCurrent);
+        await runWithSessionMcpToolCallAuthority(launchingCall, () =>
+          dispatchGatewayMethodInProcess(
+            "agent",
+            { message: "probe", idempotencyKey: "mcp-child", sessionKey: "agent:main:target" },
+            { forceSyntheticClient: true, resolveGatewayContext: () => context },
+          ),
+        );
+        launchingCallCurrent = false;
+        await expect(
+          runWithSessionMcpToolCallAuthority(
+            launchingCall,
+            async () => await withSessionMcpCallerAuthority(serverRequest)(),
+          ),
+        ).rejects.toThrow("Tool call authorization expired");
+        release.resolve();
+        await expect(continuation).resolves.toBe("fixture result");
+        expect(serverRequest).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        await Promise.allSettled(continuation ? [continuation] : []);
+      }
+    });
+  });
+
+  it("detaches an accepted agent turn from the caller's session storage admission", async () => {
+    await withOpenClawTestState({ label: "agent-storage-admission-handoff" }, async (state) => {
+      const context = createContext();
+      const env = { OPENCLAW_STATE_DIR: state.stateDir };
+      const agentId = "main";
+      const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
+      const lifetime = { assertCurrent() {}, assertReadable() {} };
+      const owner = memorySessionActorOwners.get({ agentId, path: storePath });
+      const targetKey = "agent:main:subagent:incognito-target";
+      const requesterKey = "agent:main:dashboard:incognito-requester";
+      const targetActor = await owner.acquire(
+        { database: owner.identity, sessionKey: targetKey },
+        lifetime,
+      );
+      const requesterActor = await owner.acquire(
+        { database: owner.identity, sessionKey: requesterKey },
+        lifetime,
+      );
+      try {
+        const seeded = await targetActor.storage!.mutate(
+          {
+            type: "session.entry.create",
+            input: {
+              entry: { sessionId: "storage-child", updatedAt: 1, incognito: true },
+            },
+          },
+          { assertCurrent() {}, authorize() {} },
+        );
+        expect(seeded.kind).toBe("committed");
+
+        // The launching turn's storage admission ends when its chat.send closes.
+        let admissionActive = true;
+        const assertCallerAdmissionCurrent = () => {
+          if (!admissionActive) {
+            throw new Error("Chat session storage admission ended");
+          }
+        };
+        const callerBinding = {
+          actor: requesterActor,
+          authority: {
+            assertCurrent: assertCallerAdmissionCurrent,
+            authorize: assertCallerAdmissionCurrent,
+          },
+          agentId,
+          path: storePath,
+        };
+        const release = createDeferredCore();
+        const accepted = { runId: "storage-child-run", status: "accepted" };
+        let continuation: Promise<string | undefined> | undefined;
+        startTurn.mockImplementation(({ io }) => {
+          continuation = (async () => {
+            io.emitAcceptance([true, accepted, undefined]);
+            await release.promise;
+            // The accepted turn owns its own storage admission; the caller's
+            // binding must stay invisible even though it launched this turn.
+            expect(getSessionActorStorageBinding({})).toBeUndefined();
+            const captured = captureSessionActorStorageOwner(
+              { agentId, storePath, sessionKey: targetKey },
+              { assertCurrent() {}, authorize() {} },
+            );
+            if (!captured) {
+              throw new Error("The child's storage capture resolved without an owner");
+            }
+            return readCapturedSessionActorEntry(captured, targetKey)?.sessionId;
+          })();
+          void continuation.catch(() => {});
+          return continuation;
+        });
+        try {
+          await runWithSessionActorStorage(callerBinding, async () => {
+            await dispatchGatewayMethodInProcess(
+              "agent",
+              {
+                message: "storage probe",
+                idempotencyKey: accepted.runId,
+                sessionKey: targetKey,
+              },
+              { forceSyntheticClient: true, resolveGatewayContext: () => context },
+            );
+            expect(getSessionActorStorageBinding({})?.actor).toBe(requesterActor);
+          });
+          // The launching chat admission ends; the accepted child turn keeps running.
+          admissionActive = false;
+          release.resolve();
+          expect(continuation).toBeDefined();
+          await expect(continuation).resolves.toBe("storage-child");
+        } finally {
+          release.resolve();
+          await Promise.allSettled(continuation ? [continuation] : []);
+        }
+      } finally {
+        await targetActor.release();
+        await requesterActor.release();
+        memorySessionActorRegistry.closeDatabase({ agentId, path: storePath });
+      }
+    });
   });
 
   it.each(["host", "admission"] as const)(
@@ -40,7 +202,6 @@ describe("in-process agent caller lifetime", () => {
           continuation = (async () => {
             io.emitAcceptance([true, accepted, undefined]);
             await release.promise;
-            // Tool-catalog construction captures this same original assertion.
             composePreparedOnlySessionSource(getGatewayToolCallerIdentity())?.();
             return getGatewayToolCallerIdentity();
           })();

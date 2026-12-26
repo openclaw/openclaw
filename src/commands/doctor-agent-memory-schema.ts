@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { readOnlyOpenWouldCreateSqliteSidecars } from "../infra/sqlite-files.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
@@ -12,8 +13,10 @@ import {
   closeOpenClawAgentDatabaseByPath,
   listOpenClawRegisteredAgentDatabases,
 } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { OpenClawStateLeaseContext } from "../state/openclaw-state-lease.js";
 import { shortenHomePath } from "../utils.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import {
   DoctorSqliteMaintenanceLockUnavailableError,
@@ -69,38 +72,45 @@ function inspectAgentMemoryRecallMetadataMigration(pathname: string) {
   }
 }
 
-function needsAgentMemorySchemaMaintenance(env: NodeJS.ProcessEnv): boolean {
+function inspectAgentMemorySchemaMaintenance(
+  env: NodeJS.ProcessEnv,
+  liveStoresOnly = false,
+): DoctorMaintenancePending {
   try {
     const isHeld = createRetainedAgentDatabaseMatcher(env, () => []);
-    // Doctor discovery must observe registrations committed by another process.
     invalidateRegisteredAgentDatabasesMemo({ env });
-    return listOpenClawRegisteredAgentDatabases({
+    let undecidable = false;
+    for (const entry of listOpenClawRegisteredAgentDatabases({
       env,
       includeIncompatibleSchemaVersions: true,
-    }).some((entry) => {
+    })) {
       if (
         isHeld(entry.path, entry.agentId) ||
         readAgentDatabaseAdmissionRefusal(entry.agentId, { env })
       ) {
-        return false;
+        continue;
+      }
+      if (liveStoresOnly && readOnlyOpenWouldCreateSqliteSidecars(entry.path)) {
+        undecidable = true;
+        continue;
       }
       const state = inspectAgentMemoryRecallMetadataMigration(entry.path);
-      return Boolean(state && (state.columns.length > 0 || state.hasProvenanceTrigger));
-    });
+      if (state && (state.columns.length > 0 || state.hasProvenanceTrigger)) {
+        return "work";
+      }
+    }
+    return undecidable ? "undecidable" : "none";
   } catch {
-    // Uncertain inspection must retain the maintenance path and its diagnostics.
-    return true;
+    return "work";
   }
 }
 
-/** Move the unreleased inline metadata shape into rollback-safe additive tables. */
 async function repairDoctorAgentMemorySchemas(
   options: { env?: NodeJS.ProcessEnv },
   maintenance: OpenClawStateLeaseContext,
 ) {
   const env = options.env ?? process.env;
   maintenance.assertOwned();
-  // The preliminary scan may have populated the memo before lease acquisition.
   invalidateRegisteredAgentDatabasesMemo({ env });
   const repaired: DoctorAgentMemorySchemaRepair[] = [];
   const warnings: string[] = [];
@@ -125,15 +135,12 @@ async function repairDoctorAgentMemorySchemas(
     ) {
       continue;
     }
-    // A lost lease must stop the pass before a later target can close a new owner's handle.
     maintenance.assertOwned();
     try {
       const before = inspectAgentMemoryRecallMetadataMigration(entry.path);
       if (!before || (before.columns.length === 0 && !before.hasProvenanceTrigger)) {
         continue;
       }
-      // Doctor owns offline maintenance. Close any handle opened by an earlier
-      // doctor contribution before the feature owner migrates the shared table.
       closeOpenClawAgentDatabaseByPath(entry.path);
       await migrateOpenClawAgentDatabaseForMaintenance(
         { agentId: entry.agentId, pathname: entry.path },
@@ -166,17 +173,17 @@ async function repairDoctorAgentMemorySchemas(
   return { repaired, warnings };
 }
 
-/**
- * Read-only: whether `noteDoctorAgentMemorySchemaHealth` would repair a database. It runs the
- * repair's own no-op test without the maintenance lock; databases open read-only.
- */
-export function checkDoctorAgentMemorySchemaPending(params: {
+export async function checkDoctorAgentMemorySchemaPending(params: {
   env?: NodeJS.ProcessEnv;
   shouldRepair: boolean;
-}): DoctorMaintenancePending {
-  return params.shouldRepair && needsAgentMemorySchemaMaintenance(params.env ?? process.env)
-    ? "work"
-    : "none";
+}): Promise<DoctorMaintenancePending> {
+  if (!params.shouldRepair) {
+    return "none";
+  }
+  const env = params.env ?? process.env;
+  return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath(env)], () =>
+    inspectAgentMemorySchemaMaintenance(env, true),
+  );
 }
 
 export async function noteDoctorAgentMemorySchemaHealth(
@@ -194,9 +201,7 @@ export async function noteDoctorAgentMemorySchemaHealth(
       env: params.env,
       operation: "agent memory schema repair",
       run: () => {
-        // Acquiring the agent lease closes admitted writers. Keep a read-only
-        // no-op cheap; real repairs rediscover every target under that lease.
-        if (!needsAgentMemorySchemaMaintenance(params.env ?? process.env)) {
+        if (inspectAgentMemorySchemaMaintenance(params.env ?? process.env) === "none") {
           return { repaired: [], warnings: [] };
         }
         return withAgentDatabaseMaintenanceLease({ env: params.env }, (maintenance) =>

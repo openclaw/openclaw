@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Regenerates package.json plugin-sdk exports and private artifact exclusions
-// and keeps workspace facade exports and private declaration aliases aligned.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -61,8 +59,6 @@ function syncRootPackageMetadata() {
   const pendingExclusions = new Set(
     listUnpackagedPrivatePluginSdkDistArtifacts().map((artifact) => `!${artifact}`),
   );
-  // Own literal flat JS/declaration exclusions, including retired names; nested paths, globs and
-  // other package rules stay owner-managed. Retain existing order for npm matching.
   const nextFiles = packageJson.files.filter(
     (file) =>
       !/^!dist\/plugin-sdk\/[^/\\*?[\]{}()]*\.(?:js|d\.ts)$/u.test(file) ||
@@ -80,12 +76,6 @@ function syncRootPackageMetadata() {
   writeOrCheckJson("package.json", packageJson);
 }
 
-// The workspace facade package mirrors a subset of plugin SDK entrypoints for
-// package-name resolution inside the monorepo. Every export key must have a src
-// facade file (its runtime `default` target) and name a canonical SDK entrypoint;
-// dangling keys typecheck via prebuilt dist d.ts but fail on runtime resolution.
-// Validation runs before any manifest write so an invalid facade cannot leave a
-// partially rewritten export map behind a zero exit status.
 function collectFacadeSubpaths(): string[] | null {
   const facadeSubpaths = fs
     .readdirSync(path.join(repoRoot, "packages", "plugin-sdk", "src"))
@@ -150,12 +140,12 @@ function syncPrivateDeclarationAliases(
   );
   const currentPaths = config.compilerOptions.paths;
   const nextPaths = { ...currentPaths };
-  const privateEntries = new Set(privateLocalOnlyPluginSdkEntrypoints);
   const declarationRoot = `${prefix}packages/plugin-sdk/dist/src/plugin-sdk/`;
+  const wildcard = currentPaths["openclaw/plugin-sdk/*"];
+  const covered = wildcard?.length === 1 && wildcard[0] === `${declarationRoot}*.d.ts`;
+  const privateEntries = new Set(privateLocalOnlyPluginSdkEntrypoints);
   for (const [key, targets] of Object.entries(currentPaths)) {
     const entry = /^openclaw\/plugin-sdk\/([^/*]+)$/u.exec(key)?.[1];
-    // Only canonical generated targets identify retired private aliases. Custom
-    // targets, public overrides, QA bridges and wildcard mappings stay owner-managed.
     if (
       entry &&
       !privateEntries.has(entry) &&
@@ -167,7 +157,7 @@ function syncPrivateDeclarationAliases(
   }
   for (const entry of privateEntries) {
     const key = `openclaw/plugin-sdk/${entry}`;
-    if (omitted.includes(entry)) {
+    if (covered || omitted.includes(entry)) {
       delete nextPaths[key];
     } else {
       nextPaths[key] = [`${declarationRoot}${entry}.d.ts`];
@@ -187,8 +177,6 @@ if (facadeSubpaths === null) {
 syncRootPackageMetadata();
 syncFacadePackageExports(facadeSubpaths);
 syncPrivateDeclarationAliases("extensions/tsconfig.package-boundary.paths.json", "../");
-// XAI's independent package boundary contract intentionally excludes these two
-// private aliases; its remaining custom paths are not registration projections.
 syncPrivateDeclarationAliases("extensions/xai/tsconfig.json", "../../", [
   "channel-secret-owner-runtime",
   "channel-secret-tts-runtime",

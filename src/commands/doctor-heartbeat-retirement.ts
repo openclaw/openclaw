@@ -15,6 +15,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   collectHeartbeatCadenceMigrationFindings,
   ensureHeartbeatMonitorJobs,
@@ -42,10 +43,11 @@ import {
   maybeMigrateHeartbeatTasksToCron,
   migrateStoredHeartbeatTaskJobs,
 } from "./doctor-heartbeat-task-migration.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { migrateHeartbeatVisibility } from "./doctor/shared/channel-legacy-config-migrate.js";
 
-/** Data commits first. Unsafe input prevents config removal and remains retryable. */
 export async function retireHeartbeatWithDoctor(
   sourceConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -153,8 +155,6 @@ export async function retireHeartbeatWithDoctor(
             scheduleChanged: false,
           });
           if (job.state.runningAtMs !== undefined) {
-            // A resumed cutover can disable an already converted job whose
-            // interrupted run still belongs to Gateway startup recovery.
             Object.assign(nextJob.state, {
               runningAtMs: job.state.runningAtMs,
               runningReceiptId: job.state.runningReceiptId,
@@ -242,17 +242,38 @@ export async function retireHeartbeatWithDoctor(
   return next;
 }
 
+async function collectHeartbeatRetirementFindings(cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) {
+  return (
+    await Promise.all([
+      collectHeartbeatCadenceMigrationFindings(cfg, env),
+      collectHeartbeatScratchMigrationFindings(cfg, env),
+    ])
+  ).flat();
+}
+
+export async function checkHeartbeatRetirementPending(params: {
+  cfg: OpenClawConfig;
+  shouldRepair: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<DoctorMaintenancePending> {
+  if (!params.shouldRepair) {
+    return "none";
+  }
+  return decideDoctorPendingFromLiveStores(
+    [resolveOpenClawStateSqlitePath(params.env ?? process.env)],
+    async () =>
+      (await collectHeartbeatRetirementFindings(params.cfg, params.env)).length > 0
+        ? "work"
+        : "none",
+  );
+}
+
 export async function maybeMigrateHeartbeatCadenceToCron(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
-  const findings = (
-    await Promise.all([
-      collectHeartbeatCadenceMigrationFindings(params.cfg, params.env),
-      collectHeartbeatScratchMigrationFindings(params.cfg, params.env),
-    ])
-  ).flat();
+  const findings = await collectHeartbeatRetirementFindings(params.cfg, params.env);
   if (!params.shouldRepair || !findings.length) {
     return { changes: [], warnings: findings.map((finding) => finding.message) };
   }

@@ -11,12 +11,10 @@ import {
 const MAX_UPSTREAM_SCAN_BYTES = 1024 * 1024;
 const log = createSubsystemLogger("plugins/session-catalog");
 
-/** Read one bounded append window; each catalog owns its row and timestamp semantics. */
 export async function readSessionCatalogJsonlActivity(params: {
   probe: SessionUpstreamProbe;
   filePath: string;
   offset: number;
-  /** False stops before an unclassifiable row; undefined skips a non-user row. */
   classifyLine: (
     line: string,
     lineNumber: number,
@@ -30,7 +28,6 @@ export async function readSessionCatalogJsonlActivity(params: {
     if (hasErrnoCode(error, "ENOENT")) {
       return { kind: "missing", sessionKey: probe.sessionKey };
     }
-    // An inaccessible transcript must remain retryable without silently hiding the failure.
     log.warn(
       `failed to read session catalog transcript ${filePath}: ${String(error)}. ` +
         "Check that the transcript path exists and the Gateway can read it; the probe will retry automatically.",

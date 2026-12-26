@@ -59,8 +59,6 @@ function gatewayStub(handlers: RpcHandlers) {
         throw new Error(`unexpected method ${method}`);
       }
       const response = handler(params, extra);
-      // Callback setup has completed, but the owner's later prompt-delivery phase
-      // is not implied by starting either RPC.
       if (method === "question.request" || method === "question.waitAnswer") {
         started[method].resolve();
       }
@@ -267,6 +265,23 @@ describe("ask_user", () => {
     await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
   });
 
+  it.each([
+    { answer: "Production", typed: false },
+    { answer: "Production, how would that work?", typed: true },
+  ])("tells the agent whether $answer was typed or picked", async ({ answer, typed }) => {
+    const answers = { answers: { deploy_target: [answer] } };
+    gatewayStub({
+      "question.request": async (params) => ({ id: params.id, expiresAtMs: Date.now() + 30_000 }),
+      "question.waitAnswer": async () => ({ status: "answered", answers }),
+    });
+    const tool = createAskUserTool({ sessionKey: "agent:main:main", runId: "run-typed" });
+
+    const result = await tool.execute("call-typed", validArgs);
+
+    expect(result.details).toEqual({ status: "answered", answers });
+    expect(JSON.stringify(result.content).includes("selected no option")).toBe(typed);
+  });
+
   it("returns answered details plus readable answer lines", async () => {
     const answers = { answers: { deploy_target: ["Staging (Recommended)"] } };
     const gateway = gatewayStub({
@@ -294,12 +309,6 @@ describe("ask_user", () => {
     expect(result.details).toEqual({ status: "answered", answers });
     expect(result.terminate).toBeUndefined();
     expect(owner.continuesAfterAttempt()).toBe(false);
-    expect(result.content).toEqual([
-      expect.objectContaining({
-        type: "text",
-        text: expect.stringContaining("Deployment t: Staging (Recommended)"),
-      }),
-    ]);
     expect(gateway.mock).toHaveBeenNthCalledWith(
       1,
       "question.request",
@@ -656,56 +665,88 @@ describe("ask_user", () => {
     expectCancelled(gateway, reservation.questionId, "run-abort");
   });
 
-  it("claims unmatched plain text as free text without steering it into the run", async () => {
-    let finishWait: ((value: unknown) => void) | undefined;
-    const answer = createDeferred<unknown>();
-    const gateway = registeredGateway({
-      "question.waitAnswer": async () => {
-        finishWait = answer.resolve;
-        return await answer.promise;
-      },
-      "question.resolve": async (params) => {
-        const answers = params.answers;
-        finishWait?.({ status: "answered", answers });
-        return { status: "answered", answers };
-      },
-    });
-    const pending = createAskUserTool({
-      sessionKey: "agent:main:claim",
-    }).execute("call-claim", validArgs);
-    settleOnCleanup(pending, () => answer.resolve({ status: "cancelled" }));
-    await gateway.waitForCall("question.waitAnswer");
-    expect(finishWait).toBeTypeOf("function");
-    const questionId = requestedQuestionId(gateway.mock);
-    const steer = vi.fn(async () => undefined);
-    const persistApproved = vi.fn(async () => undefined);
-    const recorder = { persistApproved } as unknown as UserTurnTranscriptRecorder;
+  it.each([
+    ["as free text", [], "A custom destination", ["A custom destination"]],
+    ["as a single pick without the suffix", [], "staging", ["Staging (Recommended)"]],
+    [
+      "as picks without the recommended suffix",
+      ["Staging (Recommended)", "Production"],
+      "staging, Production",
+      ["Staging (Recommended)", "Production"],
+    ],
+    [
+      "as one answer when it asks about an option",
+      ["Staging", "Production"],
+      "Staging, how would that work?",
+      ["Staging, how would that work?"],
+    ],
+    [
+      "as a list before a recommended option with the same words",
+      ["Staging, Production (Recommended)", "Staging", "Production"],
+      "Staging, Production",
+      ["Staging", "Production"],
+    ],
+  ])(
+    "claims plain text %s without steering it into the run",
+    async (_name, labels, text, picked) => {
+      const [deployment] = validArgs.questions;
+      const args = labels.length
+        ? {
+            questions: [
+              { ...deployment, multiSelect: true, options: labels.map((label) => ({ label })) },
+            ],
+          }
+        : validArgs;
+      let finishWait: ((value: unknown) => void) | undefined;
+      const answer = createDeferred<unknown>();
+      const gateway = registeredGateway({
+        "question.waitAnswer": async () => {
+          finishWait = answer.resolve;
+          return await answer.promise;
+        },
+        "question.resolve": async (params) => {
+          const answers = params.answers;
+          finishWait?.({ status: "answered", answers });
+          return { status: "answered", answers };
+        },
+      });
+      const pending = createAskUserTool({
+        sessionKey: "agent:main:claim",
+      }).execute("call-claim", args);
+      settleOnCleanup(pending, () => answer.resolve({ status: "cancelled" }));
+      await gateway.waitForCall("question.waitAnswer");
+      expect(finishWait).toBeTypeOf("function");
+      const questionId = requestedQuestionId(gateway.mock);
+      const steer = vi.fn(async () => undefined);
+      const persistApproved = vi.fn(async () => undefined);
+      const recorder = { persistApproved } as unknown as UserTurnTranscriptRecorder;
 
-    await steerReply(
-      steer,
-      "A custom destination",
-      {
-        isInboundUserMessage: true,
-        waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder,
-      },
-      "agent:main:claim",
-    );
+      await steerReply(
+        steer,
+        text,
+        {
+          isInboundUserMessage: true,
+          waitForTranscriptCommit: true,
+          userTurnTranscriptRecorder: recorder,
+        },
+        "agent:main:claim",
+      );
 
-    expect(steer).not.toHaveBeenCalled();
-    expect(persistApproved).toHaveBeenCalledOnce();
-    expect(gateway.mock).toHaveBeenCalledWith(
-      "question.resolve",
-      {},
-      {
-        id: questionId,
-        answers: { answers: { deploy_target: ["A custom destination"] } },
-        resolvedBy: "plain-text",
-        resolutionId: expect.stringMatching(/^[a-f0-9]{32}$/),
-      },
-    );
-    await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
-  });
+      expect(steer).not.toHaveBeenCalled();
+      expect(persistApproved).toHaveBeenCalledOnce();
+      expect(gateway.mock).toHaveBeenCalledWith(
+        "question.resolve",
+        {},
+        {
+          id: questionId,
+          answers: { answers: { deploy_target: picked } },
+          resolvedBy: "plain-text",
+          resolutionId: expect.stringMatching(/^[a-f0-9]{32}$/),
+        },
+      );
+      await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
+    },
+  );
 
   it.each([
     ["cancellation succeeds", false],
@@ -829,7 +870,13 @@ it.each([false, true])(
         : validArgs,
     );
     expect(result.details).toEqual(
-      manual ? { status: "action_unresolved", reason: "cancelled" } : { status: "no_answer" },
+      manual
+        ? {
+            status: "action_unresolved",
+            reason: "cancelled",
+            nextAction: expect.stringContaining("Follow the new message"),
+          }
+        : { status: "no_answer" },
     );
     expect(JSON.stringify(result)).toContain("Follow the new message");
     expect(JSON.stringify(result)).not.toContain("proceed with best judgment");
@@ -876,21 +923,31 @@ it.each([
         owner: refreshOwner,
       };
     });
-    // The callback must retain its creating run's refresh owner outside that scope.
     const result = await tool.execute(`manual-${outcome}`, {
       requiredAction: {
         reason: "A manual step is required.",
-        instructions: "Complete it in the existing browser panel.",
+        instructions:
+          "Take control of the selected cloud desktop and complete the visible manual step.",
+        desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
       },
     });
     expect(
       gateway.mock.mock.calls.find(([method]) => method === "question.request")?.[2],
     ).toMatchObject({
-      questions: [{ questionId: "required_action", isOther: false }],
+      questions: [
+        {
+          questionId: "required_action",
+          isOther: false,
+          desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+        },
+      ],
     });
     expect(result.details).toMatchObject(
       outcome === "ready"
-        ? { status: "ready_to_verify" }
+        ? {
+            status: "ready_to_verify",
+            desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+          }
         : { status: "action_unresolved", reason: outcome === "pending" ? "expired" : outcome },
     );
     expect(JSON.stringify(result)).not.toContain("proceed with best judgment");
@@ -898,6 +955,37 @@ it.each([
     expect(result.terminate).toBe(outcome === "ready" && supported ? true : undefined);
     if (outcome === "ready") {
       expect(JSON.stringify(result)).toContain("not proof");
+    } else {
+      expect(result.details).toMatchObject({
+        nextAction: expect.stringContaining(
+          outcome === "declined" ? "Stop this task" : "continue independent authorized work",
+        ),
+      });
     }
+  },
+);
+
+it.each([{ kind: "host" as const }, { kind: "node" as const, nodeId: "mac-1" }])(
+  "preserves the selected $kind desktop through explicit recheck",
+  async (source) => {
+    const gateway = registeredGateway({
+      "question.waitAnswer": async () => ({
+        status: "answered",
+        answers: { answers: { required_action: ["Ready to recheck"] } },
+      }),
+    });
+    const args = {
+      requiredAction: {
+        reason: "Visible test blocker",
+        instructions: "Complete the manual test",
+        desktop: { source },
+      },
+    };
+    const tool = createAskUserTool({ sessionKey: SESSION_KEY });
+    const result = await tool.execute("observed", args);
+    expect(result.details).toMatchObject({ status: "ready_to_verify", desktop: { source } });
+    expect(
+      gateway.mock.mock.calls.find(([method]) => method === "question.request")?.[2],
+    ).toMatchObject({ questions: [{ desktop: { source } }] });
   },
 );

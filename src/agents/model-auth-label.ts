@@ -13,7 +13,11 @@ import {
   resolveAuthProfileDisplayLabel,
   resolveAuthProfileOrder,
 } from "./auth-profiles.js";
-import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
+import {
+  describeIneligibleProviderAuth,
+  INELIGIBLE_PROVIDER_AUTH_LABELS,
+  isStoredCredentialCompatibleWithAuthProvider,
+} from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { readCodexCliCredentialsCached } from "./cli-credentials.js";
 import {
@@ -115,8 +119,6 @@ function resolveModelAuthLabelFromStore(
     provider: providerKey,
     store,
   });
-  // Inference sends an explicit api-key provider's own key before stored
-  // profiles; only a user-pinned session profile outranks it.
   if (
     resolveCollapsedSessionAuthPinSource(params.sessionEntry) !== "user" &&
     providerEntryProfileRef.kind === "literal" &&
@@ -139,10 +141,20 @@ function resolveModelAuthLabelFromStore(
     ) {
       continue;
     }
-    // Status can be visible to collaborators; personal credential metadata stays private.
     const label = isUserModelAuthProfileId(profileId)
       ? "personal account"
       : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store, profileId });
+    if (
+      profileId === profileOverride &&
+      describeIneligibleProviderAuth({
+        cfg: params.cfg,
+        store,
+        provider: profile.provider,
+        requiredAuthProfileId: profileId,
+      })
+    ) {
+      continue;
+    }
     const mode = profile.type === "api_key" ? "api-key" : profile.type;
     return `${mode}${label ? ` (${label})` : ""}`;
   }
@@ -157,8 +169,6 @@ function resolveModelAuthLabelFromStore(
     return `${mode}${label ? ` (${label})` : ""}`;
   }
   if (providerEntryProfileRef.kind === "profile-incompatible") {
-    // Preserve the fact that config pointed at a profile while avoiding a
-    // misleading auth mode for an incompatible provider/profile pairing.
     return "unknown";
   }
 
@@ -199,6 +209,21 @@ function resolveModelAuthLabelFromStore(
   });
   if (customKey) {
     return `api-key (models.json)`;
+  }
+
+  for (const provider of acceptedProviderKeys) {
+    const unavailable = describeIneligibleProviderAuth({
+      cfg: params.cfg,
+      store,
+      provider,
+      requiredAuthProfileId:
+        resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"
+          ? profileOverride
+          : undefined,
+    });
+    if (unavailable) {
+      return INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode];
+    }
   }
 
   return "unknown";

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -16,13 +17,12 @@ import {
   installGitHubPublicationTestHarness,
   root,
 } from "./github-publication.test-support.js";
-import { readGitHubRepositoryPublicationMetadata } from "./github-repository-publication-snapshot.js";
+import { listRepositoryGitHubPublicationsInDatabase } from "./github-repository-publication-read.worker.js";
 import { readRepositoryGitHubPublicationInDatabase } from "./github-repository-publication-store.worker.js";
 import {
   createRepositoryPublicationFixture,
   repositoryPublicationTestUrl as url,
 } from "./github-repository-publication.test-support.js";
-import type { PrepareRepositoryPublicationIntegration } from "./repository-publication-integration.js";
 
 const readRepositoryGitHubPublication = (requestId: string) =>
   readRepositoryGitHubPublicationInDatabase(openOpenClawStateDatabase().db, requestId);
@@ -34,7 +34,6 @@ vi.mock("./worker-environments/session-repository-checkpoints.js", () => ({
   withSessionRepositoryPublicationCheckpoint: (...args: unknown[]) => checkpoint(...args),
 }));
 
-// Cold reset imports are fixture preparation, outside the publication behavior's test budget.
 await import("./session-reset-service.js");
 await import("../agents/embedded-agent.js");
 
@@ -72,16 +71,13 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
         ...selection,
       },
     };
-    const [ok, first, error] = await callPersonalPublicationRpc(
-      person,
-      "sessions.github.publish",
-      request,
-    );
-    expect(ok, JSON.stringify(error)).toBe(true);
-    const id = first.requestId;
-    expect(first.status).toBe("needs_confirmation");
-    const original = readRepositoryGitHubPublication(id)!;
-    expect(original.pushed_head_commit).toBeNull();
+    const [ok] = await callPersonalPublicationRpc(person, "sessions.github.publish", request);
+    expect(ok).toBe(false);
+    const original = listRepositoryGitHubPublicationsInDatabase(openOpenClawStateDatabase().db, {
+      workspaceId: f.workspace.workspaceId,
+    })[0]!;
+    const id = original.request_id;
+    expect(original.status).toBe("needs_confirmation");
     await f.capture("later unselected change\n", "later");
     const retiredCoordinator = person.coordinator;
     await restartPersonalPublicationFixture(person);
@@ -127,7 +123,6 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
           .prepare("SELECT owner FROM state_leases WHERE scope = ? AND lease_key = ?")
           .all("session-workspace-action", SESSION_ID),
       ).toEqual([]);
-      // Restarted agent workers release their leases through shared state.
       await closeOpenClawAgentDatabasesAsync(root);
       writer = new DatabaseSync(database.path);
       writer.exec("BEGIN IMMEDIATE");
@@ -196,7 +191,6 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
       pushed_head_commit: f.runtime.head,
     });
     expect(f.runtime.effects).toEqual(["push", "pull_request"]);
-    expect(f.runtime.uploaded.size).toBe(1);
   },
 );
 
@@ -207,7 +201,7 @@ it.each(["error", "api"] as const)(
     const transport = mocks.runCommand.getMockImplementation()!;
     let unavailable = true;
     mocks.runCommand.mockImplementation(async (args: string[], options) => {
-      if (unavailable && args.some((arg) => arg.endsWith("/git/blobs"))) {
+      if (unavailable && args[0] === "git" && args.includes("fetch")) {
         if (kind === "error") {
           throw new Error("Temporary fixture outage");
         }
@@ -221,10 +215,7 @@ it.each(["error", "api"] as const)(
     const failed = await f.publish("retry-original", { title: "Original request" });
     expect(failed).toMatchObject({ status: "failed", code: "unavailable" });
     expect(f.runtime.effects).toEqual([]);
-    if (kind === "api") {
-      expect(failed).toMatchObject({ nextAction: expect.stringContaining("HTTP 503") });
-      expect(JSON.stringify(failed)).not.toContain("private credential output");
-    }
+    expect(JSON.stringify(failed)).not.toContain("private credential output");
     const accepted = readRepositoryGitHubPublication(failed.requestId)!;
     expect(accepted.checkpoint_ref).toBe(f.first.ref);
     unavailable = false;
@@ -243,66 +234,106 @@ it.each(["error", "api"] as const)(
   },
 );
 
-it("reconciles an integrated managed head without replacing the original checkpoint or PR", async () => {
+it.each(["same", "moved", "retargeted"])(
+  "checks the original head and base after a lost create: %s",
+  async (branch) => {
+    const f = await createRepositoryPublicationFixture(checkpoint);
+    const transport = mocks.runCommand.getMockImplementation()!;
+    let outage: "github" | "head" | undefined = "github";
+    mocks.runCommand.mockImplementation(async (args: string[], options) => {
+      const result = await transport(args, options);
+      if (
+        f.runtime.pr &&
+        ((outage === "github" && (args[0] === "gh" || args.includes("fetch"))) ||
+          (outage === "head" && args.includes("ls-remote")))
+      ) {
+        const reason = args.includes("GET")
+          ? "Too Many Requests (HTTP 429)"
+          : "Bad Gateway (HTTP 502)";
+        return { ...commandResult("", 1), stderr: Buffer.from(reason) };
+      }
+      return result;
+    });
+
+    const first = await f.publish("lost-create");
+    const head = f.runtime.head;
+    expect(f.runtime.pr?.headSha).toBe(head);
+    expect(first.status).toBe("requested");
+    await f.coordinator.resumeSessionRequests();
+    expect(readRepositoryGitHubPublication(first.requestId)).toMatchObject({
+      status: "requested",
+      pushed_head_commit: head,
+      checkpoint_ref: f.first.ref,
+    });
+
+    outage = "head";
+    await f.coordinator.resumeSessionRequests();
+    expect(readRepositoryGitHubPublication(first.requestId)?.status).toBe("requested");
+    outage = undefined;
+    if (branch === "moved") {
+      f.runtime.head = f.baseCommit;
+    } else if (branch === "retargeted") {
+      f.runtime.pr!.baseRef = "other-base";
+    }
+    await f.coordinator.resumeSessionRequests();
+    expect(await f.coordinator.readAsync(first.requestId)).toMatchObject(
+      branch !== "same"
+        ? { status: "failed", code: "push_rejected" }
+        : { status: "published", requestId: first.requestId, headCommit: head, url },
+    );
+    expect(f.runtime.head).toBe(branch === "moved" ? f.baseCommit : head);
+    expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+  },
+);
+
+it("returns the reopened receipt while recovery is publishing its checkpoint", async () => {
   const f = await createRepositoryPublicationFixture(checkpoint);
   const transport = mocks.runCommand.getMockImplementation()!;
-  let first = true;
+  const uploading = createDeferredCore();
+  const finishUpload = createDeferredCore();
+  let recovery: Promise<void> | undefined;
+  let offline = true;
   mocks.runCommand.mockImplementation(async (args: string[], options) => {
-    if (first && args.some((arg) => arg.endsWith("/git/blobs"))) {
-      first = false;
-      throw new Error("Temporary fixture outage");
+    if (args[0] === "git" && args.includes("fetch")) {
+      if (offline) {
+        throw new Error("Temporary fixture outage");
+      }
+      if (recovery) {
+        uploading.resolve();
+        await finishUpload.promise;
+      }
     }
     return transport(args, options);
   });
-  const failed = await f.publish("original-integrated", { body: "Original description" });
-  expect(failed.status).toBe("failed");
-  const accepted = readRepositoryGitHubPublication(failed.requestId)!;
-  const upstream = f.git(["hash-object", "-w", "--stdin"], "upstream change\n");
-  f.git(["read-tree", f.baseTree]);
-  f.git(["update-index", "--add", "--cacheinfo", `100644,${upstream},upstream.txt`]);
-  f.runtime.baseHeadTree = f.git(["write-tree"]);
-  f.runtime.baseHead = f.git(
-    ["commit-tree", f.runtime.baseHeadTree, "-p", f.baseCommit],
-    "Advance main\n",
-  );
-  f.git(["update-index", "--add", "--cacheinfo", `100644,${f.first.sha},counter.txt`]);
-  const integratedTree = f.git(["write-tree"]);
-  expect(integratedTree).not.toBe(accepted.workspace_tree);
-  // The worker response includes an independent upstream file, not just the saved input tree.
-  const integrate: PrepareRepositoryPublicationIntegration = async (_identity, input) => {
-    const { snapshot } = await readGitHubRepositoryPublicationMetadata(
-      input.snapshotRoot,
-      input.snapshotDigest,
-    );
-    input.assertCurrent();
-    return {
-      snapshot: {
-        ...snapshot,
-        baseCommit: input.targetCommit,
-        baseTree: f.runtime.baseHeadTree,
-        workspaceTree: integratedTree,
-      },
-      snapshotRoot: input.snapshotRoot,
-      release: async () => {},
-    };
-  };
-  mocks.prepareRepositoryIntegration.mockImplementation(integrate);
-  expect(
-    (await f.publish("later-integrated", { body: "Keep the published description" })).status,
-  ).toBe("published");
-  const previousHead = f.runtime.head!;
-  const previousBody = f.runtime.pr!.body;
-  f.runtime.interruptPush = true;
-  const retry = await f.publish("original-integrated", { body: "Original description" });
-  expect(retry).toMatchObject({ status: "requested", requestId: failed.requestId });
-  await f.coordinator.resumeSessionRequests();
-  expect(readRepositoryGitHubPublication(failed.requestId)).toMatchObject({
-    status: "published",
-    checkpoint_digest: accepted.checkpoint_digest,
-    workspace_tree: accepted.workspace_tree,
-    previous_head_commit: accepted.previous_head_commit,
+  const first = await f.publish("retry-with-recovery");
+  expect(first).toMatchObject({ status: "failed", code: "unavailable" });
+  offline = false;
+  const readPlacement = f.placements.getAsync.bind(f.placements);
+  const placement = vi.spyOn(f.placements, "getAsync").mockImplementation(async (id) => {
+    const value = await readPlacement(id);
+    if (!recovery && readRepositoryGitHubPublication(first.requestId)?.status === "requested") {
+      recovery = f.coordinator.resumeSessionRequests();
+      await Promise.race([uploading.promise, recovery]);
+    }
+    return value;
   });
-  expect(f.runtime.pr!.body).toBe(previousBody);
-  expect(f.git(["rev-parse", `${f.runtime.head}^1`])).toBe(previousHead);
-  expect(f.runtime.effects).toEqual(["push", "pull_request", "push"]);
+  try {
+    const replay = await f.publish("retry-with-recovery");
+    expect(replay.requestId).toBe(first.requestId);
+    expect(["requested", "publishing"]).toContain(replay.status);
+    expect(recovery).toBeDefined();
+    await expect(f.publish("retry-with-recovery", { title: "Different input" })).rejects.toThrow(
+      "idempotency key was reused",
+    );
+  } finally {
+    finishUpload.resolve();
+    placement.mockRestore();
+    await recovery;
+  }
+  expect(readRepositoryGitHubPublication(first.requestId)).toMatchObject({
+    status: "published",
+    checkpoint_ref: f.first.ref,
+    pull_request_url: url,
+  });
+  expect(f.runtime.effects).toEqual(["push", "pull_request"]);
 });

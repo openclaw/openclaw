@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isTouchedFileToolName } from "../../config/sessions/session-touched-file-tools.js";
 import { withSessionTranscriptDeltaReader } from "../../config/sessions/session-transcript-delta-read.js";
 import { LruCache } from "../../infra/lru-cache.js";
 import {
@@ -16,15 +17,10 @@ type TouchedFilesCacheEntry = {
   files: Map<string, TouchedFile>;
 };
 
-// Control UI requests fan out per visible session; keep enough folds to avoid
-// eviction and full-transcript reparsing across realistic concurrent viewers.
 const TOUCHED_FILES_CACHE_LIMIT = 256;
 const TOUCHED_FILES_DELTA_MAX_MESSAGES = 1_000;
 const TOUCHED_FILES_DELTA_MAX_BYTES = 1_000_000;
-// Request latency must not scale with transcript size: delta resets rebuild the
-// fold, while this process-local LRU cap bounds retained session state.
 const touchedFilesCache = new LruCache<TouchedFilesCacheEntry>(TOUCHED_FILES_CACHE_LIMIT);
-// Page yields let other requests interleave, so singleflight keeps one cache-mutating fold per key.
 const touchedFilesFolds = new Map<string, Promise<Map<string, TouchedFile>>>();
 
 function readPathArg(args: Record<string, unknown>): string | undefined {
@@ -41,7 +37,6 @@ function addTouchedFile(
   filePath: string | undefined,
   kind: TouchedFile["kind"],
 ) {
-  // The read tool opens media-store references from the attachment store, never the workspace.
   if (
     !filePath ||
     classifyMediaReferenceSource(normalizeMediaReferenceSource(filePath)).isMediaStoreUrl
@@ -104,16 +99,21 @@ function collectTouchedFilesFromMessage(message: unknown, files: Map<string, Tou
       asOptionalObjectRecord(block.arguments) ??
       asOptionalObjectRecord(block.input) ??
       asOptionalObjectRecord(block.args);
-    if (!toolName || !args) {
+    if (!toolName || !args || !isTouchedFileToolName(toolName)) {
       continue;
     }
-    if (toolName === "read") {
-      addTouchedFile(files, readPathArg(args), "read");
-    } else if (toolName === "write" || toolName === "edit") {
-      addTouchedFile(files, readPathArg(args), "modified");
-    } else if (toolName === "apply_patch") {
-      addRawPatchFiles(files, args.input);
-      addStructuredPatchFiles(files, args.changes);
+    switch (toolName) {
+      case "read":
+        addTouchedFile(files, readPathArg(args), "read");
+        break;
+      case "write":
+      case "edit":
+        addTouchedFile(files, readPathArg(args), "modified");
+        break;
+      case "apply_patch":
+        addRawPatchFiles(files, args.input);
+        addStructuredPatchFiles(files, args.changes);
+        break;
     }
   }
 }
@@ -130,6 +130,7 @@ async function foldSqliteTouchedFiles(
 
     while (true) {
       const delta = await reader.visible({
+        projection: "touched-files",
         ...(cursor ? { cursor } : {}),
         maxBytes,
         maxMessages: TOUCHED_FILES_DELTA_MAX_MESSAGES,

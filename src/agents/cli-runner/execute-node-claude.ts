@@ -5,6 +5,7 @@ import { invokeNodeClaudeCliRun } from "../../gateway/node-agent-cli-runtime.js"
 import { prepareNodeClaudeSkillRuntime } from "../../gateway/node-claude-skill-runtime.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../../infra/exec-approvals.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { RunExit } from "../../process/supervisor/types.js";
 import {
   registerExecApprovalRequestForHostOrThrow,
@@ -18,8 +19,6 @@ const NODE_CLI_MAX_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 const NODE_CLI_OMIT_BARE_ARGS = new Set([
   "--strict-mcp-config",
-  // The Gateway's version probe says nothing about the paired node's Claude binary.
-  // Omit the optimization instead of making an older node reject every turn.
   "--exclude-dynamic-system-prompt-sections",
 ]);
 const NODE_CLI_OMIT_VALUE_ARGS = new Set([
@@ -27,12 +26,8 @@ const NODE_CLI_OMIT_VALUE_ARGS = new Set([
   "--plugin-dir",
   "--plugin-dir-no-mcp",
 ]);
-// --tools and --disallowedTools stay: they carry the gateway's native tool
-// policy onto the node. --allowedTools is stripped because Claude treats it as
-// auto-approval, which must never cross the node's own approval boundary.
 const NODE_CLI_OMIT_VARIADIC_ARGS = new Set(["--mcp-config", "--allowedTools", "--allowed-tools"]);
 
-/** Remove Gateway-local file, plugin, MCP, and allow-list arguments. */
 export function stripGatewayLocalClaudeArgs(args: readonly string[]): string[] {
   const result: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -119,12 +114,18 @@ function parseNodeClaudeApprovalRequired(
   };
 }
 
-export function createCliAbortError(): Error {
-  return createAbortError("CLI run aborted");
+export function createCliAbortError(signal: AbortSignal | undefined): Error {
+  return createAbortError(
+    "CLI run aborted",
+    signal?.aborted ? { cause: signal.reason } : undefined,
+  );
 }
 
 export async function executeNodeClaudeRun(params: {
   context: PreparedCliRunContext;
+  onDispatch?: () => void;
+  /** Called once the node has accepted the request. */
+  onDispatched?: () => void;
   nodePlacement: NodeClaudePlacement;
   executionArgs: string[];
   stdinPayload: string;
@@ -140,22 +141,22 @@ export async function executeNodeClaudeRun(params: {
   nodeRunTruncated: boolean;
 }> {
   const contextParams = params.context.params;
+  const beforePrompt = scheduledNoticePrompt(contextParams.runId);
   const startedAt = Date.now();
   const hardTimeoutMs = Math.min(contextParams.timeoutMs, NODE_CLI_MAX_TIMEOUT_MS);
   const hardDeadlineAt = startedAt + hardTimeoutMs;
   const nodeAbortController = new AbortController();
-  const nodeRunAbortSignal = nodeAbortController.signal;
+  const nodeRunAbortSignal = contextParams.abortSignal
+    ? AbortSignal.any([contextParams.abortSignal, nodeAbortController.signal])
+    : nodeAbortController.signal;
   let hardDeadlineReached = false;
   const hardDeadlineTimer = setTimeout(() => {
     hardDeadlineReached = true;
     nodeAbortController.abort();
   }, hardTimeoutMs);
-  const abortNodeRun = () => nodeAbortController.abort();
-  contextParams.abortSignal?.addEventListener("abort", abortNodeRun, { once: true });
-  if (contextParams.abortSignal?.aborted) {
-    abortNodeRun();
-  }
-  const detachReplyBackend = attachCliReplyBackend(contextParams, abortNodeRun);
+  const detachReplyBackend = attachCliReplyBackend(contextParams, () =>
+    nodeAbortController.abort(),
+  );
   const hardTimeoutResult = () => ({
     ok: false,
     error: {
@@ -169,6 +170,10 @@ export async function executeNodeClaudeRun(params: {
   try {
     nodeRunAbortSignal.throwIfAborted();
     skillRuntime = await prepareNodeClaudeSkillRuntime(params.context, nodeRunAbortSignal);
+    const signal = skillRuntime?.signal ?? nodeRunAbortSignal;
+    const systemPrompt = skillRuntime?.skillsPrompt
+      ? [params.nodeSystemPrompt, skillRuntime.skillsPrompt].filter(Boolean).join("\n\n")
+      : params.nodeSystemPrompt;
     const invokeNode = async (approval?: {
       decision: "allow-once" | "allow-always";
       plan: SystemRunApprovalPlan;
@@ -180,14 +185,22 @@ export async function executeNodeClaudeRun(params: {
         return hardTimeoutResult();
       }
       return await invokeNodeClaudeCliRun({
+        assertCurrent: params.onDispatch ? contextParams.assertCurrent : undefined,
+        beforeDispatch: !approval && beforePrompt ? () => beforePrompt("transport") : undefined,
+        onDispatchReady:
+          approval || !params.onDispatch
+            ? params.onDispatched
+            : () => {
+                params.onDispatch?.();
+                params.onDispatched?.();
+              },
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,
         stdin: params.stdinPayload,
         ...(params.nodePlacement.cwd ? { cwd: params.nodePlacement.cwd } : {}),
-        ...(params.nodeSystemPrompt !== undefined ? { systemPrompt: params.nodeSystemPrompt } : {}),
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
         ...(params.nodeEnv ? { env: params.nodeEnv } : {}),
         ...(params.nodeClearEnv ? { clearEnv: params.nodeClearEnv } : {}),
-        ...(contextParams.nativeAuthOnly ? { nativeAuthOnly: true } : {}),
         ...(contextParams.agentId ? { agentId: contextParams.agentId } : {}),
         ...(contextParams.sessionKey ? { sessionKey: contextParams.sessionKey } : {}),
         ...(approval
@@ -202,7 +215,7 @@ export async function executeNodeClaudeRun(params: {
           Math.min(params.noOutputTimeoutMs, NODE_CLI_MAX_IDLE_TIMEOUT_MS),
         ),
         onProgress: params.consumeStdout,
-        signal: skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         ...(skillRuntime ? { skillRuntime } : {}),
       });
     };
@@ -231,7 +244,7 @@ export async function executeNodeClaudeRun(params: {
               ? { approvalReviewerDeviceIds: [contextParams.approvalReviewerDeviceId] }
               : {}),
           }),
-        skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         createCliAbortError,
       );
       const decision = await racePromiseWithAbortSignal(
@@ -241,7 +254,7 @@ export async function executeNodeClaudeRun(params: {
             expiresAtMs: registration.expiresAtMs,
             preResolvedDecision: registration.finalDecision,
           }),
-        skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         createCliAbortError,
       );
       if (decision === "allow-once" || decision === "allow-always") {
@@ -264,12 +277,11 @@ export async function executeNodeClaudeRun(params: {
     nodeResult = hardTimeoutResult();
   } finally {
     if (skillRuntime?.signal.aborted) {
-      nodeAbortController.abort();
+      nodeAbortController.abort(skillRuntime.signal.reason);
     }
     await skillRuntime?.close();
     clearTimeout(hardDeadlineTimer);
     detachReplyBackend?.();
-    contextParams.abortSignal?.removeEventListener("abort", abortNodeRun);
   }
   if (hardDeadlineReached) {
     nodeResult = hardTimeoutResult();

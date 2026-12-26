@@ -1,4 +1,3 @@
-// Owns durable outbound admission, immutable payload custody, and media staging.
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
@@ -34,8 +33,6 @@ export function restoreQueuedDeliveryCustody(
   params: InternalDeliverOutboundPayloadsParams,
   entry: QueuedDelivery,
 ): InternalDeliverOutboundPayloadsParams {
-  // A regenerated caller owns current runtime authority, never the durable
-  // effect. Recipient, staged payload, and completion stay with the first row.
   const {
     id: _id,
     enqueuedAt: _enqueuedAt,
@@ -74,10 +71,10 @@ export function restoreQueuedDeliveryCustody(
     ...custody,
     payloads,
     sessionGeneration: entry.sessionGeneration,
+    cronRunReceipt: entry.cronRunReceipt,
   };
 }
 
-/** Stages producer-owned media and atomically admits one durable outbound intent. */
 export async function stageAndEnqueueOutboundDelivery(
   params: InternalDeliverOutboundPayloadsParams,
   preparedBatch: PreparedOutboundBatch,
@@ -102,28 +99,20 @@ export async function stageAndEnqueueOutboundDelivery(
       params.deliveryQueueStateContext,
     );
     if (existing) {
-      // Durable custody owns its already-staged media. A regenerated TTS or
-      // producer file may have vanished, so claim the row before staging it.
       return { id: existing.id, created: false };
     }
   }
-  // A durable row must not outlive its media. Producer-owned local sources
-  // (TTS temps above all) are deleted when this process exits, so the queue
-  // takes its own copy first and the row references that; the live send below
-  // keeps the original path and stays copy-free.
   const staged = await stageQueuePayloadMedia(
     {
       stateDir,
       payloads: acceptedPayloads,
+      forceDocument: params.forceDocument,
       ...(params.deliveryCompletion?.kind === "pending-final" &&
       params.deliveryCompletion.commandOwnerReference !== undefined
         ? { artifactFormat: "command-owner-v1" as const }
         : params.sessionGeneration
           ? { artifactFormat: "session-generation-v1" as const }
           : {}),
-      // Resolved exactly as the live send resolves it: staging must neither
-      // reject media the send would deliver (agent workspace sources are only
-      // reachable through the agent-scoped roots) nor read more than the send may.
       mediaAccess: resolveOutboundMediaAccessForSend(
         params,
         collectPayloadMediaSources(acceptedPayloads),
@@ -137,9 +126,6 @@ export async function stageAndEnqueueOutboundDelivery(
     params.deliveryQueueStateContext,
   );
   if (staged.status !== "staged") {
-    // Sensitive media must reach neither the spool nor the row, so there is no
-    // replayable copy to promise. Required sends fail closed instead of
-    // persisting an unreplayable row; best-effort degrades to a live-only send.
     if (queuePolicy === "required") {
       throw new Error(
         `Required durable message send is unsupported for ${channel}: ${staged.reason} cannot be persisted`,
@@ -147,8 +133,6 @@ export async function stageAndEnqueueOutboundDelivery(
     }
     return null;
   }
-  // Take custody before checking generation: temporary lifecycle mutations must
-  // leave a completed result available for recovery.
   try {
     const initialProducerClaim = options?.claimForLiveDelivery
       ? createInitialDeliveryProducerClaim()
@@ -168,6 +152,7 @@ export async function stageAndEnqueueOutboundDelivery(
       reply: normalizeOutboundReplyFacts(params),
       sessionGeneration: params.sessionGeneration,
       completionRetention: params.completionRetention,
+      cronRunReceipt: params.cronRunReceipt,
       maxRetries: params.maxRetries,
       deliveryCompletion: params.deliveryCompletion,
     };

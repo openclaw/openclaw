@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import { readRunExecutionGrant } from "../../../agents/admitted-run-context.js";
 import { createExecTool } from "../../../agents/bash-tools.js";
 import type { EmbeddedAgentRunResult } from "../../../agents/embedded-agent.js";
 import { createAgentHarnessHostCapabilities } from "../../../agents/harness/host-capability.js";
@@ -21,7 +22,6 @@ import { withRegisteredNativeEmbeddedRun } from "./client-native-run.test-suppor
 
 installNativePluginTestHooks();
 
-// This entry-point proof executes a real Linux shell; provider lifecycle controls are portable.
 it.runIf(process.platform === "linux")(
   "registered native delegation replay dispatches a completed subscription delegation once while allowing fresh IDs",
   async () => {
@@ -44,7 +44,7 @@ it.runIf(process.platform === "linux")(
         const policy = projectEffectiveExecPolicy({
           base: { host: "gateway", mode: "full" },
           overrides: params.execOverrides,
-          permissionPolicy: { mode: params.permissionMode ?? "read-only" },
+          permissionPolicy: { mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only" },
         });
         const [tool] = host.capabilities.bindToolSurface([
           createExecTool({
@@ -97,7 +97,6 @@ it.runIf(process.platform === "linux")(
         });
         const settle = async () => {
           await Promise.race([completed.promise, failed.promise]);
-          // Final append precedes the controller's finally; join its settlement turn.
           await nextEventLoopTurn();
         };
         socket.serverEvent(nativeDelegation("D1", "Carry out the action."));
@@ -105,8 +104,6 @@ it.runIf(process.platform === "linux")(
         expect(admitted).toHaveBeenCalledTimes(1);
         completed = createDeferredCore();
         socket.serverEvent(nativeDelegation("D1", "Carry out the action."));
-        // Admission is synchronous at this registered producer. If the original bug
-        // starts a duplicate, join it rather than canceling it with the fresh request.
         if (admitted.mock.calls.length > 1) {
           await settle();
         }

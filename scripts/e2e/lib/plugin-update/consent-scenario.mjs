@@ -1,4 +1,3 @@
-// Exercise consent through the installed CLI, including its post-core child process.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -14,7 +13,6 @@ import { packFutureUpdateFixture } from "../update-first-hop-package-fixtures.mj
 import { settlePluginUpdate } from "./activation.mjs";
 import { observePostCoreCommand } from "./process-observer.mjs";
 
-// Without a core tarball, run only the plugin reinstall boundary against the supplied CLI.
 export async function runConsentScenario(entry, coreTarball, options = {}) {
   assert(entry, "expected CLI entry");
   const packageRoot = path.dirname(entry);
@@ -63,11 +61,9 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
   }
 
   async function cli(label, args, { allowFailure = false } = {}) {
-    // Full package replacement shares the 900s budget of the corrupt-plugin and
-    // channel-switch update lanes, rather than the ordinary 300s CLI budget.
-    const timeout =
-      process.env.OPENCLAW_E2E_COMMAND_TIMEOUT ||
-      (args[0] === "update" && args.includes("--tag") ? "900s" : "300s");
+    const tagIndex = args[0] === "update" ? args.indexOf("--tag") : -1;
+    const updateTarball = tagIndex === -1 ? undefined : args[tagIndex + 1];
+    const timeout = process.env.OPENCLAW_E2E_COMMAND_TIMEOUT || (updateTarball ? "900s" : "300s");
     const stdout = path.join(root, `${label}.stdout`);
     const stderr = path.join(root, `${label}.stderr`);
     const out = fs.openSync(stdout, "w");
@@ -84,7 +80,11 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
         ...args,
       ],
       {
-        env: { ...process.env, OPENCLAW_E2E_COMMAND_TIMEOUT: timeout },
+        env: {
+          ...process.env,
+          OPENCLAW_E2E_COMMAND_TIMEOUT: timeout,
+          ...(updateTarball ? { OPENCLAW_UPDATE_PACKAGE_SPEC: updateTarball } : {}),
+        },
         stdio: ["ignore", out, err],
       },
     );
@@ -206,8 +206,6 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
     return { record, bytes };
   }
 
-  // Shipped extended-stable updaters refuse explicit --tag targets on their
-  // inferred channel, so a tag update first selects stable as an operator would.
   function tagUpdateChannelArgs() {
     const { version } = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
     const parsed = parseReleaseVersion(version);
@@ -216,8 +214,18 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
       : [];
   }
 
+  function assertConsentAdvice(pluginStep, message) {
+    assert.deepEqual(
+      pluginStep.failureFacts?.map((fact) => fact.message),
+      [
+        `${pluginId} wants new permissions. Stop the Gateway, run \`openclaw plugins update ${pluginId}\` to review and approve, then start the Gateway again, even if the update fails.`,
+      ],
+      message,
+    );
+    assert.equal(pluginStep.detail, undefined, message);
+  }
+
   function assertConsentBlocked(command, result, expectedStatus) {
-    // A blocked plugin is an explicit warning, not a failed core update or repair.
     assert.equal(command.code, 0, `${command.output}\n${command.diagnostic}`);
     assert.equal(result.status, expectedStatus);
     assert.equal(result.reason, undefined);
@@ -376,14 +384,7 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           path.join(root, "denied-terminal.json"),
         );
         assert.equal(pluginStep.status, "failed");
-        assert(
-          pluginStep.detail
-            ?.split("\n")
-            .some(
-              (line) => line.includes(pluginId) && line.includes("requires capability consent"),
-            ),
-          "same-run denial must name the plugin and the missing consent",
-        );
+        assertConsentAdvice(pluginStep, "same-run denial must name the plugin and its approval");
       } else {
         assertConsentBlocked(denied, deniedResult, "ok");
         assert.equal(deniedResult.after?.version, coreUpdateFixtures[0].targetVersion);
@@ -432,7 +433,15 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           coreUpdateFixtures[1].targetVersion,
           path.join(root, "accepted-terminal.json"),
         );
-        assert.equal(pluginStep.status, "completed", pluginStep.detail);
+        assert.equal(pluginStep.status, "failed", pluginStep.detail);
+        assertConsentAdvice(pluginStep, "boot maintenance must decline inherited consent");
+        assert.deepEqual(await snapshot("boot-denied-preserved", 2), repaired);
+        await cli("plugins-update-accepted", [
+          "plugins",
+          "update",
+          pluginId,
+          "--accept-capabilities",
+        ]);
       } else {
         assert.equal(acceptedResult.status, "ok", "accepted core update must execute, not skip");
         const installedPackage = JSON.parse(
@@ -444,7 +453,7 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           "accepted update did not hand off to a fresh post-core process",
         );
       }
-      const final = await snapshot("fresh-process-accepted", 3);
+      const final = await snapshot("final-accepted", 3);
       const payload = path.join(final.record.installPath, "index.js");
       assert(
         final.record.installPath.startsWith(process.env.OPENCLAW_STATE_DIR + path.sep),
@@ -476,7 +485,9 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
               "no-consent preserves old payload and record",
               "repair accepts exact surface and integrity",
               "acceptance grants no future widening",
-              "fresh-process update receives consent",
+              acceptedResult.phase !== undefined
+                ? "boot declines inherited consent; explicit plugin update accepts reviewed capabilities"
+                : "fresh-process update receives consent",
               "runtime exposes precisely reviewed tools",
               "missing payload requires consent before repair",
             ],

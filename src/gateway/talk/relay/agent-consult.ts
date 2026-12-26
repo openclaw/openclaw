@@ -7,6 +7,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  getRpcSourceProjectSessionActive,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
 import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
@@ -156,7 +157,6 @@ export function createRelayAgentRunRegistration(
     const registration: RelayAgentRunRegistration = {
       run,
       onSessionIdChanged(sessionId) {
-        // Only the exact retained source may carry a committed successor.
         if (
           !chat ||
           !ownsSlot() ||
@@ -231,6 +231,7 @@ export function createRelayAgentRunRegistration(
               await publishTranscriptUpdate(target, {
                 message: appended.message,
                 messageId: appended.messageId,
+                ...(appended.anchor ? { anchor: appended.anchor } : {}),
               });
             }
           });
@@ -238,6 +239,15 @@ export function createRelayAgentRunRegistration(
         return prepareTalkAgentConsultTranscript(message, sourceText);
       },
       isCurrent,
+      isRunning: () => isCurrent() && getRpcSourceProjectSessionActive(chat) !== false,
+      onEnded: (report) => {
+        const settled = () => {
+          if (!chat?.input.abortSignal.aborted) {
+            report();
+          }
+        };
+        void chat?.input.settlement.promise.then(settled, settled);
+      },
       release,
       abortIfCurrent: () => {
         const uninstalled =
@@ -255,9 +265,9 @@ export function createRelayAgentRunRegistration(
         ) {
           abortChatRunById(session.context, {
             runId: params.runId,
-            sessionKey: params.sessionKey,
             expectedEntry: chat,
             stopReason: "voice session binding failed",
+            diagnosticReason: "talk",
           });
         }
       },
@@ -298,6 +308,7 @@ export function createRelayAgentRunRegistration(
             run.standalone = registration;
           }
           installed = true;
+          session.lateResults.follow(params.runId);
           if (!(await ensureRelayVoiceSession(session))) {
             throw new Error("Realtime relay voice session could not be created for agent consult");
           }

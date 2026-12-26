@@ -133,7 +133,6 @@ it.each(["anthropic-messages", "google-interactions"])(
       requests.push(new Request(input, init).headers);
       return sseResponse(responseFrames(api));
     });
-    // A warm provider module must retain each invocation's owner.
     const owner = runtime();
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await complete(

@@ -110,7 +110,7 @@ async function catalogFixture() {
   };
   await service.start(serviceContext);
   let readDelayMs = 2;
-  const readList = async (query: CatalogQuery = {}) => {
+  const readList = async (query: CatalogQuery) => {
     const listing = catalog.list(query);
     void listing.catch(() => {});
     await advance(readDelayMs);
@@ -140,7 +140,6 @@ async function catalogFixture() {
       return { done: () => Promise.all(publications), onHost };
     },
     paginate: (sessions: SessionCatalogSession[], delayMs = 0) => {
-      // Every explicit list starts a fresh read, so each read waits out a full refresh.
       readDelayMs = Math.ceil(sessions.length / 100) * delayMs + 2;
       invoke.mockImplementation(async ({ params }) => {
         const { cursor, profileRelation } = params as {
@@ -238,6 +237,19 @@ it("bounds admission and refresh concurrency without interrupting work", async (
 });
 
 it("evicts older relation snapshots of the same node instead of loading forever", async () => {
+  f.list.mockResolvedValue({
+    nodes: [
+      {
+        ...makeNode("alpha"),
+        commands: [
+          ...commands,
+          "openclaw.sessions.catalog.list.v1",
+          "openclaw.sessions.catalog.read.v1",
+        ],
+      },
+    ],
+  });
+  f.paginate([nativeSession]);
   for (let id = 1; id <= 33; id++) {
     const profileRelation = {
       relationship: "owned",
@@ -608,7 +620,6 @@ it("does not send relationship params to legacy nodes and pages only advertised 
       params: { limit: 100, profileRelation },
     }),
   );
-  // A source that cannot resolve the target answers with a typed page, not an error text.
   f.invoke.mockClear();
   f.invoke
     .mockResolvedValueOnce(wire({ sessions: [], relationUnresolved: true }))

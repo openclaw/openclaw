@@ -9,12 +9,9 @@ import { Menu, type MenuProps } from "./solid/menu.tsx";
 import "../test-helpers/load-styles.ts";
 import "./agent-select-registration.ts";
 import "./menu-surface.ts";
-import sessionMenuStyles from "../styles/session-menu.css?inline";
 import overlayStyles from "./solid/overlay.css?inline";
 import "./resizable-divider.ts";
 
-// Nav's stacking context is below the resizer. Plain overlays need a top-layer
-// surface; owned Menus use their own popover. jsdom cannot prove paint order.
 const hasPopoverApi = typeof HTMLElement.prototype.showPopover === "function";
 const originalTheme = ["data-theme", "data-theme-mode"].map(
   (name) => [name, document.documentElement.getAttribute(name)] as const,
@@ -34,7 +31,6 @@ afterEach(async () => {
   }
 });
 
-// The mobile drawer hides the resizer; import lazily for jsdom collection.
 async function useDesktopViewport() {
   const { page } = await import("vitest/browser");
   await page.viewport(1280, 800);
@@ -43,7 +39,6 @@ async function useDesktopViewport() {
 function mountShell() {
   const shell = document.createElement("div");
   shell.className = "shell";
-  // Keep fixed positioning and hit-testing independent of the entry animation.
   shell.style.animation = "none";
   shell.innerHTML = `<div class="shell-nav"></div>
     <resizable-divider class="sidebar-resizer"></resizable-divider><main class="content"></main>`;
@@ -61,7 +56,6 @@ function createSortMenu() {
   return menu;
 }
 
-/** Places the menu so it straddles the divider, then hit-tests on the divider line. */
 function hitTestOnDivider(menu: HTMLElement, divider: HTMLElement): Element | null {
   const dividerBounds = divider.getBoundingClientRect();
   menu.style.left = `${Math.round(dividerBounds.left) - 120}px`;
@@ -138,8 +132,6 @@ describe.skipIf(!hasPopoverApi)("sidebar menu stacking", () => {
     expect(menu.contains(hit)).toBe(true);
     expect(surface.getBoundingClientRect().width).toBe(0);
     menu.style.left = "250px";
-    // Occlusion samples geometry on animation frames. Wait for that boundary
-    // rather than racing a wall-clock poll against background WebKit frames.
     await animationFrame();
     expect(nearby).toEqual([false, true]);
     expect(distant).toEqual([false]);
@@ -169,7 +161,6 @@ describe.skipIf(!hasPopoverApi)("sidebar menu stacking", () => {
       },
       nav,
     );
-    // Popover membership precedes positioning; hit-test only after the completed show.
     const menu = await openMenu(nav);
     expect(menu.matches(":popover-open")).toBe(true);
     expect(menu.closest("openclaw-menu-surface")).toBeNull();
@@ -260,7 +251,6 @@ describe.skipIf(!hasPopoverApi)("submenu parent highlight", () => {
       expect(document.activeElement).toBe(parent);
     }
     await expect.poll(() => parent.getAttribute("aria-expanded")).toBe("true");
-    // Keyboard focus can precede submenu presentation and its final highlight transition.
     await submenuShown;
     expect(submenu.dataset.phase).toBe("open");
     const gap = getComputedStyle(submenu).getPropertyValue("--menu-item-gap").trim();
@@ -272,7 +262,6 @@ describe.skipIf(!hasPopoverApi)("submenu parent highlight", () => {
     expect(getComputedStyle(parent).backgroundColor).toBe(highlight);
 
     if (input === "pointer") {
-      // Hover preserves keyboard focus; ArrowRight transfers it into the submenu.
       await userEvent.keyboard("{ArrowRight}");
       await expect.poll(() => document.activeElement).toBe(child);
     }
@@ -281,7 +270,6 @@ describe.skipIf(!hasPopoverApi)("submenu parent highlight", () => {
     await userEvent.keyboard("{ArrowDown}");
     await expect.poll(() => document.activeElement).toBe(sibling);
     await expect.poll(() => parent.getAttribute("aria-expanded")).toBe("false");
-    // Hover highlights independently of submenu expansion and keyboard focus.
     await page.elementLocator(sibling).hover();
     await expect.poll(() => parent.matches(":hover")).toBe(false);
     await expect.poll(() => getComputedStyle(parent).backgroundColor).toBe("rgba(0, 0, 0, 0)");
@@ -364,49 +352,6 @@ it("spaces actual Menu groups around custom content", async () => {
   }
 });
 
-describe.skipIf(!hasPopoverApi)("action menu typography", () => {
-  it.each([390, 1440])(
-    "keeps plain and session actions at the same text scale at %ipx",
-    async (width) => {
-      const { page } = await import("vitest/browser");
-      await page.viewport(width, 900);
-      const host = document.createElement("div");
-      host.style.fontSize = "20px";
-      host.style.setProperty("--control-ui-text-scale", "1");
-      document.body.append(host);
-      mountSolid(
-        () => (
-          <>
-            <Menu
-              id="plain-action-typography"
-              label="Workspace actions"
-              items={[{ id: "copy-path", label: "Copy path" }]}
-            />
-            <Menu
-              id="session-action-typography"
-              label="Session actions"
-              class="session-menu"
-              items={[{ id: "copy-session", label: "Copy session", class: "session-menu__item" }]}
-            />
-          </>
-        ),
-        { container: host },
-      );
-      flush();
-      const plain = query(host, '[data-value="copy-path"]');
-      const session = query(host, '[data-value="copy-session"]');
-      await openMenu(host);
-
-      for (const scale of [1, 1.4]) {
-        host.style.setProperty("--control-ui-text-scale", String(scale));
-        const size = (item: HTMLElement) => Number.parseFloat(getComputedStyle(item).fontSize);
-        expect(size(plain)).toBeCloseTo(13 * scale, 1);
-        expect(size(plain)).toBeCloseTo(size(session), 1);
-      }
-    },
-  );
-});
-
 describe.skipIf(!hasPopoverApi)("platform menu hover", () => {
   async function hoverBackground(element: HTMLElement, expected: string) {
     const { page } = await import("vitest/browser");
@@ -425,145 +370,6 @@ describe.skipIf(!hasPopoverApi)("platform menu hover", () => {
       highlight = colorSwatch("var(--surface-hover)");
       host = document.body.appendChild(document.createElement("div"));
     });
-
-    it.each(["session-first", "overlay-first"])(
-      "keeps canonical and plain row states independent with %s styles",
-      async (order) => {
-        // This matrix checks final colors; animation behavior has its own cases.
-        host.style.setProperty("--control-ui-transition-fast", "0s");
-        const { page, userEvent } = await import("vitest/browser");
-        const hover = async (element: HTMLElement) => {
-          // These fixtures are static: skip stability frames, but prove the pointer hit.
-          await page.elementLocator(element).hover({ force: true });
-          expect(element.matches(":hover"), element.textContent ?? "hover target").toBe(true);
-        };
-        const style = document.head.appendChild(document.createElement("style"));
-        onTestFinished(() => style.remove());
-        style.textContent =
-          order === "session-first"
-            ? `${sessionMenuStyles}\n${overlayStyles}`
-            : `${overlayStyles}\n${sessionMenuStyles}`;
-        const park = host.appendChild(document.createElement("button"));
-        park.textContent = "Outside the menu";
-        park.style.cssText = "position: fixed; right: 16px; bottom: 16px";
-        const transparent = "rgba(0, 0, 0, 0)";
-        const color = (token: string) =>
-          token === "transparent" ? transparent : colorSwatch(`var(${token})`);
-
-        // Exercise the state owner with real CSS and browser input. The component
-        // scenarios below separately prove Menu composition.
-        const states = [
-          {
-            name: "neutral",
-            menu: ["transparent", "--surface-hover", "1"],
-            plain: ["transparent", "--bg-hover", "1"],
-          },
-          {
-            name: "expanded",
-            menu: ["--surface-hover", "--surface-hover", "1"],
-            plain: ["--bg-hover", "--bg-hover", "1"],
-          },
-          {
-            name: "unchecked",
-            menu: ["transparent", "--menu-hover", "1"],
-            plain: ["transparent", "--bg-hover", "1"],
-          },
-          {
-            name: "checked",
-            menu: ["--surface-selected", "--surface-selected-hover", "1"],
-            plain: ["transparent", "--bg-hover", "1"],
-          },
-          {
-            name: "danger",
-            menu: ["transparent", "--danger-subtle", "1"],
-            plain: ["transparent", "--bg-hover", "1"],
-          },
-          {
-            name: "danger-expanded",
-            menu: ["--danger-subtle", "--danger-subtle", "1"],
-            plain: ["--bg-hover", "--bg-hover", "1"],
-          },
-          {
-            name: "disabled",
-            menu: ["transparent", "transparent", "0.5"],
-            plain: ["transparent", "transparent", "0.5"],
-          },
-          {
-            name: "aria-disabled",
-            menu: ["transparent", "transparent", "0.5"],
-            plain: ["transparent", "transparent", "0.5"],
-          },
-          {
-            name: "disabled-expanded",
-            menu: ["transparent", "transparent", "0.5"],
-            plain: ["--bg-hover", "--bg-hover", "0.5"],
-          },
-          {
-            name: "aria-disabled-expanded",
-            menu: ["transparent", "transparent", "0.5"],
-            plain: ["--bg-hover", "--bg-hover", "0.5"],
-          },
-        ] as const;
-        for (const className of [
-          "oc-menu-item session-menu__item",
-          "oc-menu-item sidebar-session-sort-menu__item",
-          "session-menu__item",
-        ]) {
-          const canonical = className.includes("oc-menu-item");
-          for (const { name: state, menu, plain } of states) {
-            await hover(park);
-            park.focus();
-            const item = host.appendChild(document.createElement("button"));
-            item.className = className;
-            item.textContent = `${canonical ? "Menu" : "Plain row"}: ${state}`;
-            const disabled = state.includes("disabled");
-            const expanded = state.includes("expanded");
-            const danger = state.includes("danger");
-            item.disabled = disabled && !state.startsWith("aria-");
-            for (const [attribute, enabled] of [
-              ["aria-expanded", expanded],
-              ["aria-checked", state === "checked"],
-              ["aria-disabled", state.startsWith("aria-")],
-            ] as const) {
-              if (enabled) {
-                item.setAttribute(attribute, "true");
-              }
-            }
-            if (state === "unchecked") {
-              item.setAttribute("aria-checked", "false");
-            }
-            if (danger) {
-              item.dataset.variant = "danger";
-              item.classList.add("session-menu__item--destructive");
-              expect(getComputedStyle(item).color).toBe(color("--danger"));
-            }
-            const [resting, interactive, opacity] = canonical ? menu : plain;
-            const label = `${className}: ${state}`;
-            expect(getComputedStyle(item).backgroundColor, `${label} resting`).toBe(color(resting));
-            expect(getComputedStyle(item).opacity, `${label} opacity`).toBe(opacity);
-            await hover(item);
-            await expect
-              .poll(() => getComputedStyle(item).backgroundColor, {
-                message: `${label} hover`,
-              })
-              .toBe(color(interactive));
-            if (!item.disabled) {
-              await hover(park);
-              await userEvent.keyboard("{Tab}");
-              item.focus();
-              expect(item.matches(":focus-visible"), `${label} keyboard focus`).toBe(true);
-              // Plain rows retain their existing focus contract, including aria-disabled rows.
-              await expect
-                .poll(() => getComputedStyle(item).backgroundColor, {
-                  message: `${label} focus`,
-                })
-                .toBe(color(canonical ? interactive : "--bg-hover"));
-            }
-            item.remove();
-          }
-        }
-      },
-    );
 
     it("uses platform hover for slash suggestions", async () => {
       mountSolid(

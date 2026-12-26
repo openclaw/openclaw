@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import type { Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -24,8 +25,7 @@ import {
   teardownPluginsE2e,
 } from "./plugins.e2e.test-support.ts";
 
-// Browser + mock Gateway boundary proof, not real plugin installation/runtime proof.
-const prompts = [
+const prompts: [string, string, string] = [
   "Plan my week — keep the author's exact wording & punctuation.",
   "Find free time for a project review.",
   "Summarize tomorrow’s meetings.\nKeep preparation notes separate.",
@@ -58,6 +58,9 @@ const methods = [
 const capture = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 const recommendation = (page: Page) => page.locator(".plugin-recommended-prompts__prompt");
 const composer = (page: Page) => page.getByRole("textbox", { name: "Chat composer", exact: true });
+const catalogPath = `/plugins/${calendarDiscoveryPlugin.id}`;
+const tryPath = (prompt: string) =>
+  `${catalogPath}?tryPrompt=${createHash("sha256").update(prompt, "utf8").digest("hex")}`;
 const navigate = (page: Page, pathname: string) =>
   evaluateControlUiContext(
     page,
@@ -108,6 +111,24 @@ async function proof(page: Page, stage: string) {
   }
 }
 
+async function observePluginPages(page: Page) {
+  const pluginPages: string[] = [];
+  await page.exposeFunction("recordPluginPage", (path: string) => pluginPages.push(path));
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("openclaw-plugins-page")) {
+        observer.disconnect();
+        if (!("recordPluginPage" in window) || typeof window.recordPluginPage !== "function") {
+          throw new Error("Missing plugin page observer binding");
+        }
+        void window.recordPluginPage(location.pathname);
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  return pluginPages;
+}
+
 async function expectUnsent(
   page: Page,
   gateway: Awaited<ReturnType<typeof installMockGateway>>,
@@ -120,7 +141,10 @@ async function expectUnsent(
   expect(await gateway.getRequests("sessions.dispatch")).toHaveLength(0);
   const overlay = page.locator(".agent-chat__plugin-draft-overlay");
   await overlay.waitFor();
-  await expect.poll(() => overlay.textContent()).toBe(`@calendar-plus ${prompt}`);
+  await expect.poll(() => overlay.textContent()).toBe(`@Calendar Plus ${prompt}`);
+  await expect
+    .poll(() => composer(page).evaluate((el) => getComputedStyle(el).textIndent))
+    .not.toBe("0px");
   const people = page.getByRole("listbox", { name: "Mention a person", exact: true });
   expect((await composer(page).getAttribute("aria-controls")) ?? "").not.toContain(
     "mention-menu-listbox",
@@ -142,6 +166,249 @@ async function expectUnsent(
 describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
+  it("shows recovery when the desktop example lookup fails but the plugin page is available", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: responses(),
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      await recommendation(page).first().waitFor();
+      const after = await gateway.deferNext("plugins.catalog.get", {
+        id: calendarDiscoveryPlugin.id,
+      });
+      const url = new URL(tryPath(prompts[1]), page.url());
+      const openExample = () =>
+        evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
+          pathname: url.pathname,
+          search: url.search,
+        });
+      await openExample();
+      await gateway.waitForRequest("plugins.catalog.get", { after });
+      await gateway.rejectDeferred("plugins.catalog.get", {
+        code: "UNAVAILABLE",
+        message: "Synthetic example lookup unavailable",
+      });
+      await expect.poll(() => recommendation(page).first().isEnabled()).toBe(true);
+      const notice = page.getByRole("alert").filter({ hasText: "Reopen the example in ClawHub" });
+      await notice.waitFor({ timeout: 2500 });
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      if (capture) {
+        const dir = createControlUiE2eArtifactDir("desktop-example-lookup-failed");
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator("#control-ui-main"),
+          [notice, page.locator(".plugin-recommended-prompts")],
+          { animations: "disabled" },
+        );
+        writeFileSync(dir + "/lookup-failed.png", frame.png);
+      }
+      await openExample();
+      await page.getByRole("button", { name: "Install and continue", exact: true }).waitFor();
+      expect(await notice.count()).toBe(0);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
+  it("consumes the desktop example before creating a chat so reload cannot replay it", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: { ...responses(), "plugins.list": inventory([installed]) },
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      await recommendation(page).first().waitFor();
+      await gateway.deferNext("sessions.create");
+      const url = new URL(tryPath(prompts[0]), page.url());
+      await evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
+        pathname: url.pathname,
+        search: url.search,
+      });
+      await gateway.waitForRequest("sessions.create");
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      await page.reload();
+      await recommendation(page).first().waitFor();
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
+  it("opens the exact published example from the desktop handoff without sending", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: {
+        ...responses(),
+        "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[0]] }]),
+        "plugins.catalog.get": {
+          ...detail,
+          plugin: {
+            ...detail.plugin,
+            local: { ...detail.plugin.local, pluginId: installed.id, installed: true },
+          },
+        },
+      },
+    });
+    try {
+      const pluginPages = await observePluginPages(page);
+      const origin = new URL("/new", server.baseUrl).href;
+      await page.goto(origin);
+      await waitForControlUiRoute(page, { routeId: "new-session" });
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      await expectUnsent(page, gateway, prompts[1]);
+      expect(pluginPages).toEqual([]);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+      expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
+      await proof(page, "desktop-handoff-draft");
+      expect(await gateway.getRequests("plugins.catalog.get")).toHaveLength(1);
+      expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat" });
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "new-session" });
+      expect(new URL(page.url()).pathname).toBe("/new");
+      expect(pluginPages).toEqual([]);
+      await settleLaunch(page);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
+  it.each(["install", "enable", "cancel", "failure", "policy", "supersede"] as const)(
+    "uses the existing activation flow for a desktop prompt handoff: %s",
+    async (outcome) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const disabled = { ...installed, enabled: false, state: "disabled" as const };
+      const enabling = outcome === "enable";
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(enabling ? disabled : installed),
+          "plugins.list": enabling ? inventory([disabled]) : initialInventory,
+        },
+      });
+      try {
+        const pluginPages = await observePluginPages(page);
+        const method = enabling ? "plugins.setEnabled" : "plugins.install";
+        const confirm = page.getByRole("button", {
+          name: enabling ? "Enable and continue" : "Install and continue",
+          exact: true,
+        });
+        const url = new URL(tryPath(prompts[1]), server.baseUrl);
+        await page.goto(
+          outcome === "supersede" ? new URL(tryPath(prompts[0]), url).href : url.href,
+        );
+        await confirm.waitFor();
+        if (outcome === "supersede") {
+          const oldConfirm = await confirm.elementHandle();
+          await evaluateControlUiContext(
+            page,
+            (app, location) => app.navigate("plugins", location),
+            { pathname: url.pathname, search: url.search },
+          );
+          await oldConfirm.waitForElementState("hidden");
+          await confirm.waitFor();
+        }
+        expect(await gateway.getRequests(method)).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        if (outcome === "cancel") {
+          await page.getByRole("button", { name: "Cancel", exact: true }).click();
+          await recommendation(page).first().waitFor();
+          await page.reload();
+          await recommendation(page).first().waitFor();
+          expect(await confirm.count()).toBe(0);
+        } else {
+          await gateway.deferNext(method);
+          await confirm.click();
+          await gateway.waitForRequest(method);
+          expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+          if (outcome === "failure" || outcome === "policy") {
+            await gateway.rejectDeferred(method, {
+              code: outcome === "policy" ? "INVALID_REQUEST" : "UNAVAILABLE",
+              message:
+                outcome === "policy"
+                  ? "Synthetic policy blocked install"
+                  : "Synthetic download failed",
+              details: { pluginInstallRejected: true },
+            });
+            await page.locator('.plugins-row-message[role="alert"]').waitFor();
+          } else {
+            await gateway.setMethodResponse("plugins.list", inventory([installed], 1));
+            await gateway.resolveDeferred(method, {
+              ok: true,
+              plugin: installed,
+              restartRequired: false,
+            });
+            await expectUnsent(page, gateway, prompts[1]);
+            expect(pluginPages).toEqual([]);
+            return;
+          }
+        }
+        expect(new URL(page.url()).pathname).toBe(catalogPath);
+        expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      } finally {
+        await context.close();
+      }
+    },
+  );
+
+  it.each(["stale", "invalid", "legacy"] as const)(
+    "stays on the plugin page without substituting an example: %s",
+    async (kind) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: responses(),
+      });
+      try {
+        await page.goto(
+          new URL(
+            kind === "legacy"
+              ? catalogPath
+              : kind === "invalid"
+                ? catalogPath + "?tryPrompt=invalid"
+                : tryPath("A removed published example."),
+            server.baseUrl,
+          ).href,
+        );
+        await recommendation(page).first().waitFor();
+        await expect.poll(() => new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+        await expect.poll(() => recommendation(page).first().isEnabled()).toBe(true);
+        expect(new URL(page.url()).pathname).toBe(catalogPath);
+        expect(
+          await page.getByRole("button", { name: "Install and continue", exact: true }).count(),
+        ).toBe(0);
+        expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(
+          await page
+            .getByRole("alert")
+            .filter({ hasText: "Reopen the example in ClawHub" })
+            .count(),
+        ).toBe(0);
+        if (kind === "legacy") {
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await proof(page, "legacy-link-listing");
+        }
+      } finally {
+        await context.close();
+      }
+    },
+  );
+
   it("omits absent metadata, keeps header/actions, waits for install and preserves another chat draft", async () => {
     const context = await newContext();
     const page = await context.newPage();
@@ -340,7 +607,6 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await composer(page).waitFor();
       await navigate(page, "/settings/plugins/calendar-plus");
       await recommendation(page).first().waitFor();
-      // Reject real modal preparation once; keep the confirmation owner and retry flow intact.
       await page.evaluate(() => {
         const get = customElements.get.bind(customElements);
         customElements.get = function (tag) {
@@ -400,6 +666,32 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       }
       await proof(page, "enable-consent");
       await gateway.deferNext("plugins.setEnabled");
+      await enable.evaluate((original) => {
+        const record = (event?: Event) => {
+          const target = event?.composedPath()[0];
+          const element = target instanceof Element ? target : null;
+          const control = element?.closest("button, [role=switch]");
+          const label = control?.getAttribute("aria-label") ?? control?.textContent;
+          const panel = document.querySelector("[data-plugin-consent]");
+          const confirm = panel?.querySelector("button.primary");
+          console.debug(
+            "[plugin-consent]",
+            JSON.stringify({
+              event: event?.type ?? "armed",
+              target: element?.localName,
+              classes: element?.getAttribute("class")?.slice(0, 100),
+              control: label?.trim().slice(0, 80),
+              dialogOpen: panel?.closest("dialog")?.open ?? false,
+              confirmDisabled: confirm?.matches(":disabled, [aria-disabled=true]") ?? null,
+              originalConfirm: confirm === original,
+            }),
+          );
+        };
+        record();
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          window.addEventListener(type, record, { capture: true, once: true });
+        }
+      });
       await enable.click();
       expect((await gateway.waitForRequest("plugins.setEnabled", { after: 2 })).params).toEqual({
         pluginId: "calendar-plus",
@@ -450,13 +742,38 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await gateway.resolveDeferred("sessions.create");
       await expectUnsent(page, gateway, prompts[2]);
       await proof(page, "multiline-composer");
-      // Meaningful negative control: this profile can open the real human picker,
-      // but prefill/ordinary edits above did not. Never dismiss UI for proof captures.
       await page.setViewportSize({ width: 1440, height: 1000 });
       await composer(page).fill("");
       await page.keyboard.insertText("@");
       await page.getByRole("listbox", { name: "Mention a person", exact: true }).waitFor();
       await gateway.waitForRequest("users.mentionable");
+    } finally {
+      await context.close();
+    }
+  });
+  it("keeps the native draft readable when the plugin name cannot fit", async () => {
+    const context = await newContext(mobileViewport);
+    const page = await context.newPage();
+    const wide = {
+      ...installed,
+      name: "Calendar Plus for large teams and shared workspace schedules ".repeat(3),
+    };
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: { ...responses(wide), "plugins.list": inventory([wide]) },
+    });
+    try {
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      const input = composer(page);
+      await expect.poll(() => input.inputValue()).toBe(`@calendar-plus ${prompts[1]}`);
+      const overlay = page.locator(".agent-chat__plugin-draft-overlay");
+      await overlay.waitFor({ state: "attached" });
+      await input.press("ControlOrMeta+End");
+      await settleLaunch(page);
+      expect(await overlay.isVisible()).toBe(false);
+      expect(await input.evaluate((el) => getComputedStyle(el).color)).not.toBe("rgba(0, 0, 0, 0)");
+      expect(await input.evaluate((el) => getComputedStyle(el).textIndent)).toBe("0px");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     } finally {
       await context.close();
     }
@@ -474,6 +791,20 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await expectUnsent(page, gateway);
       const input = composer(page);
       const overlay = page.locator(".agent-chat__plugin-draft-overlay");
+      await input.focus();
+      await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+      await expect
+        .poll(() => input.evaluate((el: HTMLTextAreaElement) => el.selectionStart))
+        .toBe(0);
+      await expect.poll(() => overlay.isVisible()).toBe(false);
+      expect(await input.evaluate((el) => getComputedStyle(el).textIndent)).toBe("0px");
+      await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(1, 9));
+      await settleLaunch(page);
+      expect(await overlay.isVisible()).toBe(false);
+      await input.evaluate((el: HTMLTextAreaElement) =>
+        el.setSelectionRange(el.value.length, el.value.length),
+      );
+      await expect.poll(() => overlay.isVisible()).toBe(true);
       const longDraft = `@calendar-plus ${Array.from({ length: 70 }, (_, index) => `Line ${index}: retain every editable author word.`).join("\n")}`;
       await input.fill(longDraft);
       await expect.poll(() => input.getAttribute("data-composer-overflow")).toBe("");
@@ -492,7 +823,6 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await expect.poll(() => input.getAttribute("data-composer-overflow")).toBeNull();
       await expect.poll(() => overlay.isVisible()).toBe(true);
       await input.focus();
-      // Synthetic DOM events prove native visibility ownership, not an OS IME session.
       const composition = await input.evaluate((el) => {
         el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "に" }));
         return { composing: el.hasAttribute("data-composing"), color: getComputedStyle(el).color };
@@ -510,6 +840,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       });
       await expect.poll(() => input.getAttribute("data-composing")).toBeNull();
       expect(await input.inputValue()).toBe(shortDraft);
+      await input.fill("A plain draft without a plugin.");
+      await expect.poll(() => input.evaluate((el) => getComputedStyle(el).textIndent)).toBe("0px");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     } finally {
       await context.close();

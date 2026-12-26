@@ -1,3 +1,4 @@
+import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
@@ -13,6 +14,7 @@ import {
   resolveOpenClawStateDirForDatabasePath,
   resolveOpenClawStateSqlitePath,
 } from "../../state/openclaw-state-db.paths.js";
+import { resolveSessionArtifactDirectory } from "./paths.js";
 import { reclaimSessionArchivePublicationInTransaction } from "./session-accessor.sqlite-archive-transaction.js";
 import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type {
@@ -42,14 +44,17 @@ import type {
 import { reclaimSessionMaintenanceInTransaction } from "./session-accessor.sqlite-maintenance-transaction.js";
 import { deleteSessionDeliveryArtifacts } from "./session-accessor.sqlite-node-artifacts.js";
 import { commitPreparedSessionEntryLifecycleMutationInDatabase } from "./session-accessor.sqlite-projection-state.js";
+import { readSessionGenerationIdsForKeys } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { publishDetachedSessionManifest } from "./session-cold-storage-detach.worker.js";
+import { isDeletedSessionStateKey } from "./session-deleted-state-key.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
 
 const reclamationQueue = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteSessionReclamationQueue"),
   () => new KeyedAsyncQueue(),
 );
 
-/** Bounds materialized archive bytes through the matching reclamation commit. */
 export function runExclusiveSqliteSessionReclamation<T>(run: () => Promise<T>): Promise<T> {
   return reclamationQueue.enqueue("session-reclamation", run);
 }
@@ -105,18 +110,6 @@ export function reclaimSqliteSessionInTransaction(
   plan: SqliteSessionReclamationPlan,
   callbacks: SqliteSessionReclamationCallbacks = {},
 ): SqliteSessionReclamationResult {
-  if (plan.kind === "maintenance-pages") {
-    const database = openOpenClawAgentDatabase(plan.databaseOptions);
-    return {
-      kind: plan.kind,
-      value: database.walMaintenance.reclaimFreePages({
-        maxPages: plan.maxPages,
-        beforeMutation: callbacks.beforeMutation,
-        onCommit: () => callbacks.onCommit?.(database),
-        afterCommit: callbacks.afterCommit,
-      }),
-    };
-  }
   const result = reclaimSqliteRowsInTransaction(plan, callbacks);
   callbacks.afterCommit?.();
   if (result.kind === "history-eviction" && result.value.deleted) {
@@ -126,7 +119,7 @@ export function reclaimSqliteSessionInTransaction(
 }
 
 function reclaimSqliteRowsInTransaction(
-  plan: Exclude<SqliteSessionReclamationPlan, { kind: "maintenance-pages" }>,
+  plan: SqliteSessionReclamationPlan,
   callbacks: SqliteSessionReclamationCallbacks,
 ): SqliteSessionReclamationResult {
   if (plan.kind === "lifecycle-projection-plan") {
@@ -216,11 +209,64 @@ function reclaimSqliteRowsInTransaction(
           ...plan.deleteParams.target.storeKeys,
           ...snapshot.map((row) => row.sessionKey),
         ];
+        const purgeOwners = plan.purgeOwnedGenerationIds && new Set(plan.purgeOwnedGenerationIds);
+        if (
+          purgeOwners &&
+          readSessionGenerationIdsForKeys(transactionDb, sessionKeys).some(
+            (id) => !purgeOwners.has(id),
+          )
+        ) {
+          return expectedEntryMismatchResult();
+        }
         const archivedTranscripts = deleteMaterializedSessionStatePlans(
           transactionDb,
           plan.materializedPlans,
           undefined,
           new Set(sessionKeys),
+          undefined,
+          purgeOwners
+            ? (windows) => {
+                if (windows.length === 0) {
+                  return;
+                }
+                const keys = new Set(sessionKeys.map(normalizeStoreSessionKey));
+                if (
+                  windows.some(
+                    ({ archive, ownerKey }) =>
+                      !purgeOwners.has(archive.session_id) ||
+                      !ownerKey ||
+                      !keys.has(normalizeStoreSessionKey(ownerKey)),
+                  )
+                ) {
+                  throw new Error(
+                    "Cannot verify ownership of a file-backed transcript before purge",
+                  );
+                }
+                publishDetachedSessionManifest(
+                  transactionDb,
+                  transactionDb.path,
+                  {
+                    entry,
+                    sessionKey: plan.deleteParams.target.canonicalKey,
+                    archivedAt: entry.archivedAt ?? entry.updatedAt,
+                    lastActivityAt: Math.max(
+                      entry.updatedAt,
+                      entry.lastActivityAt ?? 0,
+                      entry.lastInteractionAt ?? 0,
+                    ),
+                    archiveDirectory: path.join(
+                      resolveSessionArtifactDirectory(transactionDb.path),
+                      "cold",
+                    ),
+                    windows: windows
+                      .map(({ archive }) => archive)
+                      .toSorted((left, right) => left.session_id.localeCompare(right.session_id)),
+                  },
+                  () => callbacks.beforeMutation?.(),
+                );
+              }
+            : undefined,
+          true,
         );
         const transcriptInventoryUnchanged = deleteLifecycleTargetRows(
           transactionDb,
@@ -287,14 +333,12 @@ function reclaimSqliteRowsInTransaction(
         if (!current) {
           return { archivedTranscripts: [], deleted: false, expectedEntryMismatch: true as const };
         }
-        // Explicit deletion excludes its validated owner; automatic pressure does not.
         excludedSessionKeys = new Set([
           plan.deleteParams.target.canonicalKey,
           ...plan.deleteParams.target.storeKeys,
           ...current.snapshot.map((row) => row.sessionKey),
         ]);
       } else if (
-        // Node activity can change after the parent dispatches the Worker.
         isRecentHistoricalSessionId({
           database: transactionDb,
           ...plan.diskBudget,
@@ -309,16 +353,17 @@ function reclaimSqliteRowsInTransaction(
         protectedSessionIds,
         excludedSessionKeys,
         diskBudget,
+        undefined,
+        plan.kind === "historical-generation",
       );
       const db = getSessionKysely(transactionDb.db);
-      const deleted =
-        executeSqliteQuerySync(
-          transactionDb.db,
-          db
-            .selectFrom("session_windows")
-            .select("session_id")
-            .where("session_id", "=", plan.sessionId),
-        ).rows.length === 0;
+      const deleted = executeSqliteQuerySync(
+        transactionDb.db,
+        db
+          .selectFrom("session_windows")
+          .select("session_key")
+          .where("session_id", "=", plan.sessionId),
+      ).rows.every((row) => isDeletedSessionStateKey(row.session_key, plan.sessionId));
       if (deleted) {
         callbacks.onCommit?.(transactionDb);
       }
@@ -334,12 +379,9 @@ function reclaimSqliteFreePagesBestEffort(databaseOptions: ReclamationDatabaseOp
   try {
     const database = openOpenClawAgentDatabase(databaseOptions);
     database.walMaintenance.reclaimFreePages({ checkpointMode: "PASSIVE" });
-  } catch {
-    // Deletion is already durable. The next budget pass can reclaim pages.
-  }
+  } catch {}
 }
 
-// The live assertion belongs to runSqliteSessionReclamation, never its cloneable plan.
 export function prepareReclamationDeleteParams({
   commitGuard: _commitGuard,
   env: _env,

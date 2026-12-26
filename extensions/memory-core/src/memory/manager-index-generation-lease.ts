@@ -1,4 +1,3 @@
-// Memory Core coordinates published-index readers with atomic shadow publication.
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { resolveUserPath } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 type Waiter = {
@@ -105,17 +104,18 @@ export async function acquireMemoryIndexReadGeneration(
   databasePath: string,
   signal?: AbortSignal,
 ): Promise<() => Promise<void>> {
-  // One Gateway owns this database; simultaneous foreign processes are unsupported.
   const release = await acquire(databasePath, "read", signal);
   return async () => release();
 }
 
 export async function withMemoryIndexGeneration<T>(
   databasePath: string,
-  kind: "mutation" | "write",
+  access: "mutation" | "write" | { kind: "write"; signal?: AbortSignal },
   run: () => Promise<T>,
 ): Promise<T> {
-  const release = await acquire(databasePath, kind === "write" ? "write" : "read");
+  const { kind, signal } =
+    typeof access === "string" ? { kind: access, signal: undefined } : access;
+  const release = await acquire(databasePath, kind === "write" ? "write" : "read", signal);
   try {
     return await run();
   } finally {

@@ -1,8 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  filterCodexDynamicTools,
-  resolveCodexDynamicToolsLoading,
-} from "./dynamic-tool-profile.js";
+import { resolveCodexDynamicToolsLoading } from "./dynamic-tool-profile.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 
 const names = (value: string) => value.split(" ");
 const goals = "progress_card get_goal create_goal update_goal";

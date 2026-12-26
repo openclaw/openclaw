@@ -7,7 +7,7 @@ read_when:
 title: "Configuration — workplace chat channels"
 ---
 
-`channels.*` keys for the workplace chat channels: Google Chat, Slack, Mattermost, and Microsoft Teams.
+Settings for Google Chat, Slack, Mattermost, and Microsoft Teams under `channels.*`. For behavior every channel shares, see [Shared channel policies](/gateway/config-channels/shared-policies).
 
 ## Google Chat
 
@@ -34,11 +34,9 @@ title: "Configuration — workplace chat channels"
 }
 ```
 
-- Service account JSON: inline (`serviceAccount`) or file-based (`serviceAccountFile`).
-- `serviceAccount` accepts a SecretRef directly.
-- Env fallbacks: `GOOGLE_CHAT_SERVICE_ACCOUNT` or `GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` (default account only).
-- Use `spaces/<spaceId>` or `users/<userId>` for delivery targets.
-- `channels.googlechat.dangerouslyAllowNameMatching` re-enables mutable email principal matching (break-glass compatibility mode).
+- Set the service account with `serviceAccountFile`, or with `serviceAccount` as inline JSON or a SecretRef. The default account can use `GOOGLE_CHAT_SERVICE_ACCOUNT` or `GOOGLE_CHAT_SERVICE_ACCOUNT_FILE`.
+- Address deliveries to `spaces/<spaceId>` or `users/<userId>`.
+- `dangerouslyAllowNameMatching` matches users by email address. Addresses can change, so use user IDs instead.
 
 ## Slack
 
@@ -109,53 +107,36 @@ title: "Configuration — workplace chat channels"
 }
 ```
 
-- **Socket mode** requires both `botToken` and `appToken` (`SLACK_BOT_TOKEN` + `SLACK_APP_TOKEN` for default account env fallback).
-- **HTTP mode** requires `botToken` plus `signingSecret` (at root or per-account).
-- `allowBots` defaults to `true` and controls whether other bots can trigger turns. Explicit `false` remains an opt-out; room settings override account and root settings. Normal access, mention, bot-room authorization, self-message filtering, and [bot loop protection](/channels/bot-loop-protection) still apply. Bot-authored history and thread context remain subject to context visibility rules independently of this flag. See [Slack access control](/channels/slack/access-control#access-control-and-routing).
-- `channels.slack.joinIntro` defaults to `true`. When the bot joins an allowed channel, it posts one introduction using the channel name, purpose or topic, and available recent messages. Set this option to `false` to disable introductions, or use `channels.slack.accounts.<accountId>.joinIntro` for an account-specific override. Up to 100 recent messages are read, once per channel; see [group join introductions](/channels#group-join-introductions). Introductions never run in direct messages.
-- **User identity** (`postAs: "user"`) posts and reads as the authorizing human. It requires `userToken` plus `appToken` in Socket Mode, or `userToken` plus `signingSecret` in HTTP mode. No bot token or bot user is required. See [User identity](/channels/slack/setup#user-identity-post-as-a-real-person) for user scopes and event subscriptions.
-- Slack detects Enterprise Grid org-wide installations automatically from the
-  bot token with `auth.test`; no installation-mode setting is required.
-  Enterprise DMs support `disabled`, `open`, `allowlist`, and workspace-scoped
-  `pairing`. Channel policies require `team:<team-id>:channel:<channel-id>`.
-  User policies accept either an org-wide stable user ID or
-  `team:<team-id>:user:<user-id>` for workspace scope. Mutable names and
-  unsupported channel prefixes fail startup.
-  Mention-pattern channel scopes and static route-binding peers use
-  workspace-qualified Slack targets.
-  Direct Socket Mode or HTTP messages, mentions, workspace-qualified actions,
-  deferred delivery, proactive sends, supported event listeners and
-  interactions, static route bindings, and Slack-native approvals from
-  workspace-qualified turns are supported. Relay, channel-ID-change events,
-  App Home, Agent and Assistant lifecycle events, configured ACP bindings, and
-  runtime current-conversation bindings remain unavailable. See
-  [Enterprise Grid org-wide installs](/channels/slack/enterprise-grid#enterprise-grid-org-wide-installs)
-  for the least-privilege manifest, setup workflow, and complete restrictions.
-- The retired `enterpriseOrgInstall` key is removed by `openclaw doctor --fix`
-  at the Slack root and account levels.
-- `botToken`, `appToken`, `signingSecret`, and `userToken` accept plaintext
-  strings or SecretRef objects.
-- Slack account snapshots expose per-credential source/status fields such as
-  `botTokenSource`, `botTokenStatus`, `userTokenSource`, `userTokenStatus`,
-  `appTokenStatus`, and, in HTTP mode, `signingSecretStatus`.
-  `configured_unavailable` means the account is
-  configured through SecretRef but the current command/runtime path could not
-  resolve the secret value.
-- `configWrites: false` blocks Slack-initiated config writes.
-- Optional `channels.slack.defaultAccount` overrides default account selection when it matches a configured account id.
-- `dm.groupEnabled` and `dm.groupChannels` only filter Slack group DMs (MPDMs) the app is already a member of. They cannot make the app see an existing group DM it never joined; convert the group DM to a private channel and invite the app, or have the app open a new MPDM with `conversations.open`. See [Group DMs (MPDMs) and bots](/channels/slack/access-control#group-dms-mpdms-and-bots).
-- `channels.slack.streaming.mode` is the current Slack stream mode key (default `"progress"`). `channels.slack.streaming.nativeTransport` controls Slack's native streaming transport (default `true`). Legacy `streamMode`, boolean `streaming`, `chunkMode`, `blockStreaming`, `blockStreamingCoalesce`, and `nativeStreaming` values are no longer read at runtime; run `openclaw doctor --fix` to migrate persisted config to `streaming.{mode,chunkMode,block.enabled,block.coalesce,nativeTransport}`.
-- `unfurlLinks` and `unfurlMedia` pass Slack's `chat.postMessage` link and media unfurl booleans through for bot replies. `unfurlLinks` defaults to `false` so outbound bot links do not expand inline unless enabled; `unfurlMedia` is omitted unless configured. Set either value at `channels.slack.accounts.<accountId>` to override the top-level value for one account.
-- Use `user:<id>` (DM) or `channel:<id>` for delivery targets.
+| Key                                   | Default                              | Description                                                                                                                                                                                                                |
+| ------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `botToken`, `appToken`                | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Both are required in Socket Mode. The environment variables apply to the default account only.                                                                                                                             |
+| `signingSecret`                       | unset                                | Required with `botToken` in HTTP mode.                                                                                                                                                                                     |
+| `postAs`, `userToken`                 | unset                                | `postAs: "user"` posts and reads as the person who authorized it. It needs `userToken` instead of `botToken`. See [User identity](/channels/slack/setup#user-identity-post-as-a-real-person).                              |
+| `defaultAccount`                      | unset                                | Account to use when none is named.                                                                                                                                                                                         |
+| `joinIntro`                           | `true`                               | Post one introduction when the bot joins an allowed channel. It may read up to 100 recent messages. Also per account. See [group join introductions](/channels#group-join-introductions).                                  |
+| `allowBots`                           | `true`                               | Let other bots trigger turns. A channel's setting wins over the account's. See [Slack access control](/channels/slack/access-control#access-control-and-routing) and [bot loop protection](/channels/bot-loop-protection). |
+| `dm.groupEnabled`, `dm.groupChannels` | see example                          | Filter group DMs the app already belongs to. See [Group DMs](/channels/slack/access-control#group-dms-mpdms-and-bots).                                                                                                     |
+| `reactionNotifications`               | `own`                                | `off`, `own`, `all`, or `allowlist` (from `reactionAllowlist`).                                                                                                                                                            |
+| `thread.historyScope`                 | `thread`                             | `thread` gives each thread its own history. `channel` shares it.                                                                                                                                                           |
+| `thread.inheritParent`                | `false`                              | Copy the channel's transcript into new threads.                                                                                                                                                                            |
+| `thread.initialHistoryLimit`          | `20`                                 | Existing messages to read when a thread session starts. `0` disables.                                                                                                                                                      |
+| `streaming.mode`                      | `progress`                           | `off`, `partial`, `block`, or `progress`.                                                                                                                                                                                  |
+| `streaming.nativeTransport`           | `true`                               | Use Slack's native streaming.                                                                                                                                                                                              |
+| `typingReaction`                      | `hourglass_flowing_sand`             | Reaction shown while a reply runs. The default applies only to quiet top-level turns. `""` disables it.                                                                                                                    |
+| `unfurlLinks`, `unfurlMedia`          | `false`, unset                       | Show link and media previews in replies. Also per account.                                                                                                                                                                 |
+| `configWrites`                        | `true`                               | Allow config changes from Slack.                                                                                                                                                                                           |
 
-**Reaction notification modes:** `off`, `own` (default), `all`, `allowlist` (from `reactionAllowlist`).
+- The token and secret keys accept plaintext or a SecretRef. A status of `configured_unavailable` means the secret is set but could not be read.
+- Address deliveries to `user:<id>` (DM) or `channel:<id>`.
+- Native streaming and the typing status need a reply thread. Without one, `progress` posts only the final answer. See [Slack message behavior](/channels/slack/messaging#text-streaming).
+- Enterprise Grid org-wide installs are detected automatically. They use workspace-qualified IDs such as `team:<team-id>:channel:<channel-id>`, and some features are unavailable. See [Enterprise Grid org-wide installs](/channels/slack/enterprise-grid#enterprise-grid-org-wide-installs).
+- `openclaw doctor --fix` converts the old keys `streamMode`, boolean `streaming`, `chunkMode`, `blockStreaming`, `blockStreamingCoalesce`, and `nativeStreaming`, and removes `enterpriseOrgInstall`.
 
-**Thread session isolation:** `thread.historyScope` is per-thread (default) or shared across channel. `thread.inheritParent` copies parent channel transcript to new threads. `thread.initialHistoryLimit` (default `20`) caps how many existing thread messages are fetched when a new thread session starts; `0` disables thread history fetching.
+**Exec approvals:** `execApprovals` has the same keys as [Discord](/gateway/config-channels/community-chat#discord), with Slack user IDs in `approvers`.
 
-- Slack native streaming plus the Slack assistant-style "is typing..." thread status require a reply thread target. Default `progress` turns without a reply thread, including plain top-level DMs, post only the final answer. Setting `streaming.progress.style`, setting `streaming.progress.toolProgress`, or setting `streaming.progress.nativeTaskCards: false` selects a preview. Threaded turns, Agent View, Assistant View, and explicit `off`/`partial`/`block` modes retain their behavior. See [Slack message behavior](/channels/slack/messaging#text-streaming).
-- `typingReaction` adds a temporary reaction to the inbound Slack message while a reply is running, then removes it on completion. Defaults to `"hourglass_flowing_sand"` for quiet top-level progress turns; configured shortcodes override it and `""` disables it.
-- `channels.slack.execApprovals`: Slack-native approval-client delivery and exec approver authorization. Same schema as Discord: `enabled` (`true`/`false`/`"auto"`), `approvers` (Slack user IDs), `agentFilter`, `sessionFilter`, and `target` (`"dm"`, `"channel"`, or `"both"`). Plugin approvals can use this native-client path for Slack-origin requests when Slack plugin approvers resolve; Slack-native plugin approval delivery can also be enabled through `approvals.plugin` for Slack-origin sessions or Slack targets. Plugin approvals use `approvals.plugin.slack` reviewer lists when set, falling back to Slack account `allowFrom` and default routing when the default list is omitted. They do not use exec approvers.
-- An effective nonempty `approvals.plugin.slack` reviewer list enables native Slack plugin approval delivery independently of `channels.slack.execApprovals` and plugin forwarding.
+**Plugin approvals:** these use the reviewers in `approvals.plugin.slack`, not the exec approvers. When that list is unset, they use the account's `allowFrom`. A nonempty list turns on plugin approvals in Slack without other settings.
+
+**Action groups** (`actions`):
 
 | Action group | Default  | Notes                     |
 | ------------ | -------- | ------------------------- |
@@ -169,13 +150,11 @@ title: "Configuration — workplace chat channels"
 
 ## Mattermost
 
-Mattermost installs as a separate plugin, the same way Discord, Slack, and WhatsApp do:
+Install the plugin first:
 
 ```bash
 openclaw plugins install @openclaw/mattermost
 ```
-
-Check [npmjs.com/package/@openclaw/mattermost](https://www.npmjs.com/package/@openclaw/mattermost) for the current dist-tags before pinning a version.
 
 ```json5
 {
@@ -205,27 +184,20 @@ Check [npmjs.com/package/@openclaw/mattermost](https://www.npmjs.com/package/@op
 }
 ```
 
-Chat modes: `oncall` (respond on @-mention, default), `onmessage` (every message), `onchar` (messages starting with trigger prefix).
+| Key                     | Default     | Description                                                                                                                             |
+| ----------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `chatmode`              | `oncall`    | `oncall` answers @-mentions. `onmessage` answers every message. `onchar` answers messages that start with a prefix in `oncharPrefixes`. |
+| `requireMention`        | unset       | Require a mention in channels. Override with `groups.<channelId>.requireMention`, or `"*"` for all.                                     |
+| `configWrites`          | `true`      | Allow config changes from Mattermost.                                                                                                   |
+| `defaultAccount`        | unset       | Account to use when none is named.                                                                                                      |
+| `commands.callbackPath` | see example | Path only, not a full URL.                                                                                                              |
+| `commands.callbackUrl`  | unset       | Full URL that the Mattermost server can use to reach the Gateway.                                                                       |
 
-When Mattermost native commands are enabled:
+If the callback host is private, add its host or domain, not a URL, to Mattermost's `ServiceSettings.AllowedUntrustedInternalConnections`.
 
-- `commands.callbackPath` must be a path (for example `/api/channels/mattermost/command`), not a full URL.
-- `commands.callbackUrl` must resolve to the OpenClaw gateway endpoint and be reachable from the Mattermost server.
-- Native slash callbacks are authenticated with the per-command tokens returned
-  by Mattermost during slash command registration. If registration fails or no
-  commands are activated, OpenClaw rejects callbacks with
-  `Unauthorized: invalid command token.`
-- For private/tailnet/internal callback hosts, Mattermost may require
-  `ServiceSettings.AllowedUntrustedInternalConnections` to include the callback host/domain.
-  Use host/domain values, not full URLs.
-- `channels.mattermost.configWrites`: allow or deny Mattermost-initiated config writes.
-- `channels.mattermost.requireMention`: require `@mention` before replying in channels.
-- `channels.mattermost.groups.<channelId>.requireMention`: per-channel mention-gating override (`"*"` for default).
-- Optional `channels.mattermost.defaultAccount` overrides default account selection when it matches a configured account id.
+If slash commands fail with `Unauthorized: invalid command token.`, command registration failed or no command is active.
 
 ## Microsoft Teams
-
-Microsoft Teams is plugin-backed and configured under `channels.msteams`.
 
 ```json5
 {
@@ -240,7 +212,4 @@ Microsoft Teams is plugin-backed and configured under `channels.msteams`.
 }
 ```
 
-- Core key paths covered here: `channels.msteams`, `channels.msteams.configWrites`,
-  `channels.msteams.accounts`, and `channels.msteams.defaultAccount`.
-- Full Teams config (credentials, webhook, DM/group policy, multiple bot
-  accounts, and per-team/per-channel overrides) is documented in [Microsoft Teams](/channels/msteams).
+See [Microsoft Teams](/channels/msteams) for credentials, webhooks, policies, and multiple accounts.

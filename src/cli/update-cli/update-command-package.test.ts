@@ -191,7 +191,7 @@ async function packageFixture(
 it.each([
   [undefined, "global-install-failed"],
   ["EACCES", "global-install-permission-denied"],
-] as const)("classifies a package-update catch (%s) as %s", async (code, reason) => {
+] as const)("classifies a candidate validation exception (%s) as %s", async (code, reason) => {
   const { params, expectOriginal } = await packageFixture(base, "2.0.0");
   const result = await runPackageInstallUpdate({
     ...params,
@@ -203,7 +203,7 @@ it.each([
     status: "error",
     reason,
     failedStep: {
-      name: "package-update",
+      name: "package-verify",
       exitCode: 1,
       failureFacts: expect.arrayContaining([
         expect.objectContaining({
@@ -303,10 +303,7 @@ it.each(["guidance", "staging"])(
             }),
           ]),
         );
-        const preview = await prepareUpdateFailureReport(
-          { attemptId: run.runId, result: terminal.result, recordedRun: recorded },
-          { env },
-        );
+        const preview = await prepareUpdateFailureReport(recorded!, { env });
         expect(preview.body).toContain("package-install");
         expect(preview.body).toContain("package-install-omit-optional");
         expect(preview.body).toContain("ERESOLVE");
@@ -347,42 +344,25 @@ it.each(["guidance", "staging"])(
   },
 );
 
-it.each([
-  ["https://example.invalid/candidate.tgz", "package"],
-  ["openclaw@file:../candidate", "package"],
-  ["https://example.invalid/candidate.tgz", "git"],
-] as const)(
-  "honors artifact %s from %s without skipping method-switch validation",
-  async (tag, installKind) => {
-    // Swap bounds tests own deadline progression; artifact selection keeps real filesystem work.
+it.each(["https://example.invalid/candidate.tgz", "openclaw@file:../candidate"])(
+  "honors artifact %s without skipping candidate validation",
+  async (tag) => {
     vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    const { params, root, launcher, expectOriginal } = await packageFixture(base, "1.0.0", {
-      buildId: installKind === "git" ? "same-build" : undefined,
-    });
+    const { params, root, launcher, expectOriginal } = await packageFixture(base, "1.0.0");
     const gate = activationGate(async (candidate) => {
       expect(candidate).not.toBe(root);
       expect(await fs.readFile(launcher, "utf8")).toBe("previous launcher\n");
-      return installKind === "git"
-        ? [{ name: "canary", command: "canary", cwd: base, durationMs: 0, exitCode: 1 }]
-        : [];
+      return [];
     });
     const update = runPackageInstallUpdate({
       ...params,
-      installKind,
       tag: tag.startsWith("openclaw@") ? "latest" : tag,
       installEnv: tag.startsWith("openclaw@") ? { OPENCLAW_UPDATE_PACKAGE_SPEC: tag } : {},
       invocationCwd: base,
       ...gate,
     });
-    if (installKind === "git") {
-      const result = await update;
-      expect(result).toMatchObject({ status: "error", reason: "unexpected-error" });
-      expect(result.steps).toContainEqual(expect.objectContaining({ name: "canary", exitCode: 1 }));
-      gate.expectCalls(1, 0);
-    } else {
-      await expect(update).rejects.toBe(gate.stopped);
-      gate.expectCalls(1, 1);
-    }
+    await expect(update).rejects.toBe(gate.stopped);
+    gate.expectCalls(1, 1);
     if (tag === "openclaw@file:../candidate") {
       const install = vi
         .mocked(processRunner.runCommandWithTimeout)
@@ -633,7 +613,6 @@ it.each([
     for (const [argv, options] of commands.mock.calls) {
       if (argv[2] === "doctor" && expectedTimeout !== undefined) {
         assert(typeof options !== "number");
-        // Preparation spends the same allowance before the Doctor command is admitted.
         expect(options.timeoutMs).toBeGreaterThan(0);
         expect(options.timeoutMs).toBeLessThanOrEqual(expectedTimeout);
       } else {
@@ -660,8 +639,6 @@ it.each(["settlement", "database writes", "reporting failure"] as const)(
       exitCode: 0,
       advisory: { kind: "recoverable-maintenance", message: warning },
     };
-    // Native settlement has process-boundary coverage; this test owns the package
-    // verifier's auxiliary-step transport and its public warning consumer.
     vi.spyOn(doctorChild, "withUpdateDoctorChild").mockImplementation(
       async ({ context }, operation) => {
         const value = await operation(async (_argv, options) => {

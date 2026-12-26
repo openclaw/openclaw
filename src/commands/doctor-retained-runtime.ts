@@ -18,7 +18,8 @@ type RetainedRuntimeAuthority = {
 
 /**
  * Finds the places an earlier updater could have retained its runtime and returns a
- * maintenance pass over them. Doctor and release updates share it; callers present the lines.
+ * maintenance pass over them. Doctor's inspection and repair passes share it.
+ * @public The shipped 2026.11.11 updater imports this binding after package replacement.
  */
 export async function prepareRetainedUpdateRuntimeMaintenance(
   env: NodeJS.ProcessEnv,
@@ -31,7 +32,6 @@ export async function prepareRetainedUpdateRuntimeMaintenance(
       argv1: process.argv[1],
       cwd: process.cwd(),
     }),
-    // An installation this process no longer runs from, such as the package a release replaced.
     ...(options?.packageRoots ?? []),
   ];
   return async (repair: boolean, authority: RetainedRuntimeAuthority): Promise<string[]> => [
@@ -45,11 +45,6 @@ export async function prepareRetainedUpdateRuntimeMaintenance(
   ];
 }
 
-/**
- * Read-only: whether the cleanup before the stop would try to remove an updater runtime.
- * The report-only pass recognizes the same runtimes; the census and identity checks that
- * can still keep one run only when removing.
- */
 export async function checkRetainedUpdateRuntimesPending(
   env: NodeJS.ProcessEnv,
 ): Promise<DoctorMaintenancePending> {
@@ -59,16 +54,9 @@ export async function checkRetainedUpdateRuntimesPending(
   return recognized > 0 ? "work" : "none";
 }
 
-/**
- * Doctor's `--fix` pass. It runs before Doctor stops the Gateway and needs no stop: each
- * runtime's owner record and the process census decide custody, as for the release
- * updater, which also runs this beside a serving Gateway. Doctor first retires its own
- * idle readers and spawn broker, and keeps a runtime that one of its workers loaded code from.
- */
 export async function cleanupRetainedUpdateRuntimesBeforeMaintenance(
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  // A signal lets the removal in progress finish, so no runtime is left half removed.
   const exit = holdDoctorMaintenanceExit();
   try {
     const maintain = await prepareRetainedUpdateRuntimeMaintenance(env);
@@ -92,9 +80,6 @@ export async function cleanupRetainedUpdateRuntimesBeforeMaintenance(
     const lines = await maintain(true, {
       assertCurrent: () => exit.signal.throwIfAborted(),
       assertResourcesSettled(directory) {
-        // Worker threads share this PID and are invisible to the process census.
-        // Cached plugin preparation stays alive for this command, but only a
-        // worker loaded from this runtime can hold it.
         const holdsRuntime = nativeSource
           .activeWorkerPaths()
           .some(

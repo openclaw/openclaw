@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Model } from "../llm/types.js";
+import { restoreAndClearMocks } from "../test-utils/mock-cleanup.js";
 import { getRuntimeAuthForModel, resolveApiKeyForProvider } from "./provider-auth-runtime.js";
 
 const runtime = vi.hoisted(() => ({
@@ -25,10 +26,7 @@ vi.mock("../plugins/runtime/runtime-model-auth.runtime.js", () => {
   };
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
 it("keeps provider auth independent of model-runtime initialization without physical files", async () => {
   vi.spyOn(fs, "existsSync").mockReturnValue(false);

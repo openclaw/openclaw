@@ -3,9 +3,11 @@ import type { SessionPatch, SessionPatchOptions } from "./patch.ts";
 import type { SessionMutationsHost } from "./session-mutations-host.ts";
 import type { SessionConnectionScope } from "./session-types.ts";
 
-type Host = Pick<SessionMutationsHost, "connection" | "readState" | "publish" | "publishedRow">;
+type Host = Pick<
+  SessionMutationsHost,
+  "connection" | "readState" | "publish" | "publishedRow" | "notifyPendingChange"
+>;
 
-/** Own create previews and optimistic model claims until canonical rows replace them. */
 export function createSessionModelOverrides(host: Host) {
   const pendingModelPatches = new Map<
     string,
@@ -20,15 +22,13 @@ export function createSessionModelOverrides(host: Host) {
   const setModelOverride = (key: string, value: string | null | undefined, created = false) => {
     const normalizedKey = key.trim();
     if (!normalizedKey) {
-      return;
+      return false;
     }
-    // Register before publishing: a synchronous subscriber may claim the same value.
     if (created) {
       pendingCreatedModelOverrides.add(normalizedKey);
     } else {
       pendingCreatedModelOverrides.delete(normalizedKey);
     }
-    // Equal-value writes still transfer ownership while a patch is pending.
     const pendingModelPatch = pendingModelPatches.get(normalizedKey);
     if (pendingModelPatch) {
       pendingModelPatch.revision += 1;
@@ -41,7 +41,7 @@ export function createSessionModelOverrides(host: Host) {
         ? !hasOverride
         : hasOverride && state.modelOverrides[normalizedKey] === normalizedValue
     ) {
-      return;
+      return false;
     }
     const modelOverrides = { ...state.modelOverrides };
     if (normalizedValue === undefined) {
@@ -50,6 +50,7 @@ export function createSessionModelOverrides(host: Host) {
       modelOverrides[normalizedKey] = normalizedValue;
     }
     host.publish({ ...state, modelOverrides });
+    return true;
   };
 
   const retireModelOverride = (key: string) => {
@@ -57,8 +58,10 @@ export function createSessionModelOverrides(host: Host) {
     if (!normalizedKey) {
       return;
     }
-    pendingModelPatches.delete(normalizedKey);
-    setModelOverride(normalizedKey, undefined);
+    const wasPending = pendingModelPatches.delete(normalizedKey);
+    if (!setModelOverride(normalizedKey, undefined) && wasPending) {
+      host.notifyPendingChange();
+    }
   };
 
   const preparePatch = (
@@ -86,8 +89,11 @@ export function createSessionModelOverrides(host: Host) {
         },
         revision: 0,
       });
-      setModelOverride(key, patchParams.model);
+      const published = setModelOverride(key, patchParams.model);
       modelPatchRevision = pendingModelPatches.get(normalizedKey)?.revision ?? 0;
+      if (!published) {
+        host.notifyPendingChange();
+      }
     };
     const settleModelOverride = (completed: boolean) => {
       if (!modelPatchToken) {
@@ -98,23 +104,21 @@ export function createSessionModelOverrides(host: Host) {
         return;
       }
       pendingModelPatches.delete(normalizedKey);
-      // Success and rollback may settle only this operation's untouched claim.
       if (pendingModelPatch.revision !== modelPatchRevision) {
+        host.notifyPendingChange();
         return;
       }
+      let published: boolean;
       if (host.connection.isCurrent(scope) && ownsModelOverride()) {
         if (completed && !options.deferListRefresh) {
-          // The canonical row carries the Gateway-confirmed selection.
-          // Keeping an overlay would hide subsequent external model changes.
-          setModelOverride(key, undefined);
+          published = setModelOverride(key, undefined);
         } else {
           const previous = pendingModelPatch.previous;
-          // A failed patch restores a create preview only until its canonical row arrives.
           const created =
             !completed &&
             previous.created &&
             host.publishedRow(normalizedKey)?.modelOverrideSource === undefined;
-          setModelOverride(
+          published = setModelOverride(
             key,
             completed
               ? patchParams.model
@@ -125,15 +129,17 @@ export function createSessionModelOverrides(host: Host) {
           );
         }
       } else {
-        // The shared key now belongs to another agent/connection. Remove only
-        // this operation's untouched optimistic value; preserve newer claims.
-        setModelOverride(key, undefined);
+        published = setModelOverride(key, undefined);
+      }
+      if (!published) {
+        host.notifyPendingChange();
       }
     };
     return { start: startModelPatch, settle: settleModelOverride };
   };
 
   return {
+    isPending: (key: string) => pendingModelPatches.has(key.trim()),
     set: setModelOverride,
     retire: retireModelOverride,
     preparePatch,

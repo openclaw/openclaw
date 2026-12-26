@@ -1,4 +1,5 @@
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
+import { workboardReadAccess } from "./api/gateway.ts";
 import { WorkboardCatalog } from "./catalog.ts";
 import { deleteWorkboardBoard } from "./delete-board.tsx";
 import { bindWorkboardHost } from "./host.ts";
@@ -10,7 +11,6 @@ import { createLazyWorkboardPage } from "./pages/workboard/lazy-page.ts";
 import { workboardPageTarget } from "./pages/workboard/page-target.ts";
 import { createWorkboardSessionAccessory } from "./session-accessory.tsx";
 import { createWorkboardWidget } from "./widgets.tsx";
-import "./components/toast.css";
 import "./styles/workboard.css";
 import "./styles/widgets.css";
 import "./styles/session-chip.css";
@@ -23,13 +23,13 @@ export default defineControlUiPlugin({
   activate(host) {
     const unbind = bindWorkboardHost(host, () => syncBoardNavigation(workboard.state.boards));
     const workboard = createWorkboardCapability();
-    const client = host;
     let pendingDeletion: Promise<void> | undefined;
     const navigation = new Map<
       string,
       { board: NavigationBoard; order: number; signature: string; dispose: () => void }
     >();
-    const syncBoardNavigation = (boards: readonly NavigationBoard[]) => {
+    const syncBoardNavigation = (availableBoards: readonly NavigationBoard[]) => {
+      const boards = host.connection.canRead ? availableBoards : [];
       const nameCounts = new Map<string, number>();
       for (const board of boards) {
         const name = workboardBoardName(board);
@@ -44,7 +44,10 @@ export default defineControlUiPlugin({
       }
       for (const [index, board] of boards.entries()) {
         const name = workboardBoardName(board);
-        const label = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${board.kind ?? "cards"})` : name;
+        const kind = t(
+          board.kind === "sessions" ? "workboard.sessionsBoard.kind" : "workboard.cardsBoard",
+        );
+        const label = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${kind})` : name;
         const order = 20 + index;
         const signature = JSON.stringify([label, board.icon, board.color, order]);
         const entry = navigation.get(board.id);
@@ -81,7 +84,8 @@ export default defineControlUiPlugin({
                     }
                   },
                 },
-                ...(host.connection.canWrite
+                ...(host.connection.canWrite &&
+                workboard.state.boards.find((item) => item.id === board.id)?.total === 0
                   ? [
                       {
                         id: "delete",
@@ -105,6 +109,25 @@ export default defineControlUiPlugin({
       }
     };
     const catalog = new WorkboardCatalog(syncBoardNavigation, workboard);
+    let disposeNavigation: (() => void) | undefined;
+    const syncCatalog = () => {
+      const connection = host.connection;
+      const access = workboardReadAccess(connection);
+      if (connection.canRead) {
+        disposeNavigation ??= host.ui.registerNavigation({
+          id: "workboard",
+          label: "Workboard",
+          page: workboardPageTarget(),
+          icon: "workboard",
+          order: 10,
+        });
+      } else if (connection.connected) {
+        disposeNavigation?.();
+        disposeNavigation = undefined;
+        syncBoardNavigation([]);
+      }
+      catalog.sync(host, access);
+    };
     const registrations = [
       host.ui.registerPage({
         id: "workboard",
@@ -122,13 +145,6 @@ export default defineControlUiPlugin({
           });
         }),
       }),
-      host.ui.registerNavigation({
-        id: "workboard",
-        label: "Workboard",
-        page: workboardPageTarget(),
-        icon: "workboard",
-        order: 10,
-      }),
       host.ui.registerAccessory({
         id: "linked-card",
         placement: "session-header",
@@ -137,23 +153,25 @@ export default defineControlUiPlugin({
       ...(["mini", "card", "board"] as const).map((id) =>
         host.ui.registerWidget({
           id,
-          label:
+          label: t(
             id === "mini"
-              ? "Workboard summary"
+              ? "workboard.widget.summaryLabel"
               : id === "card"
-                ? "Workboard card"
-                : "Workboard board",
+                ? "workboard.widget.cardLabel"
+                : "workboard.widget.boardLabel",
+          ),
           mount: createWorkboardWidget(host, id),
         }),
       ),
       workboard.subscribe(host.ui.invalidate),
-      host.subscribe(() => catalog.sync(client, host.connection.connected)),
+      host.subscribe(syncCatalog),
       host.onEvent(WORKBOARD_CHANGED_EVENT, (payload) =>
         catalog.handleGatewayEvent(WORKBOARD_CHANGED_EVENT, payload),
       ),
     ];
-    catalog.sync(client, host.connection.connected);
+    syncCatalog();
     return () => {
+      disposeNavigation?.();
       for (const dispose of registrations.toReversed()) {
         dispose();
       }

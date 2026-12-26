@@ -31,6 +31,7 @@ import {
   countPendingDescendantRuns,
   getLatestLiveSubagentRunByChildSessionKey,
 } from "./subagent-registry-read.js";
+import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { bindSubagentRunRecord, rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
@@ -171,7 +172,6 @@ export function mockHistoryCompletionSettlementOwner(completionDeliveryMocks: {
   mutateRequesterCompletionBatch: Mock<typeof mutateRequesterCompletionBatch>;
   ownersByEntry: CompletionPolicyOwners;
 }): void {
-  // Policy fixtures use the real row owner; native worker suites own committed receipts.
   const mutateWake = createRequesterSettleWakeMutationFixture(
     completionDeliveryMocks.ownersByEntry,
   );
@@ -188,7 +188,6 @@ export function mockHistoryCompletionSettlementOwner(completionDeliveryMocks: {
           next.delivery?.status ?? "pending",
         )
       ) {
-        // A missed wake already appended the children's status to requester history.
         historySettledPolicyDraft(next);
         if (outcome.delivered && outcome.deliveredAt !== undefined) {
           next.delivery!.deliveredAt = outcome.deliveredAt;
@@ -223,9 +222,8 @@ export function mockHistoryCompletionSettlementOwner(completionDeliveryMocks: {
 export function registerPrivateCompletionSettlementTests({
   createRunEntry,
   createLifecycleController,
-  waitForLifecycleState,
   completionDeliveryMocks,
-}: LifecycleTestDrivers & {
+}: Omit<LifecycleTestDrivers, "waitForLifecycleState"> & {
   completionDeliveryMocks: {
     settleSubagentCompletionInHistory: Mock<typeof settleSubagentCompletionInHistory>;
   };
@@ -286,6 +284,7 @@ export function registerPrivateCompletionSettlementTests({
         if (requesterYielded) {
           await controller.markRequesterTurnYielded(requester);
         }
+        const join = observeRootWork();
         requesterTurn.end("run-requester");
         expect(
           await controller.settleRequesterTurnAfterSessionSpawns({
@@ -298,9 +297,8 @@ export function registerPrivateCompletionSettlementTests({
             })),
           }),
         ).toBe(true);
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-        );
+        await join();
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
         const settled = readLifecycleRun(entry);
         expectUndefinedFields(settled, ["requesterTurnRunId"]);
         expect(settled.delivery?.status).toBe(requesterYielded ? "pending" : "delivered");
@@ -511,7 +509,6 @@ export function registerRequesterSettleRetirementTests({
           await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
           expect(subagentRuns.has(intermediate.runId)).toBe(true);
           expect(readLifecycleRun(ancestor).cleanupCompletedAt).toBeUndefined();
-          // Nothing retries a failed retirement; the next settlement event re-arms it.
           failRetirement = false;
           const retained = subagentRuns.get(intermediate.runId)!;
           controller.resumeRequesterSettleWake(retained.runId, retained);

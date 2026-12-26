@@ -11,6 +11,7 @@ import {
   resolveExtensionTestConfig,
   splitExtensionTestJobTargets,
 } from "./extension-test-plan.mts";
+import { groupBy } from "./group-by.mts";
 import {
   mergeVitestPretestBuildModes,
   resolveVitestPretestBuildMode,
@@ -22,7 +23,6 @@ type ChangedExtensionConfigShard = NodeTestShard & {
   predictedSeconds: number;
   predictedTestSeconds: number;
 };
-// Share runner setup while retaining each envelope's process and memory bounds.
 const CHANGED_EXTENSION_JOB_SECONDS = 300;
 const DEFAULT_NODE_TEST_RUNNER = "blacksmith-8vcpu-ubuntu-2404";
 
@@ -42,22 +42,20 @@ export function createChangedExtensionConfigShards(
   options: { cwd?: string; targets: ReadonlySet<string> },
 ): ChangedExtensionConfigShard[] {
   const selectedRoots = new Set(extensionRoots);
-  const rootsByConfig = new Map<string, string[]>();
-  for (const root of extensionRoots) {
-    const config = resolveExtensionTestConfig(root);
-    rootsByConfig.set(config, [...(rootsByConfig.get(config) ?? []), root]);
-  }
-  const filesByConfig = new Map<string, string[]>();
-  for (const file of rootsByConfig.size > 0
-    ? listExtensionTestFilesForRoots(["extensions"], options.cwd)
-    : []) {
-    const config = resolveExtensionTestConfig(file);
-    filesByConfig.set(config, [...(filesByConfig.get(config) ?? []), file]);
-    const root = file.split("/").slice(0, 2).join("/");
-    if (selectedRoots.has(root)) {
-      const roots = rootsByConfig.get(config) ?? [];
-      if (!roots.includes(root)) {
-        rootsByConfig.set(config, [...roots, root]);
+  const rootsByConfig = groupBy(extensionRoots, resolveExtensionTestConfig);
+  const filesByConfig = groupBy(
+    rootsByConfig.size > 0 ? listExtensionTestFilesForRoots(extensionRoots, options.cwd) : [],
+    resolveExtensionTestConfig,
+  );
+  for (const [config, files] of filesByConfig) {
+    for (const file of files) {
+      const root = file.split("/").slice(0, 2).join("/");
+      if (selectedRoots.has(root)) {
+        const roots = rootsByConfig.get(config) ?? [];
+        if (!roots.includes(root)) {
+          roots.push(root);
+          rootsByConfig.set(config, roots);
+        }
       }
     }
   }
@@ -83,8 +81,6 @@ export function createChangedExtensionConfigShards(
     );
     let chunks = splitExtensionTestJobTargets(config, testFiles);
     if (chunks.filter((files) => files.some((file) => buildModes.get(file))).length > 1) {
-      // Explicit scopes follow the prerequisite owner even after files migrate configs.
-      // Keep build consumers together before reapplying every job/process file bound.
       const runtimeFiles: string[] = [];
       const otherFiles: string[] = [];
       for (const file of testFiles) {
@@ -106,7 +102,6 @@ export function createChangedExtensionConfigShards(
         if (!timingKey || timings[timingKey] !== undefined) {
           return [files];
         }
-        // Two unmeasured envelopes can share the file budget; measured walls keep their exact scope.
         const midpoint = Math.ceil(files.length / 2);
         return [files.slice(0, midpoint), files.slice(midpoint)];
       });
@@ -137,7 +132,6 @@ export function createChangedExtensionConfigShards(
       const shard: ChangedExtensionConfigShard = {
         checkName: `checks-node-changed-extensions-config${suffix}`,
         configs: [config],
-        // No plans overlap in this row, so CI can scale the single process's worker budget.
         planConcurrency: 1,
         predictedSeconds,
         predictedTestSeconds: predictedSeconds,
@@ -183,10 +177,7 @@ export function packChangedExtensionConfigShards(
     shards.toSorted(
       (a, b) => b.predictedSeconds - a.predictedSeconds || a.shardName.localeCompare(b.shardName),
     ),
-    // Each envelope retains its child process. Identical prerequisites share
-    // one preparation before all readers; other preparation modes stay separate.
     (bin, shard) =>
-      // Count the effective config, including files migrated from other plugins.
       bin.reduce(
         (count, entry) => count + (workerFileCounts.get(entry) ?? 0),
         workerFileCounts.get(shard) ?? 0,
@@ -200,7 +191,6 @@ export function packChangedExtensionConfigShards(
       predictedSeconds([...bin, shard]) <= CHANGED_EXTENSION_JOB_SECONDS,
     true,
   );
-  // Singleton objects keep their full metadata and original relative order.
   return bins
     .toSorted((a, b) => shards.indexOf(a[0]) - shards.indexOf(b[0]))
     .map((bin, index) =>

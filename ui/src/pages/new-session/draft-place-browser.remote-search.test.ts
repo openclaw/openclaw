@@ -50,7 +50,6 @@ describe("remote project search", () => {
     const previousRead = browser.projectSearchRead!;
     browser.changeProjectQuery("current");
     expect(browser.projectSearchRead).toBeNull();
-    // Retirement does not wait for a transport that ignores its AbortSignal.
     await expect(previousRead.completed).resolves.toBeNull();
     await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS);
     const currentRead = browser.projectSearchRead!;
@@ -68,7 +67,6 @@ describe("remote project search", () => {
     request.mockRejectedValueOnce(failure);
     browser.changeProjectQuery("failed");
     await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS);
-    // Closed pickers do not consume the outcome, so failures must not reject here.
     await expect(browser.projectSearchRead!.completed).resolves.toEqual({ error: failure });
 
     request.mockResolvedValueOnce(project);
@@ -88,4 +86,23 @@ describe("remote project search", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(browser.projectSearchRead).toBeNull();
   });
+});
+
+it("searches once after typing pauses and checks write access before sending", async () => {
+  const { browser, request, context } = remoteSearch();
+  request.mockResolvedValue(project);
+  browser.changeProjectQuery("at");
+  await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS - 1);
+  browser.changeProjectQuery("atlas");
+  await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS - 1);
+  expect(request).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(request).toHaveBeenCalledExactlyOnceWith("projects.searchRemote", { query: "atlas" });
+
+  browser.changeProjectQuery("another");
+  Object.assign(context.gateway.snapshot.hello!, {
+    auth: { role: "operator", scopes: ["operator.read"] },
+  });
+  await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS);
+  expect(request).toHaveBeenCalledTimes(1);
 });

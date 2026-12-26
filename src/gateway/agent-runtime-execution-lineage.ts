@@ -73,11 +73,9 @@ function pruneExecutionLineageHandoffs(nowMs: number): void {
       executionLineageHandoffs.delete(id);
     }
   }
-  // Reserve one slot for the new handoff after retiring expired or revoked entries.
   pruneMapToMaxSize(executionLineageHandoffs, MAX_EXECUTION_LINEAGE_HANDOFFS - 1);
 }
 
-/** Add process-local lineage without expanding or serializing the spawn context. */
 export function withAgentRuntimeExecutionLineage<T extends AgentRuntimeSessionSpawnContext>(
   context: T,
   lineage: AgentRuntimeExecutionLineage,
@@ -91,7 +89,6 @@ export function readAgentRuntimeExecutionLineage(
   return context?.[AGENT_RUNTIME_EXECUTION_LINEAGE];
 }
 
-/** Register a local one-shot handoff; its opaque id is correlation, never authority. */
 export function createAgentRuntimeExecutionLineageHandoff(params: {
   agentId: string;
   sessionKey: string;
@@ -137,7 +134,6 @@ export function createAgentRuntimeExecutionLineageHandoff(params: {
   });
 }
 
-/** Redeem the host-owned handoff while binding it to the exact signed parent owner. */
 export function redeemAgentRuntimeExecutionLineageHandoff(params: {
   id: string;
   agentId: string;
@@ -189,7 +185,6 @@ export function withAgentRuntimeExecutionLineageRedemption<T extends object>(
   return { ...identity, [AGENT_RUNTIME_EXECUTION_LINEAGE_REDEMPTION]: redemption };
 }
 
-/** Direct in-process lineage needs no redemption; handed-off lineage is one-shot. */
 export function consumeAgentRuntimeExecutionLineage(identity: object): boolean {
   return hasAgentRuntimeExecutionLineageRedemption(identity)
     ? identity[AGENT_RUNTIME_EXECUTION_LINEAGE_REDEMPTION].consume()

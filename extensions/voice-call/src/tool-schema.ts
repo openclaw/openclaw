@@ -28,14 +28,21 @@ const VoiceCallBriefToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const callTarget = Type.String({ description: "Call target", pattern: "\\S" });
+const legacyIntro = {
+  message: Type.Optional(Type.String({ description: "Optional intro message" })),
+  dtmfSequence: Type.Optional(Type.String({ description: "DTMF digits to play before connect" })),
+};
+const withoutAction = { not: { required: ["action"] } };
+export const voiceCallOperationFields = ["sid", "callId", "digits"] as const;
+
 export const VoiceCallToolSchema = Type.Union([
   Type.Object({
     action: Type.Literal("initiate_call"),
     brief: Type.Optional(VoiceCallBriefToolSchema),
-    to: Type.Optional(Type.String({ description: "Call target" })),
+    to: Type.Optional(callTarget),
     message: Type.String({ description: "Verbatim opening; put the ongoing task in brief.task." }),
     mode: Type.Optional(Type.Union([Type.Literal("notify"), Type.Literal("conversation")])),
-    sessionKey: Type.Optional(Type.String({ description: "OpenClaw session key for the call" })),
     dtmfSequence: Type.Optional(Type.String({ description: "DTMF digits to play before connect" })),
   }),
   Type.Object({
@@ -67,12 +74,20 @@ export const VoiceCallToolSchema = Type.Union([
     action: Type.Literal("get_status"),
     callId: Type.String({ description: "Call ID" }),
   }),
-  Type.Object({
-    mode: Type.Optional(Type.Union([Type.Literal("call"), Type.Literal("status")])),
-    to: Type.Optional(Type.String({ description: "Call target" })),
-    sid: Type.Optional(Type.String({ description: "Call SID" })),
-    message: Type.Optional(Type.String({ description: "Optional intro message" })),
-    sessionKey: Type.Optional(Type.String({ description: "OpenClaw session key for the call" })),
-    dtmfSequence: Type.Optional(Type.String({ description: "DTMF digits to play before connect" })),
-  }),
+  Type.Object(
+    { mode: Type.Literal("call"), to: Type.Optional(callTarget), ...legacyIntro },
+    withoutAction,
+  ),
+  Type.Object(
+    { to: callTarget, ...legacyIntro },
+    {
+      not: {
+        anyOf: ["action", "mode", ...voiceCallOperationFields].map((key) => ({ required: [key] })),
+      },
+    },
+  ),
+  Type.Object(
+    { mode: Type.Literal("status"), sid: Type.String({ description: "Call SID", pattern: "\\S" }) },
+    withoutAction,
+  ),
 ]);

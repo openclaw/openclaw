@@ -1,5 +1,4 @@
 .lr-document {
-  /* Sticky offsets follow the scrollport padding and the section bar's height. */
   --lr-nav-height: 40px;
   max-width: 760px;
   margin-inline: auto;
@@ -9,7 +8,6 @@
   line-height: 1.6;
 }
 
-/* Header: the hovercard's facts in the same order, with room to breathe. */
 .lr-identity {
   display: flex;
   align-items: center;
@@ -53,14 +51,70 @@
   color: var(--warn);
 }
 .lr-eyebrow {
+  display: grid;
   flex: 1;
-  min-width: 0;
+  grid-template-columns: minmax(0, max-content) max-content;
+  min-width: min-content;
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+}
+.lr-identity:has(.lr-notice) .lr-eyebrow {
+  min-width: 0;
+  overflow: hidden;
+}
+.lr-eyebrow > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lr-eyebrow > :last-child {
+  white-space: pre;
 }
 .lr-identity time {
   flex: none;
   white-space: nowrap;
+}
+.lr-notice {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--warn);
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+.lr-notice:hover {
+  text-decoration: underline;
+}
+.lr-notice-popover {
+  width: min(18rem, calc(100vw - 32px));
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .lr-notice-popover[data-placement="bottom-end"] {
+    width: calc(100dvw - 2 * var(--lr-content-padding));
+    position-area: bottom span-all;
+    justify-self: center;
+    position-try-fallbacks: flip-block;
+  }
+}
+.lr-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin: -3px -6px -3px -2px;
+}
+.lr-actions .oc-icon-button {
+  color: var(--muted);
+  text-decoration: none;
+}
+.lr-actions .oc-icon-button:hover {
+  color: var(--text);
 }
 h1 {
   margin: 12px 0 14px;
@@ -138,7 +192,6 @@ a.lr-author:hover {
   min-width: 0;
   margin: 0;
 }
-/* Named facts take their own line under the byline; signed totals close the byline. */
 .lr-facts:not(.lr-facts--totals) {
   order: 1;
   flex-basis: 100%;
@@ -165,7 +218,6 @@ a.lr-author:hover {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-/* Named values are identifiers, such as a branch: set like inline code. */
 .lr-facts:not(.lr-facts--totals) dd {
   padding: 1px 6px;
   border-radius: 5px;
@@ -180,10 +232,8 @@ a.lr-author:hover {
   color: var(--danger);
 }
 
-/* Section bar: the product's quiet text tabs, following the reading position. */
 .lr-section-nav {
   position: sticky;
-  /* Offset the reader padding so the bar sticks flush with its scrollport. */
   top: calc(-1 * var(--lr-content-padding, 24px));
   z-index: 2;
   display: flex;
@@ -211,7 +261,6 @@ a.lr-author:hover {
   cursor: default;
   transition: color var(--duration-normal) var(--ease-out);
 }
-/* The first label hangs into the gutter by its padding, on the reading edge. */
 .lr-section-nav button:first-child {
   margin-inline-start: -8px;
 }
@@ -277,7 +326,6 @@ a.lr-author:hover {
   letter-spacing: -0.01em;
 }
 
-/* Checks: one summary card; the ring and its legend share colors. */
 .lr-checks {
   --check-color: var(--muted);
   margin: 0 0 24px;
@@ -345,7 +393,6 @@ button.lr-checks-summary:hover {
   inset: 0;
   width: 100%;
   height: 100%;
-  /* Segments start at twelve o'clock. */
   transform: rotate(-90deg);
 }
 .lr-checks-meter circle {
@@ -393,7 +440,6 @@ button.lr-checks-summary:hover {
   color: var(--text-strong);
   font-weight: 600;
 }
-/* The summary keeps one height from loading to loaded: long rows fade, never wrap. */
 .lr-checks-title > span {
   flex: 1;
 }
@@ -435,7 +481,6 @@ button.lr-checks-summary:hover {
   border-radius: 50%;
   background: var(--check-color);
 }
-/* Runs the source did not return: the empty part of the ring. */
 .lr-checks-count--missing::before {
   background: none;
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text) 22%, transparent);
@@ -598,7 +643,6 @@ a.lr-check-row:hover {
   font-family: var(--mono);
 }
 
-/* Description and comments: one reading scale for authored Markdown. */
 .lr-markdown > :first-child {
   margin-top: 0;
 }
@@ -717,7 +761,6 @@ a.lr-check-row:hover {
 .lr-markdown summary::-webkit-details-marker {
   display: none;
 }
-/* The product's chevron instead of the native disclosure triangle. */
 .lr-markdown summary::before {
   content: "";
   flex: none;
@@ -734,7 +777,6 @@ a.lr-check-row:hover {
 .lr-markdown details[open] > summary {
   margin-bottom: 8px;
 }
-/* A task's checkbox stands where its bullet would. */
 .lr-markdown .contains-task-list {
   padding-inline-start: 2px;
   list-style: none;
@@ -744,7 +786,6 @@ a.lr-check-row:hover {
   vertical-align: -1.5px;
 }
 
-/* Authored images are evidence: framed, readable, captioned by their description. */
 .lr-image {
   display: block;
   max-width: 100%;
@@ -763,7 +804,6 @@ a.lr-check-row:hover {
   max-height: 640px;
   border-radius: 10px;
   background: var(--card);
-  /* Screenshots often match the page; a hairline keeps their edge. */
   outline: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
   outline-offset: -1px;
 }
@@ -785,7 +825,6 @@ a.lr-check-row:hover {
   color: var(--text);
 }
 
-/* Changed files: one list, each row opening its diff. */
 .lr-file-list {
   overflow: clip;
   border: 1px solid var(--border);
@@ -797,7 +836,6 @@ a.lr-check-row:hover {
 }
 .lr-file > summary {
   position: sticky;
-  /* Under the section bar while its diff scrolls. */
   top: calc(var(--lr-nav-height) - var(--lr-content-padding, 24px));
   z-index: 1;
   display: flex;
@@ -903,7 +941,6 @@ a.lr-check-row:hover {
   padding-inline-end: 16px;
   white-space: pre;
 }
-/* Numbers come from an attribute, so selecting and copying yields the patch itself. */
 .lr-diff-line::before {
   content: attr(data-line);
   display: inline-block;
@@ -931,7 +968,6 @@ a.lr-check-row:hover {
   margin-top: 0;
 }
 
-/* Discussion: a thread, not a stack of boxes. */
 .lr-comment {
   position: relative;
   padding-bottom: 28px;
@@ -939,7 +975,6 @@ a.lr-check-row:hover {
 .lr-comment:last-of-type {
   padding-bottom: 0;
 }
-/* The thread line joins one author to the next. */
 .lr-comment:not(:last-of-type)::before {
   content: "";
   position: absolute;
@@ -1033,7 +1068,6 @@ a.lr-check-row:hover {
   border-radius: 0;
 }
 
-/* Section states keep their heading; only the body waits. */
 .lr-section-status {
   display: flex;
   flex-wrap: wrap;
@@ -1052,7 +1086,6 @@ a.lr-check-row:hover {
   background: var(--border);
   animation: lr-loading-pulse 1.8s ease-in-out infinite;
 }
-/* A row per expected file, with the weight of a name and its totals. */
 .lr-section-skeleton > span:not(.sr-only) {
   display: flex;
   align-items: center;
@@ -1075,11 +1108,9 @@ a.lr-check-row:hover {
 .lr-section-skeleton > span:not(.sr-only)::after {
   width: 44px;
 }
-/* File diffs wait for the reader to arrive; nothing is in flight yet. */
 .lr-section-skeleton--waiting {
   animation: none;
 }
-/* Comments have no rows to count: two quiet author lines stand in. */
 .lr-comments .lr-section-skeleton {
   gap: 18px;
   border: 0;
@@ -1118,7 +1149,6 @@ a.lr-check-row:hover {
   .lr-comment:not(:last-of-type)::before {
     display: none;
   }
-  /* A narrow row stacks the directory under its name instead of dropping it. */
   .lr-file > summary,
   .lr-files .lr-section-skeleton > span:not(.sr-only) {
     height: auto;

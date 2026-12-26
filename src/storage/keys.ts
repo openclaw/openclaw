@@ -1,4 +1,3 @@
-/** Object keys stay portable across local filesystems and object stores. */
 export function validateStorageKey(key: string): void {
   if (
     Buffer.byteLength(key) > 512 ||

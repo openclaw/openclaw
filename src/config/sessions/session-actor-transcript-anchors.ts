@@ -8,6 +8,7 @@ import {
   runWithSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import {
   sameTranscriptEntryAnchor,
@@ -15,12 +16,10 @@ import {
 } from "./transcript-entry-anchor.js";
 
 type TranscriptTail = {
-  /** Complete committed suffix, in raw sequence order, through this actor's current watermark. */
   events: readonly { rawSeq: number; event: unknown }[];
   coveredAfterSeq: number;
 };
 
-/** Project only facts held by the current actor; unsupported history selections stay with its reader. */
 export function readSessionActorTranscriptAnchors(
   hot: SessionActorHotState,
   scope: { agentId: string; path: string; sessionId: string },
@@ -29,6 +28,7 @@ export function readSessionActorTranscriptAnchors(
   residentAnchors?: readonly TranscriptEntryAnchor[],
 ): SessionTranscriptAnchorFacts | undefined {
   if (
+    selection.inheritedMessage !== undefined ||
     selection.includeHeader ||
     selection.includeMetadata ||
     selection.activePathEntryId !== undefined
@@ -37,7 +37,6 @@ export function readSessionActorTranscriptAnchors(
   }
   const complete = hot.transcript.anchorsState === "resident";
   const anchors = complete ? hot.transcript.anchors : (residentAnchors ?? []);
-  // A bounded positive-fact window cannot certify that an evicted entry is absent.
   if (
     !complete &&
     selection.entryIds.some((entryId) => !anchors.some((anchor) => anchor.entryId === entryId))
@@ -70,18 +69,10 @@ export function readSessionActorTranscriptAnchors(
   }
   const replay = selection.replayValidation;
   if (replay) {
-    // An absent entry alone cannot establish that the durable transcript is also absent.
     if (!current && replay.allowInitial) {
       return undefined;
     }
-    if (
-      !current ||
-      current.sessionId !== scope.sessionId ||
-      (replay.expectedLifecycleRevision !== undefined &&
-        current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-      (replay.expectedWriterRunId !== undefined &&
-        current.activeWriterRunId !== replay.expectedWriterRunId)
-    ) {
+    if (!transcriptWriteScopeIsCurrent(current, scope.sessionId, replay)) {
       throw new SessionTranscriptWriterClaimReboundError();
     }
   }
@@ -142,7 +133,6 @@ export function readSessionActorTranscriptAnchors(
       version.updatedAt !== context.version?.updatedAt
     ) {
       if (!replay) {
-        // Prefix validation needs historical navigation that the hot projection does not retain.
         return undefined;
       }
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
@@ -187,7 +177,6 @@ export function readSessionActorTranscriptAnchors(
     selection.includeMessagesForRunId !== undefined &&
     rows.some(({ event }) => asOptionalRecord(event)?.type === "reset")
   ) {
-    // A reset can hide earlier messages while retaining their active anchors.
     return undefined;
   }
   const requested = new Map<string, TranscriptEntryAnchor | undefined>(

@@ -1,14 +1,11 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createTestDraft } from "./draft-controller.test-support.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 it.each(["last-used", "configured"] as const)(
   "publishing %s model defaults does not restart pending folder validation",
@@ -41,12 +38,7 @@ it.each(["last-used", "configured"] as const)(
     controller.synchronizeSelections();
     expect(directoryReads).toBe(1);
     expect(controller.place.folderSubmissionBlocked()).toBe(true);
-    listing.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "ENOENT: remembered folder is gone",
-      }),
-    );
+    listing.reject(gatewayRequestError("INVALID_REQUEST", "ENOENT: remembered folder is gone"));
     await listing.promise.catch(() => undefined);
     await Promise.resolve();
     expect(controller.place.folderSubmissionBlocked()).toBe(false);

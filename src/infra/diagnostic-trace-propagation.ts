@@ -1,16 +1,22 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   formatDiagnosticTraceparent,
+  freezeDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  isValidDiagnosticTraceFlags,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
+type PropagatedTraceContext = DiagnosticTraceContext & { readonly exportEligible?: boolean };
+
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
-  /** Selects events that need synchronous exporter preparation. */
+  postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
-  /** Prepares exporter-owned state before an outbound caller can resolve it. */
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
-  /** Translates a diagnostic correlation context to an exporter-owned context. */
-  resolveTraceContext: (traceContext: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
+  resolveTraceContext: (
+    traceContext: DiagnosticTraceContext,
+    purpose?: "postgres",
+  ) => PropagatedTraceContext | undefined;
 }>;
 
 type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBridge<
@@ -37,7 +43,6 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
-/** Whether an exporter needs events prepared before their queued delivery. */
 export function hasDiagnosticTracePropagationConsumer(): boolean {
   return tracePropagationState.activeBridge?.prepareEvent !== undefined;
 }
@@ -46,8 +51,6 @@ export function registerDiagnosticTracePropagationBridge(
   bridge: DiagnosticTracePropagationBridge<never, never>,
 ): () => void {
   const state = tracePropagationState;
-  // The global registry crosses preloaded and plugin-owned SDK copies. Erase
-  // event types only inside that registry; callers keep the exact typed seam.
   const registered = bridge as unknown as RegisteredDiagnosticTracePropagationBridge;
   if (!state.bridges.has(registered)) {
     state.bridges.add(registered);
@@ -97,27 +100,67 @@ export function prepareDiagnosticTracePropagation(
   }
 }
 
-/** Formats the exporter-owned context when one is active, suppressing unresolved identities. */
+function resolveExportedTraceContext(
+  bridge: RegisteredDiagnosticTracePropagationBridge,
+  traceContext: DiagnosticTraceContext,
+  purpose?: "postgres",
+): PropagatedTraceContext | undefined {
+  try {
+    return bridge.resolveTraceContext(traceContext, purpose);
+  } catch (error) {
+    console.error(`[diagnostic-trace-propagation] resolve error: ${String(error)}`);
+    return undefined;
+  }
+}
+
+export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  const active = getActiveDiagnosticTraceContext();
+  if (!bridge || !active) {
+    return undefined;
+  }
+  const exported = resolveExportedTraceContext(bridge, active);
+  return exported && freezeDiagnosticTraceContext(exported);
+}
+
 export function formatPropagatedDiagnosticTraceparent(
   traceContext: DiagnosticTraceContext | undefined,
+  options?: { requireSampledExport: boolean },
 ): string | undefined {
   if (!traceContext) {
     return undefined;
   }
   const bridge = tracePropagationState.activeBridge;
   if (!bridge) {
-    return formatDiagnosticTraceparent(traceContext);
+    return options?.requireSampledExport ? undefined : formatDiagnosticTraceparent(traceContext);
   }
-  let propagated: DiagnosticTraceContext | undefined;
-  try {
-    propagated = bridge.resolveTraceContext(traceContext);
-  } catch (error) {
-    // An active exporter owns propagation. Falling back to diagnostic ids here
-    // would name a parent span that the exporter never created.
-    console.error(`[diagnostic-trace-propagation] resolve error: ${String(error)}`);
-    return undefined;
+  const propagated = resolveExportedTraceContext(bridge, traceContext);
+  if (options?.requireSampledExport) {
+    const flags = propagated?.traceFlags;
+    if (
+      propagated?.exportEligible !== true ||
+      !isValidDiagnosticTraceFlags(flags) ||
+      (Number.parseInt(flags, 16) & 1) === 0
+    ) {
+      return undefined;
+    }
   }
   return formatDiagnosticTraceparent(propagated);
+}
+
+export type PostgresTrace = { traceparent: string; comment: boolean };
+
+export function capturePostgresTrace(trace: DiagnosticTraceContext): PostgresTrace | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  if (!bridge) {
+    return undefined;
+  }
+  const traceparent = formatDiagnosticTraceparent(
+    resolveExportedTraceContext(bridge, trace, "postgres"),
+  );
+  return traceparent && (Number.parseInt(traceparent.slice(-2), 16) & 1) !== 0
+    ? { traceparent, comment: bridge.postgresTraceComment === true }
+    : undefined;
 }
 
 export function resetDiagnosticTracePropagationForTest(): void {

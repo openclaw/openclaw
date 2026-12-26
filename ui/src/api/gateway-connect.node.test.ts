@@ -1,13 +1,23 @@
 /** @vitest-environment node */
 import { webcrypto } from "node:crypto";
 import {
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   GATEWAY_CLIENT_CAPS,
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
 } from "@openclaw/gateway-client/browser";
 import { describe, expect, it, vi } from "vitest";
 import * as nodes from "../lib/nodes/index.ts";
-import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import {
+  gatewayErrorFrame,
+  gatewayEventFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
+import {
+  challengeConnect,
+  startConnect,
+  useHandshakeHarness,
+} from "./gateway-handshake.test-support.ts";
 import { getLatestWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
 import type { GatewayBrowserClient } from "./gateway.ts";
 
@@ -26,17 +36,230 @@ async function acceptConnect(
   { ws, connectFrame }: Awaited<ReturnType<typeof startConnect>>,
   auth: { role: string; scopes: string[] },
 ) {
-  ws.emitMessage({
-    type: "res",
-    id: connectFrame.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION, auth },
-  });
+  ws.emitMessage(
+    gatewaySuccessFrame(connectFrame.id, { type: "hello-ok", protocol: PROTOCOL_VERSION, auth }),
+  );
   await vi.advanceTimersByTimeAsync(0);
 }
 
 describe("GatewayBrowserClient shared-auth handshake", () => {
   let client: GatewayBrowserClient;
+
+  it("publishes a cold hello and releases held requests while catalog code is still loading", async () => {
+    const loading = Promise.withResolvers<void>();
+    vi.doMock("./gateway-hello-feature-catalog.ts", async (original) => {
+      await loading.promise;
+      return original();
+    });
+    try {
+      const onHello = vi.fn(() => getLatestWebSocket().sent.length);
+      client = createClient({ onHello });
+      const first = await startConnect(client);
+      const held = client.request("sessions.list").catch(() => undefined);
+      first.ws.emitMessage(
+        gatewaySuccessFrame(first.connectFrame.id, {
+          type: "hello-ok",
+          protocol: PROTOCOL_VERSION,
+          features: { methods: ["sessions.list"], events: [], catalogRevision: "a".repeat(43) },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onHello).toHaveReturnedWith(1);
+      expect(first.ws.sent.map((frame) => JSON.parse(frame).method)).toEqual([
+        "connect",
+        "sessions.list",
+      ]);
+      first.ws.emitClose(1006, "disconnected");
+      await held;
+      await vi.advanceTimersByTimeAsync(2_000);
+      const legacy = await challengeConnect(client, "legacy-while-loading");
+      await acceptConnect(legacy, { role: "operator", scopes: [] });
+      expect(onHello).toHaveBeenCalledTimes(2);
+      loading.resolve();
+      await vi.dynamicImportSettled();
+      legacy.ws.emitClose(1006, "disconnected");
+      await vi.advanceTimersByTimeAsync(2_000);
+      const next = await challengeConnect(client, "after-legacy");
+      expect(
+        next.connectFrame.params.caps?.filter((cap) => cap.startsWith("hello-feature-catalog-v1")),
+      ).toEqual(["hello-feature-catalog-v1"]);
+    } finally {
+      loading.resolve();
+      vi.doUnmock("./gateway-hello-feature-catalog.ts");
+    }
+  });
+
+  it("retries an unusable compact hello without negotiation after the catalog import failed", async () => {
+    // mock-isolation: The catalog import itself must fail before any exports are available.
+    vi.doMock("./gateway-hello-feature-catalog.ts", () => {
+      throw new Error("catalog chunk unavailable");
+    });
+    try {
+      const onHello = vi.fn();
+      client = createClient({ onHello });
+      const first = await startConnect(client);
+      const cap = "hello-feature-catalog-v1";
+      expect(first.connectFrame.params.caps).toContain(cap);
+      await vi.dynamicImportSettled();
+      first.ws.emitMessage(
+        gatewaySuccessFrame(first.connectFrame.id, {
+          type: "hello-ok",
+          protocol: PROTOCOL_VERSION,
+          features: {
+            methods: [],
+            events: [],
+            catalogRevision: "a".repeat(43),
+            catalogUnchanged: true,
+          },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onHello).not.toHaveBeenCalled();
+      first.ws.emitClose(4008, "connect failed");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(wsInstances).toHaveLength(2);
+      const next = await challengeConnect(client, "full-retry");
+      expect(next.connectFrame.params.caps?.filter((value) => value.startsWith(cap))).toEqual([]);
+      await acceptConnect(next, { role: "operator", scopes: ["operator.read"] });
+      expect(onHello).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("./gateway-hello-feature-catalog.ts");
+    }
+  });
+
+  it("retires live hello before native cancellation starts a replacement", async () => {
+    const observed = vi.fn();
+    client = createClient({
+      onConnecting: () => observed(client.hello, client.auth),
+      nativeConnectAuth: async ({ nonce, signedAt, signal }) => {
+        signal?.addEventListener("abort", () => client.start(), { once: true });
+        return {
+          client: { id: "openclaw-macos", mode: "ui", platform: "darwin", version: "test" },
+          scopes: ["operator.read"],
+          auth: { deviceToken: "native-device-token" },
+          device: { id: "native-device", publicKey: "test", signature: "test", nonce, signedAt },
+        };
+      },
+    });
+    const first = await startConnect(client);
+    await acceptConnect(first, { role: "operator", scopes: ["operator.read"] });
+    expect(client.auth).not.toBeNull();
+    first.ws.emitClose(1006, "disconnected");
+    expect(observed).toHaveBeenCalledTimes(2);
+    expect(observed).toHaveBeenLastCalledWith(null, null);
+  });
+
+  it("restores a compact catalog before onHello and retries a bad acknowledgment without opting in", async () => {
+    const cap = "hello-feature-catalog-v1";
+    const revision = "a".repeat(43);
+    const features = { methods: ["chat.history"], events: ["chat"], catalogRevision: revision };
+    const onHello = vi.fn();
+    const onClose = vi.fn();
+    client = createClient({ onHello, onClose });
+    type Connection = Awaited<ReturnType<typeof startConnect>>;
+    const auth = { role: "operator", scopes: ["operator.read"] };
+    const reply = async (
+      connection: Connection,
+      catalog: NonNullable<GatewayBrowserClient["hello"]>["features"],
+      maxPayload: number,
+    ) => {
+      connection.ws.emitMessage(
+        gatewaySuccessFrame(connection.connectFrame.id, {
+          type: "hello-ok",
+          protocol: PROTOCOL_VERSION,
+          auth,
+          features: catalog,
+          snapshot: { authMode: "token" },
+          policy: { maxPayload },
+        }),
+      );
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const reconnect = async (nonce: string) => {
+      await vi.advanceTimersByTimeAsync(2_000);
+      return challengeConnect(client, nonce);
+    };
+    await import("./gateway-hello-feature-catalog.ts");
+    const first = await startConnect(client);
+    expect(first.connectFrame.params.caps).toContain(cap);
+    await reply(first, features, 100);
+    first.ws.emitClose(1006, "disconnected");
+
+    const compact = {
+      methods: [],
+      events: [],
+      catalogUnchanged: true as const,
+      catalogRevision: revision,
+    };
+    const second = await reconnect("catalog-match");
+    expect(second.connectFrame.params.caps).toContain(`${cap}:${revision}`);
+    await reply(second, compact, 200);
+    expect(onHello).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        features,
+        auth,
+        snapshot: { authMode: "token" },
+        policy: { maxPayload: 200 },
+      }),
+    );
+    expect(client.hello?.features).toEqual(features);
+    second.ws.emitClose(1006, "disconnected");
+
+    const third = await reconnect("catalog-mismatch");
+    expect(third.connectFrame.params.caps).toContain(`${cap}:${revision}`);
+    await reply(third, { ...compact, catalogRevision: "b".repeat(43) }, 300);
+    expect(onHello).toHaveBeenCalledTimes(2);
+    expect(client.hello).toBeNull();
+    expect(third.ws.readyState).toBe(3);
+    third.ws.emitClose(4008, "connect failed");
+    expect(onClose).toHaveBeenLastCalledWith(expect.objectContaining({ willRetry: true }));
+
+    const fourth = await reconnect("catalog-legacy-fallback");
+    expect(fourth.connectFrame.params.caps?.filter((item) => item.startsWith(cap))).toEqual([]);
+    const legacy = { methods: ["sessions.list"], events: ["tick"] };
+    await reply(fourth, legacy, 400);
+    expect(onHello).toHaveBeenCalledTimes(3);
+    expect(client.hello?.features).toEqual(legacy);
+    fourth.ws.emitClose(1006, "disconnected");
+    const fifth = await reconnect("catalog-remains-disabled");
+    expect(fifth.connectFrame.params.caps?.filter((item) => item.startsWith(cap))).toEqual([]);
+    await reply(fifth, compact, 500);
+    expect(fifth.ws.readyState).toBe(3);
+    fifth.ws.emitClose(4008, "Gateway omitted an unrequested hello catalog");
+    expect(onClose).toHaveBeenLastCalledWith(expect.objectContaining({ willRetry: false }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wsInstances).toHaveLength(5);
+  });
+
+  it("retries after an error-only opening when native close throws", async () => {
+    const onClose = vi.fn();
+    const onReconnectScheduled = vi.fn();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    client = createClient({ onClose, onReconnectScheduled });
+    client.start();
+    const ws = getLatestWebSocket();
+    const close = vi.spyOn(ws, "close").mockImplementationOnce(() => {
+      throw new Error("native close failed");
+    });
+    for (const handler of ws.handlers.error) {
+      handler();
+    }
+
+    try {
+      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+    } finally {
+      close.mockRestore();
+    }
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onReconnectScheduled).toHaveBeenCalledExactlyOnceWith(800);
+    await vi.advanceTimersByTimeAsync(799);
+    expect(wsInstances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ["access-record-inactive", false],
@@ -85,16 +308,13 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       createClient({ token: "shared-auth-token" }),
     );
 
-    ws1.emitMessage({
-      type: "res",
-      id: connect.id,
-      ok: false,
-      error: {
+    ws1.emitMessage(
+      gatewayErrorFrame(connect.id, {
         code: "INVALID_REQUEST",
         message: "Versions differ",
         details,
-      },
-    });
+      }),
+    );
     await vi.waitFor(() => expect(ws1.readyState).toBe(3), { interval: 1, timeout: 50 });
     ws1.emitClose(4008, "connect failed");
 
@@ -146,8 +366,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(client.auth).toBeNull();
   });
 
-  it.each(["rejected", "expired"])(
-    "waits on the exact pairing request and stops reconnecting when %s",
+  it.each(["rejected", "expired", "silent"])(
+    "waits on the exact pairing request and handles a %s waiter",
     async (decision) => {
       vi.stubGlobal("crypto", webcrypto);
       const key = Buffer.alloc(32).toString("base64url");
@@ -162,11 +382,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const { ws, connectFrame } = await startConnect(client);
       const deviceId = connectFrame.params.device?.id;
       expect(deviceId).toBe("waiting-browser");
-      ws.emitMessage({
-        type: "res",
-        id: connectFrame.id,
-        ok: false,
-        error: {
+      ws.emitMessage(
+        gatewayErrorFrame(connectFrame.id, {
           code: "NOT_PAIRED",
           message: "pairing required",
           details: {
@@ -174,21 +391,37 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
             requestId: "request-first",
             deviceId,
             waitForResolution: true,
+            ...(decision !== "expired" ? { tickIntervalMs: 30_000 } : {}),
             pauseReconnect: false,
           },
-        },
-      });
-      await vi.advanceTimersByTimeAsync(60_000);
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      if (decision !== "expired") {
+        ws.emitMessage({ type: "event", event: "tick", payload: { ts: Date.now() } });
+      }
+      client.checkInboundSilence(true);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(ws.readyState).toBe(1);
       expect(wsInstances).toHaveLength(1);
       expect(onClose).toHaveBeenLastCalledWith(expect.objectContaining({ willRetry: true }));
 
+      if (decision === "silent") {
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(wsInstances).toHaveLength(2);
+        client.stop();
+        return;
+      }
+
       const resolve = (requestId: string, resolvedDeviceId = deviceId) =>
-        ws.emitMessage({
-          type: "event",
-          event: "device.pair.resolved",
-          payload: { requestId, deviceId: resolvedDeviceId, decision, ts: Date.now() },
-        });
+        ws.emitMessage(
+          gatewayEventFrame("device.pair.resolved", {
+            requestId,
+            deviceId: resolvedDeviceId,
+            decision,
+            ts: Date.now(),
+          }),
+        );
       resolve("another-request");
       resolve("request-first", "another-device");
       expect(ws.readyState).toBe(1);
@@ -234,47 +467,101 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params?.caps).toEqual([
       GATEWAY_CLIENT_CAPS.AGENT_KIND,
       GATEWAY_CLIENT_CAPS.APPROVALS,
-      GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
+      GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE,
+      GATEWAY_CLIENT_CAPS.TEMPLATE_GREETING_PENDING,
+      GATEWAY_CLIENT_CAPS.TEMPLATE_SCRIPTS,
       GATEWAY_CLIENT_CAPS.TERMINAL_OFFSET_SEQ,
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
+      GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
+      "google-live-interactions-webrtc",
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+      "chat-history-compact-delta-v1",
       GATEWAY_CLIENT_CAPS.HELLO_HEALTH_ON_DEMAND,
       GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY,
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,
+      GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER,
       GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
       GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS,
       GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS,
+      GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
       GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS,
       GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS,
       GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL,
       GATEWAY_CLIENT_CAPS.INLINE_WIDGETS,
+      GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
       GATEWAY_CLIENT_CAPS.MODEL_SELECTION_POLICY,
       GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS,
+      GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS,
+      GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME,
+      GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+      GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION,
       GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS,
       GATEWAY_CLIENT_CAPS.UI_COMMANDS,
       GATEWAY_CLIENT_CAPS.ULTRAFAST,
+      GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL,
       GATEWAY_CLIENT_CAPS.USAGE_REFRESHING,
+      GATEWAY_CLIENT_CAPS.HELLO_FEATURE_CATALOG,
     ]);
     expect(connectFrame.params?.scopes).toEqual([...CONTROL_UI_OPERATOR_SCOPES]);
   });
 
+  it("still receives full tool events from a Gateway that ignores the compact opt-in", async () => {
+    const onEvent = vi.fn();
+    const connection = await startConnect(createClient({ onEvent }));
+    expect(connection.connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+    await acceptConnect(connection, { role: "operator", scopes: ["operator.read"] });
+    const frame = {
+      type: "event",
+      event: "agent",
+      seq: 1,
+      payload: {
+        sessionKey: "agent:main:main",
+        stream: "tool",
+        data: { phase: "update", partialResult: { text: "full output" } },
+      },
+    };
+    connection.ws.emitMessage(frame);
+    expect(onEvent).toHaveBeenCalledWith(frame);
+  });
+
+  it("does not advertise compact progress from browser-copilot", async () => {
+    const { connectFrame } = await startConnect(
+      createClient({ clientName: "openclaw-browser-copilot" }),
+    );
+    expect(connectFrame.params.client.id).toBe("openclaw-browser-copilot");
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+  });
+
+  it("keeps compact events but omits inline video in a native dashboard", async () => {
+    Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
+    const { connectFrame } = await startConnect(createClient());
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO);
+  });
+
   it.each(["ios", "android"])(
-    "does not offer agent UI commands from native %s",
+    "does not advertise browser-only capabilities from native %s",
     async (platform) => {
       Object.assign(window, {
         __OPENCLAW_NATIVE_EMBED__: { platform, formFactor: "phone" },
       });
       const { connectFrame } = await startConnect(createClient({ token: "shared-auth-token" }));
 
+      expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+      expect(connectFrame.params.caps).not.toContain(
+        GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
+      );
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_COMMANDS);
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS);
     },
   );
 
-  it("leaves the native-auth capability list unchanged", async () => {
+  it("requests search match lines but not browser roster deltas with native auth", async () => {
     client = createClient({
       url: "ws://127.0.0.1:18789",
       includeSessionMessageBodies: true,
@@ -286,6 +573,9 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       }),
     });
     const { connectFrame } = await startConnect(client);
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL);
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
     expect(connectFrame.params.caps).not.toContain(

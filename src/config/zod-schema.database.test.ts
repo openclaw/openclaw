@@ -51,7 +51,7 @@ describe("database config", () => {
     const hints = buildConfigSchemaCore().uiHints;
     expect(hints["database.postgres.connection"]?.sensitive).toBe(true);
     expect(hints.database?.label).toBe("Database");
-    expect(hints.database?.docsUrl).toBe("https://docs.openclaw.ai/reference/database-engines");
+    expect(hints.database?.docsUrl).toBe("https://docs.openclaw.ai/gateway/postgresql");
   });
 
   it.each([

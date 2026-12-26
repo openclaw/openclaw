@@ -24,6 +24,7 @@ import type {
   PluginManifestCapabilityProviderMetadata,
   PluginManifestCapabilityProviderModeConfigSignal,
   PluginManifestCatalog,
+  PluginManifestConfigArgvPath,
   PluginManifestConfigContracts,
   PluginManifestConfigLiteral,
   PluginManifestContracts,
@@ -34,6 +35,7 @@ import type {
   PluginManifestProviderAuthChoice,
   PluginManifestProviderBaseUrlGuard,
   PluginManifestProviderEndpoint,
+  PluginManifestRecipe,
   PluginManifestSecretInputContracts,
   PluginManifestSecretInputPath,
   PluginManifestToolMetadata,
@@ -55,7 +57,6 @@ export function isPluginManifestOnboardingScope(
   return value === "text-inference" || value === "image-generation" || value === "music-generation";
 }
 
-// Accept only bounded declarative facts; unknown or malformed fields never enter tool guidance.
 function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabilities | undefined {
   if (
     !isRecord(value) ||
@@ -71,7 +72,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   const capabilities: DecisionProviderCapabilities = {
     questionTypes: [...new Set<"boolean" | "choice" | "score">(value.questionTypes)],
   };
-  // Limits are provider facts, not host admission overrides.
   for (const key of [
     "maxQuestions",
     "maxChoiceAlternatives",
@@ -98,7 +98,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   return capabilities;
 }
 
-/** Normalize provider-owned model descriptors without importing provider code. */
 export function normalizeManifestDecisionModels(
   value: unknown,
   providers: readonly string[] | undefined,
@@ -152,7 +151,6 @@ export function normalizeManifestProviderEndpoints(
   });
 }
 
-/** Endpoint restrictions constrain a provider alias without changing stored credential identity. */
 export function normalizeManifestProviderAuthAliases(
   value: unknown,
 ): PluginManifest["providerAuthAliases"] {
@@ -424,12 +422,19 @@ export function normalizePluginToolMetadata(
   return normalizeNamedMetadataRecord(value, (rawMetadata) => {
     const providerMetadata = normalizeCapabilityProviderMetadataEntry(rawMetadata);
     const profiles = normalizeTrimmedStringList(rawMetadata.profiles).filter(isPluginToolProfile);
+    const policyOperations = normalizeOptionalTrimmedStringList(rawMetadata.policyOperations);
+    const readOnlyActions = normalizeOptionalTrimmedStringList(rawMetadata.readOnlyActions);
     const metadata = {
       ...providerMetadata,
       ...(rawMetadata.optional === true ? { optional: true } : {}),
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(rawMetadata.loading === "always" || rawMetadata.loading === "deferred"
+        ? { loading: rawMetadata.loading }
+        : {}),
+      ...(policyOperations?.length ? { policyOperations } : {}),
+      ...(readOnlyActions ? { readOnlyActions } : {}),
     } satisfies PluginManifestToolMetadata;
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   });
@@ -476,6 +481,25 @@ export function normalizeManifestConfigContracts(
   if (!isRecord(value)) {
     return undefined;
   }
+  const argvPaths: PluginManifestConfigArgvPath[] = [];
+  const seenArgvPaths = new Set<string>();
+  for (const entry of Array.isArray(value.argvPaths) ? value.argvPaths : []) {
+    const record = isRecord(entry) ? entry : undefined;
+    const path = normalizeOptionalString(typeof entry === "string" ? entry : record?.path);
+    if (!path || (typeof entry !== "string" && record?.normalization !== "trim-drop-empty")) {
+      continue;
+    }
+    const parts = path.split(".");
+    if (
+      parts.at(-1) !== "args" ||
+      parts.some((part) => !part || part.trim() !== part || isBlockedObjectKey(part)) ||
+      seenArgvPaths.has(path)
+    ) {
+      continue;
+    }
+    seenArgvPaths.add(path);
+    argvPaths.push(typeof entry === "string" ? path : { path, normalization: "trim-drop-empty" });
+  }
   const compatibilityMigrationPaths = normalizeTrimmedStringList(value.compatibilityMigrationPaths);
   const compatibilityRuntimePaths = normalizeTrimmedStringList(value.compatibilityRuntimePaths);
   const rawSecretInputs = isRecord(value.secretInputs) ? value.secretInputs : undefined;
@@ -515,6 +539,7 @@ export function normalizeManifestConfigContracts(
       } satisfies PluginManifestSecretInputContracts)
     : undefined;
   const configContracts = {
+    ...(argvPaths.length > 0 ? { argvPaths } : {}),
     ...(compatibilityMigrationPaths.length > 0 ? { compatibilityMigrationPaths } : {}),
     ...(compatibilityRuntimePaths.length > 0 ? { compatibilityRuntimePaths } : {}),
     ...(dangerousFlags ? { dangerousFlags } : {}),
@@ -523,7 +548,63 @@ export function normalizeManifestConfigContracts(
   return Object.keys(configContracts).length > 0 ? configContracts : undefined;
 }
 
-/** Only fresh field projections belong here; never mutate the authored manifest. */
+const MAX_RECIPES = 16;
+const MAX_SPEC_LENGTH = 16_384;
+const RECIPE_KIND = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+const RECIPE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function isRecipeSpec(spec: unknown): spec is PluginManifestRecipe["spec"] {
+  if (!isRecord(spec)) {
+    return false;
+  }
+  try {
+    let finite = true;
+    const encoded = JSON.stringify(spec, (_key, item: unknown) => {
+      if (typeof item === "number" && !Number.isFinite(item)) {
+        finite = false;
+      }
+      return item;
+    });
+    return finite && encoded.length <= MAX_SPEC_LENGTH;
+  } catch {
+    return false;
+  }
+}
+
+export function validatePluginManifestRecipes(
+  value: unknown,
+): { ok: true; recipes?: PluginManifestRecipe[] } | { ok: false; error: string } {
+  if (value === undefined) {
+    return { ok: true };
+  }
+  if (!Array.isArray(value) || value.length > MAX_RECIPES) {
+    return { ok: false, error: `must be an array of at most ${MAX_RECIPES} entries` };
+  }
+  const recipes: PluginManifestRecipe[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const { kind, version, id, spec } = isRecord(entry) ? entry : {};
+    if (typeof kind !== "string" || kind.length > 64 || !RECIPE_KIND.test(kind)) {
+      return { ok: false, error: "kind must be a dotted lowercase name" };
+    }
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+      return { ok: false, error: "version must be a positive integer" };
+    }
+    if (typeof id !== "string" || !RECIPE_ID.test(id) || seen.has(`${kind} ${id}`)) {
+      return { ok: false, error: "id must be a short lowercase id, unique within its kind" };
+    }
+    if (!isRecipeSpec(spec)) {
+      return {
+        ok: false,
+        error: `spec must be an object of at most ${MAX_SPEC_LENGTH} characters with finite numbers`,
+      };
+    }
+    seen.add(`${kind} ${id}`);
+    recipes.push({ kind, version, id, spec });
+  }
+  return { ok: true, recipes };
+}
+
 export function optionalManifestFields<T extends object>(fields: T): T | undefined {
   omitUndefinedFields(fields);
   return Object.keys(fields).length > 0 ? fields : undefined;

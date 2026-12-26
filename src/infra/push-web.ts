@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import https from "node:https";
+import type { LookupFunction } from "node:net";
 import path from "node:path";
 import { expectDefined, normalizeOptionalString } from "@openclaw/normalization-core";
 import {
@@ -10,6 +12,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { shouldUseEnvHttpProxyForUrl } from "./net/proxy-env.js";
+import {
+  assertHostnameAllowedWithPolicy,
+  resolvePinnedHostnameWithPolicy,
+  SsrFBlockedError,
+  type SsrFPolicy,
+} from "./net/ssrf.js";
 import { pathMayExistSync } from "./path-existence.js";
 import {
   WebPushSubscriptionBindingError,
@@ -20,8 +29,6 @@ import {
   insertVapidKeyPairIfAbsent,
   isValidWebPushEndpoint,
   isValidWebPushKey,
-  listWebPushSubscriptions,
-  withWebPushSubscriptions,
   readPersistedVapidKeyPair,
   upsertWebPushSubscription,
   setWebPushSubscriptionPreferences,
@@ -31,7 +38,7 @@ import {
   type WebPushMutationGuard,
 } from "./push-web-store.js";
 
-type WebPushSendResult = {
+export type WebPushSendResult = {
   ok: boolean;
   subscriptionId: string;
   statusCode?: number;
@@ -57,6 +64,7 @@ export {
 };
 export type { BoundWebPushSubscription } from "./push-web-store.js";
 export {
+  getWebPushEventBindings,
   deleteWebPushApprovalDeliveryTargets,
   listTerminalWebPushApprovalDeliveryIds,
   listWebPushApprovalDeliveryTargets,
@@ -69,9 +77,33 @@ const loadWebPushRuntime = createLazyRuntimeModule(() =>
   import("web-push").then((mod: WebPushRuntimeModule) => mod.default ?? mod),
 );
 
-// Production callers run under the Gateway's lifetime state/config lock. Doctor must
-// acquire those same locks before claiming legacy files, so this check remains stable
-// through the following SQLite operation or asynchronous delivery fan-out.
+const WEB_PUSH_ENDPOINT_POLICY: SsrFPolicy = { allowRfc2544BenchmarkRange: true };
+
+const WEB_PUSH_ENDPOINT_HOST = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/u;
+
+function assertWebPushEndpointAllowed(endpoint: string): void {
+  const { hostname } = new URL(endpoint);
+  if (!WEB_PUSH_ENDPOINT_HOST.test(hostname)) {
+    throw new SsrFBlockedError(`Invalid push endpoint host: ${hostname}`);
+  }
+  assertHostnameAllowedWithPolicy(hostname, WEB_PUSH_ENDPOINT_POLICY);
+}
+
+const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
+  void resolvePinnedHostnameWithPolicy(hostname, { policy: WEB_PUSH_ENDPOINT_POLICY }).then(
+    (pinned) => pinned.lookup(pinned.hostname, options, callback),
+    (error: unknown) => {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      if (extractErrorCode(failure) && !failure.message.includes(hostname)) {
+        failure.message = `${failure.message} ${hostname}`;
+      }
+      callback(failure, "", 4);
+    },
+  );
+};
+
+const webPushEndpointAgent = new https.Agent({ keepAlive: true, lookup: lookupWebPushEndpoint });
+
 function assertLegacyWebPushMigrationComplete(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();
   const pendingLegacyPath = LEGACY_WEB_PUSH_PATHS.find((relativePath) => {
@@ -88,8 +120,6 @@ function assertLegacyWebPushMigrationComplete(baseDir?: string): void {
 export async function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair> {
   assertLegacyWebPushMigrationComplete(baseDir);
 
-  // Env vars take precedence — allows operators to share a stable VAPID
-  // identity across multiple gateway instances.
   const envPublic = normalizeOptionalString(process.env.OPENCLAW_VAPID_PUBLIC_KEY);
   const envPrivate = normalizeOptionalString(process.env.OPENCLAW_VAPID_PRIVATE_KEY);
   if (envPublic && envPrivate) {
@@ -105,8 +135,6 @@ export async function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair> 
     return { ...existing, subject: resolveVapidSubjectFromEnv() };
   }
 
-  // Generation can race across gateway processes. SQLite selects one durable
-  // identity, then every contender returns that committed keypair.
   const webPush = await loadWebPushRuntime();
   const keys = webPush.generateVAPIDKeys();
   const pair = await insertVapidKeyPairIfAbsent({
@@ -141,6 +169,7 @@ export async function registerWebPushSubscription(
   if (!isValidWebPushEndpoint(endpoint)) {
     throw new Error("invalid push subscription endpoint: must be an HTTPS URL under 2048 chars");
   }
+  assertWebPushEndpointAllowed(endpoint);
   if (!isValidWebPushKey(keys.p256dh) || !isValidWebPushKey(keys.auth)) {
     throw new Error("invalid push subscription keys: must be non-empty strings under 512 chars");
   }
@@ -188,7 +217,6 @@ type PreparedWebPushNotificationParams = {
   deliveryOptions?: WebPushDeliveryOptions;
 };
 
-/** Prepares transport state so callers can perform final authorization immediately before send. */
 export async function prepareWebPushNotificationSender(
   baseDir?: string,
 ): Promise<(params: PreparedWebPushNotificationParams) => Promise<WebPushSendResult[]>> {
@@ -212,14 +240,12 @@ export async function prepareWebPushNotificationSender(
         };
 
         try {
+          assertWebPushEndpointAllowed(subscription.endpoint);
           let encodedPayload = JSON.stringify(payload);
-          // RFC 8291 leaves 3993 plaintext bytes within the mandatory 4096-byte push limit.
-          // Preserve the notification itself when an optional image would exceed that budget.
           if (payload.icon && Buffer.byteLength(encodedPayload) > 3_993) {
             const { icon: _icon, ...withoutIcon } = payload;
             encodedPayload = JSON.stringify(withoutIcon);
           }
-          // Refresh hourly, with 11–12 hours remaining for push-service clock skew.
           const expiration = (Math.floor(Date.now() / 3_600_000) + 12) * 3_600;
           const audience = new URL(subscription.endpoint).origin;
           const cacheKey = JSON.stringify([audience, vapidKeys, expiration]);
@@ -233,7 +259,6 @@ export async function prepareWebPushNotificationSender(
               "aes128gcm",
               expiration,
             );
-            // Bound identities, origins and expired buckets without a maintenance timer.
             if (vapidHeaders.size >= 64) {
               vapidHeaders.delete(
                 expectDefined(vapidHeaders.keys().next().value, "VAPID cache key"),
@@ -241,9 +266,13 @@ export async function prepareWebPushNotificationSender(
             }
             vapidHeaders.set(cacheKey, headers);
           }
+          const agent = shouldUseEnvHttpProxyForUrl(subscription.endpoint)
+            ? undefined
+            : webPushEndpointAgent;
           const result = await webPush.sendNotification(pushSubscription, encodedPayload, {
             ...deliveryOptions,
             headers,
+            ...(agent ? { agent } : {}),
           });
           return {
             ok: true,
@@ -262,7 +291,6 @@ export async function prepareWebPushNotificationSender(
             error: message,
             errorName: readErrorName(err),
             errorCode: extractErrorCode(err),
-            responseBody: typeof failure?.body === "string" ? failure.body : undefined,
             retry: false,
             subscriptionAction: statusCode === 404 || statusCode === 410 ? "prune" : "retain",
           });
@@ -276,7 +304,6 @@ export async function prepareWebPushNotificationSender(
       }),
     );
 
-    // Clean up expired subscriptions (HTTP 410 Gone or 404 Not Found) per Web Push spec.
     const expiredSubscriptions = mapped.flatMap((result, i) =>
       !result.ok && (result.statusCode === 410 || result.statusCode === 404)
         ? [expectDefined(subscriptions[i], "push web sub")]
@@ -292,7 +319,6 @@ export async function prepareWebPushNotificationSender(
           stateDir: baseDir,
         });
       } catch (error) {
-        // Keep completed results: retrying this batch would duplicate successful sends.
         log.warn("Web Push expired subscription cleanup failed", {
           subscriptionId: subscription.subscriptionId,
           endpointHost: new URL(subscription.endpoint).host,
@@ -306,26 +332,4 @@ export async function prepareWebPushNotificationSender(
 
     return mapped;
   };
-}
-
-export async function broadcastWebPush(
-  payload: WebPushPayload,
-  baseDir?: string,
-): Promise<WebPushSendResult[]> {
-  assertLegacyWebPushMigrationComplete(baseDir);
-  const subscriptions = await listWebPushSubscriptions(baseDir);
-  if (subscriptions.length === 0) {
-    return [];
-  }
-  const subscriptionIds = new Set(subscriptions.map((entry) => entry.subscriptionId));
-  const send = await prepareWebPushNotificationSender(baseDir);
-  return (
-    (await withWebPushSubscriptions(baseDir, (current) => ({
-      start: () =>
-        send({
-          subscriptions: current.filter((entry) => subscriptionIds.has(entry.subscriptionId)),
-          payload,
-        }),
-    }))) ?? []
-  );
 }

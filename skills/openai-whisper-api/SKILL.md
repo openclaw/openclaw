@@ -25,29 +25,29 @@ metadata:
 
 # OpenAI transcriptions API
 
-Transcribe audio through `/v1/audio/transcriptions`. Set `OPENAI_BASE_URL` for an OpenAI-compatible proxy or local gateway.
+Transcribe audio through `/v1/audio/transcriptions`. For a trusted compatible endpoint, set `OPENAI_BASE_URL` including its API prefix (usually `/v1`). The script sends the recording and bearer credential there.
 
 ## Quick start
 
 ```bash
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a
 ```
 
 Defaults:
 
 - Model: `gpt-4o-transcribe`
-- Output: `<input>.txt`
+- Output: replaces the input filename extension with `.txt` (e.g. `audio.m4a` → `audio.txt`). Use `--out` to select another path.
 
 ## Useful flags
 
 ```bash
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model gpt-4o-transcribe --out /tmp/transcript.txt
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model gpt-4o-mini-transcribe
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model gpt-4o-transcribe-diarize --json
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model whisper-1
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a --language en
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a --prompt "Speaker names: Peter, Daniel"
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a --json --out /tmp/transcript.json
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-transcribe --out /tmp/transcript.txt
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-mini-transcribe
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-transcribe-diarize --json
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model whisper-1
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --language en
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --prompt "Speaker names: Peter, Daniel"
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --json --out /tmp/transcript.json
 ```
 
 Notes:
@@ -63,8 +63,10 @@ Set `OPENAI_API_KEY`, or configure it in the active OpenClaw config file (`$OPEN
 ```json5
 {
   skills: {
-    "openai-whisper-api": {
-      apiKey: "OPENAI_KEY_HERE",
+    entries: {
+      "openai-whisper-api": {
+        apiKey: "OPENAI_KEY_HERE",
+      },
     },
   },
 }

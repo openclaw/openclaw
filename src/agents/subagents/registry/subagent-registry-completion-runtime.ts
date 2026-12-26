@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
@@ -7,12 +8,15 @@ import {
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
+import { readSubagentRunFinalAnswer } from "../announce/subagent-announce-output.js";
+import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { classifySubagentTerminalOutcome } from "../subagent-terminal-outcome.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
+import { listCommandsAwaitedByReply } from "./subagent-registry-execution-cleanup.js";
 import { GATEWAY_ADMISSION_RETRY_DELAY_MS } from "./subagent-registry-helpers.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
@@ -20,13 +24,72 @@ import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lif
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
+  restoreSubagentRunsFromDisk,
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
-import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
+import {
+  markSubagentRunPausedAfterYield,
+  plainReplyPauses,
+  readHeldReplyText,
+} from "./subagent-registry-run-pause.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { resolveSubagentRunEffectiveEndedAt } from "./subagent-run-timeout.js";
 
-/** Admit terminal evidence before transport-specific grace or deadline reconciliation. */
+const closedMessageWaits = new WeakSet<object>();
+
+export async function persistWatchdogDecision<T>(params: {
+  runId: string;
+  runs: Map<string, SubagentRunRecord>;
+  context: OpenClawStateWorkerContext;
+  isCurrent: () => boolean;
+  deadline?: () => number;
+  write: () => Promise<T>;
+}): Promise<T | undefined> {
+  const { runs, context, runId } = params;
+  let reconcile = false;
+  let reported = false;
+  while (params.isCurrent() && (!params.deadline || Date.now() < params.deadline())) {
+    assertSubagentRegistryWriteSourceCurrent(context);
+    try {
+      if (reconcile) {
+        await restoreSubagentRunsFromDisk({
+          runs,
+          context,
+          assertCurrent: () => assertSubagentRegistryWriteSourceCurrent(context),
+        });
+        reconcile = false;
+        continue;
+      }
+      return await params.write();
+    } catch (error) {
+      if (isGatewayRestartDraining()) {
+        throw error;
+      }
+      reconcile ||= hasSqliteWorkerOutcomeUnknown(error);
+      if (reported || params.deadline) {
+        const remaining = params.deadline ? Math.max(0, params.deadline() - Date.now()) : Infinity;
+        await delay(Math.min(GATEWAY_ADMISSION_RETRY_DELAY_MS, remaining));
+      }
+      if (!reported) {
+        reported = true;
+        subagentRegistryLog.warn("watchdog registry write is pending", { runId, error });
+      }
+    }
+  }
+  return undefined;
+}
+
+async function listAwaitedCommands(entry: SubagentRunRecord, terminal: AgentRunTerminalOutcome) {
+  const endedAt = terminal.endedAt ?? Date.now();
+  return !entry.collect &&
+    classifySubagentTerminalOutcome(terminal) === "success" &&
+    resolveSubagentRunEffectiveEndedAt(entry, endedAt, terminal.startedAt) >= endedAt
+    ? await listCommandsAwaitedByReply(entry, endedAt)
+    : [];
+}
+
 export async function prepareSubagentTerminalObservation(params: {
   entry: SubagentRunRecord;
   terminal: AgentRunTerminalOutcome;
@@ -40,7 +103,16 @@ export async function prepareSubagentTerminalObservation(params: {
   resumePaused: (entry: SubagentRunRecord) => void;
 }): Promise<(SubagentCompletionRequest & { expectedEntry: SubagentRunRecord }) | undefined> {
   const { entry, terminal, runs, context, assertCurrent } = params;
-  if (params.yielded && !entry.collect) {
+  const awaitedCommands = params.yielded ? [] : await listAwaitedCommands(entry, terminal);
+  const awaitsCommand = awaitedCommands.length > 0;
+  const heldReply =
+    awaitsCommand && params.terminalReply?.disposition === "visible"
+      ? readHeldReplyText(
+          params.terminalReply,
+          await readSubagentRunFinalAnswer(entry).catch(() => undefined),
+        )
+      : undefined;
+  if ((params.yielded || awaitsCommand) && !entry.collect) {
     await mutateSubagentRuns(
       [entry.runId],
       (rows) => {
@@ -48,7 +120,12 @@ export async function prepareSubagentTerminalObservation(params: {
         if (!current || !isSameSubagentRunOwner(current, entry)) {
           throw new Error("Subagent yield lost its original run");
         }
-        if (current.collect || current.killIntent || current.killReconciliation) {
+        if (
+          current.collect ||
+          current.killIntent ||
+          current.killReconciliation ||
+          closedMessageWaits.has(getSubagentRunRuntimeKey(current))
+        ) {
           return { value: undefined };
         }
         const draft = structuredClone(current);
@@ -56,6 +133,7 @@ export async function prepareSubagentTerminalObservation(params: {
           value: undefined,
           ...(markSubagentRunPausedAfterYield({
             entry: draft,
+            heldReply,
             startedAt: terminal.startedAt ?? current.execution.startedAt,
             endedAt: terminal.endedAt,
           })
@@ -67,7 +145,10 @@ export async function prepareSubagentTerminalObservation(params: {
     );
     assertCurrent();
     const paused = runs.get(entry.runId);
-    if (paused?.pauseReason === "sessions_yield") {
+    if (isSubagentPausedByYield(paused)) {
+      if (awaitsCommand) {
+        plainReplyPauses.set(getSubagentRunRuntimeKey(paused), awaitedCommands);
+      }
       params.clearPending();
       if (!(await params.adoptPaused(paused)) && paused.requesterSettleWake?.pauseNotice) {
         assertCurrent();
@@ -80,7 +161,6 @@ export async function prepareSubagentTerminalObservation(params: {
   if (params.yielded) {
     params.clearPending();
   }
-  // A collector has no continuation to resume it; its yielded turn is its result.
   const classification = params.yielded ? "success" : classifySubagentTerminalOutcome(terminal);
   const cancelled = classification === "cancellation";
   return {
@@ -155,31 +235,15 @@ export function createSubagentRegistryCompletionRuntime(config: {
     if (!(await isCurrent())) {
       return;
     }
-    const latest = currentEntry(params);
-    if (latest && typeof latest.execution.endedAt !== "number") {
-      // Keep the captured live result through a refused write. Hydrated history
-      // never reconstructs terminal evidence after a process restart.
-      scheduleSubagentCompletionRetry(params, source, latest);
+    const retry = subagentTerminalTransition.retry(currentEntry(params), params);
+    if (retry.kind === "completion") {
+      scheduleSubagentCompletionRetry(params, source, retry.entry);
       return;
     }
-    if (
-      !latest ||
-      typeof latest.cleanupCompletedAt === "number" ||
-      latest.pauseReason === "sessions_yield"
-    ) {
+    if (retry.kind !== "cleanup") {
       return;
     }
-    if (
-      latest.collect &&
-      latest.collectorCompletion &&
-      params.triggerCleanup &&
-      latest.execution.suppressSessionEffects !== true &&
-      latest.browserCleanupDispatchedAt === undefined
-    ) {
-      // Collector results have no announce tail that can retry terminal resource cleanup.
-      scheduleSubagentCompletionRetry(params, source, latest);
-      return;
-    }
+    const latest = retry.entry;
     const resumeKey = getSubagentRunRuntimeKey(latest);
     const resume = await mutateSubagentRuns(
       [latest.runId],
@@ -190,10 +254,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
             "Subagent cleanup address changed before retry",
           );
         }
-        if (
-          typeof current.cleanupCompletedAt === "number" ||
-          current.pauseReason === "sessions_yield"
-        ) {
+        if (typeof current.cleanupCompletedAt === "number" || isSubagentPausedByYield(current)) {
           return { value: false };
         }
         return {
@@ -264,7 +325,6 @@ export function createSubagentRegistryCompletionRuntime(config: {
         current !== undefined &&
         entry.generation === generation &&
         params.recoveryCurrent?.isHostCurrent() !== false &&
-        // Once our settle commits, retries may drain effects only for that terminal.
         (!settledYielded ||
           (current.execution.status === "terminal" &&
             current.pauseReason === undefined &&
@@ -286,17 +346,16 @@ export function createSubagentRegistryCompletionRuntime(config: {
         isHostCurrent,
         onPublished: (published: SubagentRunRecord) => {
           if (ownedParams.settleYielded) {
+            if (entry.waitForMessage) {
+              closedMessageWaits.add(getSubagentRunRuntimeKey(entry));
+            }
             settledYielded = published;
-            // The pause is gone after our commit. Retry normal idempotent effects,
-            // not the yield transition; isHostCurrent still rejects any replacement.
             ownedParams.settleYielded = undefined;
           }
           params.recoveryCurrent?.onPublished?.(published);
         },
       },
     };
-    // Each controller attempt owns its terminal transition, while this outer
-    // lease outlives the launch scope and spans retries and fallback cleanup.
     try {
       await runWithGatewayDetachedWorkContinuation(async () => {
         await completeSubagentRunWithRecoveryAttempt(ownedParams, source, isCurrent);
@@ -319,7 +378,6 @@ export function createSubagentRegistryCompletionRuntime(config: {
     }
   }
 
-  // Awaited callers own rejection; detached timers must log it instead of exiting the Gateway.
   function completeSubagentRunInBackground(
     params: SubagentCompletionRequest,
     source: string,

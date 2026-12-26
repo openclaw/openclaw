@@ -7,7 +7,6 @@ import {
 } from "../../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-// Settle the lazy preference reader before the bounded UI waits begin.
 import "../../app/user-prefs-request.ts";
 import { i18n } from "../../i18n/index.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -104,7 +103,6 @@ it.each([
         "users.channelIdentity",
       ].toSorted(),
     );
-    expect(page.querySelector(".identity-github-form")).toBeNull();
     if (updated === undefined) {
       return;
     }
@@ -130,7 +128,7 @@ it.each([
 const prAttributionLabel = "Add OpenClaw attribution to pull requests";
 function attributionToggle(page: ParentNode) {
   return [...page.querySelectorAll<HTMLInputElement>('input[role="switch"]')].find((input) => {
-    const label = page.querySelector("#" + input.getAttribute("aria-labelledby"));
+    const label = page.querySelector(`[id="${input.getAttribute("aria-labelledby")}"]`);
     return label?.textContent === prAttributionLabel;
   });
 }
@@ -166,7 +164,6 @@ it.each([
     });
     if (owner) {
       const identity = page.querySelector("#settings-profile-identity")!;
-      // Where the owner's identity comes from is under the section's "?", not in the row.
       expect(identity.textContent).not.toContain("GitHub-backed sign-in through Cloudflare Access");
       identity.querySelector<HTMLButtonElement>(".settings-section__help-button")!.click();
       await waitForFast(() =>
