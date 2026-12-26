@@ -461,8 +461,6 @@ export async function startOrResumeThread(
           refreshedPluginThreadConfig = prebuiltPluginThreadConfig;
         }
         throwIfAborted();
-        // A failed lookup is not a revocation. Keep only this turn's verified apps,
-        // never the predecessor's grants. Replacement deadlines still fail closed.
         const needsPluginInventory = Object.values(
           previous?.pluginAppPolicyContext?.apps ?? {},
         ).some((app) => app.source !== "account");

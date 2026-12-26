@@ -238,6 +238,16 @@ export async function buildCodexPluginThreadConfig(
     policy.allowAllPlugins
       ? await readCodexThreadAdmissibleAccountApps(params, appCache)
       : { apps: [] };
+  if (
+    params.freshInventory &&
+    policy.allowAllPlugins &&
+    !accountAppsResult.diagnostic &&
+    inventory.appInventory &&
+    (inventory.appInventory.state !== "fresh" ||
+      inventory.appInventory.snapshot?.targetAppIds?.length)
+  ) {
+    inventory = await readInventory(true);
+  }
   let appAdmissionConfig: Promise<CodexPluginThreadAppAdmissionConfig> | undefined;
   const getAdmissionConfig = () => (appAdmissionConfig ??= readCodexConfigForAppAdmission(params));
 

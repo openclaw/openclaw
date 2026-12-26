@@ -1114,6 +1114,67 @@ describe("Codex app inventory across physical process restart", () => {
     });
   });
 
+  it("keeps recovered account apps when a previously admitted plugin is disabled", async () => {
+    const config = (enabled: boolean) =>
+      codexPluginConfig({
+        allow_all_plugins: true,
+        plugins: { calendar: curatedPlugin(pluginName, { enabled }) },
+      });
+    const f = await fixture(false, config(true), { [mailId]: { enabled: true } }, mailId);
+    const initial = await f.createProcess();
+    const first = await initial.run();
+    expect(first.pluginAppPolicyContext?.apps[mailId]).toMatchObject({ configKey: "calendar" });
+    expect(first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
+    initial.close();
+    f.restartStore();
+    const next = await f.createProcess(first.threadId, config(false));
+    next.faults.missingInventoryThreadId = first.threadId;
+    next.faults.missingAccountInventory = true;
+    const refresh = vi
+      .fn(async () => {
+        next.faults.missingAccountInventory = false;
+      })
+      .mockResolvedValueOnce(undefined);
+    next.faults.beforeAccountRefresh = refresh;
+    const second = await next.run();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(second.threadId).not.toBe(first.threadId);
+    expect(Object.keys(second.pluginAppPolicyContext?.apps ?? {})).toEqual([appId]);
+    expect(next.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+      [appId]: { enabled: true },
+    });
+    expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([appId]);
+  });
+
+  it("uses the completed account snapshot after the initial mixed refresh fails", async () => {
+    const f = await continuation(
+      false,
+      "warm",
+      codexPluginConfig({
+        allow_all_plugins: true,
+        plugins: { calendar: curatedPlugin(pluginName, { enabled: true }) },
+      }),
+      { [mailId]: { enabled: true } },
+      mailId,
+    );
+    expect(f.first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
+    expect(f.first.pluginAppPolicyContext?.apps[mailId]).toMatchObject({ configKey: "calendar" });
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    const refresh = vi.fn(async () => {}).mockRejectedValueOnce(new Error("refresh unavailable"));
+    f.process.faults.beforeAccountRefresh = refresh;
+    const second = await f.process.run();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(second.threadId).not.toBe(f.first.threadId);
+    expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+      [mailId]: { enabled: true },
+      [appId]: { enabled: true },
+    });
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps[mailId]).toMatchObject({
+      configKey: "calendar",
+    });
+  });
+
   it("uses the recovered account app despite an unrelated disabled plugin's empty cache", async () => {
     const f = await continuation(
       false,
