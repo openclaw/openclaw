@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
+import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../../model-catalog/remote-overlay.js";
@@ -7,6 +9,8 @@ import {
   captureProfileDefaultSources,
   prepareProviderManifestModelDefaults,
 } from "../../plugins/provider-manifest-defaults.js";
+import { applyConfiguredProviderOverrides } from "../embedded-agent-runner/model.configured-overrides.js";
+import { createProviderRuntimeTestMock } from "../embedded-agent-runner/model.provider-runtime.test-support.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
 import { readGeneratedPluginModelCatalogProviders } from "./model-registry-sources.js";
@@ -167,6 +171,140 @@ describe("ModelRegistry generated catalog description", () => {
   );
 
   it.each([
+    ["compatible", "anthropic-messages", undefined, undefined, 65_536, true, 32_000, 48_384],
+    [
+      "compatible",
+      "openai-completions",
+      "anthropic-messages",
+      undefined,
+      65_536,
+      true,
+      32_000,
+      48_384,
+    ],
+    [
+      "compatible",
+      "anthropic-messages",
+      "openai-completions",
+      undefined,
+      100_000,
+      false,
+      undefined,
+      undefined,
+    ],
+    [
+      "claude-sonnet-4-5",
+      "anthropic-messages",
+      undefined,
+      undefined,
+      100_000,
+      false,
+      32_000,
+      48_384,
+    ],
+    [
+      "aliased-claude",
+      "anthropic-messages",
+      undefined,
+      "claude-sonnet-5",
+      100_000,
+      false,
+      100_000,
+      100_000,
+    ],
+  ] as const)(
+    "keeps output-limit ownership for %s on %s with API override %s",
+    async (id, api, configuredApi, canonicalModelId, ceiling, defaulted, off, thinking) => {
+      const config = configuredApi
+        ? { models: { providers: { [provider]: { api: configuredApi, baseUrl, models: [] } } } }
+        : undefined;
+      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: pluginId,
+            providers: [provider],
+            modelCatalog: {
+              providers: {
+                [provider]: {
+                  api: "openai-completions",
+                  baseUrl,
+                  models: [{ ...hostedRow(id), maxTokens: 100_000, compat: undefined }],
+                },
+              },
+            },
+          },
+        ],
+      });
+      const registry = ModelRegistry.fromCapturedSources(
+        AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
+        "/unused/models.json",
+        {
+          modelsJsonContents: null,
+          config,
+          pluginMetadataSnapshot,
+          pluginCatalogs: [
+            {
+              pluginId,
+              contents: JSON.stringify({
+                generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+                providers: {
+                  [provider]: {
+                    api: "openai-completions",
+                    baseUrl,
+                    models: [
+                      {
+                        ...discovered(id),
+                        api,
+                        maxTokens: 65_536,
+                        ...(canonicalModelId ? { params: { canonicalModelId } } : {}),
+                      },
+                    ],
+                  },
+                },
+              }),
+            },
+          ],
+        },
+      );
+      const selected = registry.find(provider, id);
+      assert(selected);
+      expect(selected).toMatchObject({ maxTokens: ceiling, maxTokensDefaulted: defaulted });
+      const resolved = applyConfiguredProviderOverrides({
+        provider,
+        modelId: id,
+        cfg: config,
+        providerConfig: config?.models.providers[provider],
+        discoveredModel: selected,
+        manifestAlias: { provider },
+        providerMetadataOwners: pluginMetadataSnapshot.owners,
+        runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+      });
+      assert(resolved);
+      expect(resolved.api).toBe(configuredApi ?? api);
+      expect(resolved.maxTokens).toBe(ceiling);
+      if (resolved.api !== "anthropic-messages") {
+        return;
+      }
+      const anthropic = { ...resolved, api: "anthropic-messages" as const };
+      for (const [reasoning, maxTokens] of [
+        ["off", off],
+        ["max", thinking],
+      ] as const) {
+        const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
+        const { params } = await buildAnthropicRequest(
+          anthropic,
+          { messages: [] },
+          options,
+          "transport",
+          false,
+          false,
+        );
+        expect(params.max_tokens).toBe(maxTokens);
+      }
+    },
+  );
+
+  it.each([
     { efforts: undefined, catalogCompat: true },
     { efforts: ["medium"], catalogCompat: true },
     { efforts: [], catalogCompat: true },
@@ -293,8 +431,8 @@ describe("ModelRegistry generated catalog description", () => {
         cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
         contextWindow: 1_048_576,
         contextTokens: 983_040,
-        maxTokens: 32_768,
-        maxTokensDefaulted: true,
+        maxTokens: 65_536,
+        maxTokensDefaulted: false,
         compat: {
           ...(catalogCompat ? { supportsReasoningEffort: true } : { supportsTemperature: false }),
           supportedReasoningEfforts: efforts ?? ["low", "medium", "high"],

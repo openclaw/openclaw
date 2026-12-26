@@ -1,6 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
+import { usesAnthropicModelOutputLimit } from "@openclaw/llm-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import {
+  createConfiguredProviderModelResolver,
+  resolveMergedModelProviderConfig,
+} from "../../config/model-provider-config.js";
 import type { ModelCompatConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
@@ -252,6 +258,17 @@ export function readGeneratedPluginModelCatalogProviders<
         return [providerKey, provider];
       }
       const providerId = normalizeProviderId(providerKey);
+      const configured = resolveMergedModelProviderConfig(params.config, providerId);
+      const findConfiguredModel = createConfiguredProviderModelResolver(
+        configured,
+        providerId,
+        (id) =>
+          normalizeConfiguredProviderCatalogModelId(
+            providerId,
+            id,
+            params.pluginMetadataSnapshot?.owners.modelIdNormalizationPolicies,
+          ),
+      );
       const rows = planEffectiveModelCatalogRows({
         registry: { plugins: [plugin] },
         config: params.config ?? {},
@@ -323,11 +340,18 @@ export function readGeneratedPluginModelCatalogProviders<
             input = [...input, "audio"];
           }
         }
+        const effectiveApi = findConfiguredModel(model.id)?.api ?? configured?.api ?? routeApi;
+        const maxTokensSource =
+          effectiveApi === "anthropic-messages" &&
+          model.maxTokens !== undefined &&
+          usesAnthropicModelOutputLimit(model, true) !== usesAnthropicModelOutputLimit(model, false)
+            ? model
+            : metadata;
         return {
           ...discovered,
           ...metadata,
-          maxTokens: model.maxTokens ?? metadata.maxTokens,
-          maxTokensDefaulted: model.maxTokens !== undefined ? model.maxTokensDefaulted : false,
+          maxTokens: maxTokensSource.maxTokens,
+          maxTokensDefaulted: maxTokensSource === model ? model.maxTokensDefaulted : false,
           ...(input ? { input } : {}),
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {
