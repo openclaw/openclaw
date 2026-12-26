@@ -154,6 +154,8 @@ const until = (check: () => void) => vi.waitFor(check, { timeout: 20_000, interv
 const settled = () => until(() => expect(promptCacheKeepWarmState.early.size).toBe(0));
 
 beforeEach(async () => {
+  promptCacheKeepWarmState.providerBackoffUntil.clear();
+  promptCacheKeepWarmState.held.clear();
   summaries = "hold";
   plugins = undefined;
   requests.length = 0;
@@ -198,7 +200,7 @@ it("answers during the summary and applies it when the chat reaches the trigger"
   await send(key, "Asked at the trigger", 5_000);
   expect(requests).toEqual(["answer", "summary", "answer", "answer", "answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
-  expect(answers.at(-1)).not.toContain("First question");
+  expect(answers.at(-1)).toContain("[m:1 User] First question");
   expect(answers.at(-1)).toContain("Asked during the summary");
   expect(answers.at(-1)).toContain("Asked with the summary ready");
   expect(compactions(key)).toBe(1);
@@ -279,7 +281,7 @@ it("saves notes after the reply so the request at the trigger waits for nothing"
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]));
   await settled();
-  await until(() => expect(stored(key)?.memoryFlushCompactionCount).toBe(0));
+  await until(() => expect(stored(key)?.memoryFlush?.compactionCount).toBe(0));
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
