@@ -342,18 +342,18 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       /Added channels\.qqbot\.groups\.g1\.toolPolicy=none for channels\.qqbot\.groups\.G1/,
     ],
     [
-      "keeps an existing lowercase entry and says that it decides",
+      "keeps an existing lowercase policy and says that it decides",
       { G1: { tools: { deny: ["exec"] } }, g1: { toolPolicy: "full" } },
       { G1: { toolPolicy: "none" }, g1: { toolPolicy: "full" } },
       false,
-      /groups\.g1 already exists and decides which tools channels\.qqbot\.groups\.G1 can use/,
+      /groups\.g1\.toolPolicy is already set and decides which tools channels\.qqbot\.groups\.G1 can use/,
     ],
     [
-      "keeps an existing lowercase entry without a policy",
+      "fills a missing policy and keeps the lowercase entry's name",
       { G1: { tools: { deny: ["exec"] } }, g1: { name: "Room" } },
-      { G1: { toolPolicy: "none" }, g1: { name: "Room" } },
-      false,
-      /groups\.g1 already exists/,
+      { G1: { toolPolicy: "none" }, g1: { name: "Room", toolPolicy: "none" } },
+      true,
+      /Added channels\.qqbot\.groups\.g1\.toolPolicy=none/,
     ],
     [
       "reads the lowercase entry after converting it",
@@ -370,7 +370,10 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       /Moved channels\.qqbot\.groups\.G1\.tools/,
     ],
   ])("%s", (_name, groups, expected, saysOff, message) => {
-    const { config, changes, qqbot } = migrateChannel({ groups, accounts: { ops: { groups } } });
+    const { config, changes, qqbot } = migrateChannel({
+      groups,
+      accounts: { ops: { groups: structuredClone(groups) } },
+    });
     expect(qqbot?.groups).toEqual(expected);
     expect(qqbot).toHaveProperty("accounts.ops.groups", expected);
     expect(changes.join("\n")).toMatch(message);

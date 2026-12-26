@@ -326,14 +326,15 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   for (const { groupId, notice } of blockedGroups) {
     const lowercaseId = groupId.toLowerCase();
     const lowercasePath = `${params.path}.groups.${lowercaseId}`;
-    if (!Object.hasOwn(groups, lowercaseId)) {
-      groups[lowercaseId] = { toolPolicy: "none" };
+    const lowercaseGroup = getRecord(groups[lowercaseId]);
+    if (lowercaseGroup?.toolPolicy == null) {
+      groups[lowercaseId] = { ...lowercaseGroup, toolPolicy: "none" };
       params.changes.push(
         `Added ${lowercasePath}.toolPolicy=none for ${params.path}.groups.${groupId}, because Tencent QQBot 2.0 looks up group tools by the lowercase ID. To change the tools later, change both entries.`,
       );
-    } else if (getRecord(groups[lowercaseId])?.toolPolicy !== "none") {
+    } else if (lowercaseGroup.toolPolicy !== "none") {
       params.changes.push(
-        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. Doctor didn't change it. Set its toolPolicy to "none" to turn them off.`,
+        `${lowercasePath}.toolPolicy is already set and decides which tools ${params.path}.groups.${groupId} can use. Doctor didn't change it. Set its toolPolicy to "none" to turn them off.`,
       );
       continue;
     }
