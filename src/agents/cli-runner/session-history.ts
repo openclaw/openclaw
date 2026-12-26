@@ -720,6 +720,7 @@ function renderCliPreservedTurns(
           eligible,
           isRequesterInput,
           modelRow,
+          currentUserEntryId,
         );
   const candidates =
     freshOpening && !selected.length && params.forkRequesterUserEntryId

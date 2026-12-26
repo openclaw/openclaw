@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import type { SessionMessageEntry } from "../sessions/session-manager-types.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { limitCliForkReplayTurns, limitCliResumeTurns } from "./session-history-resume.js";
+import {
+  limitCliForkReplayTurns,
+  limitCliResumeTurns,
+  selectCliResumeEntries,
+} from "./session-history-resume.js";
 
 type Turn = { entry: SessionMessageEntry; message: { role: string; content: string } };
 
@@ -86,5 +90,41 @@ describe("trailing scheduler notice", () => {
     const turns = [...unseen, turn("notice", "assistant", "user")];
     expect(ids(limitCliResumeTurns(turns, 8))).toEqual([...ids(unseen), "notice"]);
     expect(ids(limitCliForkReplayTurns(turns, "unseen-0", 8))).toEqual([...ids(unseen), "notice"]);
+  });
+});
+
+describe("selectCliResumeEntries", () => {
+  it("keeps inputs no reply answered before a started turn, not later corrections", () => {
+    const input = (id: string, steerTargetRunId?: string) => {
+      const { entry } = turn(id, "user");
+      Object.assign(entry.message, {
+        idempotencyKey: `${id}:user`,
+        ...(steerTargetRunId && { __openclaw: { steerTargetRunId } }),
+      });
+      return entry;
+    };
+    const reply = turn("reply", "assistant").entry;
+    Object.assign(reply.message, { __openclaw: { runId: "answered" } });
+    const entries = [
+      input("stopped"),
+      input("correction", "stopped"),
+      input("answered"),
+      input("later"),
+      reply,
+      input("spawn"),
+      input("other-correction", "other-run"),
+    ];
+    const selected = selectCliResumeEntries(
+      entries,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      new Set(entries),
+      (entry) => entry.id === "spawn",
+      () => undefined,
+      "child-opening",
+    );
+    expect(selected.map(({ id }) => id)).toEqual(["stopped", "correction", "spawn"]);
   });
 });
