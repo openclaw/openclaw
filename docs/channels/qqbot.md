@@ -276,7 +276,7 @@ Plugin versions 2.0.3 and 2.0.5 look up a group's `toolPolicy` by its lowercase 
 }
 ```
 
-You can also set `toolPolicy` under `"*"` for every group. Doctor adds the lowercase entry when it migrates an older `tools` limit to `none`.
+You can also set `toolPolicy` under `"*"` for every group. When Doctor migrates an older `tools` limit to `none`, it adds the policy under the lowercase ID too. If that entry already has its own policy or can't be read, Doctor leaves it alone and names it.
 
 `commandLevel` is no longer supported, and Doctor removes it. If a group used
 `safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.

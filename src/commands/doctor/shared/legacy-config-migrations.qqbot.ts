@@ -337,7 +337,7 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       );
     } else if (lowercaseGroup?.toolPolicy !== "none") {
       params.changes.push(
-        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. Set its toolPolicy to "none" to turn them off.`,
+        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. To turn them off, change that entry to include toolPolicy "none".`,
       );
       continue;
     }
