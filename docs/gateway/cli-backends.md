@@ -238,7 +238,7 @@ With `attestNativeLogin` on, OpenClaw reads the access token the Claude process 
 
 ### Reseed history cap
 
-A fresh CLI session receives at most 12,288 characters of history by default. This scales with the model's context window for Claude CLI, up to 262,144 characters, and for Gemini CLI, up to 38,000. With Gemini CLI, the length of the current message is subtracted from that limit, but at least 8,000 characters stay available for history. The Gemini CLI limit also applies to plugin backends that set both `reseedFromRawTranscriptWhenUncompacted` and `maxPromptArgChars`.
+A fresh CLI session receives at most 12,288 characters of history by default. This scales with the model's context window for Claude CLI, up to 262,144 characters, and for Gemini CLI, up to 38,000 minus the current message's length. That Gemini maximum never drops below 8,000. The Gemini CLI limit also applies to plugin backends that set both `reseedFromRawTranscriptWhenUncompacted` and `maxPromptArgChars`.
 
 ## Fallback prelude from claude-cli sessions
 
