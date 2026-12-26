@@ -262,7 +262,8 @@ its baseline unknown.
 
 Canonical config lookups also scope discovery to the requested config. They
 retain the complete inventory fallback for unknown ownership or cross-owner
-remapping.
+remapping. Metadata qualification uses the same config scope while retaining
+environment and exclusivity requirements from compound groups.
 
 Count a shared `full.id` once across split shards. Node and Bun copies have
 different identities. Named worker, memory and watchdog settings do not change

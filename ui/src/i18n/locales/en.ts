@@ -1302,7 +1302,7 @@ const startupEnglish = {
       },
       reconnecting: {
         title: "Still connecting",
-        description: "No answer from the Gateway yet. We’ll keep trying.",
+        description: "The Gateway hasn’t answered yet. Retrying automatically.",
       },
       pausing: {
         title: "OpenClaw is pausing",

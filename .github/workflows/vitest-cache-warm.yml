@@ -325,6 +325,23 @@ jobs:
           path: .artifacts/vitest-worker-cache/run-cache-runtime-0
           key: ${{ steps.setup-node-env.outputs.vitest-worker-cache-prefix }}-runtime-${{ github.run_id }}-${{ github.run_attempt }}
 
+      - name: Prepare hosted tooling compiled Vitest workers
+        id: hosted-tooling-workers
+        if: ${{ matrix.platform == 'linux-hosted' && steps.setup-node-env.outputs.cache-mode == 'read-write' && steps.setup-node-env.outputs.vitest-worker-cache-prefix != '' && steps.warm-caches.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          OPENCLAW_VITEST_WORKER_CACHE: "1"
+        run: node --input-type=module -e "import { prepareVitestWorkerCache } from './scripts/prepare-vitest-worker-cache.mts'; await prepareVitestWorkerCache('tooling');"
+
+      - name: Save hosted tooling compiled Vitest workers
+        if: ${{ matrix.platform == 'linux-hosted' && steps.setup-node-env.outputs.cache-mode == 'read-write' && steps.setup-node-env.outputs.vitest-worker-cache-prefix != '' && steps.warm-caches.outcome == 'success' && steps.hosted-tooling-workers.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .artifacts/vitest-worker-cache/run-cache-tooling-0
+          key: ${{ steps.setup-node-env.outputs.vitest-worker-cache-prefix }}-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+
       # The Node collection already prepares and joins a full generation after
       # the build. Preserve the earlier source-only archive for ordinary shards.
       - name: Save built-source compiled Vitest workers

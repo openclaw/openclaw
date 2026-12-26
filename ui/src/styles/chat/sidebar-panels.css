@@ -330,28 +330,30 @@ button.sidebar-image-view__image {
   font-size: 13px;
 }
 
-.sidebar-file-view__edit-actions .btn {
-  height: var(--session-rail-target);
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: transparent;
-  font-size: var(--control-ui-text-sm);
-}
+.sidebar-file-view__edit-actions {
+  .btn {
+    height: var(--session-rail-target);
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: transparent;
+    font-size: var(--control-ui-text-sm);
+  }
 
-.sidebar-file-view__edit-actions .btn:last-child:not(:disabled) {
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
+  .btn:last-child:not(:disabled) {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
 
-.sidebar-file-view__edit-actions .btn:last-child:not(:disabled):hover {
-  background: var(--primary-hover);
-  color: var(--primary-foreground);
-}
+  .btn:last-child:not(:disabled):hover {
+    background: var(--primary-hover);
+    color: var(--primary-foreground);
+  }
 
-.sidebar-file-view__edit-actions .btn:last-child:not(:disabled):active {
-  background: var(--primary-active);
-  color: var(--primary-foreground);
+  .btn:last-child:not(:disabled):active {
+    background: var(--primary-active);
+    color: var(--primary-foreground);
+  }
 }
 
 .sidebar-file-view__compact-action {
@@ -831,25 +833,27 @@ button.sidebar-image-view__image {
   padding-inline: 5px;
 }
 
-.session-diff--wrap .chat-diff__row {
-  min-width: 0;
-}
+.session-diff--wrap {
+  .chat-diff__row {
+    min-width: 0;
+  }
 
-.session-diff--wrap .session-diff-split {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
+  .session-diff-split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 
-.session-diff--wrap .session-diff-split__side,
-.session-diff--wrap .session-diff-split__row--context {
-  min-width: 0;
-  grid-template-columns: 42px 16px minmax(0, 1fr);
-}
+  .session-diff-split__side,
+  .session-diff-split__row--context {
+    min-width: 0;
+    grid-template-columns: 42px 16px minmax(0, 1fr);
+  }
 
-.session-diff--wrap .chat-diff__text,
-.session-diff--wrap .session-diff-split__text {
-  min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  .chat-diff__text,
+  .session-diff-split__text {
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }
 
 .session-diff__note {

@@ -257,35 +257,35 @@ openclaw-pending-session-create {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--card);
-}
 
-.agent-chat__search-bar:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
+  &:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
 
-.agent-chat__search-bar svg {
-  width: 16px;
-  height: 16px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
+  & svg {
+    width: 16px;
+    height: 16px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
 
-.agent-chat__search-bar input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font-size: 0.88rem;
-}
+  & input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.88rem;
+  }
 
-.agent-chat__search-bar input:focus-visible {
-  outline: none;
-}
+  & input:focus-visible {
+    outline: none;
+  }
 
-.agent-chat__search-bar input::placeholder {
-  color: var(--muted);
+  & input::placeholder {
+    color: var(--muted);
+  }
 }
 
 .chat-text::highlight(openclaw-chat-search) {
@@ -2279,33 +2279,33 @@ openclaw-chat-ci-details {
 
 .chat-pr__publication-status {
   min-width: 0;
-}
 
-.chat-pr__publication-status > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  cursor: var(--cursor-action);
-  list-style: none;
-}
+  > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    cursor: var(--cursor-action);
+    list-style: none;
+  }
 
-.chat-pr__publication-status > summary::-webkit-details-marker {
-  display: none;
-}
+  > summary::-webkit-details-marker {
+    display: none;
+  }
 
-.chat-pr__publication-status > summary:hover {
-  color: var(--text);
-}
+  > summary:hover {
+    color: var(--text);
+  }
 
-.chat-pr__publication-status > summary:focus-visible {
-  border-radius: 4px;
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
+  > summary:focus-visible {
+    border-radius: 4px;
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
 
-.chat-pr__publication-status [role="alert"] {
-  color: var(--danger);
+  [role="alert"] {
+    color: var(--danger);
+  }
 }
 
 .chat-pr__publication-chevron {

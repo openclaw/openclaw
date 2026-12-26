@@ -218,7 +218,7 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
   if (qwenProfile) {
     const acceptsProfile =
       modelId === "qwen3.8-flash" ||
-      (modelId === "qwen4-max" &&
+      ((modelId === "qwen4-max" || modelId === "qwen3.8-max") &&
         ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
         (api == null || api === "openai-completions"));
     return acceptsProfile && requestedDefaultLevel !== undefined

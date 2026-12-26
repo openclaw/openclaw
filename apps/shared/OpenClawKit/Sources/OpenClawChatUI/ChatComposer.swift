@@ -1129,7 +1129,7 @@ extension OpenClawChatComposer {
                     ZStack(alignment: .leading) {
                         ForEach(matches) { command in
                             Text(verbatim: command.displayInvocation)
-                                .font(Self.phoneSlashCommandFont)
+                                .font(OpenClawChatTypography.phoneSlashCommand)
                                 .fixedSize()
                         }
                     }
@@ -1146,15 +1146,10 @@ extension OpenClawChatComposer {
         }
     }
 
-    private static let phoneSlashCommandFont = OpenClawChatTypography.mono(
-        size: 14,
-        weight: .medium,
-        relativeTo: .subheadline)
-
     private func phoneSlashCommandRow(_ command: OpenClawChatCommandChoice, query: String) -> some View {
         HStack(spacing: 12) {
             Self.phoneSlashInvocation(command.displayInvocation, typed: query)
-                .font(Self.phoneSlashCommandFont)
+                .font(OpenClawChatTypography.phoneSlashCommand)
                 .lineLimit(1)
                 .frame(minWidth: self.slashCommandColumnWidth, alignment: .leading)
             ChatSlashCommandDescription(
