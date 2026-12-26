@@ -32,6 +32,7 @@ import {
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
+import { scanShellOperatorKinds } from "./topology-scan.js";
 import {
   resolveCommandOperators,
   type CommandOperatorSource,
@@ -47,6 +48,7 @@ import {
 import type {
   CommandContext,
   CommandExplanation,
+  CommandOperatorKind,
   CommandRisk,
   CommandShape,
   SourceSpan,
@@ -166,6 +168,15 @@ type SpanBase = {
 };
 
 const ROOT_SPAN_BASE: SpanBase = {};
+const UNSUPPORTED_TOPOLOGY_SHAPES = new Set<CommandShape>([
+  "background",
+  "if",
+  "for",
+  "while",
+  "case",
+  "subshell",
+  "group",
+]);
 
 function hasDirectChildType(node: TreeSitterNode, type: string): boolean {
   return node.children.some((child) => child.type === type);
@@ -1826,6 +1837,61 @@ export async function explainShellCommand(
       (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
     }
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
+    const hasUnsupportedTopologyShape = [...output.shapes].some((shape) =>
+      UNSUPPORTED_TOPOLOGY_SHAPES.has(shape),
+    );
+    const isWrapperInvocation =
+      topLevelCommands.length === 1 && output.risks.some((risk) => risk.kind === "shell-wrapper");
+    const normalizedOperatorKind = (kind: CommandOperatorKind) =>
+      kind === "newline-sequence" ? "sequence" : kind === "stderr-pipe" ? "pipe" : kind;
+    const topologyMismatch = (params: {
+      commandSource: string;
+      context: "top-level" | "wrapper-payload";
+      parentCommandId?: string;
+    }) => {
+      const parsedKinds = operators
+        .filter(
+          (operator) =>
+            operator.parentCommandId === params.parentCommandId &&
+            output.commands.some(
+              (command) =>
+                command.id === operator.fromCommandId &&
+                command.context === params.context &&
+                command.parentCommandId === params.parentCommandId,
+            ),
+        )
+        .map((operator) => normalizedOperatorKind(operator.kind));
+      const scanned = scanShellOperatorKinds(params.commandSource);
+      if (scanned === null) {
+        return true;
+      }
+      const scannedKinds = scanned.map(normalizedOperatorKind);
+      return (
+        scannedKinds.length !== parsedKinds.length ||
+        scannedKinds.some((kind, index) => kind !== parsedKinds[index])
+      );
+    };
+    const hasMismatch =
+      ((!hasUnsupportedTopologyShape || isWrapperInvocation) &&
+        topologyMismatch({
+          commandSource: source,
+          context: "top-level",
+        })) ||
+      output.operatorSources.some(
+        (entry) =>
+          entry.context === "wrapper-payload" &&
+          topologyMismatch({
+            commandSource: entry.source,
+            context: "wrapper-payload",
+            parentCommandId: entry.parentCommandId,
+          }),
+      );
+    if (hasMismatch) {
+      output.risks.push({
+        kind: "ambiguous-token-separator",
+        span: spanFromNode(tree.rootNode),
+      });
+    }
     return {
       ok: !output.hasParseError,
       shapes: [...output.shapes],

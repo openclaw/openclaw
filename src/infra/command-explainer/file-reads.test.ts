@@ -33,6 +33,7 @@ describe("findShellCommandFileReads", () => {
     ["bash -lc 'cat /skills/a/SKILL.md'", ["/skills/a/SKILL.md"]],
     ["bash -lc 'cd /skills/a && cat SKILL.md'", ["/skills/a/SKILL.md"]],
     ["less -p name SKILL.md", ["SKILL.md"]],
+    ["cat \\\nSKILL.md", ["SKILL.md"]],
   ])("reads files in %j", async (command, expected) => {
     expect(await findShellCommandFileReads(command)).toEqual(expected);
   });
