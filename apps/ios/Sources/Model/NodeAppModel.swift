@@ -827,6 +827,8 @@ final class NodeAppModel {
     @ObservationIgnored private var clientDatabasePreparation:
         (id: UUID, task: Task<OpenClawClientDatabases?, Never>)?
     private(set) var hasPreparedClientDatabases = false
+    @ObservationIgnored private var launchRestoredClientDatabases = false
+    @ObservationIgnored private(set) var launchLegacyImport: Task<Void, Never>?
     private var isResettingClientDatabases = false
     @ObservationIgnored private var chatTranscriptCachesByGatewayID:
         [GatewayStableIdentifier.Key: OpenClawChatSQLiteTranscriptCache] = [:]
@@ -1518,6 +1520,7 @@ final class NodeAppModel {
         self.clientDatabasePreparation = nil
         self.clientDatabases = result.databases
         self.hasPreparedClientDatabases = true
+        self.launchRestoredClientDatabases = true
         guard let snapshot = result.snapshot, self.makeChatOfflineStore() != nil,
               GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, snapshot.gatewayID),
               let gatewayKey = GatewayStableIdentifier.key(snapshot.gatewayID) else { return }
@@ -1822,7 +1825,14 @@ final class NodeAppModel {
             if let clientDatabases, !self.isResettingClientDatabases {
                 let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
                 self.resolvePendingChatOfflineRemovals(clientDatabases, registeredGatewayIDs: registeredGatewayIDs)
-                clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
+                if self.launchRestoredClientDatabases {
+                    self.launchRestoredClientDatabases = false
+                    self.launchLegacyImport = Task.detached(priority: .utility) {
+                        clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
+                    }
+                } else {
+                    clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
+                }
             } else {
                 Task { [weak self] in
                     await self?.prepareClientDatabases()

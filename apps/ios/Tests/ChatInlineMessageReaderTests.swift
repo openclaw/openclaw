@@ -92,10 +92,14 @@ struct ChatInlineMessageReaderTests {
             window.rootViewController = nil
         }
 
-        while connection.requests == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        while connection.requests == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(connection.shown == "Opening lines")
         connection.ready = true
-        while connection.shown != "Opening lines and the rest" { try await Task.sleep(for: .milliseconds(10)) }
+        while connection.shown != "Opening lines and the rest" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(connection.requests == 2)
     }
 }

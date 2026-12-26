@@ -91,7 +91,9 @@ struct ChatLaunchRestoreTests {
             #expect(!chat.isLoading)
             #expect(chat.showsLatestRowsOnly)
 
+            #expect(app.launchLegacyImport == nil)
             app.setScenePhase(.active)
+            #expect(app.launchLegacyImport != nil)
             app.chatPresentation.sync(appModel: app)
             #expect(chat.isLoading)
             #expect(!chat.showsLatestRowsOnly)
@@ -112,7 +114,9 @@ struct ChatLaunchRestoreTests {
             app.chatPresentation.sync(appModel: app)
             let chat = try #require(app.chatPresentation.viewModel)
             #expect(app.chatAgentName == "Molty")
-            while chat.messages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            while chat.messages.isEmpty {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             #expect(chat.messages.map(\.rawText) == ["Reply 0", "Reply 1", "Reply 2"])
             release.finish()
             await restore.snapshotTask?.value
@@ -146,7 +150,9 @@ struct ChatLaunchRestoreTests {
                 .init(sessionKey: "main", agentID: "main")
             }
         }
-        for await _ in started { break }
+        for await _ in started {
+            break
+        }
         snapshot.cancel()
         #expect(await snapshot.value == nil)
         #expect(try await databases.cacheQueue.read { try Int.fetchOne($0, sql: "SELECT 1") } == 1)
