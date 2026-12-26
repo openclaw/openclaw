@@ -15,7 +15,12 @@ import {
   retainGatewayResponsePayload,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import { resolveFiniteTimeoutDelayMs, resolveSafeTimeoutDelayMs } from "./timeouts.js";
+import {
+  addSafeTimeoutDelayGraceMs,
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  resolveFiniteTimeoutDelayMs,
+  resolveSafeTimeoutDelayMs,
+} from "./timeouts.js";
 
 export type GatewayProtocolRequestTiming = {
   id: string;
@@ -57,6 +62,7 @@ type GatewayPendingRequestsOptions = Pick<
   | "createRequestError"
   | "createRequestTimeoutError"
   | "createRequestAbortError"
+  | "connectTimeoutMs"
   | "requestTimeoutMs"
   | "nowMs"
   | "onRequestTiming"
@@ -273,11 +279,17 @@ export class GatewayPendingRequests {
       }
       if (!deferUntilHello || responseWindow === false) {
         armTimeout(pending.startedAtMs);
-      } else if (deferUntilHello === true && responseWindow !== "afterHello") {
-        armTimeout(
-          pending.startedAtMs,
-          typeof responseWindow === "object" ? responseWindow.beforeHelloMs : undefined,
-        );
+      } else if (deferUntilHello === true) {
+        const waitMs =
+          responseWindow === "afterHello"
+            ? addSafeTimeoutDelayGraceMs(
+                this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+                requestTimeoutMs ?? 0,
+              )
+            : typeof responseWindow === "object"
+              ? responseWindow.beforeHelloMs
+              : requestTimeoutMs;
+        armTimeout(pending.startedAtMs, waitMs);
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);

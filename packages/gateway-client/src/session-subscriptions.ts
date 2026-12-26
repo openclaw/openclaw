@@ -94,6 +94,7 @@ type SessionMessageSubscriptionEntry = {
 type SessionMessageSubscriptionOwner = {
   coordinator: GatewaySessionMessageSubscriptionCoordinator;
   entry: SessionMessageSubscriptionEntry;
+  signal?: AbortSignal;
 };
 
 export type GatewaySessionMessageSubscriptionCoordinatorOptions = {
@@ -306,6 +307,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       sessionMessageSubscriptionOwners.set(subscription, {
         coordinator: this,
         entry,
+        signal: opening ? signal : undefined,
       });
       return subscription;
     } catch (error) {
@@ -421,6 +423,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const owner = sessionMessageSubscriptionOwners.get(subscription);
     if (!owner || owner.coordinator !== this) {
       return Promise.resolve();
+    }
+    if (owner.signal && owner.entry.earlyApproval?.signal === owner.signal) {
+      owner.entry.admission = "uncertain";
     }
     return this.#release(owner.entry, subscription);
   }
@@ -767,12 +772,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         }
       }
     };
-    const bounded = opening && Number.isFinite(budget);
-    const timeoutMs = bounded && initialHistory ? budget : Math.min(budget, limit);
-    if (owner && bounded) {
+    const timeoutMs = Number.isFinite(budget) ? budget : limit;
+    if (owner && opening) {
       owner.shareUntil = performance.now() + timeoutMs;
     }
-    const initialHistoryResponseWindow = !bounded
+    const initialHistoryResponseWindow = !opening
       ? true
       : !Number.isFinite(remaining)
         ? "afterHello"
@@ -797,9 +801,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       },
       {
         timeoutMs,
-        ...((bounded || background) && signal ? { signal, retainSentResultOnAbort: true } : {}),
-        ...(bounded || background ? { background: true } : {}),
-        ...(bounded && (start || signal) ? { onSent } : {}),
+        ...((opening || background) && signal ? { signal, retainSentResultOnAbort: true } : {}),
+        ...(opening || background ? { background: true } : {}),
+        ...(opening && (start || signal) ? { onSent } : {}),
         ...(initialHistory ? { initialHistoryResponseWindow } : {}),
       },
     );

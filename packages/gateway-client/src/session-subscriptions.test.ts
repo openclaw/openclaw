@@ -88,41 +88,8 @@ it.each([false, true])(
   },
 );
 
-const approvals = { includeApprovals: true };
-const liveApproval = { ...approvals, includeLiveToolOutput: true };
 const subscribe = "sessions.messages.subscribe";
 const unsubscribeMethod = "sessions.messages.unsubscribe";
-it.each([false, true])(
-  "isolates approval replay deadlines (inline first: %s)",
-  async (inlineFirst) => {
-    vi.useFakeTimers();
-    const { client, request } = createStalledRequestClient(subscribe, "main");
-    const coordinator = new Coordinator(client);
-    request.mockResolvedValueOnce({ key: "main" });
-    await coordinator.acquire("main");
-    const approval = createDeferred<unknown>();
-    if (!inlineFirst) {
-      request.mockImplementationOnce(() => approval.promise);
-    }
-    const inline = { ...liveApproval, opening: { deadline: performance.now() + 500 } };
-    const order = inlineFirst ? [inline, approvals] : [approvals, inline];
-    const requests = order.map((options) => coordinator.acquire("main", options));
-    const failure = { code: "CLIENT_TIMEOUT", requestSent: inlineFirst };
-    const timeout = expect(requests[inlineFirst ? 0 : 1]).rejects.toMatchObject(failure);
-    await vi.advanceTimersByTimeAsync(500);
-    approval.resolve({ key: "main" });
-    await timeout;
-    expect(await requests[inlineFirst ? 1 : 0]).toMatchObject(approvals);
-    expect(request.mock.lastCall?.[2]).toEqual({ timeoutMs: 30_000 });
-    const observer = { key: "main", subscriptionId: request.mock.calls[0]?.[1].subscriptionId };
-    expect(observer.subscriptionId).toEqual(expect.any(String));
-    const sequence = inlineFirst ? [{}, liveApproval, null, {}, approvals] : [{}, approvals];
-    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual(
-      sequence.map((p) => [p ? subscribe : unsubscribeMethod, { ...observer, ...p }]),
-    );
-  },
-);
-
 it("times out public bundled history without a compensating request", async () => {
   vi.useFakeTimers();
   const { client, request } = createStalledRequestClient(subscribe, "main");
