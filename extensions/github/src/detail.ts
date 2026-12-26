@@ -319,14 +319,28 @@ async function loadGitHubDetailWithIdentity(
   const load = async (): Promise<CachedDocument> => {
     const repositoryUrl = `${apiBaseUrl}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`;
     const repositoryUrls = new Set([repositoryUrl, ...(source?.repositoryUrls ?? [])]);
-    const repositoryId = session
-      ? await readSessionGitHubRepository(session, fetchImpl)
-      : identity?.token
-        ? await readPublicRepository(repositoryUrl, fetchImpl, identity, source?.repositoryId)
-        : undefined;
-    if (!identity?.token) {
-      await assertPublicGitHubRepository(repositoryUrl, fetchImpl, undefined, identity);
-    }
+    const denied = new AbortController();
+    const readRepository = async (): Promise<number | undefined> => {
+      try {
+        if (session) {
+          return await readSessionGitHubRepository(session, fetchImpl);
+        }
+        if (identity?.token) {
+          return await readPublicRepository(
+            repositoryUrl,
+            fetchImpl,
+            identity,
+            source?.repositoryId,
+          );
+        }
+        await assertPublicGitHubRepository(repositoryUrl, fetchImpl, undefined, identity);
+        return undefined;
+      } catch (error) {
+        denied.abort();
+        throw error;
+      }
+    };
+    const repository = readRepository();
     const readPage: ReadDetailPage = async (url) => {
       const suffix = new URL(url).pathname.slice(new URL(repositoryUrl).pathname.length);
       const page = await fetchGitHubJsonPage(url, fetchImpl, identity?.token, {
@@ -335,11 +349,12 @@ async function loadGitHubDetailWithIdentity(
           : identity?.token
             ? async (redirect) => {
                 const redirected = redirectedRepositoryUrl(redirect, suffix);
-                await readPublicRepository(redirected, fetchImpl, identity, repositoryId);
+                await readPublicRepository(redirected, fetchImpl, identity, await repository);
                 repositoryUrls.add(redirected);
               }
             : undefined,
         identity,
+        signal: denied.signal,
         apiBaseUrl,
         maxBytes: DETAIL_JSON_MAX_BYTES,
       });
@@ -351,11 +366,11 @@ async function loadGitHubDetailWithIdentity(
     const collection =
       parsed.kind === "commit" ? "commits" : parsed.kind === "pull" ? "pulls" : "issues";
     const itemUrl = repositoryUrl + "/" + collection + "/" + id;
-    const itemPage =
-      source?.itemPage ??
-      (await readPage(parsed.kind === "commit" ? itemUrl + "?per_page=" + FILE_LIMIT : itemUrl));
     const host = session?.host ?? "github.com";
-    const fetchDetail = async (): Promise<ControlUiLinkReaderDocument> => {
+    let avatar: Promise<string | undefined> | undefined;
+    const fetchDetail = async (
+      itemPage: Awaited<ReturnType<ReadDetailPage>>,
+    ): Promise<ControlUiLinkReaderDocument> => {
       if (!isRecord(itemPage.value)) {
         throw new ControlUiGitHubError(502, "GitHub response was not an object");
       }
@@ -420,10 +435,9 @@ async function loadGitHubDetailWithIdentity(
       }
 
       const { preview, avatarUrl } = parseControlUiGitHubPreviewResponse(parsed, value);
-      const avatar =
-        section === undefined || section === "overview"
-          ? fetchAvatarDataUrl(avatarUrl, fetchImpl, AbortSignal.timeout(AVATAR_BUDGET_MS))
-          : undefined;
+      if (section === undefined || section === "overview") {
+        avatar = fetchAvatarDataUrl(avatarUrl, fetchImpl, AbortSignal.timeout(AVATAR_BUDGET_MS));
+      }
       const content = markdownBody(value.body, BODY_MAX_CHARS);
       const discussionCount = includeDiscussion ? requiredCount(value, "comments") : 0;
       const reviewCount =
@@ -476,8 +490,7 @@ async function loadGitHubDetailWithIdentity(
       const commentsTotal = (discussion?.commentsTotal ?? 0) + (review?.commentsTotal ?? 0);
       const commentsTruncated =
         discussion?.commentsTruncated === true || review?.commentsTruncated === true;
-      const avatarDataUrl = await avatar;
-      const view = githubPreviewView(avatarDataUrl ? { ...preview, avatarDataUrl } : preview, host);
+      const view = githubPreviewView(preview, host);
       const metadata = githubChangeMetadata(preview.additions, preview.deletions);
       const headRef = readOptionalGitHubString(head, "ref")?.slice(0, 256);
       const baseRef = readOptionalGitHubString(base, "ref")?.slice(0, 256);
@@ -515,7 +528,13 @@ async function loadGitHubDetailWithIdentity(
           files.some((file) => file.patchTruncated),
       };
     };
-    const document = await fetchDetail();
+    const itemPage =
+      source?.itemPage ??
+      readPage(parsed.kind === "commit" ? itemUrl + "?per_page=" + FILE_LIMIT : itemUrl);
+    const sections = source?.itemPage && fetchDetail(source.itemPage);
+    void Promise.allSettled([itemPage, sections]);
+    const repositoryId = await repository;
+    const document = await (sections ?? fetchDetail(await itemPage));
     if (section === "files" && parsed.kind === "pull") {
       const current = (await readPage(itemUrl)).value;
       if (
@@ -528,8 +547,13 @@ async function loadGitHubDetailWithIdentity(
       }
     }
     const result = { document, repositoryId, repositoryUrls: [...repositoryUrls] };
-    await assertDelivery(result);
-    return section === "overview" && parsed.kind !== "issue" ? { ...result, itemPage } : result;
+    const [imageUrl] = await Promise.all([avatar, assertDelivery(result)]);
+    if (imageUrl) {
+      document.imageUrl = imageUrl;
+    }
+    return section === "overview" && parsed.kind !== "issue"
+      ? { ...result, itemPage: await itemPage }
+      : result;
   };
   const entry = {
     expiresAt: performance.now() + SUCCESS_CACHE_MS,

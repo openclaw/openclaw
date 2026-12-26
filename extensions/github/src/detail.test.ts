@@ -255,8 +255,9 @@ describe("GitHub detail selected read identity", () => {
   it("does not bypass a managed identity after an authentication failure", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(json({}, 401));
     await expectStatus(loadGitHubDetail(target(), identity(), fetchMock), 401);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[1]?.headers).toHaveProperty("Authorization");
+    for (const [, options] of fetchMock.mock.calls) {
+      expect(options?.headers).toHaveProperty("Authorization");
+    }
   });
 
   it.each([false, true])(
@@ -387,14 +388,48 @@ describe("GitHub detail public read boundary", () => {
     vi.stubEnv("GITHUB_TOKEN", "test-other-ambient-token");
   });
 
-  it("blocks private repositories before item reads", async () => {
-    for (const selected of [undefined, identity()]) {
-      const fetchMock = fetchResponses(
-        json({ ...publicRepo, private: true, visibility: "private" }),
-      );
-      await expectStatus(loadGitHubDetail(target(), selected, fetchMock), 404);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    }
+  it.each([undefined, "overview"] as const)(
+    "delivers and caches nothing from private repositories (%s)",
+    async (section) => {
+      for (const selected of [undefined, identity()]) {
+        const input = target("pull");
+        const visibility = createDeferred<void>();
+        const fetchMock = authenticatedFetch(fullPull(), async (path) => {
+          if (!/^\/repos\/[^/]+\/[^/]+$/u.test(path)) {
+            return undefined;
+          }
+          await visibility.promise;
+          return json({ ...publicRepo, private: true, visibility: "private" });
+        });
+        const settled = vi.fn();
+        const pending = loadGitHubDetail(input, selected, fetchMock, false, section);
+        void pending.then(settled, settled);
+        await nextTurn();
+        await nextTurn();
+        expect(settled).not.toHaveBeenCalled();
+        expect(fetchMock.mock.calls.map(([url]) => requestPath(url).split("/")[4])).toEqual([
+          undefined,
+          "pulls",
+        ]);
+        visibility.resolve();
+        await expectStatus(pending, 404);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await expectStatus(loadGitHubDetail(input, selected, fetchMock, false, section), 404);
+      }
+    },
+  );
+
+  it("stops an item read when its repository is private", async () => {
+    let stopped: AbortSignal | null | undefined;
+    const { read } = fixture("pull", fullPull(), (path, options) => {
+      if (/^\/repos\/[^/]+\/[^/]+$/u.test(path)) {
+        return json({ ...publicRepo, private: true, visibility: "private" });
+      }
+      stopped = options?.signal;
+      return new Promise(() => {});
+    });
+    await expectStatus(read("overview"), 404);
+    expect(stopped?.aborted).toBe(true);
   });
 
   it.each([
@@ -412,25 +447,29 @@ describe("GitHub detail public read boundary", () => {
   it("caps redirect chains", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => redirect("/repositories/123"));
     await expectStatus(loadGitHubDetail(target(), undefined, fetchMock), 502);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(8);
   });
 
   it("normalizes and caches rate limits", async () => {
     const input = target();
-    const fetchMock = fetchResponses(json({ message: "upstream" }, 403, { "retry-after": "60" }));
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await expectStatus(loadGitHubDetail(input, undefined, fetchMock), 429);
-    }
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      json({ message: "upstream" }, 403, { "retry-after": "60" }),
+    );
+    await expectStatus(loadGitHubDetail(input, undefined, fetchMock), 429);
+    const requests = fetchMock.mock.calls.length;
+    await expectStatus(loadGitHubDetail(input, undefined, fetchMock), 429);
+    expect(fetchMock).toHaveBeenCalledTimes(requests);
   });
 
   it("expires cached visibility failures", async () => {
-    const input = target();
+    let visible = false;
+    const { read } = fixture("issue", item(), () => (visible ? undefined : json({}, 404)));
     const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
-    const fetchMock = fetchResponses(json({}, 404), json(publicRepo), json(item()));
-    await expectStatus(loadGitHubDetail(input, undefined, fetchMock), 404);
+    await expectStatus(read(), 404);
+    visible = true;
+    await expectStatus(read(), 404);
     now.mockReturnValue(32_000);
-    expect((await loadGitHubDetail(input, undefined, fetchMock)).partial).toBe(false);
+    expect((await read()).partial).toBe(false);
   });
 
   it("bounds UTF-16 content, pages and patch totals", async () => {
@@ -654,6 +693,39 @@ describe("progressive GitHub documents", () => {
       }
     },
   );
+
+  it.each([
+    ["overview", 200],
+    ["checks", 200],
+  ] as const)("waits for two GitHub reads in a row for the %s", async (section, elapsedMs) => {
+    vi.useFakeTimers();
+    try {
+      let slow = section === "overview";
+      const author = { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/9" };
+      const { read } = fixture("pull", { ...fullPull(), user: author }, async (path) => {
+        if (slow) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 100);
+          });
+        }
+        return path === "/u/9" ? pngResponse() : undefined;
+      });
+      if (section === "checks") {
+        await read("overview");
+        slow = true;
+      }
+      const started = Date.now();
+      const pending = read(section);
+      await vi.runAllTimersAsync();
+      const document = await pending;
+      expect(Date.now() - started).toBe(elapsedMs);
+      if (section === "overview") {
+        expect(document.imageUrl).toBe("data:image/png;base64,iVBORw==");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each([200, 503])("overlaps comment reads (HTTP %s)", async (status) => {
     vi.useFakeTimers();

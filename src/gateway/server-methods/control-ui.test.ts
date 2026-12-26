@@ -315,7 +315,7 @@ describe("controlUi.githubPreview", () => {
       expect(info).toHaveBeenCalledWith("Slow GitHub detail handler", {
         identityMs: 300,
         oauthCheckMs: 300,
-        loadMs: checks * 200,
+        loadMs: (checks - 1) * 200,
         tokenReadMs: checks * 200,
       });
     } finally {

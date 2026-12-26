@@ -85,6 +85,22 @@ struct ChatPullRequestLink: Equatable {
         guard item.kind == .pullRequest else { return nil }
         return Self(id: item.reference, url: item.url)
     }
+
+    static func title(of url: URL, in messages: some Sequence<String>) -> String? {
+        guard let item = ChatMarkdownInlineChips.githubItem(url) else { return nil }
+        let number = "#\(item.number)"
+        let target = NSRegularExpression.escapedPattern(for: url.absoluteString)
+        let label = #"\[(?:[A-Za-z0-9_./-]+)?\#(number)[\s:–—-]+([^\[\]\n]*[^\[\]\n\s])\]\(\#(target)\)"#
+        for message in messages where message.contains(url.absoluteString) {
+            guard let range = message.range(of: label, options: .regularExpression) else { continue }
+            let link = message[range]
+            guard let start = link.range(of: number)?.upperBound, let end = link.range(of: "](")?.lowerBound,
+                  start < end else { continue }
+            return link[start..<end].trimmingCharacters(
+                in: .whitespaces.union(CharacterSet(charactersIn: ":–—-")))
+        }
+        return nil
+    }
 }
 
 extension ChatActivityPullRequest {
@@ -106,6 +122,17 @@ extension ChatActivityPullRequest {
             branch: "",
             details: nil)
     }
+
+    func titled(_ title: String?) -> Self {
+        Self(
+            number: self.number,
+            owner: self.owner,
+            repo: self.repo,
+            url: self.url,
+            title: title,
+            branch: self.branch,
+            details: self.details)
+    }
 }
 
 /// The parts of a GitHub reader overview ("github.detail", section "overview") that describe a pull request
@@ -125,7 +152,6 @@ struct ChatPRReaderPullRequest: Decodable {
             let state: String
         }
 
-        let state: String?
         let items: [Item]
     }
 
@@ -174,7 +200,7 @@ struct ChatPRReaderPullRequest: Decodable {
 
     /// Counts in the pills' terms: success passed, failure failed, pending running, neutral skipped.
     var checkCounts: OpenClawSessionPullRequestSnapshot.Checks? {
-        guard let checks, checks.state != "unavailable", !checks.items.isEmpty else { return nil }
+        guard let checks, !checks.items.isEmpty else { return nil }
         func count(_ state: String) -> Int {
             checks.items.count(where: { $0.state == state })
         }
@@ -271,16 +297,22 @@ struct ChatPullRequestLinkSheet: ViewModifier {
         let readable = self.viewModel.transport is any ChatPRReaderTransport
         guard readable || linked.contains(where: { $0.id == link.id }) else { return false }
         if ChatPullRequestOpener.openOutside(url) { return true }
+        let address = link.url.absoluteString
+        let cache = self.viewModel.pullRequestWatch.reader
         guard let reader = self.viewModel.transport as? any ChatPRReaderTransport,
-              !linked.contains(where: { $0.id == link.id })
+              !linked.contains(where: { $0.id == link.id }), cache.entries[address] == nil
         else {
             self.sheet = .pullRequest(link.id)
             return true
         }
+        cache.linkTitles[address] = ChatPullRequestLink.title(
+            of: url, in: self.viewModel.messages.lazy.reversed().map { message in
+                message.content.compactMap(\.text).joined(separator: "\n")
+            })
         // A Gateway without a GitHub reader can't describe a PR the chat doesn't link; the link opens as usual.
         let id = link.id
         Task {
-            if await reader.canReadPullRequest(url: link.url.absoluteString) {
+            if await reader.canReadPullRequest(url: address) {
                 if self.sheet == nil { self.sheet = .pullRequest(id) }
             } else {
                 self.openURL(url)
