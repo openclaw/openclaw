@@ -122,6 +122,7 @@ describe("sendMessageMattermost", () => {
     expect(posts.map((post) => post.rootId)).toEqual(["root-post", "root-post"]);
     expect(mockState.uploadMattermostFile).toHaveBeenCalledTimes(1);
     expect(result.receipt.platformMessageIds).toEqual(["caption-first", "caption-rest"]);
+    expect(result.receipt.parts.map((part) => part.kind)).toEqual(["media", "text"]);
   });
 
   it.each<[number, string, string]>([
@@ -154,7 +155,7 @@ describe("sendMessageMattermost", () => {
     expect(mockState.resolveMattermostAccount).not.toHaveBeenCalled();
   });
 
-  it.each(["post", "activity"])("preserves media delivery before %s fails", async (stage) => {
+  it.each([1, 2, 3])("preserves media delivery on failure after post %i", async (accepted) => {
     const events: string[] = [];
     const failure = new Error("delivery failed");
     const onDeliveryResult = vi.fn(
@@ -162,13 +163,11 @@ describe("sendMessageMattermost", () => {
     );
     mockState.recordActivity.mockImplementation(() => {
       events.push("activity");
-      if (stage === "activity") {
-        throw failure;
-      }
+      throw failure;
     });
     let posted = 0;
     mockState.createMattermostPost.mockImplementation(async () => {
-      if (stage === "post" && posted === 1) {
+      if (posted === accepted) {
         throw failure;
       }
       return { id: `post-${++posted}`, message: "provider-final" };
@@ -183,21 +182,28 @@ describe("sendMessageMattermost", () => {
     if (!isChannelPartialDeliveryError(result)) {
       throw new Error("expected partial delivery");
     }
-    const ids = stage === "post" ? ["post-1"] : ["post-1", "post-2", "post-3"];
+    const parts = [
+      { platformMessageId: "post-1", kind: "media", index: 0 },
+      { platformMessageId: "post-2", kind: "text", index: 1 },
+      { platformMessageId: "post-3", kind: "text", index: 2 },
+    ].slice(0, accepted);
+    const ids = parts.map((part) => part.platformMessageId);
     expect(result.cause).toBe(failure);
     expect(result.deliveryResult).toMatchObject({
       messageIds: ids,
+      receipt: { parts },
       visibleReplySent: true,
       content: ids.map(() => "provider-final").join("\n"),
     });
-    expect(events).toEqual(stage === "post" ? ids : [...ids, "activity"]);
-    expect(onDeliveryResult.mock.calls.map(([sent]) => sent.receipt.platformMessageIds)).toEqual(
-      ids.map((id) => [id]),
+    expect(events).toEqual(accepted === 3 ? [...ids, "activity"] : ids);
+    expect(onDeliveryResult.mock.calls.map(([sent]) => sent.receipt)).toMatchObject(
+      parts.map((part) => ({
+        platformMessageIds: [part.platformMessageId],
+        parts: [{ ...part, index: 0 }],
+      })),
     );
     const calls = mockState.createMattermostPost.mock.calls.map(([, post]) => post);
-    expect(calls.map((post) => post.message)).toEqual(
-      caption.split("\n").slice(0, stage === "post" ? 2 : 3),
-    );
+    expect(calls.map((post) => post.message)).toEqual(caption.split("\n").slice(0, accepted + 1));
     expect(calls.map((post) => post.rootId)).toEqual(calls.map(() => "root-post"));
     expect(calls.map((post) => post.fileIds)).toEqual(
       calls.map((_, i) => (i === 0 ? ["file-1"] : undefined)),
@@ -244,6 +250,7 @@ describe("sendMessageMattermost", () => {
       cfg: { channels: { mattermost: { textChunkLimit: 7 } } },
       replyToId: "root-post",
       buttons: [[{ callback_data: "mdlprov", text: "Browse providers" }]],
+      onDeliveryResult: vi.fn<(sent: MattermostSendResult) => void>(),
     };
     mockState.createMattermostPost
       .mockResolvedValueOnce({ id: "first" })
@@ -254,13 +261,19 @@ describe("sendMessageMattermost", () => {
     expect(posts.map((post) => post.rootId)).toEqual(["root-post", "root-post"]);
     expect(posts.map((post) => Boolean(post.props))).toEqual([true, false]);
     expect(chunked.receipt.platformMessageIds).toEqual(["first", "second"]);
+    expect(chunked.receipt.parts.map((part) => part.kind)).toEqual(["card", "text"]);
+    expect(opts.onDeliveryResult.mock.calls.map(([sent]) => sent.receipt.parts[0]?.kind)).toEqual([
+      "card",
+      "text",
+    ]);
 
     mockState.createMattermostPost.mockClear();
     mockState.createMattermostPost.mockResolvedValueOnce({ id: "picker" });
-    await sendMessageMattermost("channel:town-square", "Pick a model", {
+    const picker = await sendMessageMattermost("channel:town-square", "Pick a model", {
       ...opts,
       singlePost: true,
     });
+    expect(picker.receipt.parts).toMatchObject([{ platformMessageId: "picker", kind: "card" }]);
     expect(mockState.createMattermostPost).toHaveBeenCalledTimes(1);
     expect(mockState.createMattermostPost.mock.calls[0]?.[1]).toMatchObject({
       message: "Pick a model",
