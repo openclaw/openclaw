@@ -29,6 +29,7 @@ import { projectChatDisplayMessages as project } from "./chat-display-projection
 import { CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES } from "./chat-history-budget.js";
 import { publicSessionMessageText } from "./control-ui-public-session-message.js";
 import { normalizeLiveAssistantBufferedText } from "./live-chat-projector.js";
+import { buildAssistantDisplayRewrite } from "./server-methods/chat-transcript-persistence.js";
 import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
 import { SessionHistorySseState } from "./session-history-state.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
@@ -124,6 +125,120 @@ it("correlates queued deliveries with earlier source rows rather than the adjace
   const expected = [first, question, second];
   expect(project([...expected, mirror(), secondMirror])).toEqual(expected);
 });
+
+describe("assistant media replies after commentary", () => {
+  const url = "https://example.org/timetable.png";
+  const progress = phased("Checking the timetable.", "commentary", "progress");
+  const final = (value: string) => phased(value, "final_answer", "answer");
+  const before = "Here is the timetable.";
+  const after = "Use platform four.";
+  const original = final(`${before}\nMEDIA:${url}\n${after}`);
+  const mediaBySource = new Map([[url, [image]]]);
+
+  it("keeps both answer fragments in the transcript display and in WebChat", () => {
+    const source = assistant({ content: [progress, original], stopReason: "stop" });
+    const saved = structuredClone(source);
+    const rewritten = buildAssistantDisplayRewrite({
+      message: source,
+      displayContent: [image],
+      retainOriginalText: true,
+      mediaBySource,
+    });
+    const content = [final(before), image, final(after)];
+    expect(project([rewritten])).toMatchObject([{ content }]);
+    expect(project([rewritten], { includeCommentaryFallbacks: true })).toMatchObject([
+      { content: [text(progress.text)] },
+      { content },
+    ]);
+    expect(rewritten.openclawDisplayContent).toEqual([progress, ...content]);
+    expect(rewritten.content).toEqual(saved.content);
+    expect(source).toEqual(saved);
+  });
+
+  const combined = `${before}\n${after}`;
+  it.each([false, true])(
+    "keeps the final text without a media map (prepared caption=%s)",
+    (preparedCaption) => {
+      const rewritten = buildAssistantDisplayRewrite({
+        message: assistant({ content: [progress, original] }),
+        displayContent: preparedCaption ? [text(combined), image] : [image],
+        retainOriginalText: true,
+      });
+      const content = [final(combined), image];
+      expect(rewritten.openclawDisplayContent).toEqual([progress, ...content]);
+      expect(project([rewritten])).toMatchObject([{ content }]);
+    },
+  );
+
+  it("keeps the caption when usage is appended", () => {
+    const usage = "Usage: 12 in / 3 out";
+    const caption = `${answer}\n${usage}`;
+    const rewritten = buildAssistantDisplayRewrite({
+      message: assistant({ content: [progress, final(answer)] }),
+      displayContent: [text(caption), image],
+      mediaBySource,
+      responseUsageLine: usage,
+    });
+    expect(project([rewritten])).toMatchObject([{ content: [final(caption), image] }]);
+  });
+
+  it.each([false, true])(
+    "keeps a leading answer image separate from progress (reused image=%s)",
+    (reused) => {
+      const draft = reused ? image : { ...image, url: "/media/draft.png" };
+      const draftUrl = reused ? url : draft.url;
+      const note = phased(`Draft\nMEDIA:${draftUrl}`, "commentary", "progress");
+      const rewritten = buildAssistantDisplayRewrite({
+        message: assistant({ content: [note, final(`MEDIA:${url}\n${answer}`)] }),
+        displayContent: reused ? [image] : [draft, image],
+        mediaBySource: new Map([
+          [draftUrl, [draft]],
+          [url, [image]],
+        ]),
+        retainOriginalText: true,
+      });
+      const content = [final(""), image, final(answer)];
+      expect(project([rewritten])).toMatchObject([{ content }]);
+      expect(project([rewritten], { includeCommentaryFallbacks: true })).toMatchObject([
+        { content: [text("Draft"), draft] },
+        { content },
+      ]);
+    },
+  );
+
+  it("keeps an image-only answer without a media map out of the progress update", () => {
+    const rewritten = buildAssistantDisplayRewrite({
+      message: assistant({ content: [progress, final(`MEDIA:${url}`)] }),
+      displayContent: [image],
+      retainOriginalText: true,
+    });
+    expect(project([rewritten], { includeCommentaryFallbacks: true })).toMatchObject([
+      { content: [text(progress.text)] },
+      { content: [final(""), image] },
+    ]);
+  });
+
+  it("recovers saved final fragments without admitting ambiguous or unmatched text", () => {
+    const shared = "One moment.";
+    const note = phased(shared, "commentary", "progress");
+    const source = assistant({
+      content: [note, final(`${shared}\n${original.text}\n${after}`)],
+      openclawDisplayContent: [
+        note,
+        text(shared),
+        text(before),
+        image,
+        text(after),
+        text("Other"),
+        text(`${before}\n${shared}`),
+      ],
+    });
+    const saved = structuredClone(source);
+    expect(project([source])).toMatchObject([{ content: [final(before), image, final(after)] }]);
+    expect(source).toEqual(saved);
+  });
+});
+
 it("caps commentary captions across an intervening image as one message", () => {
   const caption = (letter: string) => phased(letter.repeat(20), "commentary", "progress-caption");
   const source = { role: "assistant", content: [caption("A"), image, caption("B")] };

@@ -1,3 +1,4 @@
+import { rewriteAssistantDisplayText } from "../../shared/assistant-display-content.js";
 import {
   sanitizeAssistantDisplayText,
   type AssistantDisplayContentBlock,
@@ -34,7 +35,6 @@ export function appendCaptionUsage(content: AssistantDisplayContentBlock[], usag
     : -1;
   const block = content[index];
   if (block) {
-    const { textSignature: _textSignature, ...rest } = block;
-    content[index] = { ...rest, text: `${String(block.text).trimEnd()}${usage}` };
+    content[index] = rewriteAssistantDisplayText(block, `${String(block.text).trimEnd()}${usage}`);
   }
 }

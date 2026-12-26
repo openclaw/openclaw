@@ -28,9 +28,11 @@ import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   readAssistantDisplayContent,
+  rewriteAssistantDisplayText,
 } from "../../shared/assistant-display-content.js";
 import {
   extractAssistantPhaseText,
+  parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../../shared/chat-message-content.js";
 import {
@@ -90,9 +92,17 @@ function mergeAssistantDisplayContent(
     const matchingTextIndex = remainingDisplayContent.findIndex(
       (candidate) => candidate.type === "text" && candidate.text === block.text,
     );
-    if (matchingTextIndex < 0) {
+    const matched = remainingDisplayContent[matchingTextIndex];
+    if (!matched) {
       content.push(block);
       continue;
+    }
+    if (matched.textSignature === undefined && block.textSignature !== undefined) {
+      remainingDisplayContent[matchingTextIndex] = rewriteAssistantDisplayText(
+        matched,
+        block.text,
+        block,
+      );
     }
     const nextTextOffset = remainingDisplayContent
       .slice(matchingTextIndex + 1)
@@ -224,11 +234,15 @@ export function buildAssistantDisplayRewrite(params: {
   const matchingCaptions = captions.blocks;
   const retainOriginalText = params.retainOriginalText || matchingCaptions.length > 0;
   let inCommentary = false;
+  let hasCommentary = false;
   const content: AssistantDisplayContentBlock[] = [];
   const seenText = new Set<string>();
   const consumedDisplay = new Set<AssistantDisplayContentBlock>(matchingCaptions);
+  const commentaryMedia = new Set<AssistantDisplayContentBlock>();
   for (const block of original) {
+    const phase = block.type === "text" ? parseAssistantTextSignature(block)?.phase : undefined;
     if (block.type === "text") {
+      hasCommentary ||= phase === "commentary";
       inCommentary = retainedCommentary.has(block);
     }
     if (inCommentary || block.type === "thinking" || block.type === "toolCall") {
@@ -255,6 +269,8 @@ export function buildAssistantDisplayRewrite(params: {
           sanitizeAssistantDisplayText(candidate.text) === visibleText,
       );
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
+        const start = content.length;
+        const consumed = phase === "commentary" ? commentaryMedia : consumedDisplay;
         for (const segment of segments) {
           if (segment.type === "media") {
             const group = params.mediaBySource.get(
@@ -262,16 +278,19 @@ export function buildAssistantDisplayRewrite(params: {
             );
             for (const sourceBlock of group ?? []) {
               const media = preparedBlocks.get(sourceBlock);
-              if (media && !consumedDisplay.has(media)) {
-                content.push(media);
-                consumedDisplay.add(media);
+              if (media && !consumed.has(media)) {
+                if (hasCommentary && phase && content.length === start) {
+                  content.push(rewriteAssistantDisplayText(block, ""));
+                }
+                content.push(phase === "commentary" ? { ...media } : media);
+                consumed.add(media);
               }
             }
           } else {
             const text = sanitizeAssistantDisplayText(segment.text, { preserveBoundaries: true });
             if (text) {
-              const { textSignature: _textSignature, ...rest } = block;
-              content.push({ ...rest, text });
+              content.push(rewriteAssistantDisplayText(block, text));
+              seenText.add(text);
             }
           }
         }
@@ -311,13 +330,17 @@ export function buildAssistantDisplayRewrite(params: {
       if (text === block.text) {
         content.push(block);
       } else {
-        const { textSignature: _textSignature, ...rest } = block;
-        content.push({ ...rest, text });
+        content.push(rewriteAssistantDisplayText(block, text));
       }
       seenText.add(text);
+    } else if (hasCommentary && phase === "final_answer" && splitText !== block.text) {
+      content.push(rewriteAssistantDisplayText(block, ""));
     } else if (previousDisplay) {
       content.push({ ...block, text: "" });
     }
+  }
+  for (const media of commentaryMedia) {
+    consumedDisplay.add(media);
   }
   appendCaptionUsage(content, captions.usage);
   for (const block of prepared.content) {
