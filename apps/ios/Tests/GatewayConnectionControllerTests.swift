@@ -1974,7 +1974,7 @@ private func pendingHandoffDiagnostic(
                 // and replaces a stale socket within the same connect attempt.
                 defaults.set(false, forKey: "gateway.autoconnect")
                 let connectsBeforeRestart = nodeConnects()
-                await model.restartGatewaySessionsAfterForegroundStaleConnection()
+                await model._test_replaceNodeSocket()
                 try await TestWait.state("node reconnected") { nodeConnects() > connectsBeforeRestart }
                 try await TestWait.observed("node connected again") { model.gatewayConnected }
                 #expect(!defaults.bool(forKey: "gateway.autoconnect"))
@@ -3363,48 +3363,6 @@ private func pendingHandoffDiagnostic(
 
         #expect(result == .superseded)
         #expect(controller.pendingTrustPrompt == nil)
-    }
-
-    @Test @MainActor func `activation finishes a foreground restart interrupted during loop cleanup`() async throws {
-        let appModel = NodeAppModel()
-        appModel.activeGatewayConnectConfig = Self.makeGatewayConnectConfig()
-        let release = AsyncTestGate()
-        let cleanup = Task { await release.wait() }
-        appModel._test_setGatewayLoopTasks(node: Task { await cleanup.value })
-        defer {
-            release.open()
-            appModel.disconnectGateway()
-        }
-
-        let restart = Task { await appModel.restartGatewaySessionsAfterForegroundStaleConnection() }
-        await waitUntil { appModel.hasGatewaySessionResetInFlight }
-        try #require(appModel.hasGatewaySessionResetInFlight)
-        appModel.setScenePhase(.inactive)
-        release.open()
-        await restart.value
-        #expect(!appModel._test_hasGatewayLoopTasks().node)
-
-        appModel.setScenePhase(.active)
-        await waitUntil { appModel._test_hasGatewayLoopTasks().node }
-        #expect(appModel._test_hasGatewayLoopTasks().node)
-        #expect(appModel._test_hasGatewayLoopTasks().operator)
-    }
-
-    @Test @MainActor func `foreground stale connection restart reapplies active gateway config`() async {
-        let appModel = NodeAppModel()
-        defer { appModel.disconnectGateway() }
-
-        let config = Self.makeGatewayConnectConfig()
-        let focusedSessionKey = "agent:main:ios-foreground-focused"
-        appModel.applyGatewayConnectConfig(config)
-        appModel.focusChatSession(focusedSessionKey)
-        await appModel.restartGatewaySessionsAfterForegroundStaleConnection()
-
-        #expect(appModel.connection.node == .connecting(reconnect: true))
-        #expect(appModel.activeGatewayConnectConfig?.hasSameConnectionInputs(as: config) == true)
-        #expect(appModel.chatSessionKey == focusedSessionKey)
-        #expect(appModel._test_hasGatewayLoopTasks().node)
-        #expect(appModel._test_hasGatewayLoopTasks().operator)
     }
 
     private enum PickerHandoffOutcome: CaseIterable {

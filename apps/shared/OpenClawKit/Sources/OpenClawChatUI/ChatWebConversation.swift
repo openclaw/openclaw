@@ -226,7 +226,8 @@ extension OpenClawChatViewModel {
 
     func syncActiveSessionSubscription(
         startingWith sessionKey: String,
-        requestingOpeningPage: Bool) async -> OpenClawChatOpeningPage?
+        requestingOpeningPage: Bool,
+        cursor: String? = nil) async -> OpenClawChatOpeningPage?
     {
         guard sessionKey == self.sessionKey, !self.usesWebConversation else { return nil }
         var requestPage = requestingOpeningPage
@@ -237,7 +238,7 @@ extension OpenClawChatViewModel {
             // after a newer switch, immediately reassert the latest visible session.
             let page: OpenClawChatOpeningPage?
             if requestPage {
-                page = try? await transport.subscribeWithOpeningPage(sessionKey: target.key)
+                page = try? await transport.subscribeWithOpeningPage(sessionKey: target.key, cursor: cursor)
             } else {
                 try? await transport.setActiveSessionKey(target.key)
                 page = nil

@@ -1165,6 +1165,11 @@ extension OpenClawChatViewModel {
         }
     }
 
+    func markCurrentSessionReadIfPresented(_ session: SessionSnapshot) async {
+        guard self.outboxRestoreEvidence.isComposerPresentationActive else { return }
+        await self.markCurrentSessionReadAfterActivation(session, fallbackEntry: nil)
+    }
+
     func markCurrentSessionReadAfterActivation(
         _ session: SessionSnapshot,
         fallbackEntry: OpenClawChatSessionEntry?) async

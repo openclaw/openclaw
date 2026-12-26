@@ -499,6 +499,8 @@ public final class OpenClawChatViewModel {
     /// Set while a reconnect waits on transcript recovery before its catalog refreshes.
     @ObservationIgnored
     var pendingTransportRecoveryID: UUID?
+    @ObservationIgnored
+    public internal(set) var transportRecoveryCount: UInt64 = 0
     var runOwnershipGeneration: UInt64 = 0
     var latestAppliedRunSnapshotRequestID: UInt64 = 0
     var isApplyingRunSnapshot = false
@@ -547,6 +549,7 @@ public final class OpenClawChatViewModel {
     /// Local runs a sequence gap released before their terminal event; a late error still
     /// reaches the user. A route change or reconnect clears them.
     @ObservationIgnored var gapReleasedRunIDs = Set<String>()
+    @ObservationIgnored var runsHeldAcrossGap: RunsHeldAcrossGap?
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000
@@ -1212,7 +1215,8 @@ extension OpenClawChatViewModel {
         let request = context.historyRequest
         let openingPage = await self.syncActiveSessionSubscription(
             startingWith: context.session.key,
-            requestingOpeningPage: request.deltaCursor == nil && request.outboxReceiptIDs.isEmpty)
+            requestingOpeningPage: request.outboxReceiptIDs.isEmpty,
+            cursor: request.deltaCursor)
         guard self.isCurrentBootstrap(context) else { return }
 
         Task { [weak self] in await self?.refreshQuestions() }
@@ -1220,7 +1224,9 @@ extension OpenClawChatViewModel {
 
         let history = await self.refreshHistoryOnOpen(
             request: request,
-            preservingHeldHistory: context.preservingHeldHistory,
+            policy: HistoryRefreshPolicy(
+                preservingOptimisticLocalMessages: context.preservingHeldHistory,
+                syncThinkingOptions: true),
             openingPage: openingPage)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {

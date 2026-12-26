@@ -539,6 +539,51 @@ struct GatewayNetworkPathRecoveryTests {
     }
 
     @Test
+    func `returning to the app replaces an unresponsive socket without a retry delay`() async throws {
+        try await withPathRecoveryFixture { fixture in
+            try await fixture.channel.connect()
+            let generation = try #require(await fixture.channel.currentConnectionGeneration())
+            let oldSocket = try #require(fixture.session.latestTask())
+            let missed = Task { try await fixture.channel.request(method: "health", params: nil, timeoutMs: 0) }
+            await oldSocket.waitForSentRequests(method: "health", count: 1)
+
+            await fixture.channel.recoverAfterSuspension(replacing: generation)
+            await fixture.session.waitForTasks(count: 2)
+            try await fixture.channel.connect()
+            await #expect(throws: (any Error).self) { try await missed.value }
+            #expect(oldSocket.state == .canceling)
+
+            await fixture.channel.recoverAfterSuspension(replacing: generation)
+            await fixture.channel.recoverAfterSuspension(replacing: nil)
+            #expect(fixture.session.snapshotMakeCount() == 2)
+        }
+    }
+
+    @Test
+    func `returning to the app restarts only a handshake that stalled before it`() async throws {
+        let session = ScriptedGatewaySession { index in
+            index == 0
+                ? FakeGatewayWebSocketTask(challenge: (30_000_000_000, "nonce-1"))
+                : FakeGatewayWebSocketTask()
+        }
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://127.0.0.1:18789")),
+            token: nil,
+            session: WebSocketSessionBox(session: session),
+            networkPathUpdates: nil)
+        let connecting = Task { try await channel.connect() }
+        await session.made.wait(forCount: 1)
+        await channel.recoverAfterSuspension(replacing: nil)
+        #expect(session.task(1) == nil)
+
+        try await Task.sleep(for: .milliseconds(1100))
+        await channel.recoverAfterSuspension(replacing: nil)
+        await session.made.wait(forCount: 2)
+        try await connecting.value
+        await channel.shutdown()
+    }
+
+    @Test
     func `listening during a keepalive cooldown preserves the retry rate`() {
         var backoff = GatewayConnectFailureBackoff()
         let start = ContinuousClock.now
