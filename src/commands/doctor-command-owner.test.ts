@@ -117,6 +117,35 @@ it.each<[Parameters<typeof formatCommandOwnerHint>[0], string]>([
   expect(formatCommandOwnerHint(params)).toBe(expected),
 );
 
+it.each([
+  [undefined, "openclaw"],
+  ["work", "openclaw --profile work"],
+  ["default", "openclaw --profile default"],
+])("keeps the selected profile in owner bootstrap commands (%s)", (profile, cli) => {
+  withEnv({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+    withMockedPlatform("linux", () => noteCommandOwnerHealth({})),
+  );
+
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain(`${cli} dashboard`);
+  expect(message).toContain(`${cli} dashboard --json --browser-only`);
+  expect(message).toContain(`${cli} devices approve <requestId>`);
+  expect(message).toContain(`${cli} channels add`);
+  expect(message).toContain(`${cli} pairing approve <channel> <code> --owner`);
+});
+
+it.each([
+  [undefined, "openclaw"],
+  ["work", "openclaw --profile work"],
+  ["default", "openclaw --profile default"],
+])("keeps the selected profile in the chat owner hint (%s)", (profile, cli) => {
+  withEnv({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () => {
+    expect(formatCommandOwnerHint({ cfg: {}, channel: "telegram", id: "123" })).toBe(
+      `Ask the operator to run \`${cli} config set commands.ownerAllowFrom '["telegram:123"]'\` in a terminal to make this sender a command owner.`,
+    );
+  });
+});
+
 it("does not warn when command owners are configured", () => {
   noteCommandOwnerHealth(owners("telegram:123"));
 

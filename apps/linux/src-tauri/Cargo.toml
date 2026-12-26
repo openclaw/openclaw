@@ -36,7 +36,8 @@ sha2 = "0.11.1"
 # `WebviewWindowBuilder::transparent` behind it on macOS, and the feature must
 # stay in sync with `app.macOSPrivateApi` in tauri.conf.json or tauri-build
 # fails. It is inert on Linux and Windows.
-tauri = { version = "2.12.5", features = [
+# Tauri 2.13's unstable GTK container owns child WebView bounds and clipping.
+tauri = { version = "2.13.1", features = [
   "image-png",
   "macos-private-api",
   "tray-icon",
@@ -44,7 +45,7 @@ tauri = { version = "2.12.5", features = [
 ] }
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-deep-link = "2.6.1"
-tauri-plugin-dialog = "2.8.3"
+tauri-plugin-dialog = "2.9.0"
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-opener = "2.7.2"
 tauri-plugin-process = "2.4.0"
@@ -64,9 +65,9 @@ zeroize = "1.9.1"
 libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cairo-rs = { version = "0.18.5", features = ["png"] }
-gtk = "0.18.2"
-webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
+cairo-rs = { version = "0.22.0", features = ["png"] }
+gtk = "0.19.0"
+webkit2gtk = { version = "3.1.0", features = ["v2_40"] }
 x11 = { version = "2.21.0", features = ["xlib"] }
 tauri-plugin-notifications = { git = "https://github.com/steipete/tauri-plugin-notifications.git", rev = "35d04a6af588a5d5d438da0320c7d95a877cfe14" }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
