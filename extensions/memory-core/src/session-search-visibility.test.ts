@@ -359,7 +359,6 @@ const archiveRecord = (archiveName: string, sessionId: string) => ({
   archiveName,
   sessionId,
   sessionKey: anchorSessionKey,
-  createdAt: 1,
 });
 function resetFilter(hits: MemorySearchResult[], overrides: Partial<FilterOptions> = {}) {
   return recall(hits, {
@@ -373,7 +372,7 @@ describe("reset-generation session search visibility", () => {
   beforeEach(() => {
     combinedSessionStore = { [anchorSessionKey]: directEntry("current", 2) };
     vi.spyOn(engineSessions, "readSessionResetRecallCutoff").mockResolvedValue({ state: "absent" });
-    vi.spyOn(engineSessions, "loadArchivedSessionsAsync").mockResolvedValue([]);
+    vi.spyOn(engineSessions, "loadArchivedSessionIdentitiesAsync").mockResolvedValue([]);
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -387,7 +386,7 @@ describe("reset-generation session search visibility", () => {
     combinedSessionStore = {
       [anchorSessionKey]: directEntry("current-after-reset", 2),
     };
-    vi.mocked(engineSessions.loadArchivedSessionsAsync).mockResolvedValue([
+    vi.mocked(engineSessions.loadArchivedSessionIdentitiesAsync).mockResolvedValue([
       archiveRecord(archiveName, archivedSessionId),
     ]);
     const hit = searchHit(`sessions/main/${archiveName}`, "sessions", "retained context");
@@ -402,7 +401,7 @@ describe("reset-generation session search visibility", () => {
         conversationRecall: undefined,
       }),
     ).resolves.toEqual([hit]);
-    expect(engineSessions.loadArchivedSessionsAsync).toHaveBeenCalledWith({
+    expect(engineSessions.loadArchivedSessionIdentitiesAsync).toHaveBeenCalledWith({
       agentId: "main",
       archiveNames: [archiveName],
       storePath: "/tmp/memory-search-archive-test/sessions.json",
@@ -414,12 +413,16 @@ describe("reset-generation session search visibility", () => {
     combinedSessionStore = {
       [anchorSessionKey]: sessionEntry("current", 2, "/tmp/current.jsonl", { chatType: "direct" }),
     };
-    vi.mocked(engineSessions.loadArchivedSessionsAsync).mockImplementationOnce(async () => {
-      combinedSessionStore = {
-        [anchorSessionKey]: sessionEntry("current", 3, "/tmp/current.jsonl", { chatType: "group" }),
-      };
-      return [archiveRecord(archiveName, "previous")];
-    });
+    vi.mocked(engineSessions.loadArchivedSessionIdentitiesAsync).mockImplementationOnce(
+      async () => {
+        combinedSessionStore = {
+          [anchorSessionKey]: sessionEntry("current", 3, "/tmp/current.jsonl", {
+            chatType: "group",
+          }),
+        };
+        return [archiveRecord(archiveName, "previous")];
+      },
+    );
     await expect(
       resetFilter([searchHit(`sessions/main/${archiveName}`, "sessions", "private context")], {
         requesterSessionKey: anchorSessionKey,

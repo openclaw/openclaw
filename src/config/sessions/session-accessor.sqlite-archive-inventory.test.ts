@@ -96,6 +96,21 @@ describe("SQLite archive inventory", () => {
     },
   );
 
+  it("filters archive identities to the logical agent", () => {
+    const names = ["late.jsonl", "foreign.jsonl"];
+    const read = (logicalAgentId?: string) =>
+      listTranscriptArchiveIdentitiesFromDatabase({ db, agentId: "main" }, names, logicalAgentId);
+    expect(read("main")).toEqual([
+      {
+        archiveName: "late.jsonl",
+        sessionId: "late",
+        sessionKey: "agent:main:late",
+        agentId: "main",
+      },
+    ]);
+    expect(read()).toHaveLength(2);
+  });
+
   it.runIf(fs.existsSync("/proc/self/io"))("lists usage identities without reading blobs", () => {
     const file = path.join(tempDirs.make("openclaw-archive-inventory-"), "agent.sqlite");
     const writer = new DatabaseSync(file);

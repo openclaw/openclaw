@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
-  loadArchivedSessionsAsync,
+  loadArchivedSessionIdentitiesAsync,
   loadMemorySessionMetadataBatchAsync,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-paths";
@@ -51,7 +51,7 @@ export async function resolveActiveMemoryRecallSources(params: {
           })
         : [],
       scope.archives.size
-        ? loadArchivedSessionsAsync({
+        ? loadArchivedSessionIdentitiesAsync({
             agentId,
             storePath,
             archiveNames: [...scope.archives.keys()],

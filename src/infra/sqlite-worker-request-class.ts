@@ -473,6 +473,7 @@ export const workerTaskKinds: ReadonlySet<string> = new Set([
   "cold-metadata",
   "lifecycle-artifact-plan",
   "memory-session-targets",
+  "session-archive-identities",
   "session-archive-inventory",
   "session-archive-presence",
   "session-corpus-inventory",

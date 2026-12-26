@@ -22,8 +22,9 @@ export function listTranscriptArchivesFromDatabase(
 export function listTranscriptArchiveIdentitiesFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "agentId">,
   archiveNames: readonly string[],
+  logicalAgentId?: string,
 ) {
-  return readTranscriptArchiveRows(database, undefined, [], archiveNames, false).map(
+  return readTranscriptArchiveRows(database, logicalAgentId, [], archiveNames, false).map(
     ({ createdAt: _unread, ...archive }) => archive,
   );
 }

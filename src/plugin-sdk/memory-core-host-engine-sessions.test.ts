@@ -23,6 +23,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   loadArchivedSessions,
   loadArchivedSessionsAsync,
+  loadArchivedSessionIdentitiesAsync,
   loadMemorySessionMetadataAsync,
   loadMemorySessionMetadataBatchAsync,
   resolveMemorySessionTargets,
@@ -168,6 +169,9 @@ describe("memory source sessions", () => {
           expect(
             await loadArchivedSessionsAsync({ ...scope, archiveNames: [archiveName] }),
           ).toEqual(expectedArchives);
+          expect(
+            await loadArchivedSessionIdentitiesAsync({ ...scope, archiveNames: [archiveName] }),
+          ).toEqual(expectedArchives.map(({ createdAt: _unread, ...archive }) => archive));
           expect(hostSql.queries).toEqual([]);
         } finally {
           hostSql.restore();
