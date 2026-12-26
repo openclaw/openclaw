@@ -93,6 +93,68 @@ async function authorizePhysicalReadPath(
   return { expectedPolicyPath };
 }
 
+async function authorizeDirectoryReadPath(
+  fsBridge: OpenClawExecServer["fsBridge"],
+  policy: ResolvedFsSandboxPolicy | undefined,
+  filePath: string,
+  signal?: AbortSignal,
+): Promise<{ expectedPolicyPath?: string }> {
+  if (!policy || policy.unrestricted || !fsBridge.resolveDirectoryReadPolicyPath) {
+    return {};
+  }
+  let expectedPolicyPath: string;
+  try {
+    expectedPolicyPath = await fsBridge.resolveDirectoryReadPolicyPath({
+      filePath,
+      signal,
+    });
+  } catch (error) {
+    const reason =
+      error instanceof Error && /escapes allowed mounts/u.test(error.message)
+        ? "Sandbox path escapes allowed mounts"
+        : "Sandbox path could not be resolved";
+    throw new Error(`${reason}; cannot list directories: ${filePath}`, { cause: error });
+  }
+  try {
+    assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
+  } catch {
+    throw new Error(`Codex fs sandbox denied read access to ${filePath}`);
+  }
+  return { expectedPolicyPath };
+}
+
+function parseDirectoryListing(stdout: Buffer): DirectoryEntry[] {
+  return stdout
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => ({
+      fileName: entry.slice(1),
+      isDirectory: entry[0] === "d",
+      isFile: entry[0] === "f",
+    }));
+}
+
+const SANDBOX_FIND_DIRECTORY_SCRIPT =
+  'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +';
+
+export const SANDBOX_ADMITTED_DIRECTORY_SCRIPT = [
+  "set -eu",
+  'if [ -L "$1" ]; then exit 0; fi',
+  'exec 3<"$1"',
+  'opened=$(readlink -n -f -- "/proc/$$/fd/3"; printf x)',
+  "opened=${opened%x}",
+  'if [ "$opened" != "$2" ]; then',
+  '  opened_lower=$(printf "%s" "$opened" | tr "[:upper:]" "[:lower:]")',
+  '  expected_lower=$(printf "%s" "$2" | tr "[:upper:]" "[:lower:]")',
+  '  if [ "$opened_lower" != "$expected_lower" ] || ! [ "$opened" -ef "$2" ]; then',
+  '    echo >&2 "Sandbox directory changed after authorization"',
+  "    exit 1",
+  "  fi",
+  "fi",
+  'find "/proc/$$/fd/3/" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
+].join("\n");
+
 function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
   if (stat.type === "file" && stat.size > CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES) {
     throw new Error(
@@ -501,15 +563,29 @@ export class CodexSandboxExecSession {
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
   ): Promise<DirectoryEntry[]> {
     assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
-    const resolved = this.execServer.fsBridge.resolvePath({
+    const fsBridge = this.execServer.fsBridge;
+    const readPolicy = await authorizeDirectoryReadPath(fsBridge, fsSandboxPolicy, filePath);
+    const expectedPolicyPath = readPolicy.expectedPolicyPath;
+    if (expectedPolicyPath !== undefined) {
+      const result = await this.execServer.backend.runShellCommand({
+        script: SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
+        args: [pathPosix.normalize(filePath), expectedPolicyPath],
+        allowFailure: true,
+      });
+      if (result.code !== 0) {
+        const stderr = result.stderr.toString("utf8").trim();
+        throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
+      }
+      return parseDirectoryListing(result.stdout);
+    }
+    const resolved = fsBridge.resolvePath({
       filePath,
     });
     if (!resolved) {
       throw new Error(`Cannot resolve sandbox path: ${filePath}`);
     }
     const result = await this.execServer.backend.runShellCommand({
-      script:
-        'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
+      script: SANDBOX_FIND_DIRECTORY_SCRIPT,
       args: [resolved.containerPath],
       allowFailure: true,
     });
@@ -517,15 +593,7 @@ export class CodexSandboxExecSession {
       const stderr = result.stderr.toString("utf8").trim();
       throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
     }
-    return result.stdout
-      .toString("utf8")
-      .split("\0")
-      .filter(Boolean)
-      .map((entry) => ({
-        fileName: entry.slice(1),
-        isDirectory: entry[0] === "d",
-        isFile: entry[0] === "f",
-      }));
+    return parseDirectoryListing(result.stdout);
   }
 
   private async removePath(params: JsonValue | undefined): Promise<void> {
@@ -620,14 +688,12 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
+      const entries = await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
       await fsBridge.mkdirp({
         filePath: params.destinationPath,
         pinnedPath: canonicalDestination?.pinnedPath,
       });
-      for (const entry of await this.listDirectoryEntries(
-        params.sourcePath,
-        params.fsSandboxPolicy,
-      )) {
+      for (const entry of entries) {
         if (!entry.isDirectory && !entry.isFile) {
           throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
         }

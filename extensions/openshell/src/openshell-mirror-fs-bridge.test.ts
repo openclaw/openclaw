@@ -316,3 +316,17 @@ it.each([
     await expectDirectory(agent, { "note.txt": false });
   }
 });
+
+it("resolves directory read policy paths through the mirror guest", async () => {
+  backend.runRemoteShellScript.mockResolvedValueOnce({
+    stdout: Buffer.from("/sandbox/subdir"),
+    stderr: Buffer.alloc(0),
+    code: 0,
+  });
+  await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" })).resolves.toBe(
+    "/sandbox/subdir",
+  );
+  expect(backend.runRemoteShellScript).toHaveBeenCalledWith(
+    expect.objectContaining({ args: ["/sandbox/subdir"] }),
+  );
+});

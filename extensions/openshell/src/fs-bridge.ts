@@ -50,6 +50,37 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     };
   }
 
+  async resolveDirectoryReadPolicyPath(
+    params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
+  ): Promise<string> {
+    const target = this.resolveTarget(params);
+    const result = await this.backend.runRemoteShellScript({
+      script: 'set -eu\nreadlink -n -f -- "$1"',
+      args: [target.containerPath],
+      signal: params.signal,
+      allowFailure: true,
+    });
+    if (result.code !== 0) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
+      );
+    }
+    const canonical = result.stdout.toString("utf8");
+    if (!canonical) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
+      );
+    }
+    try {
+      this.resolveTarget({ filePath: canonical });
+    } catch {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
+      );
+    }
+    return canonical;
+  }
+
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     const target = this.resolveTarget(params);
     const hostPath = target.hostPath;

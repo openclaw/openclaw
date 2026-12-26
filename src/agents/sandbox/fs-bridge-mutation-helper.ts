@@ -83,6 +83,19 @@ function pinnedEntryArgs(pinned: PinnedSandboxEntry): string[] {
   return [pinned.mountRootPath, pinned.relativeParentPath, pinned.basename];
 }
 
+export const SANDBOX_GUEST_FIND_DIRECTORY_SCRIPT =
+  'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +';
+
+export const SANDBOX_GUEST_ADMITTED_DIRECTORY_SCRIPT = [
+  "set -eu",
+  'if [ -L "$1" ]; then exit 0; fi',
+  'exec 3<"$1"',
+  'opened=$(readlink -n -f -- "/proc/$$/fd/3"; printf x)',
+  "opened=${opened%x}",
+  'if [ "$opened" != "$2" ]; then echo >&2 "Sandbox directory changed after authorization"; exit 1; fi',
+  'find "/proc/$$/fd/3/" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
+].join("\n");
+
 export function buildPinnedMutationArgs(operation: PinnedSandboxOperation): string[] {
   switch (operation.kind) {
     case "read":

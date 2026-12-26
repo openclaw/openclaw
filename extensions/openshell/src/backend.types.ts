@@ -11,6 +11,7 @@ export type OpenShellSandboxBackend = SandboxBackendHandle &
 
 export type OpenShellMirrorBackend = {
   remoteAgentWorkspaceDir: string;
+  runRemoteShellScript: RemoteShellSandboxHandle["runRemoteShellScript"];
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,

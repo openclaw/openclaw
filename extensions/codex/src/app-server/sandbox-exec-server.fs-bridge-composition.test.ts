@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +16,7 @@ import {
   rpc,
   specialPath,
 } from "./sandbox-exec-server.test-helpers.js";
+import { SANDBOX_ADMITTED_DIRECTORY_SCRIPT } from "./sandbox-exec-server/session.js";
 import { useAutoCleanupTempDirTracker } from "./test-support.js";
 
 const SANDBOX_MOUNT = "/workspace";
@@ -182,6 +183,10 @@ it.runIf(process.platform !== "win32")(
     await mkdir(`names-source/${directoryName}`);
     await writeLocal(`names-source/${fileName}`, "top-level bytes");
     await writeLocal(`names-source/${directoryName}/${nestedName}`, "nested bytes");
+    const symlinkName = "zlink";
+    const symlinkDirName = "zdir-link";
+    await link(`names-source/${fileName}`, `names-source/${symlinkName}`);
+    await link(`names-source/${directoryName}`, `names-source/${symlinkDirName}`);
 
     const listing = (await rpc(socket, "fs/readDirectory", {
       path: "file:///workspace/names-source",
@@ -190,7 +195,20 @@ it.runIf(process.platform !== "win32")(
     expect.soft(listing.entries.toSorted((a, b) => a.fileName.localeCompare(b.fileName))).toEqual([
       { fileName: directoryName, isDirectory: true, isFile: false },
       { fileName, isDirectory: false, isFile: true },
+      { fileName: symlinkDirName, isDirectory: false, isFile: false },
+      { fileName: symlinkName, isDirectory: false, isFile: false },
     ]);
+    await expect(
+      rpc(socket, "fs/readDirectory", {
+        path: "file:///workspace/names-source/zdir-link",
+        sandbox: workspacePolicy,
+      }),
+    ).resolves.toEqual({ entries: [] });
+    await expect(copy("names-copy-link", "names-source")).rejects.toThrow(
+      "Cannot copy unsupported filesystem entry",
+    );
+    await fs.unlink(local("names-source", symlinkName));
+    await fs.unlink(local("names-source", symlinkDirName));
 
     await expect(copy("names-copy", "names-source")).resolves.toEqual({});
     expect((await fs.readdir(local("names-copy"))).toSorted()).toEqual(
@@ -200,5 +218,23 @@ it.runIf(process.platform !== "win32")(
     expect(await fs.readdir(local("names-copy", directoryName))).toEqual([nestedName]);
     await expectFile(`names-copy/${directoryName}/${nestedName}`, "nested bytes");
     socket.close();
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "preserves trailing newlines in the fd-anchored directory listing script",
+  async () => {
+    const root = tempDirs.make("openclaw-codex-listing-newline-");
+    const dir = path.join(root, "trail\n");
+    await fs.mkdir(dir, { recursive: true });
+    const realDir = await fs.realpath(dir);
+    await fs.writeFile(path.join(dir, "inner.txt"), "ok");
+    const result = spawnSync(
+      "sh",
+      ["-c", SANDBOX_ADMITTED_DIRECTORY_SCRIPT, "sh", realDir, realDir],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("finner.txt\0");
   },
 );

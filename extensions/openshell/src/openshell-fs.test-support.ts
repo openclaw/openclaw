@@ -41,6 +41,9 @@ export async function expectFiles(root: string, files: Record<string, string>) {
 export function createMirrorBackendMock() {
   return {
     remoteAgentWorkspaceDir: "/agent",
+    runRemoteShellScript: vi
+      .fn<OpenShellMirrorBackend["runRemoteShellScript"]>()
+      .mockResolvedValue({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), code: 0 }),
     mkdirpRemotePath: vi
       .fn<OpenShellMirrorBackend["mkdirpRemotePath"]>()
       .mockResolvedValue(undefined),
