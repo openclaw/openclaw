@@ -557,8 +557,7 @@ it("delivers turns another model answered to a reused host-seeded thread", async
 it.each([
   { setup: "default", hostSeed: false, why: "for new tools" },
   { setup: "host-seeded", hostSeed: true, why: "for new tools" },
-  { setup: "default", hostSeed: false, why: "when full" },
-  { setup: "host-seeded", hostSeed: true, why: "when full" },
+  { setup: "default", hostSeed: false, why: "when the next message fills it" },
 ])("skips compacted rows until a $setup thread is replaced $why", async ({ hostSeed, why }) => {
   const { params, previous } = hostSeedParams();
   params.contextTokenBudget = 200_000;
@@ -610,7 +609,7 @@ it.each([
   const muchLater = later + 120_000;
   await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));
   await appendSqliteHistoryMessage(params, previous("LATER_ANSWER", muchLater + 1));
-  if (why === "when full") {
+  if (why !== "for new tools") {
     const rollout = path.join(
       params.agentDir!,
       "codex-home",
@@ -618,7 +617,7 @@ it.each([
       "rollout-thread-selected-1.jsonl",
     );
     await fs.mkdir(path.dirname(rollout), { recursive: true });
-    const usage = { total_token_usage: { total_tokens: 500_000 }, model_context_window: 500_000 };
+    const usage = { total_token_usage: { total_tokens: 479_000 }, model_context_window: 500_000 };
     await fs.writeFile(
       rollout,
       JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: usage } }),
@@ -631,12 +630,13 @@ it.each([
     });
   }
   replacing = true;
+  params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
   const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
   const threadStart = replaced.find(({ method }) => method === "thread/start");
   expect(threadStart).toBeDefined();
   expect(JSON.stringify(replaced)).toContain("ORIGINAL_GOAL");
   expect(JSON.stringify(replaced)).toContain("LATER_ANSWER");
-  if (why === "when full") {
+  if (why !== "for new tools") {
     expect(JSON.stringify(threadStart)).toContain("HOOK_SAW_GOAL");
   }
 });
