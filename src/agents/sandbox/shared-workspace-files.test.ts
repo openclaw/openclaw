@@ -360,7 +360,7 @@ it.skipIf(process.platform !== "linux")(
       );
     const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
     await migrateSharedWorkspaceFiles(params);
-    expect(await fs.readdir(workspaceDir)).toEqual(["destination", "ordinary.txt"]);
+    expect((await fs.readdir(workspaceDir)).toSorted()).toEqual(["destination", "ordinary.txt"]);
     expect(await fs.readdir(destination)).toEqual([]);
     expect(await fs.readFile(path.join(original, "private.txt"), "utf8")).toBe("outside");
     expect(await fs.readFile(file, "utf8")).toBe("outside");
