@@ -141,7 +141,7 @@ class ChatAttachmentImportTest {
         val staged = requireNotNull(model.chatComposerState.attachments.value[owner])
         assertEquals((1..8).map { "$it.pdf" }, staged.map { it.fileName })
         assertEquals((1L..8L).toList() + 0L, allowed.map { it.stream.bytesRead })
-        assertEquals(0L, allowed.last().stream.readCalls)
+        assertEquals(0, allowed.last().stream.readCalls)
         assertEquals(0L, text.stream.bytesRead)
         assertEquals(setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment), model.chatComposerState.attachmentNotices.value[owner])
         assertFalse(model.chatComposerState.hasPendingImport(owner))
