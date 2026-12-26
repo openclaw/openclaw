@@ -59,6 +59,8 @@ type AgentJobState = {
   waiters: Map<string, Set<AgentJobWaiter>>;
   resumes: Map<string, { runId: string; at: number }>;
   resumeWaiters: Map<string, Set<() => void>>;
+  resumedReplies: Map<string, { payloads: unknown[]; at: number }>;
+  resumedReplyWaiters: Map<string, Set<() => void>>;
   version: number;
 };
 
@@ -72,6 +74,8 @@ const agentJobState = resolveGlobalSingleton<AgentJobState>(
     waiters: new Map(),
     resumes: new Map(),
     resumeWaiters: new Map(),
+    resumedReplies: new Map(),
+    resumedReplyWaiters: new Map(),
     version: 0,
   }),
   (state) => {
@@ -83,15 +87,17 @@ const agentJobState = resolveGlobalSingleton<AgentJobState>(
     state.runStarts.clear();
     state.pendingTerminals.clear();
     state.resumes.clear();
+    state.resumedReplies.clear();
     const waiters = Array.from(state.waiters.values()).flatMap((entries) => Array.from(entries));
     state.waiters.clear();
     for (const waiter of waiters) {
       waiter(true);
     }
-    const resumeWaiters = Array.from(state.resumeWaiters.values()).flatMap((set) =>
-      Array.from(set),
+    const resumeWaiters = [state.resumeWaiters, state.resumedReplyWaiters].flatMap((map) =>
+      Array.from(map.values()).flatMap((set) => Array.from(set)),
     );
     state.resumeWaiters.clear();
+    state.resumedReplyWaiters.clear();
     for (const waiter of resumeWaiters) {
       waiter();
     }
@@ -103,6 +109,8 @@ const pendingAgentRunTerminals = agentJobState.pendingTerminals;
 const agentRunWaiters = agentJobState.waiters;
 const agentRunResumes = agentJobState.resumes;
 const agentRunResumeWaiters = agentJobState.resumeWaiters;
+const resumedAgentRunReplies = agentJobState.resumedReplies;
+const resumedAgentRunReplyWaiters = agentJobState.resumedReplyWaiters;
 let agentRunListenerStarted = false;
 
 export function captureAgentJobSession(
@@ -272,6 +280,8 @@ export function beginAgentJob(runId: string, startedAt?: number) {
   nextAgentRunVersion();
   clearPendingAgentRunTerminals(runId);
   agentJobs.delete(runId);
+  agentRunResumes.delete(runId);
+  resumedAgentRunReplies.delete(runId);
   if (startedAt !== undefined) {
     agentRunStarts.set(runId, startedAt);
   }
@@ -538,35 +548,73 @@ function getAgentRunSnapshot(params: {
   return job ? getCanonicalAgentRunSnapshot(job.snapshotsBySource, params.source) : undefined;
 }
 
-function recordAgentRunResume(yieldedRunId: string, runId: string) {
-  const now = Date.now();
-  for (const [key, resume] of agentRunResumes) {
-    if (now - resume.at > AGENT_RUN_CACHE_TTL_MS) {
-      agentRunResumes.delete(key);
+function recordTimed<T extends { at: number }>(
+  entries: Map<string, T>,
+  waiters: Map<string, Set<() => void>>,
+  key: string,
+  entry: T,
+) {
+  for (const [stale, value] of entries) {
+    if (entry.at - value.at > AGENT_RUN_CACHE_TTL_MS) {
+      entries.delete(stale);
     }
   }
-  agentRunResumes.set(yieldedRunId, { runId, at: now });
-  for (const waiter of agentRunResumeWaiters.get(yieldedRunId) ?? []) {
+  entries.set(key, entry);
+  for (const waiter of waiters.get(key) ?? []) {
     waiter();
   }
 }
 
+function readTimed<T extends { at: number }>(entries: Map<string, T>, key: string) {
+  const entry = entries.get(key);
+  return entry && Date.now() - entry.at <= AGENT_RUN_CACHE_TTL_MS ? entry : undefined;
+}
+
+function addTimedWaiter(waiters: Map<string, Set<() => void>>, key: string, waiter: () => void) {
+  ensureAgentRunListener();
+  const entries = waiters.get(key) ?? new Set<() => void>();
+  entries.add(waiter);
+  waiters.set(key, entries);
+  return () => {
+    entries.delete(waiter);
+    if (entries.size === 0) {
+      waiters.delete(key);
+    }
+  };
+}
+
+function recordAgentRunResume(yieldedRunId: string, runId: string) {
+  recordTimed(agentRunResumes, agentRunResumeWaiters, yieldedRunId, { runId, at: Date.now() });
+}
+
 export function readAgentRunResume(yieldedRunId: string): string | undefined {
-  const resume = agentRunResumes.get(yieldedRunId);
-  return resume && Date.now() - resume.at <= AGENT_RUN_CACHE_TTL_MS ? resume.runId : undefined;
+  return readTimed(agentRunResumes, yieldedRunId)?.runId;
 }
 
 export function onAgentRunResume(yieldedRunId: string, waiter: () => void): () => void {
-  ensureAgentRunListener();
-  const waiters = agentRunResumeWaiters.get(yieldedRunId) ?? new Set<() => void>();
-  waiters.add(waiter);
-  agentRunResumeWaiters.set(yieldedRunId, waiters);
-  return () => {
-    waiters.delete(waiter);
-    if (waiters.size === 0) {
-      agentRunResumeWaiters.delete(yieldedRunId);
-    }
-  };
+  return addTimedWaiter(agentRunResumeWaiters, yieldedRunId, waiter);
+}
+
+export function recordResumedAgentRunReply(runId: string, payloads: readonly unknown[]) {
+  recordTimed(resumedAgentRunReplies, resumedAgentRunReplyWaiters, runId, {
+    payloads: [...payloads],
+    at: Date.now(),
+  });
+}
+
+export function readResumedAgentRunReply(runId: string): unknown[] | undefined {
+  return readTimed(resumedAgentRunReplies, runId)?.payloads;
+}
+
+export function onResumedAgentRunReply(runId: string, waiter: () => void): () => void {
+  return addTimedWaiter(resumedAgentRunReplyWaiters, runId, waiter);
+}
+
+export function retainAgentJob(runId: string) {
+  const job = agentJobs.get(runId);
+  if (job) {
+    job.cachedAt = Date.now();
+  }
 }
 
 function addAgentRunWaiter(runId: string, waiter: AgentJobWaiter): () => void {

@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   addSession,
   deleteSession,
@@ -8,12 +8,26 @@ import {
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { recordResumedAgentRunReply } from "./agent-job.js";
 import { prepareExactAgentTurnWait } from "./agent-wait.js";
 
 const chat = { sessionKey: "agent:main:main", sessionId: "main-session", agentId: "main" };
-const runIds = ["yielded-run", "heartbeat", "wake", "unresumed-run", "first", "second", "third"];
+const runIds = [
+  "yielded-run",
+  "heartbeat",
+  "wake",
+  "unresumed-run",
+  "first",
+  "second",
+  "third",
+  "long-yield",
+  "long-wake",
+  "reused-run",
+  "earlier-wake",
+];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const runId of runIds) {
     clearAgentRunContext(runId);
   }
@@ -27,6 +41,18 @@ function runTurn(runId: string, end: Record<string, unknown>, resumesRunId?: str
 
 const waitResumed = (timeoutMs: number, runId = "yielded-run") =>
   prepareExactAgentTurnWait({ dedupe: new Map() }, { runId, resumed: true, timeoutMs }).wait();
+
+function awaitedCommand(id: string) {
+  const command = createProcessSessionFixture({ id, backgrounded: true });
+  command.notifySessionTarget = { ...chat, generation: "origin" };
+  addSession(command);
+  return command;
+}
+
+function answer(runId: string, resumesRunId: string, text: string) {
+  runTurn(runId, { terminalReply: { disposition: "visible", text } }, resumesRunId)();
+  recordResumedAgentRunReply(runId, [{ text }]);
+}
 
 it("waits for the run that resumes a command yield, not other runs in the session", async () => {
   const command = createProcessSessionFixture({ id: "resumed-wait-build", backgrounded: true });
@@ -42,18 +68,10 @@ it("waits for the run that resumes a command yield, not other runs in the sessio
     });
     const waiting = waitResumed(5_000);
     runTurn("heartbeat", { terminalReply: { disposition: "visible", text: "HEARTBEAT_OK" } })();
-    runTurn(
-      "wake",
-      { terminalReply: { disposition: "visible", text: "RESULT=42" } },
-      "yielded-run",
-    )();
+    answer("wake", "yielded-run", "RESULT=42");
 
     await expect(waiting).resolves.toMatchObject({
-      result: {
-        runId: "wake",
-        status: "ok",
-        terminalReply: { disposition: "visible", text: "RESULT=42" },
-      },
+      result: { runId: "wake", status: "ok", payloads: [{ text: "RESULT=42" }] },
     });
   } finally {
     markExited(command, 0, null, "completed");
@@ -85,10 +103,10 @@ it("follows a resumed run that is still running and then yields to another comma
     const waiting = waitResumed(5_000, "second");
     await markProcessAwaitedByYield(commands[1]!, "second");
     endSecond();
-    runTurn("third", { terminalReply: { disposition: "visible", text: "RESULT=42" } }, "second")();
+    answer("third", "second", "RESULT=42");
 
     await expect(waiting).resolves.toMatchObject({
-      result: { runId: "third", status: "ok", terminalReply: { text: "RESULT=42" } },
+      result: { runId: "third", status: "ok", payloads: [{ text: "RESULT=42" }] },
     });
   } finally {
     for (const command of commands) {
@@ -96,4 +114,72 @@ it("follows a resumed run that is still running and then yields to another comma
       deleteSession(command.id);
     }
   }
+});
+
+it("returns the resumed run's full reply and media, not the shortened summary", async () => {
+  const command = awaitedCommand("resumed-wait-report");
+  try {
+    const endYield = runTurn("yielded-run", { yielded: true });
+    await markProcessAwaitedByYield(command, "yielded-run");
+    endYield();
+    const report = `${"line of the build report\n".repeat(250)}RESULT=42`;
+    const payloads = [{ text: report, mediaUrls: ["file:///tmp/build-chart.png"] }];
+
+    const waiting = waitResumed(5_000);
+    runTurn("wake", { terminalReply: { disposition: "visible", text: report } }, "yielded-run")();
+    await Promise.resolve();
+    recordResumedAgentRunReply("wake", payloads);
+
+    expect(report.length).toBeGreaterThan(4_096);
+    await expect(waiting).resolves.toMatchObject({
+      result: {
+        runId: "wake",
+        status: "ok",
+        payloads,
+        terminalReply: { text: expect.not.stringContaining("RESULT=42") },
+      },
+    });
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("still finds the running command when a wait starts after the run cache lifetime", async () => {
+  vi.useFakeTimers();
+  const command = awaitedCommand("resumed-wait-long-build");
+  try {
+    const endYield = runTurn("long-yield", { yielded: true });
+    await markProcessAwaitedByYield(command, "long-yield");
+    endYield();
+
+    const firstSlice = waitResumed(10 * 60_000 + 1, "long-yield");
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1);
+    await expect(firstSlice).resolves.toMatchObject({
+      result: { runId: "long-yield", status: "timeout" },
+    });
+
+    const secondSlice = waitResumed(10 * 60_000, "long-yield");
+    await vi.advanceTimersByTimeAsync(60_000);
+    answer("long-wake", "long-yield", "RESULT=42");
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(secondSlice).resolves.toMatchObject({
+      result: { runId: "long-wake", status: "ok", payloads: [{ text: "RESULT=42" }] },
+    });
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("forgets which run resumed a run id once that id starts a new run", async () => {
+  runTurn("reused-run", { yielded: true })();
+  answer("earlier-wake", "reused-run", "An earlier answer.");
+
+  runTurn("reused-run", { yielded: true })();
+
+  await expect(waitResumed(5_000, "reused-run")).resolves.toMatchObject({
+    result: { runId: "reused-run", status: "ok", yielded: true },
+  });
 });

@@ -85,7 +85,12 @@ function mockYieldedGatewayTurn(
 ) {
   const request = vi.fn(async (method: string, params: { runId: string }) => {
     expect(method).toBe("agent.wait");
-    return runs[params.runId] ?? { runId: params.runId, status: "timeout" };
+    return (
+      runs[params.runId] ??
+      (params.runId === "turn-1"
+        ? { runId: "turn-1", status: "ok", yielded: true }
+        : { runId: params.runId, status: "timeout" })
+    );
   });
   callGateway.mockImplementationOnce(async (value: unknown) => {
     const call = value as {
@@ -160,7 +165,7 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
       lifecycle("settle-2", main, "end"),
     ],
     {
-      "turn-1": { status: "ok", yielded: true },
+      "turn-1": { runId: "turn-1", status: "ok", yielded: true },
       "other-run": { status: "error", stopReason: "rpc", endedAt: 2 },
       "settle-1": { runId: "settle-1", status: "ok", yielded: true },
       "settle-2": { runId: "settle-2", status: "ok", payloads: [{ text: "323" }] },
@@ -170,6 +175,7 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
   await runTo();
 
   expect(request.mock.calls.map(([, params]) => params.runId)).toEqual([
+    "turn-1",
     "turn-1",
     "settle-1",
     "settle-2",
@@ -191,7 +197,11 @@ const waitingOnCommand = {
   },
 };
 
-function mockCommandYield(waits: unknown[], connection = new AbortController()) {
+function mockCommandYield(
+  waits: unknown[],
+  connection = new AbortController(),
+  turn: object = waitingOnCommand,
+) {
   const main = "agent:main:main";
   const request = vi.fn(async (method: string, _params: object) => {
     expect(method).toBe("agent.wait");
@@ -217,8 +227,8 @@ function mockCommandYield(waits: unknown[], connection = new AbortController()) 
     ]) {
       call.onEvent?.(event);
     }
-    await call.onResponse?.(request, connection.signal, waitingOnCommand);
-    return waitingOnCommand;
+    await call.onResponse?.(request, connection.signal, turn);
+    return turn;
   });
   return request;
 }
@@ -286,7 +296,10 @@ it.each([
     label: "names no run that will resume it",
     wait: { runId: "turn-1", status: "ok", yielded: true },
   },
-  { label: "does not support resumed waits", wait: new Error("invalid agent.wait params") },
+  {
+    label: "does not support resumed waits",
+    wait: new Error("invalid agent.wait params: at root: unexpected property 'resumed'"),
+  },
 ])("returns after the acknowledgment when the Gateway $label", async ({ wait }) => {
   const request = mockCommandYield([wait]);
 
@@ -295,6 +308,59 @@ it.each([
   expect(request).toHaveBeenCalledTimes(1);
   expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."]]);
   expect(runtime.error).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
+});
+
+it("reports a failed resumed wait instead of treating it as an older Gateway", async () => {
+  mockCommandYield([new Error("agent run was not found")]);
+
+  await runTo();
+
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "The follow-up reply failed: the Gateway could not report it (agent run was not found). If the agent answers, the reply will be in session agent:main:main",
+  );
+  expect(process.exitCode).toBe(1);
+});
+
+it("follows the command's resumed run when the turn also started a subagent", async () => {
+  const request = mockCommandYield(
+    [{ runId: "turn-1", status: "timeout" }, resumedRun("wake-1", "RESULT=42")],
+    undefined,
+    {
+      ...waitingOnCommand,
+      result: {
+        ...waitingOnCommand.result,
+        acceptedSessionSpawns: yieldedTurn.result.acceptedSessionSpawns,
+      },
+    },
+  );
+
+  await runTo();
+
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."], ["RESULT=42"]]);
+  expect(process.exitCode).toBe(0);
+});
+
+it("--json gives the resumed run's full reply and media, not the shortened summary", async () => {
+  const report = `${"line of the build report\n".repeat(250)}RESULT=42`;
+  const payloads = [{ text: report, mediaUrls: ["file:///tmp/build-chart.png"] }];
+  mockCommandYield([
+    { runId: "turn-1", status: "timeout" },
+    {
+      runId: "wake-1",
+      status: "ok",
+      payloads,
+      terminalReply: { disposition: "visible", text: `${report.slice(0, 4_095)}…` },
+    },
+  ]);
+
+  await agentCliCommand({ message: "hi", sessionKey: "agent:main:main", json: true }, jsonRuntime);
+
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
+    { ...waitingOnCommand, followUpPayloads: payloads },
+    2,
+  );
   expect(process.exitCode).toBe(0);
 });
 

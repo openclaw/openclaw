@@ -1,4 +1,5 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
+import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agents/agent-run-terminal-outcome.js";
 import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -16,8 +17,11 @@ import {
   captureAgentJobSession,
   getAgentJobSession,
   onAgentRunResume,
+  onResumedAgentRunReply,
   projectAgentJobObservation,
   readAgentRunResume,
+  readResumedAgentRunReply,
+  retainAgentJob,
   waitForAgentJob,
 } from "./agent-job.js";
 import type { AgentJobObservation } from "./types.js";
@@ -47,35 +51,63 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
     let runId = params.runId;
     let session = yielded.session;
     let checkedAfterEnd = false;
-    for (;;) {
-      const known = readAgentRunResume(runId);
-      const resumed = known
-        ? { runId: known }
-        : await waitForResume(runId, session?.sessionKey, remainingMs());
-      if (resumed === "timeout") {
-        return { session, result: { runId, status: "timeout" as const } };
+    retainAgentJob(runId);
+    try {
+      for (;;) {
+        const known = readAgentRunResume(runId);
+        const resumed = known
+          ? { runId: known }
+          : await waitForResume(runId, session?.sessionKey, remainingMs());
+        if (resumed === "timeout") {
+          return { session, result: { runId, status: "timeout" as const } };
+        }
+        const observation = await prepareAgentWaitForTurn(
+          context,
+          { runId: resumed?.runId ?? runId, timeoutMs: remainingMs() },
+          { exactTurnSource: true },
+        ).wait(readRestoredCompletion);
+        const { result } = observation;
+        if (result.status === "ok" && !("yielded" in result && result.yielded === true)) {
+          return resumed ? await withResumedReply(observation, resumed.runId) : observation;
+        }
+        if (result.status !== "ok" || (!resumed && checkedAfterEnd) || remainingMs() <= 0) {
+          return observation;
+        }
+        checkedAfterEnd = true;
+        runId = resumed?.runId ?? runId;
+        session = observation.session ?? session;
       }
-      const observation = await prepareAgentWaitForTurn(
-        context,
-        { runId: resumed?.runId ?? runId, timeoutMs: remainingMs() },
-        { exactTurnSource: true },
-      ).wait(readRestoredCompletion);
-      const { result } = observation;
-      if (
-        result.status !== "ok" ||
-        !("yielded" in result) ||
-        result.yielded !== true ||
-        (!resumed && checkedAfterEnd) ||
-        remainingMs() <= 0
-      ) {
-        return observation;
-      }
-      checkedAfterEnd = true;
-      runId = resumed?.runId ?? runId;
-      session = observation.session ?? session;
+    } finally {
+      retainAgentJob(params.runId);
+      retainAgentJob(runId);
     }
   };
   return { session: yielded.session, wait };
+}
+
+async function withResumedReply<T extends { result: object }>(observation: T, runId: string) {
+  const payloads = await waitForResumedReply(runId);
+  return payloads ? { ...observation, result: { ...observation.result, payloads } } : observation;
+}
+
+async function waitForResumedReply(runId: string) {
+  const reply = Promise.withResolvers<unknown[] | undefined>();
+  const stop = onResumedAgentRunReply(runId, () => reply.resolve(readResumedAgentRunReply(runId)));
+  const timer = setSafeTimeout(() => reply.resolve(undefined), AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+  timer.unref?.();
+  const closed = getAsyncWorkSignal();
+  const onClose = () => reply.resolve(undefined);
+  closed?.addEventListener("abort", onClose, { once: true });
+  if (closed?.aborted) {
+    onClose();
+  }
+  try {
+    return readResumedAgentRunReply(runId) ?? (await reply.promise);
+  } finally {
+    stop();
+    clearTimeout(timer);
+    closed?.removeEventListener("abort", onClose);
+  }
 }
 
 async function waitForResume(runId: string, sessionKey: string | undefined, timeoutMs: number) {

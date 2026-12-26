@@ -212,28 +212,40 @@ export function createYieldFollower(params: {
         Boolean(input.outstandingChildRunIds?.length);
       const asked = new Set<string>();
       let resumeRunId = input.gatewayRunId;
+      let readError: string | undefined;
       const readResumed = async (timeoutMs: number) => {
         if (!resumeRunId) {
           return undefined;
         }
         asked.add(resumeRunId);
-        const run = await input
-          .readRun({ runId: resumeRunId, resumed: true, timeoutMs })
-          .catch(() => undefined);
-        return asOptionalRecord(run);
+        try {
+          return asOptionalRecord(
+            await input.readRun({ runId: resumeRunId, resumed: true, timeoutMs }),
+          );
+        } catch (error) {
+          readError = error instanceof Error ? error.message : String(error);
+          return undefined;
+        }
       };
-      const probe =
-        input.sessionKey && yielded && !awaitsChildren ? await readResumed(0) : undefined;
+      const probe = input.sessionKey && yielded ? await readResumed(0) : undefined;
       const resumes =
-        probe !== undefined && (probe.status === "timeout" || !asked.has(String(probe.runId)));
+        (typeof probe?.runId === "string" &&
+          (probe.status === "timeout" || !asked.has(probe.runId))) ||
+        (readError !== undefined && !readError.includes("unexpected property 'resumed'"));
       if (!input.sessionKey || (!awaitsChildren && !resumes)) {
         buffered.length = 0;
         return false;
       }
-      const children = new Set([
-        ...(spawns ?? []).filter((spawn) => spawn.expectsCompletionMessage).map((s) => s.runId),
-        ...(input.outstandingChildRunIds ?? []),
-      ]);
+      const children = new Set(
+        resumes
+          ? []
+          : [
+              ...(spawns ?? [])
+                .filter((spawn) => spawn.expectsCompletionMessage)
+                .map((s) => s.runId),
+              ...(input.outstandingChildRunIds ?? []),
+            ],
+      );
       envelope = input.envelope;
       gatewayRunId = input.gatewayRunId;
       awaitingResume = resumes;
@@ -305,7 +317,10 @@ export function createYieldFollower(params: {
             resolve(
               input.connection.aborted
                 ? { kind: "disconnected" }
-                : { kind: "failed", reason: "the follow-up could not be read" },
+                : {
+                    kind: "failed",
+                    reason: `the Gateway could not report it (${sanitizeTerminalText(readError ?? "no answer")}). If the agent answers, the reply will be in session ${input.sessionKey}`,
+                  },
             );
           }
         })();
