@@ -1,3 +1,4 @@
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { createLegacyBackendProviderRuntime } from "./memory-backend-legacy.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { PluginRegistryState } from "./registry-state.js";
@@ -131,12 +132,25 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, "memory transcript reader registration missing agentIds");
       return;
     }
+    const normalized = new Set<string>();
+    for (const agentId of agentIds === "all" ? [] : agentIds) {
+      const result =
+        typeof agentId === "string" ? normalizeAgentIdSelectorStrict(agentId) : undefined;
+      if (!result?.ok) {
+        reportRegistrationError(
+          record,
+          `memory transcript reader registration has an invalid agent ID: ${JSON.stringify(agentId)}`,
+        );
+        return;
+      }
+      normalized.add(result.value);
+    }
     registry.memoryTranscriptReaders = registry.memoryTranscriptReaders.filter(
       (entry) => entry.pluginId !== record.id,
     );
     registry.memoryTranscriptReaders.push({
       pluginId: record.id,
-      reader: { agentIds: agentIds === "all" ? "all" : [...agentIds] },
+      reader: { agentIds: agentIds === "all" ? "all" : [...normalized] },
     });
   };
 
