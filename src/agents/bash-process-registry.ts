@@ -854,6 +854,12 @@ export function listExecSessionsForCancellation(): ProcessSession[] {
   ];
 }
 
+export function listActiveExecOutputPaths(): string[] {
+  return Array.from(activeExecSessions.values()).flatMap(
+    ({ session }) => session.outputFile?.path ?? [],
+  );
+}
+
 export async function waitForExecSession(session: ProcessSession): Promise<void> {
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {

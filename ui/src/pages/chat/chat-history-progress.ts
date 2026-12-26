@@ -38,7 +38,9 @@ export async function prepareHistoryStream(
                   waitReason:
                     startup.data.reason === "slot" ? ("slot" as const) : ("response" as const),
                 }
-              : {}),
+              : startup.data.reason === "device"
+                ? { waitReason: "device" as const }
+                : {}),
             seq: startup.seq,
           });
         }

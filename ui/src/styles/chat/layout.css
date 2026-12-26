@@ -618,8 +618,20 @@ openclaw-pending-session-create {
   width: 100%;
 }
 
+@property --chat-follow-offset {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 .chat-virtual-sizer {
   position: relative;
+  top: var(--chat-follow-offset);
+}
+
+.chat-virtual-row[data-streaming-row] .chat-agent-run-body > .chat-working-indicator:last-child {
+  position: relative;
+  bottom: var(--chat-follow-offset);
 }
 
 .chat-thread-inner--virtual {
