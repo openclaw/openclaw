@@ -535,35 +535,65 @@ function reconcileHistoryTail(options: {
     previousStart !== null && typeof nextTotal === "number"
       ? nextTotal - previousStart + 1
       : undefined;
-  // When the cursorless refill owns the oldest displayed row and extended the
-  // window with newly fetched rows, its continuation replaces the cached
-  // boundary. A retained complete cached prefix also cannot stay marked
-  // complete when the Gateway page still reports earlier rows before it.
-  const previousIdentities = new Set(
-    previousMessages
-      .map((message) => nativeHistoryMessageIdentity(message))
-      .filter((identity): identity is string => identity != null),
-  );
-  const refillExtended = messages.some((message) => {
-    const identity = nativeHistoryMessageIdentity(message);
-    return identity != null && !previousIdentities.has(identity);
-  });
-  const useRefillContinuation = options.refilled && (prefix.length > 0 || refillExtended);
+  // A cursorless refill can publish its continuation only when it reaches the
+  // oldest displayed row. When a cached prefix stays in front of the refill
+  // page, that cursor is interior: re-anchor the next older read at the
+  // displayed boundary instead so rows that belong inside the prefix cannot be
+  // prepended ahead of it. A retained complete cached prefix also cannot stay
+  // marked complete when the Gateway page still reports earlier rows before it.
+  const useRefillContinuation = options.refilled && prefix.length === 0;
+  const reconcilesRefillPrefix = options.refilled && prefix.length > 0;
   return {
-    ...(useRefillContinuation ? {} : { retainedBoundary: true as const }),
+    ...(useRefillContinuation || reconcilesRefillPrefix ? {} : { retainedBoundary: true as const }),
     messages: [...prefix, ...messages],
     pagination: useRefillContinuation
       ? {
           ...options.nextPagination,
           ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
         }
-      : {
-          ...options.previousPagination,
-          ...(unavailable ? { needsBoundary: true as const } : {}),
-          ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
-          ...(options.previousPagination.hasMore && nextOffset !== undefined ? { nextOffset } : {}),
-        },
+      : reconcilesRefillPrefix
+        ? {
+            hasMore: true,
+            needsBoundary: true as const,
+            ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
+          }
+        : {
+            ...options.previousPagination,
+            ...(unavailable ? { needsBoundary: true as const } : {}),
+            ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
+            ...(options.previousPagination.hasMore && nextOffset !== undefined
+              ? { nextOffset }
+              : {}),
+          },
   };
+}
+
+function heldHistoryStart(pagination: ChatHistoryPagination, messages: unknown[]): number | null {
+  const retained = retainedRawHistoryStart(pagination);
+  if (retained !== null) {
+    return retained;
+  }
+  const totalMessages = asSafeIntegerInRange(pagination.totalMessages, { min: 0 });
+  if (totalMessages === undefined) {
+    return null;
+  }
+  let oldest: number | undefined;
+  for (const message of messages) {
+    const raw =
+      nativeHistoryMessagePosition(message)?.rawSeq ??
+      asSafeIntegerInRange(asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.seq, {
+        min: 1,
+      });
+    if (raw !== undefined && (oldest === undefined || raw < oldest)) {
+      oldest = raw;
+    }
+  }
+  if (oldest !== undefined) {
+    return oldest;
+  }
+  return messages.length > 0
+    ? (asSafeIntegerInRange(totalMessages - messages.length + 1, { min: 1 }) ?? null)
+    : null;
 }
 
 function heldHistoryGap(options: {
@@ -597,11 +627,19 @@ function heldHistoryGap(options: {
     ) {
       return null;
     }
+    const heldStart = previous.hasMore
+      ? heldHistoryStart(previous, options.previousMessages)
+      : null;
     const overlapBase = previous.hasMore
-      ? Math.max(0, previous.totalMessages - HELD_HISTORY_OVERLAP)
+      ? Math.max(
+          heldStart !== null ? heldStart - 1 : 0,
+          Math.max(0, previous.totalMessages - HELD_HISTORY_OVERLAP),
+        )
       : 0;
     const limit = pageStart - overlapBase;
-    return limit <= CHAT_HISTORY_OLDER_PAGE_LIMIT ? { cursor: next.olderCursor, limit } : null;
+    return limit > 0 && limit <= CHAT_HISTORY_OLDER_PAGE_LIMIT
+      ? { cursor: next.olderCursor, limit }
+      : null;
   }
   const edge = oldestPositionedHistoryMessage(options.result.messages ?? []);
   const firstId = nativeHistoryMessageSourceId(edge?.message ?? options.result.messages?.[0]);

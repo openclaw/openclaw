@@ -962,7 +962,7 @@ it.each([
     total: 2090,
     older: 1935,
     limit: 76,
-    olderCursor: "older:gap",
+    retainedPrefix: true,
   },
   {
     name: "exactly where they end",
@@ -971,19 +971,19 @@ it.each([
     total: 2030,
     older: 1935,
     limit: 16,
-    olderCursor: "older:gap",
+    retainedPrefix: true,
   },
   {
     name: "with fewer than 16",
     first: 1944,
     held: 1951,
     total: 2090,
-    older: 1936,
-    limit: 75,
-    olderCursor: "older:gap",
+    older: 1944,
+    limit: 67,
+    retainedPrefix: false,
   },
 ])("joins positioned answers and imported tool rows reopened $name", async (testCase) => {
-  const { first: firstHeld, held, total, older, limit, olderCursor } = testCase;
+  const { first: firstHeld, held, total, older, limit, retainedPrefix } = testCase;
   const rows = (first: number, last: number) =>
     Array.from({ length: last - first + 1 }, (_, index) => {
       const seq = first + index;
@@ -1031,7 +1031,11 @@ it.each([
     expect.anything(),
   );
   expect(state.chatMessages).toEqual(rows(Math.min(firstHeld, older), total));
-  expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor });
+  expect(state.chatHistoryPagination).toEqual(
+    retainedPrefix
+      ? { hasMore: true, needsBoundary: true, totalMessages: total }
+      : { hasMore: true, olderCursor: "older:gap", totalMessages: total },
+  );
 });
 
 it("refreshes the whole cached range and keeps a late import in order", async () => {
