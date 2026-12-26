@@ -16,6 +16,8 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 const AUDITED_AGY_VERSION = [1, 5, 25] as const;
 const SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
 const AGY_TOKEN_FILE = "antigravity-oauth-token";
+const AGY_UNIFIED_TOKEN_FILE = "antigravity-oauth-token-unified";
+const AGY_UNIFIED_SESSION_FILE = "antigravity-oauth-token-unified-session";
 const AGY_CONTAINED_SETTINGS = `${JSON.stringify({
   toolPermission: "request-review",
   agentMode: "",
@@ -117,6 +119,31 @@ async function linkExact(target: string, linkPath: string): Promise<void> {
   await fs.symlink(target, linkPath);
 }
 
+async function linkAgyTokenFiles(cliDir: string): Promise<void> {
+  const sourceDir = path.join(os.homedir(), ".gemini", "antigravity-cli");
+  const legacy = path.join(sourceDir, AGY_TOKEN_FILE);
+  const unified = path.join(sourceDir, AGY_UNIFIED_TOKEN_FILE);
+  const session = path.join(sourceDir, AGY_UNIFIED_SESSION_FILE);
+  const [hasLegacy, hasUnified, hasSession] = await Promise.all([
+    exists(legacy),
+    exists(unified),
+    exists(session),
+  ]);
+  const linkOrRemoveStale = async (source: string, present: boolean, name: string) => {
+    const linkPath = path.join(cliDir, name);
+    if (present) {
+      await linkExact(source, linkPath);
+    } else if (await fs.readlink(linkPath).catch(() => undefined)) {
+      await fs.rm(linkPath, { force: true });
+    }
+  };
+  await Promise.all([
+    linkExact(hasLegacy || !hasUnified ? legacy : unified, path.join(cliDir, AGY_TOKEN_FILE)),
+    linkOrRemoveStale(unified, hasUnified, AGY_UNIFIED_TOKEN_FILE),
+    linkOrRemoveStale(session, hasSession, AGY_UNIFIED_SESSION_FILE),
+  ]);
+}
+
 async function assertOutsideWorkspace(cwd: string): Promise<void> {
   if (await exists(path.join(cwd, ".agents"))) {
     throw containmentError(`${path.join(cwd, ".agents")} must not exist.`);
@@ -168,7 +195,6 @@ async function buildContainedRoot(root: string): Promise<void> {
   const geminiDir = path.join(root, "gemini");
   const cliDir = path.join(geminiDir, "antigravity-cli");
   const cwd = path.join(root, "cwd");
-  const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
   await Promise.all([
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
@@ -176,7 +202,7 @@ async function buildContainedRoot(root: string): Promise<void> {
   ]);
   const denyScript = path.join(root, "deny.mjs");
   await Promise.all([
-    linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
+    linkAgyTokenFiles(cliDir),
     writeExact(path.join(cliDir, "settings.json"), AGY_CONTAINED_SETTINGS),
     writeExact(denyScript, AGY_DENY_SCRIPT),
     writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
@@ -222,10 +248,7 @@ export async function withAgyThrowawayGeminiDir<T>(
   try {
     const cliDir = path.join(geminiDir, "antigravity-cli");
     await fs.mkdir(cliDir);
-    await fs.symlink(
-      path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE),
-      path.join(cliDir, AGY_TOKEN_FILE),
-    );
+    await linkAgyTokenFiles(cliDir);
     return await run([...params.command, "--gemini-dir", geminiDir]);
   } finally {
     await fs.rm(geminiDir, { recursive: true, force: true });

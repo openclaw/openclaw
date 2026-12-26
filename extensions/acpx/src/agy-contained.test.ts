@@ -25,6 +25,8 @@ beforeEach(async () => {
   const signedIn = path.join(os.homedir(), ".gemini", "antigravity-cli");
   await fs.mkdir(signedIn, { recursive: true });
   await fs.writeFile(path.join(signedIn, "antigravity-oauth-token"), "{}");
+  await fs.rm(path.join(signedIn, "antigravity-oauth-token-unified"), { force: true });
+  await fs.rm(path.join(signedIn, "antigravity-oauth-token-unified-session"), { force: true });
   await fs.writeFile(path.join(signedIn, "settings.json"), '{"toolPermission":"always-proceed"}');
   cli = path.join(bin, "agy");
   await installAgy("1.5.25");
@@ -103,6 +105,53 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       "settings.json",
     ]);
     expect(await fs.readdir(path.join(contained, "gemini", "config"))).toEqual(["hooks.json"]);
+  });
+
+  it("links the unified token agy writes on headless Linux", async () => {
+    const signedIn = path.join(os.homedir(), ".gemini", "antigravity-cli");
+    await fs.rm(path.join(signedIn, "antigravity-oauth-token"));
+    await fs.writeFile(path.join(signedIn, "antigravity-oauth-token-unified"), "{}");
+    await fs.writeFile(path.join(signedIn, "antigravity-oauth-token-unified-session"), "{}");
+    const stateDir = path.join(root, "state");
+    await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    const cliDir = path.join(stateDir, "acpx", "agy-contained", "gemini", "antigravity-cli");
+    expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token"))).toBe(
+      path.join(signedIn, "antigravity-oauth-token-unified"),
+    );
+    expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token-unified"))).toBe(
+      path.join(signedIn, "antigravity-oauth-token-unified"),
+    );
+    expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token-unified-session"))).toBe(
+      path.join(signedIn, "antigravity-oauth-token-unified-session"),
+    );
+  });
+
+  it("prefers the legacy token and drops stale unified links", async () => {
+    const signedIn = path.join(os.homedir(), ".gemini", "antigravity-cli");
+    await fs.writeFile(path.join(signedIn, "antigravity-oauth-token-unified"), "{}");
+    await fs.writeFile(path.join(signedIn, "antigravity-oauth-token-unified-session"), "{}");
+    const stateDir = path.join(root, "state");
+    await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    const cliDir = path.join(stateDir, "acpx", "agy-contained", "gemini", "antigravity-cli");
+    expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token"))).toBe(
+      path.join(signedIn, "antigravity-oauth-token"),
+    );
+    expect((await fs.readdir(cliDir)).toSorted()).toEqual([
+      "antigravity-oauth-token",
+      "antigravity-oauth-token-unified",
+      "antigravity-oauth-token-unified-session",
+      "settings.json",
+    ]);
+    await fs.rm(path.join(signedIn, "antigravity-oauth-token-unified"));
+    await fs.rm(path.join(signedIn, "antigravity-oauth-token-unified-session"));
+    await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    expect((await fs.readdir(cliDir)).toSorted()).toEqual([
+      "antigravity-oauth-token",
+      "settings.json",
+    ]);
+    expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token"))).toBe(
+      path.join(signedIn, "antigravity-oauth-token"),
+    );
   });
 
   it("checks the CLI version without the Gateway's environment", async () => {
@@ -202,21 +251,44 @@ console.log(fs.readdirSync(dir).sort().join("\\n"));
 
   const probe = async (command: string[]) => {
     let used: string[] = [];
+    let token: string | undefined;
     const listing = await withAgyThrowawayGeminiDir({ command }, async (launch) => {
       used = launch;
+      const flag = launch.lastIndexOf("--gemini-dir");
+      if (flag >= 0) {
+        token = await fs
+          .readlink(path.join(launch[flag + 1]!, "antigravity-cli", "antigravity-oauth-token"))
+          .catch(() => undefined);
+      }
       const [file = "", ...args] = launch;
       return (await promisify(execFile)(file, args)).stdout.trim().split("\n");
     });
-    return { used, listing };
+    return { used, listing, token };
   };
 
   it("keeps catalog probe conversations out of the user's Antigravity data dir", async () => {
     await installRecordingAgy("1.5.25");
-    const { used, listing } = await probe([cli, "acp"]);
+    const { used, listing, token } = await probe([cli, "acp"]);
     expect(listing).toEqual(["antigravity-oauth-token", "conversations"]);
+    expect(token).toBe(path.join(userDir(), "antigravity-oauth-token"));
     expect(used.slice(0, 3)).toEqual([cli, "acp", "--gemini-dir"]);
     await expect(fs.access(used[3]!)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readdir(userDir())).not.toContain("conversations");
+  });
+
+  it("links the unified token into the probe dir", async () => {
+    await fs.rm(path.join(userDir(), "antigravity-oauth-token"));
+    await fs.writeFile(path.join(userDir(), "antigravity-oauth-token-unified"), "{}");
+    await fs.writeFile(path.join(userDir(), "antigravity-oauth-token-unified-session"), "{}");
+    await installRecordingAgy("1.5.25");
+    const { listing, token } = await probe([cli, "acp"]);
+    expect(listing).toEqual([
+      "antigravity-oauth-token",
+      "antigravity-oauth-token-unified",
+      "antigravity-oauth-token-unified-session",
+      "conversations",
+    ]);
+    expect(token).toBe(path.join(userDir(), "antigravity-oauth-token-unified"));
   });
 
   it.each([
