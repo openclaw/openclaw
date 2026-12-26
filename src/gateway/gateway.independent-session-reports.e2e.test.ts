@@ -293,55 +293,58 @@ it.each(["visitor", undefined])(
   },
 );
 
-it("queues an owner's steer behind another person's turn", async ({ signal }) => {
-  expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
-  const marker = "PROVENANCE_SOURCE_steer_other";
-  const orchestrator = "agent:research:dashboard:steer-other";
-  const { key: target } = await gateway.client.request<{ key: string }>("sessions.create", {
-    agentId: "main",
-  });
-  await gateway.client.request("sessions.create", { key: orchestrator, agentId: "research" });
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  let sent: Record<string, unknown> | undefined;
-  registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
-    if (!tools.length || prompt.includes(`${marker}_MESSAGE`)) {
-      return { text: "Received" };
-    }
-    if (prompt.includes(`${marker}_HOLD`)) {
-      entered.resolve();
-      await release.promise;
-      return { text: "Finished" };
-    }
-    if (output !== undefined) {
-      sent = result;
-      return { text: "Done" };
-    }
-    return proofSend(target, `${marker}_MESSAGE`, "steer");
-  });
-  await configureProofCollaboration({ allowCollaborativeSteering: false });
-  const other = dispatchProofHuman(
-    channelInput(target, `${marker}_HOLD`, "visitor"),
-    "visitor",
-    "followup",
-    signal,
-  );
-  try {
-    await waitForProofGate(entered.promise, other, signal, "The other turn ended early");
-    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
-      sessionKey: orchestrator,
-      message: `${marker}_ASK`,
-      idempotencyKey: randomUUID(),
+it.for([false, true])(
+  "queues an owner's steer behind another channel's turn (collaborative steering %s)",
+  async (allowCollaborativeSteering, { signal }) => {
+    expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+    const marker = `PROVENANCE_SOURCE_steer_${allowCollaborativeSteering}`;
+    const orchestrator = `agent:research:dashboard:steer-${allowCollaborativeSteering}`;
+    const { key: target } = await gateway.client.request<{ key: string }>("sessions.create", {
+      agentId: "main",
     });
-    await waitForProofRun(runId, signal);
-    expect(sent).toMatchObject({ status: "accepted", targetDisposition: "queued" });
-  } finally {
-    release.resolve();
-    await other;
-    await configureProofCollaboration(undefined);
-  }
-  await expectProofIdle();
-});
+    await gateway.client.request("sessions.create", { key: orchestrator, agentId: "research" });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let sent: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
+      if (!tools.length || prompt.includes(`${marker}_MESSAGE`)) {
+        return { text: "Received" };
+      }
+      if (prompt.includes(`${marker}_HOLD`)) {
+        entered.resolve();
+        await release.promise;
+        return { text: "Finished" };
+      }
+      if (output !== undefined) {
+        sent = result;
+        return { text: "Done" };
+      }
+      return proofSend(target, `${marker}_MESSAGE`, "steer");
+    });
+    await configureProofCollaboration({ allowCollaborativeSteering });
+    const other = dispatchProofHuman(
+      channelInput(target, `${marker}_HOLD`, "visitor"),
+      "visitor",
+      "followup",
+      signal,
+    );
+    try {
+      await waitForProofGate(entered.promise, other, signal, "The other turn ended early");
+      const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: orchestrator,
+        message: `${marker}_ASK`,
+        idempotencyKey: randomUUID(),
+      });
+      await waitForProofRun(runId, signal);
+      expect(sent).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    } finally {
+      release.resolve();
+      await other;
+      await configureProofCollaboration(undefined);
+    }
+    await expectProofIdle();
+  },
+);
 
 it("lets the trusted agent create and message workers as the owner however its turn starts", async ({
   signal,

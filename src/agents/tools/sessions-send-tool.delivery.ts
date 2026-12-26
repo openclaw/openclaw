@@ -14,6 +14,7 @@ import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admissi
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEventEntry, SystemEventQueueFullError } from "../../infra/system-events.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -26,10 +27,14 @@ import {
   annotateInterSessionPromptText,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
-import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type {
+  ReplyOperation,
+  ReplyToolAuthorityOverlay,
+} from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import {
   steerSessionControllerOperation,
   type SessionControllerSteerResult,
@@ -237,12 +242,19 @@ const FALLBACK_STEER_REJECTIONS = new Set<
 async function canSteerAsOwner(
   params: SessionsSendDeliveryParams,
   operation: ReplyOperation,
-  operatorAuthority: AdmittedRunOperatorAuthority,
+  caller: ReplyToolAuthorityOverlay,
   assertCurrent: () => void,
 ): Promise<boolean> {
   const target = captureReplyMessageInjectionTarget(operation);
   if (!target) {
     return true;
+  }
+  if (target.runId && getAgentRunContext(target.runId)?.replyOwnedByPeerSession) {
+    const source = getGatewayToolCallerIdentity();
+    const peer = getRpcSource(target.runId)?.adapter.questionRequester;
+    if (peer?.agentId !== source?.agentId || peer?.sessionKey !== source?.sessionKey) {
+      return false;
+    }
   }
   const { prepareReplyMessageContinuation } =
     await import("../../sessions/session-controller.message-join.js");
@@ -262,19 +274,7 @@ async function canSteerAsOwner(
       assertCurrent,
       input: {
         kind: "continuation",
-        caller: resolveInboundReplyToolAuthorityOverlay({
-          ctx: {
-            SessionKey: sessionKey,
-            Provider: INTERNAL_MESSAGE_CHANNEL,
-            Surface: INTERNAL_MESSAGE_CHANNEL,
-            OriginatingChannel: INTERNAL_MESSAGE_CHANNEL,
-            ChatType: "direct",
-          },
-          sessionEntry: entry,
-          senderIsOwner: true,
-          operatorAuthority,
-          disableTools: false,
-        }),
+        caller,
         config: params.cfg,
         executionSelection: captureReplySessionExecutionSelection({
           config: params.cfg,
@@ -289,7 +289,7 @@ async function canSteerAsOwner(
     return (
       joined.kind === "prepared" ||
       (joined.kind === "unsupported" &&
-        operation.requesterPrincipalKey === resolveRequesterPrincipalKey({ operatorAuthority }))
+        operation.requesterPrincipalKey === resolveRequesterPrincipalKey(caller))
     );
   } finally {
     delivery.release();
@@ -356,23 +356,39 @@ export async function trySessionsSendActiveRunDelivery(
       );
       assertInputCurrent();
       const operatorAuthority = params.workerMessageAuthority;
-      if (operatorAuthority) {
-        const queuePolicy = params.cfg.messages?.queue;
-        const otherPerson =
-          activeOperation.requesterPrincipalKey !== undefined &&
-          activeOperation.requesterPrincipalKey !==
-            resolveRequesterPrincipalKey({ operatorAuthority });
-        if (
-          !(otherPerson && queuePolicy?.allowCollaborativeSteering === true) &&
-          !(await canSteerAsOwner(params, activeOperation, operatorAuthority, assertInputCurrent))
-        ) {
-          if (otherPerson && queuePolicy?.collaborativeSteeringFallback === "reject") {
-            throw new Error(
-              "Collaborative steering is disabled. Wait for the other person's turn to finish.",
-            );
-          }
-          return {};
+      const ownerInput = operatorAuthority
+        ? resolveInboundReplyToolAuthorityOverlay({
+            ctx: {
+              SessionKey: params.sessionStoreTarget.canonicalKey,
+              SenderId: operatorAuthority.profileId,
+              Provider: INTERNAL_MESSAGE_CHANNEL,
+              Surface: INTERNAL_MESSAGE_CHANNEL,
+              OriginatingChannel: INTERNAL_MESSAGE_CHANNEL,
+              ChatType: "direct",
+            },
+            sessionEntry: params.targetSessionEntry,
+            senderIsOwner: operatorAuthority.grant.owner,
+            operatorAuthority,
+            disableTools: false,
+          })
+        : undefined;
+      const queuePolicy = params.cfg.messages?.queue;
+      const otherPerson =
+        ownerInput &&
+        activeOperation.requesterPrincipalKey !== undefined &&
+        activeOperation.requesterPrincipalKey !== resolveRequesterPrincipalKey(ownerInput);
+      const collaborative = otherPerson && queuePolicy?.allowCollaborativeSteering === true;
+      if (
+        ownerInput &&
+        !collaborative &&
+        !(await canSteerAsOwner(params, activeOperation, ownerInput, assertInputCurrent))
+      ) {
+        if (otherPerson && queuePolicy?.collaborativeSteeringFallback === "reject") {
+          throw new Error(
+            "Collaborative steering is disabled. Wait for the other person's turn to finish.",
+          );
         }
+        return {};
       }
       const steerTarget = () =>
         steerSessionControllerOperation({
@@ -383,6 +399,13 @@ export async function trySessionsSendActiveRunDelivery(
             steeringMode: "all",
             debounceMs: 0,
             ...(childReport ? { childReport } : {}),
+            ...(collaborative
+              ? {
+                  isInboundUserMessage: true,
+                  toolAuthorityOverlay: ownerInput,
+                  allowCollaborativeSteering: true,
+                }
+              : {}),
             onInputSubmitted: () => params.onSteerPending?.(true),
             onQueueAccepted: (value) => {
               params.onSteerPending?.(false);
@@ -485,9 +508,10 @@ export async function trySessionsSendActiveRunDelivery(
         throw new Error(steer.errorMessage);
       }
       if (
-        params.allowActiveRunQueueDelivery &&
-        !isCronRunSessionKey(params.requestedSessionKey ?? params.sessionKey) &&
-        FALLBACK_STEER_REJECTIONS.has(steer.reason)
+        ownerInput ||
+        (params.allowActiveRunQueueDelivery &&
+          !isCronRunSessionKey(params.requestedSessionKey ?? params.sessionKey) &&
+          FALLBACK_STEER_REJECTIONS.has(steer.reason))
       ) {
         return {};
       }
