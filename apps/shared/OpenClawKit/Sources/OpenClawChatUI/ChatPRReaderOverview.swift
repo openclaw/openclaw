@@ -240,7 +240,10 @@ final class ChatPRReader {
         async let checks = needsChecks
             ? self.loadChecks(
                 url, sessionKey: sessionKey, transport: transport, generation: generation, refresh: refresh) : true
-        return await (image, checks).1
+        // The caller reads everything again for a newer commit, so the picture must not hold it back.
+        guard await checks || !refresh else { return false }
+        await image
+        return await checks
     }
 
     private func loadImage(

@@ -145,11 +145,23 @@ struct ChatPRReaderTests {
         #expect(self.transport.refreshes == [false, true])
     }
 
-    @Test func `retrying checks after a push reads the pull request again`() async throws {
+    @Test(.testWaitLimit) func `retrying checks after a push reads the pull request again`() async throws {
         let pr = try self.pull(42)
         self.transport.checks = { _ in throw URLError(.timedOut) }
-        await self.load(pr)
-        self.transport.overview = { Transport.overview($0, state: "Draft", revision: "b2") }
+        self.transport.picture = { _ in
+            try await Task.sleep(for: .seconds(3600))
+            return nil
+        }
+        let first = Task { await self.load(pr) }
+        while self.reader.entries[pr.url]?.checksRead != .failed(.unreachable) {
+            await Task.yield()
+        }
+        first.cancel()
+        await first.value
+        self.transport.overview = { [transport = self.transport] url in
+            transport.picture = { _ in nil }
+            return Transport.overview(url, state: "Draft", revision: "b2")
+        }
         self.transport.checks = { url in
             let checks = #"{"total":1,"items":[{"name":"build","state":"success"}]}"#
             return Data(#"{"url":"\#(url)","revision":"b2","checks":\#(checks)}"#.utf8)
