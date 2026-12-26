@@ -124,6 +124,24 @@ it.each([["work-dm", "*"], ["*"]])(
   },
 );
 
+it("keeps text in groupAllowFrom, including text an account inherits", () => {
+  expectUnchanged({
+    telegram: {
+      allowFrom: channelDm,
+      groupAllowFrom: "111,222",
+      accounts: { work: { allowFrom: accountDm } },
+    },
+  } as never);
+});
+
+it.each(["telegram", "signal"])("fills blank text in groupAllowFrom for %s", (channel) => {
+  const channels = { [channel]: { allowFrom: channelDm, groupAllowFrom: " " } } as never;
+  expect(maybeRepairGroupAllowFromFallback({ channels }).config.channels?.[channel]).toEqual({
+    allowFrom: channelDm,
+    groupAllowFrom: channelDm,
+  });
+});
+
 it.each(["account", "channel", "defaults"] as const)("preserves disabled %s policy", (scope) => {
   expectUnchanged({
     ...(scope === "defaults" ? { defaults: { groupPolicy: "disabled" } } : {}),
