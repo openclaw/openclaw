@@ -472,9 +472,12 @@ describe("CronService restart catch-up", () => {
 
   it.each([
     { day: 24, history: "no fire", duration: 45_500, delay: 75_500, repair: true },
-    { day: 1, history: "no fire", duration: 45_500, delay: 75_500, repair: false },
+    { day: 24, history: "rename", duration: 45_500, delay: 75_500, repair: true },
+    { day: 1, history: "rename", duration: 45_500, delay: 75_500, repair: false },
+    { day: 24, history: "schedule edit", duration: 45_500, delay: 60_000, repair: true },
     { day: 24, history: "old 429", duration: 29_999, delay: 60_000, repair: true },
     { day: 24, history: "new 429", duration: 45_500, delay: 75_500, repair: false },
+    { day: 24, history: "skipped", duration: 45_500, delay: 75_500, repair: true },
   ])(
     "checks a monthly trigger after $history on Dec $day",
     async ({ day, history, duration, delay, repair }) => {
@@ -482,27 +485,34 @@ describe("CronService restart catch-up", () => {
       const evaluatedAt = start + duration;
       const nextRunAtMs = start + delay;
       vi.setSystemTime(nextRunAtMs - 1_000);
-      const failed = history === "new 429";
+      const updatedAtMs = history === "no fire" ? evaluatedAt : evaluatedAt + 10_000;
+      const edited = history === "schedule edit";
+      const state: CronJob["state"] = {
+        nextRunAtMs,
+        lastTriggerEvalAtMs: history === "skipped" ? undefined : evaluatedAt,
+        scheduleActivatedAtMs: edited ? updatedAtMs : start - 2 * 86_400_000,
+      };
+      if (history === "skipped") {
+        state.lastRunAtMs = start;
+        state.lastDurationMs = duration;
+        state.lastRunStatus = "skipped";
+      } else if (history === "old 429" || history === "new 429") {
+        state.lastRunAtMs = history === "new 429" ? start : start - 86_400_000;
+        state.lastDurationMs = duration;
+        state.lastRunStatus = "error";
+        state.lastErrorReason = "rate_limit";
+        state.consecutiveErrors = history === "new 429" ? 1 : 0;
+      }
       await using h = await restartFixture({
-        schedule: { kind: "cron", expr: "0,1 9 1 * ?", tz: "UTC" },
+        schedule: { kind: "cron", expr: edited ? "1 9 1 * ?" : "0,1 9 1 * ?", tz: "UTC" },
         trigger: { script: "json({ fire: false })" },
-        updatedAtMs: evaluatedAt,
-        state: {
-          lastTriggerEvalAtMs: evaluatedAt,
-          nextRunAtMs,
-          ...(history !== "no fire" && {
-            lastRunAtMs: failed ? start : start - 86_400_000,
-            lastDurationMs: duration,
-            lastRunStatus: "error" as const,
-            lastErrorReason: "rate_limit" as const,
-            consecutiveErrors: failed ? 1 : 0,
-          }),
-        },
+        updatedAtMs,
+        state,
       });
-      expect(h.cron.getJob("restart-job")?.state).toMatchObject({
-        lastTriggerEvalAtMs: evaluatedAt,
-        nextRunAtMs: repair ? time("2027-01-01T09:00Z") : nextRunAtMs,
-      });
+      const stored = h.cron.getJob("restart-job")?.state;
+      expect(stored?.lastTriggerEvalAtMs).toBe(history === "skipped" ? undefined : evaluatedAt);
+      const corrected = edited ? time("2027-01-01T09:01Z") : time("2027-01-01T09:00Z");
+      expect(stored?.nextRunAtMs).toBe(repair ? corrected : nextRunAtMs);
     },
   );
 

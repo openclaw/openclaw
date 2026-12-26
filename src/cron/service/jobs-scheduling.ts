@@ -323,21 +323,18 @@ export function resolveCronRefireStartMs(job: CronJob, slot: number): number | u
   if (job.schedule.kind !== "cron") {
     return undefined;
   }
-  const activatedAt = job.state.scheduleActivatedAtMs ?? 0;
-  if (job.trigger) {
-    const evaluatedAt = job.state.lastTriggerEvalAtMs;
-    return evaluatedAt === job.updatedAtMs &&
-      evaluatedAt >= activatedAt &&
-      slot === evaluatedAt + resolveCronTriggerMinIntervalMs()
-      ? evaluatedAt
-      : undefined;
-  }
+  const { lastRunAtMs, lastTriggerEvalAtMs, scheduleActivatedAtMs = 0 } = job.state;
   const status = resolveJobLastRunStatus(job);
-  if ((status !== "ok" && status !== "skipped") || (job.state.lastRunAtMs ?? 0) < activatedAt) {
-    return undefined;
-  }
-  const endedAt = resolveJobLastRunEndedAtMs(job);
-  return endedAt !== undefined && slot === endedAt + MIN_REFIRE_GAP_MS ? endedAt : undefined;
+  const completedAt =
+    (status === "ok" || status === "skipped") &&
+    lastRunAtMs !== undefined &&
+    lastRunAtMs >= scheduleActivatedAtMs
+      ? resolveJobLastRunEndedAtMs(job)
+      : undefined;
+  const evaluatedAt = job.trigger ? lastTriggerEvalAtMs : undefined;
+  const endedAt = Math.max(completedAt ?? -Infinity, evaluatedAt ?? -Infinity);
+  const gap = job.trigger ? resolveCronTriggerMinIntervalMs() : MIN_REFIRE_GAP_MS;
+  return endedAt >= scheduleActivatedAtMs && slot === endedAt + gap ? endedAt : undefined;
 }
 
 export function isLegacyCronSlot(job: CronJob): boolean {
@@ -357,20 +354,18 @@ export function isLegacyCronSlot(job: CronJob): boolean {
   ) {
     return false;
   }
-  const refireStart = resolveCronRefireStartMs(job, slot);
-  if (refireStart === undefined && hasPendingCronTriggerInterval(job, slot - 1)) {
-    return false;
-  }
   const newerEvaluation =
     job.trigger &&
     state.lastTriggerEvalAtMs !== undefined &&
+    state.lastTriggerEvalAtMs >= (state.scheduleActivatedAtMs ?? 0) &&
     state.lastTriggerEvalAtMs > (resolveJobLastRunEndedAtMs(job) ?? 0);
   const backoff = newerEvaluation ? undefined : resolveJobErrorBackoffUntilMs(job);
   if (backoff !== undefined && mayBePendingCronRetry(job, slot, backoff)) {
     return false;
   }
   const offset = resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule));
-  const endedAt = slot === backoff ? resolveJobLastRunEndedAtMs(job) : refireStart;
+  const endedAt =
+    slot === backoff ? resolveJobLastRunEndedAtMs(job) : resolveCronRefireStartMs(job, slot);
   try {
     return matchesOnlyLegacyCronExpression(
       schedule,
