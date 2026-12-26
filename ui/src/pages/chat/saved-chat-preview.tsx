@@ -28,8 +28,17 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
     return previous === true || Boolean(lastErrorAuthReason) || !sameAccount(client);
   });
   const [retiredKey, setRetiredKey] = createSignal<string>();
+  const [outOfSignIn, setOutOfSignIn] = createSignal(false);
   const transcript = createChatTranscript(() => PREVIEW_PANE_ID);
   onSettled(() => {
+    let active = true;
+    void Promise.resolve(application.gateway.snapshot.client?.connectSent).then(() =>
+      window.setTimeout(() => {
+        if (active) {
+          setOutOfSignIn(true);
+        }
+      }, 0),
+    );
     let savedChatsCleared = false;
     const clear = (cacheKey: string) => {
       savedChatsCleared = true;
@@ -59,6 +68,7 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
     transcript.update();
     finishBootFrame("transcript");
     return () => {
+      active = false;
       stopInvalidation();
       stopUnqueue?.();
       if (composer && (savedChatsCleared || !sameAccount(application.gateway.snapshot.client))) {
@@ -75,7 +85,7 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         composer
         header={false}
         renderContent={() => (
-          <Show when={!retired() && retiredKey() !== props.data.cacheKey}>
+          <Show when={outOfSignIn() && !retired() && retiredKey() !== props.data.cacheKey}>
             <div class="chat saved-chat-preview" data-saved-chat-preview="">
               <ChatThread
                 transcript={transcript}
