@@ -513,7 +513,7 @@ async function maybeRepairTelegramAllowFromUsernames(
         const resolved = id && isNumericTelegramSenderUserId(id) ? id : null;
         if (!resolved && !isTelegramGroupReference(entry)) {
           warnings.push(
-            `- ${sanitizeForLog(pathLabel)}: left ${sanitizeForLog(String(entry))} unchanged; Telegram didn't match it to a person. Use a numeric user ID.`,
+            `- ${sanitizeForLog(pathLabel)}: left ${sanitizeForLog(String(entry))} unchanged; Doctor couldn't confirm a person for it. Use a numeric user ID, or run Doctor again if Telegram wasn't reachable.`,
           );
         }
         output = resolved || (normalizeOptionalString(String(entry)) ?? "");
