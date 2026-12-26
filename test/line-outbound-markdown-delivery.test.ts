@@ -4,7 +4,7 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { linePlugin } from "../extensions/line/api.js";
 import { setLineRuntime } from "../extensions/line/runtime-api.js";
-import { chunkMarkdownText } from "../src/auto-reply/chunk.js";
+import { chunkText } from "../src/auto-reply/chunk.js";
 import { deliverOutboundPayloadsCore } from "../src/infra/outbound/deliver-core.js";
 import { prepareOutboundPayloadBatch } from "../src/infra/outbound/deliver-prepare.js";
 import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
@@ -32,7 +32,7 @@ async function deliverToLoopback(
   };
   const target = "U01234567890123456789012345678901";
   const runtime = createPluginRuntimeMock();
-  runtime.channel.text.chunkMarkdownText = chunkMarkdownText;
+  runtime.channel.text.chunkText = chunkText;
   setLineRuntime(runtime);
   setActivePluginRegistry(
     createTestRegistry([{ pluginId: "line", source: "test", plugin: linePlugin }]),
@@ -181,4 +181,20 @@ it("preserves blank lines and indentation when fenced code exceeds the LINE Flex
     expect(message.text!.length).toBeLessThanOrEqual(5000);
   }
   expect(messages.map(({ text }) => text).join("")).toBe(code);
+});
+
+it.each(["~", "`"])("does not add %s fence markers when chunking rendered text", async (marker) => {
+  const escaped = ("\\" + marker).repeat(3);
+  const body = "x".repeat(5100);
+  const batches = await deliverToLoopback([escaped, body, escaped].join("\n"));
+  const messages = batches.flat();
+  expect(messages.length).toBeGreaterThan(1);
+  expect(
+    messages.every(
+      ({ type, text }) => type === "text" && text !== undefined && text.length <= 5000,
+    ),
+  ).toBe(true);
+  const lines = messages.flatMap(({ text }) => text!.split("\n"));
+  expect([lines[0], lines.at(-1)]).toEqual([marker.repeat(3), marker.repeat(3)]);
+  expect(lines.slice(1, -1).join("")).toBe(body);
 });

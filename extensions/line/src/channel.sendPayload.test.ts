@@ -5,7 +5,7 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
-import { chunkMarkdownText as chunkMarkdownTextForLine } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText as chunkTextForLine } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
@@ -146,7 +146,7 @@ it("uses the selected account limit when planning text before delivery", () => {
 });
 
 it("orders oversized tables and puts quick replies on the final card", async () => {
-  mocks.chunkMarkdownText.mockImplementation(chunkMarkdownTextForLine);
+  mocks.chunkText.mockImplementation(chunkTextForLine);
   const markdown = `First\n\n| Small | Value |\n|---|---|\n| Kept | card |\n\nBetween\n\n| Name | Value |\n|---|---|\n| Large | ${"x".repeat(30_000)} |\n\nAfter\n\n\`\`\`js\nconsole.log("still a card")\n\`\`\``;
   const result = await send({ text: markdown, line: { quickReplies: ["Continue"] } });
   const batches = mocks.pushMessagesLine.mock.calls.map(([, messages]) => messages);
@@ -212,7 +212,7 @@ it.each([false, true])(
           visibleReplySent: true,
         })
       : rejected;
-    mocks.chunkMarkdownText.mockReturnValueOnce(Array.from({ length: 11 }, (_, i) => String(i)));
+    mocks.chunkText.mockReturnValueOnce(Array.from({ length: 11 }, (_, i) => String(i)));
     const onDeliveryResult = vi
       .fn()
       .mockResolvedValueOnce(undefined)
@@ -237,7 +237,7 @@ it("recovers only the text and controls after the accepted prefix of a rejected 
   const rejected = refusal(400);
   const prefixIds = ["image-1", "image-2", "image-3", "image-4", "image-5"];
   const chunks = ["one", "two", "three", "four", "five", "six"];
-  mocks.chunkMarkdownText.mockReturnValueOnce(chunks);
+  mocks.chunkText.mockReturnValueOnce(chunks);
   mocks.pushMessagesLine
     .mockResolvedValueOnce(lineResult("image-1", "c1", prefixIds))
     .mockRejectedValueOnce(rejected);
@@ -421,7 +421,7 @@ it.each([
   { status: 429, retryable: true },
 ])("reports an initial LINE $status as a non-dispatch", async ({ status, retryable }) => {
   const rejection = refusal(status);
-  mocks.chunkMarkdownText.mockReturnValueOnce(Array.from({ length: 6 }, (_, i) => String(i)));
+  mocks.chunkText.mockReturnValueOnce(Array.from({ length: 6 }, (_, i) => String(i)));
   mocks.pushMessagesLine.mockRejectedValueOnce(rejection);
   await expect(send({ text: "hello" })).rejects.toMatchObject({
     name: "PlatformMessageNotDispatchedError",

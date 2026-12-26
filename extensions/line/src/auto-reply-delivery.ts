@@ -8,7 +8,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import { chunkMarkdownText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import type { FlexContainer } from "./flex-templates/types.js";
 import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
@@ -94,7 +94,7 @@ export async function deliverLineAutoReply(params: {
     (segment) =>
       segment.type === "flex"
         ? [createFlexMessage(segment.message.altText, segment.message.contents)]
-        : chunkLineText(segment, textLimit, chunkMarkdownText).map(({ text }) => ({
+        : chunkLineText(segment, textLimit, chunkText).map(({ text }) => ({
             type: "text" as const,
             text,
           })),

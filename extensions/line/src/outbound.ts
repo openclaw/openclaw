@@ -111,7 +111,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           return [segment.message];
         }
         return outboundRuntime
-          .chunkLineText(segment, chunkLimit, runtime.channel.text.chunkMarkdownText, mode)
+          .chunkLineText(segment, chunkLimit, runtime.channel.text.chunkText, mode)
           .map(({ pushText }) => ({ type: "text" as const, text: pushText }))
           .filter((message) => message.text.length > 0);
       },

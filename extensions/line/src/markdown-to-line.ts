@@ -91,14 +91,14 @@ function chunkRenderedParagraphs(segment: LineTextSegment, limit: number) {
 export function chunkLineText(
   segment: LineTextSegment,
   limit: number,
-  chunkMarkdown: (text: string, limit: number) => string[],
+  chunkPlainText: (text: string, limit: number) => string[],
   mode: "length" | "newline" = "length",
 ): Array<{ text: string; pushText: string }> {
   if (mode === "newline") {
     return chunkRenderedParagraphs(segment, limit);
   }
   if (!segment.parts) {
-    return chunkMarkdown(segment.text, limit).map((text) => ({
+    return chunkPlainText(segment.text, limit).map((text) => ({
       text,
       pushText: linePushText(text),
     }));
@@ -117,11 +117,9 @@ export function chunkLineText(
     lastLiteral = 0;
   };
   for (const part of segment.parts) {
-    const pieces = part.literal
-      ? chunkTextRanges(part.text, { limit, mode: "preferred" }).map(({ start, end }) =>
-          part.text.slice(start, end),
-        )
-      : chunkMarkdown(part.text, limit);
+    const pieces = chunkTextRanges(part.text, { limit, mode: "preferred" }).map(({ start, end }) =>
+      part.text.slice(start, end),
+    );
     for (const [index, piece] of pieces.entries()) {
       if ((!part.literal && index > 0) || (limit > 0 && text.length + piece.length > limit)) {
         flush();

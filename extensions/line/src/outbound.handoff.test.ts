@@ -6,7 +6,7 @@ import {
 } from "openclaw/plugin-sdk/channel-entry-contract";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, aroundEach, beforeEach, expect, it, vi } from "vitest";
 import { waitForEffectPreparation } from "../../test-support/effect-preparation.test-support.js";
@@ -121,8 +121,8 @@ beforeEach(() => {
   const runtime = {
     channel: {
       text: {
-        chunkMarkdownText(text: string, limit: number) {
-          const chunks = chunkMarkdownText(text, limit);
+        chunkText(text: string, limit: number) {
+          const chunks = chunkText(text, limit);
           onPrepared?.();
           return chunks;
         },

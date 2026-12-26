@@ -4,7 +4,7 @@ import {
   adaptMessagePresentationForChannel,
   type MessagePresentation,
 } from "openclaw/plugin-sdk/interactive-runtime";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, aroundEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginRuntime, ReplyPayload } from "../api.js";
@@ -170,7 +170,7 @@ beforeEach(() => {
   };
   vi.stubGlobal("fetch", Object.assign(loopbackFetch, { mock: {} }));
   setLineRuntime({
-    channel: { text: { chunkMarkdownText } },
+    channel: { text: { chunkText } },
   } as unknown as PluginRuntime);
 });
 
@@ -283,7 +283,7 @@ it.each([
     "\n\n",
   );
   await sendPayload("Utable", table);
-  createDeps({ processLineMessage, chunkMarkdownText, pushMessagesLine, replyMessageLine });
+  createDeps({ processLineMessage, chunkText, pushMessagesLine, replyMessageLine });
   await deliverLineAutoReply({
     ...baseDeliveryParams,
     cfg: LINE_TEST_CFG,
@@ -509,7 +509,7 @@ it.each([
   if (delivery === "reply") {
     createDeps({
       processLineMessage,
-      chunkMarkdownText,
+      chunkText,
       createFlexMessage,
       pushMessagesLine,
       replyMessageLine,
@@ -1038,7 +1038,7 @@ it.each(["direct push", "auto-reply"] as const)(
         deliveryResult: { messageIds: ["loopback-0"], visibleReplySent: true },
       });
     } else {
-      createDeps({ processLineMessage, chunkMarkdownText, pushMessagesLine });
+      createDeps({ processLineMessage, chunkText, pushMessagesLine });
       await expect(
         deliverLineAutoReply({
           ...baseDeliveryParams,
@@ -1113,3 +1113,25 @@ it.each(["direct push", "reply then push"] as const)(
     expect(recordChannelActivityMock).toHaveBeenCalledOnce();
   },
 );
+
+it("does not synthesize delimiters in rendered text sent with a LINE reply token", async () => {
+  const body = "x".repeat(5100);
+  const escaped = "\\~".repeat(3);
+  await deliverLineAutoReply({
+    ...baseDeliveryParams,
+    cfg: LINE_TEST_CFG,
+    payload: { text: [escaped, body, escaped].join("\n") },
+    lineData: {},
+  });
+  expect(requests.map(({ path }) => path)).toEqual(["/v2/bot/message/reply"]);
+  const messages = requests.flatMap(({ body: batch }) => batch.messages);
+  expect(messages.length).toBeGreaterThan(1);
+  expect(
+    messages.every(
+      ({ type, text }) => type === "text" && text !== undefined && text.length <= 5000,
+    ),
+  ).toBe(true);
+  const lines = messages.flatMap(({ text }) => text!.split("\n"));
+  expect([lines[0], lines.at(-1)]).toEqual(["~~~", "~~~"]);
+  expect(lines.slice(1, -1).join("")).toBe(body);
+});
