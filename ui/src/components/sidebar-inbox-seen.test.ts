@@ -25,6 +25,37 @@ const overload: SidebarAttentionItem = {
   action: { kind: "gatewayHealth", facts: ["Event loop delayed"], canOpenChat: false },
 };
 
+const automationReset: SidebarAttentionItem = {
+  type: "attention",
+  category: "system",
+  kind: "automationReset",
+  icon: "automations",
+  label: "2 automations paused",
+  detail: "Review them",
+  signature: "automationReset",
+  dismissal: null,
+  requiresAction: true,
+  severity: "warning",
+  action: { kind: "navigate", routeId: "cron", search: "?paused" },
+};
+
+const missingCredentials: SidebarAttentionItem = {
+  type: "attention",
+  category: "system",
+  kind: "modelAuthExpired",
+  icon: "plug",
+  label: "Anthropic",
+  detail: "Missing",
+  signature: "anthropic",
+  dismissal: { kind: "modelAuthExpired", signature: "anthropic\nprovider:null" },
+  requiresAction: true,
+  severity: "error",
+  action: {
+    kind: "askCustodian",
+    alert: { id: "modelAuthExpired:anthropic", title: "Anthropic", facts: [], question: "" },
+  },
+};
+
 function joinRequest(inviteId: string, requestedAt: number): SidebarAttentionItem {
   return {
     type: "attention",
@@ -101,14 +132,16 @@ function profile() {
   };
 }
 
-it("keeps a recurring Gateway overload new after a visit and hides requests that were seen", async () => {
+it("keeps recurring system warnings new after a visit and hides requests that were seen", async () => {
   const seenProfile = profile();
   const seenRequest = joinRequest("invite-1", 1_700_000_000);
   const newRequest = joinRequest("invite-2", 1_700_000_600);
-  const visited = [overload, seenRequest, reefReview];
+  const visited = [overload, automationReset, missingCredentials, seenRequest, reefReview];
 
   const { owner: desktop } = await seenProfile.open();
   expect(visited.map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
+    true,
+    true,
     true,
     true,
     true,
@@ -117,6 +150,8 @@ it("keeps a recurring Gateway overload new after a visit and hides requests that
   await waitForFast(() => expect(seenProfile.stored()).toBeDefined());
   expect(visited.map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
     true,
+    true,
+    true,
     false,
     false,
   ]);
@@ -124,7 +159,7 @@ it("keeps a recurring Gateway overload new after a visit and hides requests that
   const { owner: afterReload } = await seenProfile.open();
   expect(
     [...visited, newRequest].map((entry) => isNewInboxEntry(entry, afterReload.record)),
-  ).toEqual([true, false, false, true]);
+  ).toEqual([true, true, true, false, false, true]);
 });
 
 it("drops a visit whose save was cut off by a reconnect and saves the next visit", async () => {

@@ -27,7 +27,9 @@ function inboxEntrySeenId(entry: SidebarInboxEntry): string | null {
     case "mention":
       return inboxSeenId(["mention", entry.mention.id]);
     case "attention":
-      return entry.action.kind === "gatewayHealth"
+      return entry.action.kind === "gatewayHealth" ||
+        entry.kind === "automationReset" ||
+        (entry.kind === "modelAuthExpired" && entry.action.kind === "askCustodian")
         ? null
         : inboxSeenId(["attention", entry.kind, entry.signature]);
     case "outbox":
