@@ -200,6 +200,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     if (this.sidebarSnapshot) {
       this.sessionProjection.resetMembership();
       this.sessionData.visibleSessionLimits = new Map();
+      this.rosterVisibleSessionLimits = new Map();
     }
     this.sidebarSnapshot = null;
     this.sidebarPluginSnapshot = null;

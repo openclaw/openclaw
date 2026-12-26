@@ -2033,11 +2033,13 @@ describe("sidebar projection memo", () => {
   });
 
   it.each([
-    { profile: "ada", limit: 30 },
-    { profile: "bob", limit: undefined },
-  ])(
-    "gives $profile the page limit $limit after ada's cached group was expanded",
-    async ({ profile, limit }) => {
+    { mode: "chip", profile: "ada", limits: [30] },
+    { mode: "chip", profile: "bob", limits: [] },
+    { mode: "roster", profile: "ada", limits: [30] },
+    { mode: "roster", profile: "bob", limits: [] },
+  ] as const)(
+    "gives $profile the page limits $limits after ada's cached $mode group was expanded",
+    async ({ mode, profile, limits }) => {
       const pending = createDeferred<SidebarSnapshotModel | null>();
       vi.spyOn(SessionSnapshotStore.prototype, "readSidebar").mockReturnValue(pending.promise);
       const sessions = createSessionsHarness("main", [key("cached")]);
@@ -2054,15 +2056,21 @@ describe("sidebar projection memo", () => {
       );
       const { sidebar } = await mountSidebarContext(context);
       const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      sidebar.sidebarAgentsMode = mode;
       vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
       pending.resolve({
         ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
-        mode: "chip",
+        mode,
       });
       await waitForSolid(() => expect(owner.sidebarSnapshot).not.toBeNull());
-      owner.setVisibleSessionLimit("category:A", 30);
-      const limits = () => owner.sessionData.visibleSessionLimits.get("category:category:A");
-      expect(limits()).toBe(30);
+      owner.setVisibleSessionLimit(mode === "roster" ? "agent:main" : "category:A", 30);
+      const raised = () => [
+        ...(mode === "roster"
+          ? owner["rosterVisibleSessionLimits"]
+          : owner.sessionData.visibleSessionLimits
+        ).values(),
+      ];
+      expect(raised()).toEqual([30]);
 
       const hello = gatewayHelloForMethods([]);
       gateway.publish({
@@ -2075,7 +2083,7 @@ describe("sidebar projection memo", () => {
         selfUser: { id: profile, name: profile },
       });
       await settleLitElement(sidebar);
-      expect(limits()).toBe(limit);
+      expect(raised()).toEqual(limits);
     },
   );
 
