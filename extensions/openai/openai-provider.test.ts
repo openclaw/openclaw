@@ -315,6 +315,23 @@ describe("buildOpenAIProvider", () => {
     },
   );
 
+  it("keeps the offline ChatGPT catalog to ids with a subscription contract", async () => {
+    // With the codex runtime enabled this catalog becomes the model's observed
+    // route. Listing gpt-5.4-nano here made it ChatGPT-only, so an API key was
+    // rejected as incompatible with the route (#148559).
+    const fetchGuard = vi.fn<LiveModelCatalogFetchGuard>();
+    const result = await runCatalogWithFetchGuard({
+      fetchGuard,
+      auth: { mode: "oauth", apiKey: "secretref-managed", source: "none" },
+    });
+    expect(fetchGuard).not.toHaveBeenCalled();
+    expect(result.provider.api).toBe("openai-chatgpt-responses");
+    const ids = result.provider.models?.map((model) => model.id) ?? [];
+    expect(ids).toContain("gpt-5.4-mini");
+    expect(ids).not.toContain("gpt-5.4-nano");
+    expect(ids).not.toContain("chat-latest");
+  });
+
   it("enriches only the listed GPT-6.3 Astra ID when the account supplies no metadata", async () => {
     const { provider } = await runCatalogWithFetchGuard({
       auth: { mode: "api_key", apiKey: "openai-test-astra", source: "env" },
