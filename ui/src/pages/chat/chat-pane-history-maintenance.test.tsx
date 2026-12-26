@@ -154,7 +154,7 @@ it.each([
           },
           { signal: expect.any(AbortSignal) },
         );
-        expect(state.chatMessages).toHaveLength(190);
+        await vi.waitFor(() => expect(state.chatMessages).toHaveLength(190));
         expect(state.chatFollowLocked).toBe(true);
         expect(state.chatReadingHistory).toBe(true);
       }

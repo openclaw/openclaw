@@ -270,6 +270,39 @@ function sessionTree(sidebar: SidebarLifecycleState, selected: string) {
   return { row, parent, expand, reveal };
 }
 
+it.each([
+  ["automation", "agent:main:cron:review:run:daily", {}],
+  ["dock", "agent:main:dock", { isDock: true }],
+  ["archived", "agent:main:archived", { archived: true }],
+  ["system", "agent:main:system", { createdActor: { type: "system" as const } }],
+] as const)(
+  "keeps the selected chat at the top level when its hidden %s parent loads",
+  async (_, key, fields) => {
+    const child = mainRow("agent:main:dashboard:report", "report", 20, { parentSessionKey: key });
+    const parent = mainRow(key, "review", 10, { ...fields, childSessions: [child.key] });
+    const mounted = await mountRoster(
+      lineageRequest(
+        () => sessionsResult([child], 20),
+        (params) => describeRow(params, [child, parent]),
+      ),
+      mainAgents,
+    );
+    try {
+      const { sidebar, data } = mounted;
+      selectChat(sidebar, child.key);
+      await data.loadActiveSessionLineage(child.key);
+      await sidebar.updateComplete;
+      expect(data.activeSessionLineageRoot?.key).toBe(key);
+      expect(rowElement(sidebar, key)).toBeNull();
+      expect(rowElement(sidebar, child.key)?.querySelector("a")?.getAttribute("aria-current")).toBe(
+        "page",
+      );
+    } finally {
+      disposeRoster(mounted);
+    }
+  },
+);
+
 it("uses admitted row observations when switching held root sessions", async () => {
   const first = mainRow("agent:main:first-held", "first-held", 10, { label: "First held" });
   const second = mainRow("agent:main:second-held", "second-held", 10, { label: "Second held" });

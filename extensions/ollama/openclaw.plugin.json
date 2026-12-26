@@ -1,6 +1,9 @@
 {
   "id": "ollama",
   "categories": ["models"],
+  "homepage": "https://ollama.com/",
+  "privacyPolicyUrl": "https://ollama.com/privacy",
+  "termsOfServiceUrl": "https://ollama.com/terms",
   "doctorContract": {
     "configRepair": true
   },

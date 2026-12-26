@@ -52,6 +52,20 @@ describe("Crabbox console contract", () => {
     expect(describeAction("exec").required).toEqual(expect.arrayContaining(["id", "command"]));
   });
 
+  it.each(["attach", "events", "logs", "receipt", "results"])(
+    "requires a recorded run ID for %s and rejects the lease ID field",
+    (action) => {
+      expect(describeAction(action).required).toEqual(["runId"]);
+      expect(() => planCommand({ action })).toThrow("Missing runId");
+      expect(() => planCommand({ action, id: "lease_1" })).toThrow("Unsupported field");
+      expect(planCommand({ action, runId: "run_2" }).argv.slice(0, 3)).toEqual([
+        action,
+        "--id",
+        "run_2",
+      ]);
+    },
+  );
+
   it("does not sync by default and keeps remote arguments literal", () => {
     const command = ["printf", "two words", "--", "$(false)"];
     expect(planCommand({ action: "run", command }).argv).toEqual([

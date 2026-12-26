@@ -1,5 +1,7 @@
 import { createStore } from "solid-js";
+import type { EnvironmentSummary } from "../../../../../packages/gateway-protocol/src/schema/environments.ts";
 import type { ChatSendShortcut } from "../../../app/settings.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import {
   SLASH_COMMANDS,
@@ -38,7 +40,7 @@ export function getSlashCommandOptionId(paneId: string, cmd: SlashCommandDef): s
 export function getSlashArgOptionId(paneId: string, commandName: string, arg: string): string {
   return paneDomId(
     paneId,
-    `slash-option-arg-${slashOptionIdSegment(commandName)}-${slashOptionIdSegment(arg)}`,
+    `slash-option-arg-${slashOptionIdSegment(commandName)}-${encodeURIComponent(arg)}`,
   );
 }
 
@@ -55,6 +57,7 @@ export type SlashMenuState = {
 };
 
 export type SlashMenuHost = SkillMenuHost & {
+  deviceEnvironments?: () => Promise<readonly EnvironmentSummary[]>;
   resolveArgOptions: (command: SlashCommandDef) => string[];
   runCommand: () => void;
   canRun: (inline: boolean, command?: SlashCommandDef, args?: string) => boolean;
@@ -106,6 +109,10 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
 }
 
 export function createSlashMenu() {
+  let deviceLookup: Promise<readonly EnvironmentSummary[]> | null | undefined;
+  let devicePicker: ReturnType<
+    typeof import("./chat-composer-device-picker.ts").createDevicePicker
+  >;
   let refreshPending = false;
   let refreshGeneration = 0;
   const [presentation, setState] = createStore<SlashMenuState>({
@@ -127,6 +134,8 @@ export function createSlashMenu() {
 
   function resetSlashMenuState(state: SlashMenuState): void {
     cancelSkillPick(state);
+    deviceLookup = undefined;
+    devicePicker = undefined;
     state.slashMenuOpen = false;
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
@@ -138,6 +147,7 @@ export function createSlashMenu() {
 
   function closeSlashMenuIfNeeded(state: SlashMenuState): void {
     if (
+      deviceLookup !== undefined ||
       state.slashMenuOpen ||
       state.slashMenuMode !== "command" ||
       state.slashMenuCommand !== null ||
@@ -188,13 +198,34 @@ export function createSlashMenu() {
         setState((draft) => {
           if (
             (!draft.slashMenuOpen && !draft.slashMenuCompletion) ||
-            (draft.slashMenuMode === "args" && draft.slashMenuCompletion?.inline)
+            (draft.slashMenuMode === "args" && draft.slashMenuCompletion)
           ) {
             return;
           }
           updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
         });
       });
+  }
+
+  async function requestDeviceCommand(
+    host: SlashMenuHost,
+    lookup: Promise<readonly EnvironmentSummary[]>,
+  ) {
+    deviceLookup = lookup;
+    const result = await Promise.all([
+      retryControlUiImport(() => import("./chat-composer-device-picker.ts")),
+      lookup,
+    ]).catch(() => undefined);
+    if (deviceLookup !== lookup) {
+      return;
+    }
+    deviceLookup = null;
+    devicePicker = result?.[0].createDevicePicker(result[1]);
+    setState((draft) => {
+      if (draft.slashMenuMode === "command") {
+        updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
+      }
+    });
   }
 
   function updateSlashMenu(
@@ -224,19 +255,43 @@ export function createSlashMenu() {
 
     const textarea = host.getTextarea();
     const caret = textarea?.selectionStart ?? value.length;
-    const completion = findInlineSlashCompletion(value, caret);
-    const argMatch = value.match(/^\/(\S+)\s(.*)$/);
-    const selectionIncludesArgs =
-      completion && !completion.inline && (textarea?.selectionEnd ?? caret) > completion.end;
+    const deviceCommand = devicePicker?.command;
+    const commands = deviceCommand ? [...SLASH_COMMANDS, deviceCommand] : SLASH_COMMANDS;
+    const completion = findInlineSlashCompletion(value, caret, commands);
+    const selectionEnd = textarea?.selectionEnd ?? caret;
+    const deviceArgs =
+      host.deviceEnvironments && (!completion || selectionEnd > caret)
+        ? value.slice(0, selectionEnd).match(/(?<!\S)\/(devices) ([^/\n]*)$/iu)
+        : null;
+    if (
+      deviceLookup === undefined &&
+      host.deviceEnvironments &&
+      (deviceArgs ||
+        (completion &&
+          !completion.skillOnly &&
+          "devices".startsWith(completion.query.toLowerCase())))
+    ) {
+      void requestDeviceCommand(host, host.deviceEnvironments());
+    }
+    if (deviceLookup && (deviceArgs || completion?.query.toLowerCase() === "devices")) {
+      state.slashMenuOpen = true;
+      state.slashMenuMode = "command";
+      state.slashMenuItems = [];
+      return;
+    }
+    const argMatch = deviceArgs ?? value.match(/^\/(\S+)\s(.*)$/);
+    const selectionIncludesArgs = completion && !completion.inline && selectionEnd > completion.end;
     if (argMatch && (!completion || selectionIncludesArgs)) {
       if (!opts.skipSlashIntent) {
         requestSlashCommandRefresh(host);
       }
       const cmdName = argMatch[1]!.toLowerCase();
       const argFilter = argMatch[2]!.toLowerCase();
-      const cmd = SLASH_COMMANDS.find(
-        (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
-      );
+      const cmd = deviceArgs
+        ? deviceCommand
+        : SLASH_COMMANDS.find(
+            (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
+          );
       const argOptions = cmd ? host.resolveArgOptions(cmd) : [];
       if (cmd && argOptions.length > 0) {
         const filtered = argFilter
@@ -245,6 +300,15 @@ export function createSlashMenu() {
         if (filtered.length > 0) {
           openSlashArgumentMenu(state, cmd, filtered, value);
           state.slashMenuCompletion = null;
+          if (deviceArgs) {
+            const start = deviceArgs.index!;
+            state.slashMenuCompletion = {
+              query: cmdName,
+              start,
+              end: selectionEnd,
+              inline: start > 0,
+            };
+          }
           return;
         }
       }
@@ -261,11 +325,15 @@ export function createSlashMenu() {
     }
     const items = getSlashCommandCompletions(completion.query, {
       inlineOnly: completion.inline,
+      commands,
       allowImmediateInlineCommands: !completion.skillOnly,
     }).filter(
       (command) =>
         (host.commandFilter?.(command) ?? true) &&
-        (!completion.inline || command.source === "skill" || host.canRun(true, command)),
+        (!completion.inline ||
+          command.key === "sshDevices" ||
+          command.source === "skill" ||
+          host.canRun(true, command)),
     );
     const previousCompletion = state.slashMenuCompletion;
     const selectedCommand =
@@ -383,6 +451,11 @@ export function createSlashMenu() {
   ): void {
     const completion = state.slashMenuCompletion;
     cancelSkillPick(state);
+    if (cmd.key === "sshDevices" && completion && devicePicker) {
+      state.slashMenuCompletion = devicePicker.begin(host, completion);
+      openSlashArgumentMenu(state, cmd, devicePicker.command.argOptions, host.getDraft());
+      return;
+    }
     const leadingArgs =
       completion && !completion.inline ? host.getDraft().slice(completion.end).trim() : "";
     if (host.activateComposerMode?.(cmd, completion?.inline === true, leadingArgs || undefined)) {
@@ -475,6 +548,13 @@ export function createSlashMenu() {
     run: boolean,
   ): void {
     const { slashMenuCommand: command, slashMenuCompletion: completion } = state;
+    if (command?.key === "sshDevices") {
+      if (completion) {
+        devicePicker?.insert(host, completion, arg);
+      }
+      resetSlashMenuState(state);
+      return;
+    }
     if (
       command?.source !== "skill" &&
       !host.canRun(completion?.inline === true, command ?? undefined, arg)
@@ -579,6 +659,8 @@ export function createSlashMenu() {
         }
       }),
     dispose: () => {
+      deviceLookup = undefined;
+      devicePicker = undefined;
       refreshGeneration += 1;
       refreshPending = false;
       presentation.pendingSkillPick?.abort();
@@ -603,7 +685,7 @@ export function createSlashMenu() {
         handled = handleComposerMenuKeydown(event, {
           count: items.length,
           index: draft.slashMenuIndex,
-          consumeEmpty: false,
+          consumeEmpty: Boolean(deviceLookup),
           close: () => {
             resetSlashMenuState(draft);
           },

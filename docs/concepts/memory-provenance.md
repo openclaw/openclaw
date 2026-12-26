@@ -1,5 +1,5 @@
 ---
-summary: "Trace session-derived memories, control ingestion, and preview or delete tracked memory artifacts"
+summary: "Preview and delete the memories that specific sessions produced, and learn what deletion leaves behind"
 title: "Memory provenance and deletion"
 sidebarTitle: "Provenance & deletion"
 doc-schema-version: 1
@@ -9,7 +9,7 @@ read_when:
   - You are reviewing memory provenance, deletion coverage, or retained data
 ---
 
-`openclaw memory forget` uses recorded session origins to remove tracked entries and related artifacts. It records the selected session IDs as forgotten so later indexing does not restore them. Other memory plugins may expose different commands and deletion behavior.
+`openclaw memory forget` removes the memories that chosen sessions produced. It also marks those sessions as forgotten, so later indexing does not restore them. Other memory plugins can have different commands and behavior.
 
 <Warning>
 `memory forget` deletes immediately unless you pass `--dry-run`. It does not
@@ -20,162 +20,88 @@ outside the memory stores it scans. Review the report and the
 
 ## Preview and forget a session
 
-Use an explicit agent so you know which store you are changing. List its
-sessions to find the full session key or ID. Session IDs are exact and
-case-sensitive; an abbreviation does not select a longer ID:
+Name the agent explicitly, so you know which store you are changing. List its sessions to find the full session key or ID. IDs are exact and case-sensitive:
 
 ```bash
 openclaw sessions --agent <agent-id> --limit all --json
 openclaw memory forget --agent <agent-id> --session <id-or-key> --dry-run --json
 ```
 
-Check `sessionResolutions` for the intended sessions, `entryKeys` and
-`mixedLineageEntryKeys` for whole-entry removals, and `artifacts` for the
-affected stores. Review `curatedWrites` and `untargetableEntryKeys` separately;
-neither is a complete inventory of data that will remain.
+Check these report fields:
 
-When the selection is correct, repeat the same command without `--dry-run`:
+| Field                                    | What to check                                                                 |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
+| `sessionResolutions`                     | The sessions you meant to select.                                             |
+| `entryKeys` and `mixedLineageEntryKeys`  | Entries that will be removed whole.                                           |
+| `artifacts`                              | The affected stores.                                                          |
+| `curatedWrites`, `untargetableEntryKeys` | Items to review by hand. Neither is a full list of the data that will remain. |
+
+When the selection is correct, run the same command without `--dry-run`:
 
 ```bash
 openclaw memory forget --agent <agent-id> --session <id-or-key> --json
 ```
 
-There is no additional confirmation prompt or `--apply` flag. A preview is
-computed from current state, not saved as a deletion plan. Pause direct agent
-edits and external writers during a sensitive cleanup; they do not share the
-memory plugin's mutation lock. Run the preview again afterward to check for
-remaining attributable artifacts.
+There is no confirmation prompt. Before a sensitive cleanup, pause agent edits and other programs that write to the memory files. Run the preview again afterward to check for anything left.
 
-If deletion fails, resolve the reported storage or filesystem error, rerun the
-same command, then repeat it with `--dry-run`. A failure can leave partial
-cleanup. The purge keeps corpus and origin evidence until dependent artifacts
-are cleaned; do not delete that evidence manually to clear an error.
+If deletion fails, some data may already be gone. Fix the reported storage or filesystem error, run the same command again, then repeat it with `--dry-run`. Do not delete origin records by hand to clear an error.
 
 The full flags, selector semantics, and report fields are in
 [`memory forget`](/cli/memory#memory-forget).
 
-## What lineage is recorded
+<a id="what-lineage-is-recorded" />
 
-Two records serve different purposes:
+## Which memories can be traced
 
-| Record           | Granularity   | Written by                                     | Used for                                        |
-| ---------------- | ------------- | ---------------------------------------------- | ----------------------------------------------- |
-| Chunk provenance | Index chunk   | Classification code at index time              | Trust gating and recall framing                 |
-| Entry origins    | Tracked entry | Session ingestion, backfill, and consolidation | Finding entries derived from a selected session |
+Forgetting works only for memories with a recorded source session:
 
-[Chunk provenance](/concepts/memory-architecture#provenance-every-memory-knows-where-it-came-from)
-describes the origin class and session kind. Entry origins instead associate
-an entry key with an agent and source session in SQLite. Promotion markers in
-`MEMORY.md` connect the visible entry to those origin rows.
+- **Promoted entries** in `MEMORY.md` carry a marker that links to their source sessions.
+- **[Session imports](/cli/memory#memory-session-backfill)** store a source reference on each excerpt. Forgetting a source session removes its imported lines, not the whole day's file.
 
-When earlier consolidation runs merged or superseded tracked entries,
-reconciliation transfers the parents' origins to the surviving entry. It
-runs in code around the model call, including for participating agents that
-share a workspace; the model does not own the origin rows.
+Handwritten notes, direct agent edits, and older entries can have no recorded source. `untargetableEntryKeys` lists promotion markers without one. It does not list all untracked text. The cleanup can still remove such text when it quotes a selected session exactly.
 
-A file replacement can succeed before a later file error is reported. In that
-case, or when publication is uncertain, consolidation keeps the replacement's
-origins so a later `memory forget` can still target it. It does not automatically
-retry an uncertain replacement as an append.
+For how trust classes work, see [Chunk provenance](/concepts/memory-architecture#provenance-every-memory-knows-where-it-came-from).
 
-Origins for replaced entries remain while retained rewrite preimages still
-reference their promotion markers. Backup rotation prunes those origins only
-when live entries, retained preimages, diary excerpts, and indexed snapshots no longer reference them.
+<a id="admission-keeping-sources-out-of-memory" />
+<a id="the-admission-boundary" />
 
-New consolidation-history excerpts retain the replacement entry's lineage,
-including its merged or superseded parents. Their origin rows remain while
-those excerpts remain, even after backup rotation. Diary history has no
-automatic expiry; long revision histories can retain growing origin sets.
+## Keep sources out of memory
 
-Explicit [session imports](/cli/memory#memory-session-backfill) store a source reference on each excerpt. Forgetting a source session removes its imported lines, not the whole day's file. Older unmarked diary text does not gain lineage retroactively.
+The [session import policy](/reference/memory-config#memory-admission-policy) excludes matching sessions from imports. It does not control transcript indexing, agent writes, or session-memory hooks. Use tool permissions and hook settings to control new writes. To exclude an existing session from indexing, forget it.
 
-Coverage is not universal. Handwritten notes, direct agent edits, and entries
-staged before lineage tracking may lack entry origins. The report's
-`untargetableEntryKeys` lists **promotion markers with
-no origins in the selected agent's store**, not all untracked prose. Such
-entries cannot be selected by lineage alone, although explicit session
-references or exact corpus quotations may still match the file scrub.
+<a id="deletion-purging-what-a-session-produced" />
 
-## Admission: keeping sources out of memory
+## What forgetting removes
 
-### The admission boundary
+You select **sessions**, not facts about a person. `--participant` selects sessions with that recorded actor ID. It does not search memory text for a name. `--hook-source` selects sessions with that recorded external source. Both need saved session metadata. You can also select archived sessions by ID or key.
 
-The [session import policy](/reference/memory-config#memory-admission-policy) excludes matching sessions from preview and apply. It does not control raw transcript indexing, agent writes, or session-memory hooks. Use tool permissions and hook settings to control new writes. To exclude an existing session from indexing, review the `memory forget --dry-run` report before applying it.
+For the selected sessions, the command removes:
 
-## Deletion: purging what a session produced
+- Promoted entries. An entry with any selected source is removed whole, even when it also has other sources.
+- Imported lines, search index entries, and short-term memory records.
+- Whole lines in the scanned memory files and dream diaries that quote the sessions exactly.
+- The agent's embedding cache. Other indexed notes stay searchable, but later indexing may need to create embeddings again.
 
-Selectors identify **sessions**, not individual facts about a person.
-`--participant` selects sessions with that recorded actor ID; it does not
-search memory text for a name. `--hook-source` selects sessions with that
-recorded external-content source. Both require retained metadata. Explicit
-IDs and keys can also resolve retained archives.
-
-A tracked entry with any selected origin is removed whole, even when it also
-has unselected origins. These removals appear in `mixedLineageEntryKeys`.
-The purge does not ask a model to subtract one person's contribution from
-merged prose. Surviving sources may support a new entry later, but automatic
-reconstruction is not guaranteed.
-
-The cleanup covers matching promoted entries, session-corpus lines, memory
-index chunks and their full-text/vector rows, short-term state, ingestion
-deduplication state, and historical rewrite preimages. A nonempty session selection
-also clears the selected agent's entire embedding cache, including results from
-unfinished rebuilds that are not yet linked to published chunks. Unrelated
-published index entries remain usable; later indexing may need to regenerate
-cached embeddings. Dry runs report this removal without applying it.
-
-The purge also removes whole lines containing exact selected corpus snippets from scanned
-memory files and dream diaries. The
-[command reference](/cli/memory#memory-forget) describes the counters and
-selection limits.
+The [command reference](/cli/memory#memory-forget) describes the flags, selectors, and counters.
 
 ### Purged sessions stay purged
 
-A real purge records each selected session as forgotten in the selected
-agent's SQLite database before removing its artifacts. Transcript indexing, including `memory index --force`, checks those records. Historical consolidation
-highlights with quoted markers also lack reliable deletion boundaries. The
-report warns in `refusals` when it recognizes remaining highlights in that
-format; review them manually. The warning is not an inventory of all untracked
-history, and missing historical lineage is not reconstructed.
+A forgotten session stays out of the index, even with `memory index --force`. This applies to those session IDs in that agent's store, not to future conversations with the same person or source.
 
-Indexing checks again before publishing chunks or cached embeddings, so a
-result prepared before the purge cannot restore forgotten session data or a
-stale memory-file snapshot. An affected index run reports that its source
-changed; rerun `openclaw memory index --agent <agent-id>` to index current data.
+If an index run reports that its source changed, run `openclaw memory index --agent <agent-id>` again.
 
-Repeating a purge does not lift that exclusion. It applies to those session
-IDs in that agent's store, not to future conversations with the same person
-or hook source.
+The report's `refusals` warns about old consolidation highlights that it cannot delete safely. Review those by hand.
 
 ## What deletion does not cover
 
-- **Original transcripts and archives.** Memory cleanup leaves them in the
-  session store. [Session deletion](/cli/sessions#delete-sessions) is a
-  separate lifecycle operation and ordinarily retains a deleted-transcript
-  archive. Do not treat either command as proof that all conversation copies
-  have been erased.
-- **Reminders.** Forgetting a session does not change stored automations.
-  A reminder can contain excerpts copied from the chat. Review enabled and
-  disabled reminders in **Automations** and edit or delete them separately.
-- **Untracked older memories.** No origin row means no lineage-based deletion.
-  Historical backfill does not retroactively supply
-  lineage for candidates or rewrite backups whose origins were lost in older
-  versions. Inspect those separately; a prior purge is not automatically repaired.
-- **Freeform edits.** `curatedWrites` reports write, edit, and patch attempts
-  found in the selected sessions' transcripts, with a `relativePath` and
-  `observedAt`. It does not delete a file or identify contributing lines, and
-  it can include unsuccessful attempts. Arbitrary shell writes and external
-  edits are not tracked.
-- **Paraphrases and other copies.** Exact corpus quotations can be removed,
-  but untracked paraphrases, exports, external backups, other plugins' stores,
-  and independently copied files are outside this cleanup. A reported curated
-  file can still lose lines that match a tracked entry or exact quotation.
-- **Other agents.** Selection and forgotten-session records are per agent.
-  Repeat the review for each relevant agent, including agents sharing a
-  workspace; one agent's report does not establish that every index is clean.
+- **Original transcripts and archives.** They stay in the session store. [Session deletion](/cli/sessions#delete-sessions) is a separate command, and usually keeps an archive of the deleted transcript.
+- **Reminders.** Forgetting a session does not change saved automations. A reminder can contain text copied from the chat. Review enabled and disabled reminders in **Automations**, and edit or delete them there.
+- **Memories without a recorded source.** Inspect them by hand.
+- **Freeform edits.** `curatedWrites` lists write, edit, and patch attempts in the selected sessions, with `relativePath` and `observedAt`. It does not delete the file or show which lines came from the session, and it can include failed attempts. Shell writes and external edits are not tracked.
+- **Paraphrases and other copies.** Exports, backups, other plugins' stores, and copied files stay.
+- **Other agents.** Repeat the review for each agent, including agents that share a workspace.
 
-An empty preview means no more artifacts were found by those selectors and
-matching rules. It is not a certificate that no related information remains.
+An empty preview means nothing more matched. It does not prove that no related information remains.
 
 ## Purging a person or a source end to end
 
@@ -185,10 +111,7 @@ For a participant, start with a preview in each relevant agent:
 openclaw memory forget --agent <agent-id> --participant <actor-id> --dry-run --json
 ```
 
-Verify the resolved session IDs before removing `--dry-run`. This removes
-tracked entries derived from **any content in those sessions**, not only
-messages authored by that participant. If participant metadata is missing
-from an archive, add its explicit `--session <id-or-key>` selector.
+Check the resolved session IDs, then remove `--dry-run`. This removes entries from **all content in those sessions**, not only that person's messages. If an archive has no participant metadata, add its `--session <id-or-key>`.
 
 For a source, use its recorded hook identifier:
 
@@ -196,37 +119,17 @@ For a source, use its recorded hook identifier:
 openclaw memory forget --agent <agent-id> --hook-source gmail --dry-run --json
 ```
 
-After applying the reviewed selection, inspect retained files and untracked
-memories, handle transcript and archive retention separately, and rerun the
-preview.
+Afterward, check the remaining files and untracked memories, delete transcripts and archives separately, and run the preview again.
 
 <a id="freeform-edits-and-quarantine"></a>
 
 ## Upgrading from memory quarantine
 
-Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context, and
-daily memory files out of dreaming promotion, after an agent wrote them in a
-turn that read network content. That quarantine is gone: eligible root memory
-files return to session bootstrap with no action needed. Daily notes and
-session-memory hook captures are eligible for ordinary recall.
-`openclaw doctor` explains the change when it finds retained
-quarantine records. The old records stay in the database and remain available
-as historical write evidence for `memory forget`.
-
-The next ordinary memory index sync restores file-only `untrusted` metadata for
-unchanged workspace memory files when retained quarantine history confirms the
-indexed bytes. This does not rebuild their embeddings. Session
-chunks and entries whose stored lineage is mixed or cannot be established keep
-their existing classification. Recalling an untrusted workspace search result
-still marks subsequent assistant output in that turn as untrusted. Short-term recall claims can combine several
-sources, so existing claims keep their provenance; new claims use the file's
-current classification.
+Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context after an agent read network content. Eligible files return to session context automatically, and daily notes and session captures can be recalled again. `openclaw doctor` reports any old quarantine records it finds. They stay in the database, and `memory forget` can use them as write history.
 
 ### Memory SDK migration
 
-Memory plugins can remove `supportsWorkspaceMemoryReadSources` and
-`classifyWorkspaceMemoryPaths`; OpenClaw no longer invokes them. The shipped
-provenance helpers remain callable with their existing signatures:
+Memory plugins can remove `supportsWorkspaceMemoryReadSources` and `classifyWorkspaceMemoryPaths`. OpenClaw does not call them. These helpers are deprecated but still callable, with no removal date:
 
 | Helper                               | Current behavior                                                            |
 | ------------------------------------ | --------------------------------------------------------------------------- |
@@ -235,10 +138,7 @@ provenance helpers remain callable with their existing signatures:
 | `captureMemoryReadSource`            | Performs the supplied read and returns its result with `source: undefined`. |
 | `listMemoryArtifactProvenance`       | Returns retained historical writes.                                         |
 
-Use ordinary workspace file operations for new reads and writes. Use
-`listHistoricalMemoryArtifactWrites` from
-`openclaw/plugin-sdk/memory-core-host-runtime-core` when historical write evidence
-is needed. No removal date has been set for the deprecated helpers.
+Use ordinary workspace file operations for new reads and writes. For historical write evidence, use `listHistoricalMemoryArtifactWrites` from `openclaw/plugin-sdk/memory-core-host-runtime-core`.
 
 ## Related
 

@@ -7,7 +7,7 @@ import { GatewayTransportError } from "../gateway/transport-error.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
 export async function waitForGatewayDiagnostic(
-  opts: Parameters<typeof waitForGatewayDiagnosticReadiness>[0] & { json?: boolean },
+  opts: Parameters<typeof waitForGatewayDiagnosticReadiness>[0],
   runtime: RuntimeEnv,
 ): Promise<number | undefined> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_RESTART_HEALTH_TIMEOUT_MS;
@@ -15,6 +15,7 @@ export async function waitForGatewayDiagnostic(
   const deadlineMs = Math.min(opts.deadlineMs ?? Infinity, startedAtMs + timeoutMs);
   const readiness = await waitForGatewayDiagnosticReadiness({
     ...opts,
+    json: opts.json === true,
     deadlineMs,
     onProgress: (phase) => {
       if (!opts.json && !opts.signal?.aborted) {

@@ -1337,7 +1337,7 @@ export async function checkPackedTargetBootstrap(
     if (archives.length !== 1 || !archives[0]!.isFile()) {
       throw new Error("release-check: packaged worker bundle must contain one regular archive.");
     }
-    const archiveMatch = /^([a-f0-9]{64})\.tar\.gz$/u.exec(archives[0]!.name);
+    const archiveMatch = /^([a-f0-9]{64})\.tar\.(?:gz|zst)$/u.exec(archives[0]!.name);
     if (!archiveMatch) {
       throw new Error("release-check: packaged worker bundle archive name is invalid.");
     }

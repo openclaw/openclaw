@@ -123,7 +123,6 @@ describe("plain-text tool-call compat wrapper over the real Ollama NDJSON transp
     expect(run.errors).toEqual([]);
     const fencedPortion = payload.text.slice(0, payload.text.indexOf(payload.trailingCall));
     expect(run.doneText.startsWith(fencedPortion)).toBe(true);
-    expect(run.doneText).toContain(payload.fencedBody);
     expect(run.doneText).not.toContain('"path":"real.txt"');
     expect(run.deltaText).toBe(run.doneText);
   });

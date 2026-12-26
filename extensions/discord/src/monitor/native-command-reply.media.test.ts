@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { mergeDiscordAccountConfig } from "../accounts.js";
 import { Client, CommandInteraction, createInteraction } from "../internal/discord.js";
 import { createInternalInteractionPayload } from "../internal/test-builders.test-support.js";
@@ -68,7 +68,10 @@ it.each([
       attachment_size_limit: capMb === undefined ? undefined : capMb * 1024 * 1024,
     }),
   );
-  const gifFile = path.join(dir, "animation.gif");
+  const gifFile = path.join(
+    dir,
+    "media/outbound/animation---0f3b1c52-7d1e-4a39-9c55-2b8f6d1e7a90.gif",
+  );
   const pdfFile = path.join(dir, "report.pdf");
   const animation = gif(gifMb * 1024 * 1024);
   const document = pdf();
@@ -76,6 +79,8 @@ it.each([
     if (!(interaction instanceof CommandInteraction)) {
       throw new Error("Expected a command interaction");
     }
+    vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+    await fs.mkdir(path.dirname(gifFile), { recursive: true });
     await fs.writeFile(gifFile, animation);
     await fs.writeFile(pdfFile, document);
     const cfg = {
@@ -106,6 +111,7 @@ it.each([
       expect(upload?.body).not.toContain("Delivery failed.");
     }
   } finally {
+    vi.unstubAllEnvs();
     await loopback.close();
     await fs.rm(dir, { recursive: true, force: true });
   }

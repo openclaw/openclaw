@@ -462,4 +462,80 @@ describe("cache-TTL tool-result projection", () => {
       project(messages, { contextWindowTokens: 20_000, dropThinkingBlocksForEstimate: true }),
     ).toBe(messages);
   });
+
+  it("preserves visible spill-file pointers on hard-clear and across checkpoint restore", () => {
+    const fullSpillPath = "/tmp/openclaw-exec-full.log";
+    const partialSpillPath = "/tmp/openclaw-exec-partial.log";
+    const hiddenSpillPath = "/tmp/openclaw-exec-hidden.log";
+    const makeSpillTool = (
+      id: string,
+      path: string,
+      opts?: { visible?: boolean; truncated?: boolean; chars?: number },
+    ): AgentMessage =>
+      ({
+        ...tool({
+          id,
+          text:
+            opts?.visible === false
+              ? "z".repeat(6_000)
+              : `${"h".repeat(2_500)}\nFull output: ${path}\n${"t".repeat(2_500)}`,
+        }),
+        details: {
+          spill: {
+            path,
+            ...(opts?.truncated ? { truncated: true } : {}),
+            ...(opts?.chars !== undefined ? { chars: opts.chars } : {}),
+          },
+        },
+      }) as AgentMessage;
+
+    const state = newState();
+    const messages = prunableHistory([
+      makeSpillTool("spill-full", fullSpillPath),
+      makeSpillTool("spill-partial", partialSpillPath, { truncated: true, chars: 12_345 }),
+      makeSpillTool("spill-hidden", hiddenSpillPath, { visible: false }),
+      ...Array.from({ length: 16 }, (_, index) =>
+        tool({ id: `filler-${index}`, text: "x".repeat(6_000) }),
+      ),
+    ]);
+
+    const pruned = project(messages, { projectionState: state });
+    const fullText = toolText(pruned, "spill-full");
+    expect(fullText).toContain("[Old tool result content cleared]");
+    expect(fullText).toContain(`full output preserved — Full output: ${fullSpillPath}`);
+
+    const partialText = toolText(pruned, "spill-partial");
+    expect(partialText).toContain("[Old tool result content cleared]");
+    expect(partialText).toContain(
+      `partial output preserved — Full output: ${partialSpillPath} (first 12345 chars)`,
+    );
+
+    const hiddenText = toolText(pruned, "spill-hidden");
+    expect(hiddenText).toBe("[Old tool result content cleared]");
+    expect(hiddenText).not.toContain(hiddenSpillPath);
+
+    // Checkpoint restore replays identical hard-cleared spill pointers across restarts.
+    const restored = newState();
+    restore(restored, checkpoint(snapshot(state)));
+    const replayed = project(messages, { projectionState: restored, pruneNewRounds: false });
+    expect(toolText(replayed, "spill-full")).toBe(fullText);
+    expect(toolText(replayed, "spill-partial")).toBe(partialText);
+    expect(toolText(replayed, "spill-hidden")).toBe(hiddenText);
+  });
+
+  it("preserves a middle-placed spill pointer when soft-pruning slices out the middle", () => {
+    const spillPath = "/tmp/openclaw-exec-middle.log";
+    const middleSpill: AgentMessage = {
+      ...tool({
+        id: "soft-middle",
+        text: `${"a".repeat(2_000)}\n… [lines 40-180 folded — Full output: ${spillPath}]\n${"b".repeat(2_000)}`,
+      }),
+      details: { spill: { path: spillPath } },
+    } as AgentMessage;
+
+    const pruned = project(prunableHistory([middleSpill]), { contextWindowTokens: 2_000 });
+    const text = toolText(pruned, "soft-middle");
+    expect(text).toContain("[Tool result trimmed:");
+    expect(text).toContain(`Full output: ${spillPath}`);
+  });
 });

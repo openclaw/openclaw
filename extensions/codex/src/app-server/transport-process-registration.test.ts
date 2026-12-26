@@ -5,6 +5,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as pluginState from "openclaw/plugin-sdk/plugin-state-store-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
@@ -74,10 +75,14 @@ describe.skipIf(process.platform === "win32")("Codex POSIX process registration"
   });
 
   afterEach(async () => {
-    store.clear();
-    vi.restoreAllMocks();
-    vi.resetAllMocks();
-    vi.unstubAllEnvs();
+    try {
+      store.clear();
+      await closeOpenClawStateDatabaseAsync();
+    } finally {
+      vi.restoreAllMocks();
+      vi.resetAllMocks();
+      vi.unstubAllEnvs();
+    }
     await fs.rm(root, { recursive: true, force: true });
   });
 

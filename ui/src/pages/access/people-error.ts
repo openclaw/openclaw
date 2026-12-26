@@ -27,6 +27,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
     "That role is no longer defined on this claw. Refresh this page and choose another role.",
   sandbox_unavailable:
     "This role requires a sandbox that is not set up on this claw. Refresh this page to see what to set up.",
+  membership_changed:
+    "Access changed or could not be updated. Refresh this page and review the current access before trying again.",
   seq_conflict:
     "Access changed while you were making this update. Refresh this page and review the current access before trying again.",
   invite_not_pending:
@@ -83,7 +85,7 @@ function diagnosticText(
   const raw = [code, message].filter(Boolean).join(": ");
   const safe = redact(
     raw
-      .replace(/\b(?:https?|wss?):\/\/[^\s<>"'`]+/gi, "[redacted URL]")
+      .replace(/\b(?:https?|wss?|openclaw-node):\/\/[^\s<>"'`]+/gi, "[redacted URL]")
       .replace(/\bOCK1(?:[\s-]*[0-9A-Z]){31,}/gi, "[redacted recovery code]")
       .replace(/[\p{Cc}\p{Cf}]/gu, " "),
   )

@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApplicationConfigCapability } from "../../app/config.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
@@ -142,8 +143,94 @@ it("keeps sandbox streams out of bulk restore and asks the owner to recreate the
   expect(page.querySelector(review)?.textContent).toBe("Build monitor — Recreate this automation");
 });
 
+it("keeps host jobs out of a writer's restore and refreshes for the original profile's admin access", async () => {
+  const candidates = ["ordinary", "stale", "unavailable", "incomplete"].map((id) => ({
+    id,
+    name: id,
+    revision: "reviewed",
+    wasEnabled: true,
+  }));
+  const definitions = [
+    createCronViewJob("one", {
+      enabled: false,
+      configRevision: "rev1",
+      payload: { kind: "command", argv: ["fixture"] },
+    }),
+    createCronViewJob("two", {
+      enabled: false,
+      configRevision: "rev2",
+      schedule: { kind: "stream", command: ["fixture"] },
+      streamExecutionHost: "gateway",
+    }),
+    createCronViewJob("three", {
+      enabled: false,
+      configRevision: "rev3",
+      schedule: { kind: "on-exit", command: "fixture" },
+    }),
+    createCronViewJob("ordinary", { enabled: false, configRevision: "reviewed" }),
+    createCronViewJob("stale", {
+      enabled: false,
+      configRevision: "changed",
+      schedule: { kind: "on-exit", command: "fixture" },
+    }),
+  ];
+  let remaining = [...jobs, ...candidates];
+  const request = cronRpc({
+    "cron.listSuspended": () => ({ jobs: remaining }),
+    "cron.get": (params) => {
+      if (isRecord(params) && params.id === "incomplete") {
+        return { id: "incomplete", configRevision: "reviewed", schedule: {}, payload: {} };
+      }
+      const definition = definitions.find((job) => isRecord(params) && params.id === job.id);
+      if (!definition) {
+        throw new Error("Unavailable");
+      }
+      return definition;
+    },
+    "cron.reauthorize": () => {
+      remaining = remaining.filter(({ id }) => id !== "ordinary");
+      return { restored: [{ id: "ordinary", enabled: true }], skipped: [] };
+    },
+  });
+  const { gateway, page } = mountCronPage(request);
+  gateway.emitSnapshot({ hello: operatorHello(["operator.write", "operator.read"]) });
+  await shown(review);
+  for (const { name } of jobs) {
+    expect(page.querySelector(review)?.textContent).toContain(
+      `${name} — Sign in with the original profile and administrator access`,
+    );
+  }
+  for (const { name } of candidates.slice(1)) {
+    expect(page.querySelector(review)?.textContent).toContain(
+      `${name} — Couldn’t verify this automation`,
+    );
+  }
+  expect(page.querySelector(restore)?.textContent).toContain("Restore eligible automations");
+  click(restore);
+  await shown(confirm);
+  click(confirm);
+  await waitForSolid(() => expect(page.querySelector(restore)).toBeNull());
+  expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toEqual([
+    ["cron.reauthorize", { jobs: [{ id: "ordinary", revision: "reviewed" }] }],
+  ]);
+  expect(page.querySelector(review)?.textContent).toContain("administrator access");
+  definitions.push(
+    createCronViewJob("unavailable", { enabled: false, configRevision: "reviewed" }),
+  );
+  click('[data-test-id="automation-reset-retry"]');
+  await shown(restore);
+  expect(page.querySelector(review)?.textContent).not.toContain("unavailable — Couldn’t verify");
+  gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
+  await shown(restore);
+  expect(page.querySelector(review)?.textContent).not.toContain("administrator access");
+  page.remove();
+});
+
 it("retires the review and its pending confirmation on access loss", async () => {
-  const request = cronRpc({ "cron.listSuspended": () => ({ jobs }) });
+  const request = cronRpc({
+    "cron.listSuspended": () => ({ jobs }),
+    "cron.get": () => createCronViewJob("one", { enabled: false, configRevision: "rev1" }),
+  });
   const { gateway, page } = mountCronPage(request);
   gateway.emitSnapshot({ hello: operatorHello(["operator.write"]) });
   await shown(review);
@@ -303,4 +390,30 @@ it("leaves the reset review unloaded while OpenClaw ID is off and no automation 
     attention.dispose();
     page.remove();
   }
+});
+
+it("lets a member with cron scope review and restore their own suspended automation without admin scope", async () => {
+  const own = jobs.slice(0, 1);
+  const request = cronRpc({
+    "cron.listSuspended": () => ({ jobs: own }),
+    "cron.reauthorize": () => {
+      own.splice(0);
+      return { restored: [{ id: "one", enabled: true }], skipped: [] };
+    },
+  });
+  const { gateway, page } = mountCronPage(request);
+  gateway.emitSnapshot({
+    hello: operatorHello(["operator.read", "operator.cron"]),
+    selfUser: { id: "member-river", name: "River" },
+  });
+  await shown(review);
+  expect(page.querySelector(review)?.textContent).toContain("Morning digest");
+  expect(page.querySelector(review)?.textContent).not.toContain("Travel report");
+  click(restore);
+  await shown(confirm);
+  click(confirm);
+  await waitForSolid(() => expect(page.textContent).toContain("Turned on: 1"));
+  expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toEqual([
+    ["cron.reauthorize", { jobs: [{ id: "one", revision: "rev1" }] }],
+  ]);
 });

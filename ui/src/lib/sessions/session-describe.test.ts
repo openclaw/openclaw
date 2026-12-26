@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -441,11 +441,7 @@ describe("session descriptor reads", () => {
   it("does not retain descriptors read during an event-subscription outage", async () => {
     h.list.mockResolvedValue(sessionsResult([], 1));
     h.subscribe.mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "observation offline",
-        retryable: true,
-      }),
+      gatewayRequestError("UNAVAILABLE", "observation offline", { retryable: true }),
     );
     h.publish(false);
     h.publish(true);

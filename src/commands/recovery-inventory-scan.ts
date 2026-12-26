@@ -51,7 +51,7 @@ export class RecoveryInventoryScan {
     }
   }
 
-  metadata(file: string): boolean {
+  metadata(file: string, charged = true): boolean {
     if (!this.available()) {
       return false;
     }
@@ -64,11 +64,11 @@ export class RecoveryInventoryScan {
         this.reasons.add("metadata-alias-or-nonregular");
         return false;
       }
-      if (this.metadataBytes + stat.size > this.limits.metadataBytes) {
+      if (charged && this.metadataBytes + stat.size > this.limits.metadataBytes) {
         this.reasons.add("metadata-byte-limit");
         return false;
       }
-      this.metadataBytes += stat.size;
+      this.metadataBytes += charged ? stat.size : 0;
       return true;
     } catch {
       this.reasons.add("unreadable-metadata");

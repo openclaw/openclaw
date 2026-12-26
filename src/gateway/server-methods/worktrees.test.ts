@@ -273,6 +273,15 @@ it("returns queued, running and completed GC receipts", async () => {
       failedCount: 0,
     });
     expect(Value.Check(WorktreesGcResultSchema, receipt)).toBe(true);
+    expect(await invoke("gc", { retryDeferred: true })).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        message: expect.stringContaining(receipt.jobId),
+        details: { mutationAccepted: false },
+      }),
+    ]);
 
     running = clock.advanceBy(0);
     const pending = await invoke("gc", { jobId: receipt.jobId });

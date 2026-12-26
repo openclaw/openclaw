@@ -78,8 +78,7 @@ export function resolvePaletteSessionSettings(options: SettingsOptions, search: 
     },
     ...where.devices.map((device) => ({
       id: "device:" + device.deviceId,
-      label: device.commandTarget ?? device.label,
-      singleChoice: device.commandTarget ? t("newSession.sshCommands") : undefined,
+      label: device.label,
       remote: true,
       selected: place.deviceId === device.deviceId,
       disabledReason: device.disabledReason,

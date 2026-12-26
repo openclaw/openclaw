@@ -71,7 +71,7 @@ import type { AgentCommandOpts } from "./types.js";
 export type PreparedAgentCommandRuntimeContext = Readonly<{
   config: OpenClawConfig;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
-  freshChild?: boolean;
+  nativeSubagentLaunch?: boolean;
 }>;
 
 export async function prepareAgentCommandExecution(
@@ -86,7 +86,10 @@ export async function prepareAgentCommandExecution(
   } = opts;
   const isRawModelRun = opts.modelRun === true || opts.promptMode === "none";
   const message = opts.message ?? "";
-  if (!message.trim()) {
+  const hasImages = Boolean(
+    opts.images?.some((image) => image.type === "image" && image.data.length > 0 && image.mimeType),
+  );
+  if (!message.trim() && !hasImages) {
     throw new Error("Message (--message) is required");
   }
   const rawExplicitSessionKey = opts.sessionKey?.trim();
@@ -428,9 +431,22 @@ export async function prepareAgentCommandExecution(
             updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
-          }).then((prepared) =>
-            prepared ? { record: prepared.worktree, context: prepared.context } : undefined,
-          )
+            restore: {
+              signal: commandOpts.abortSignal,
+              runId: commandOpts.runId?.trim() || sessionId,
+            },
+          }).then((prepared) => {
+            if (prepared?.notice) {
+              commandOpts = {
+                ...commandOpts,
+                runtimeContextFragments: [
+                  ...(commandOpts.runtimeContextFragments ?? []),
+                  { kind: "runtime-instruction", text: prepared.notice },
+                ],
+              };
+            }
+            return prepared ? { record: prepared.worktree, context: prepared.context } : undefined;
+          })
         : await resolveWorktreeForPath({
             sessionEntry: sessionEntryRaw,
             candidatePaths: [resolvedCwd ?? workspaceDir, workspaceDir],
@@ -526,7 +542,9 @@ export async function prepareAgentCommandExecution(
         acpResolution = await resolveAcpSession(sessionKey);
         assertAcpPreparationCurrent();
       }
-      const acpRuntimeContext = projectRuntimeContextFragments(opts.runtimeContextFragments ?? []);
+      const acpRuntimeContext = projectRuntimeContextFragments(
+        commandOpts.runtimeContextFragments ?? [],
+      );
       const body =
         !isRawModelRun && acpResolution?.kind === "ready"
           ? [

@@ -371,6 +371,31 @@ describe("projectContextEngineAssemblyForCodex", () => {
     expect(result.promptText).toContain('"attemptsRemaining": 3');
   });
 
+  it("does not project the display-only parent tool call link", async () => {
+    const result = await projectContextEngineAssemblyForCodex({
+      assembledMessages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "exec-11111111-2222-4333-8444-555555555555",
+              name: "exec",
+              arguments: { command: "printf hello" },
+              parentToolCallId: "call_script",
+            },
+          ],
+          timestamp: 1,
+        } as unknown as AgentMessage,
+      ],
+      prompt: "continue",
+      toolPayloadMode: "preserve",
+    });
+
+    expect(result.promptText).toContain("tool call: exec");
+    expect(result.promptText).not.toMatch(/parentToolCallId|call_script/u);
+  });
+
   it("preserves canonical tool result text while omitting media bytes", async () => {
     const toolText = `OPENAI_API_KEY=sk-1234567890abcdef\nstatus ok\n${"x".repeat(6_000)} tool tail`;
     const message: AgentMessage = {

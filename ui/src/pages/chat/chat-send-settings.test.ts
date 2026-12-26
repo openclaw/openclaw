@@ -3,6 +3,12 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts";
+import {
+  CONTROL_UI_INTERACTIONS_METHOD,
+  getControlUiSendTiming,
+  startControlUiInteractionTiming,
+} from "../../app/interaction-timing.ts";
+import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
@@ -18,6 +24,7 @@ import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
+import { removeQueuedMessage } from "./chat-queue.ts";
 import {
   clearChatQueue,
   flushChatQueueForEvent,
@@ -28,7 +35,7 @@ import {
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { switchChatModel } from "./chat-session.ts";
-import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
+import { getPendingChatPickerPatch, patchChatSessionSettings } from "./chat-settings-patches.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { admitInitialTurnHandoff } from "./initial-turn-handoff-admission.ts";
 import { prepareInitialTurnHandoff } from "./initial-turn-handoff.ts";
@@ -47,6 +54,27 @@ function modelHost(
   onTestFinished(() => host.sessions.dispose());
   return host;
 }
+
+it.each(["stop", "switch"] as const)(
+  "cancels a pending reset retry before the failure card loads on %s",
+  async (action) => {
+    const host = modelHost({
+      requestHandlers: {
+        "sessions.patch": createResolvedModelPatch(model, "openai"),
+        "sessions.list": createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" }),
+        "sessions.abort": { status: "aborted" },
+      },
+    });
+    await host.sessions.refresh({ agentId: "main", force: true });
+    host.autoRetryRunId = "awaiting-reset-details";
+    if (action === "stop") {
+      await handleAbortChat(host, { preserveDraft: true });
+    } else {
+      await expect(switchChatModel(host, `openai/${model}`)).resolves.toBe(true);
+    }
+    expect(host.autoRetryRunId).toBeUndefined();
+  },
+);
 
 it.each(["unchanged", "stopped", "replaced"] as const)(
   "keeps a confirmed first-turn retry bound to the original composer while settings settle (%s)",
@@ -155,7 +183,7 @@ it("sends without waiting for the background roster", async () => {
 });
 
 it.each(["success", "failure"] as const)(
-  "settles picker %s before later refresh",
+  "sends once the picker change is confirmed, before its roster refresh settles with %s",
   async (outcome) => {
     const patch = createDeferred<SessionsPatchResult>();
     const reconciliation = createDeferred<SessionsListResult>();
@@ -182,6 +210,15 @@ it.each(["success", "failure"] as const)(
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       patch.resolve(createResolvedModelPatch(model, "openai"));
       await waitForFast(() => expect(list).toHaveBeenCalledTimes(2));
+      await waitForFast(() =>
+        expectRpc(
+          host.request,
+          "chat.send",
+          expect.objectContaining({ message: "use my confirmed model" }),
+        ),
+      );
+      expect(getPendingChatPickerPatch(host, host.sessionKey)).toBeUndefined();
+      expect(host.chatModelSwitchPromises).toEqual({});
       later = host.sessions.refresh({ force: true, backgroundHydrate: true });
       if (outcome === "failure") {
         reconciliation.reject(new Error("Roster refresh unavailable"));
@@ -189,11 +226,9 @@ it.each(["success", "failure"] as const)(
         reconciliation.resolve(result);
       }
       await waitForFast(() => expect(list).toHaveBeenCalledTimes(3));
-      await waitForFast(() =>
-        expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(true),
-      );
       await expect(selection).resolves.toBe(true);
       await send;
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(host.sessions.state.modelOverrides.main).toBeUndefined();
       expect(host.sessions.state.result?.sessions[0]?.model).toBe(model);
       if (outcome === "failure") {
@@ -207,6 +242,52 @@ it.each(["success", "failure"] as const)(
     }
   },
 );
+
+it("sends after the last of two model changes is confirmed while both roster refreshes hang", async () => {
+  const lastModel = "gpt-5.6-sol";
+  const patches = [createDeferred<SessionsPatchResult>(), createDeferred<SessionsPatchResult>()];
+  const reconciliation = createDeferred<SessionsListResult>();
+  const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+  initial.sessions[0]!.sessionId = "main";
+  const rosters = [initial];
+  const patch = vi.fn(() => patches[patch.mock.calls.length - 1]!.promise);
+  const host = modelHost({
+    requestHandlers: {
+      "sessions.patch": patch,
+      "sessions.list": () => rosters.shift() ?? reconciliation.promise,
+      "chat.send": { status: "started" },
+    },
+    chatMessage: "use my last model",
+  });
+  await host.sessions.refresh({ agentId: "main", force: true });
+  const first = switchChatModel(host, `openai/${model}`);
+  const second = switchChatModel(host, `openai/${lastModel}`);
+  const send = handleSendChat(host, undefined, undefined, new Event("submit"));
+  try {
+    await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+    expect(patch).toHaveBeenCalledTimes(1);
+    patches[0]!.resolve(createResolvedModelPatch(model, "openai"));
+    await waitForFast(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    patches[1]!.resolve(createResolvedModelPatch(lastModel, "openai"));
+    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    expect(
+      requestCalls(host.request, "sessions.patch").map(
+        ([, params]) => (params as { model?: string }).model,
+      ),
+    ).toEqual([`openai/${model}`, `openai/${lastModel}`]);
+    reconciliation.resolve(createSessionsListResult({ model: lastModel }));
+    await Promise.all([first, second, send]);
+    expect(host.sessions.state.result?.sessions[0]?.model).toBe(lastModel);
+    expect(host.sessions.state.modelOverrides.main).toBeUndefined();
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  } finally {
+    patches[0]!.resolve(createResolvedModelPatch(model, "openai"));
+    patches[1]!.resolve(createResolvedModelPatch(lastModel, "openai"));
+    reconciliation.resolve(createSessionsListResult({ model: lastModel }));
+    await Promise.allSettled([first, second, send]);
+  }
+});
 
 it.each([
   ["before submit", "Resume"],
@@ -355,3 +436,165 @@ it.each(["before", "after"] as const)(
     }
   },
 );
+
+it("does not send an /approve held by a pending model change after Stop", async () => {
+  const patch = createDeferred<SessionsPatchResult>();
+  const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+  initial.sessions[0]!.sessionId = "main";
+  const approval = "/approve approval-123 allow-once";
+  const host = modelHost({
+    currentSessionId: "main",
+    chatRunId: "active-run",
+    chatMessage: approval,
+    requestHandlers: {
+      "sessions.patch": () => patch.promise,
+      "sessions.list": initial,
+      "sessions.abort": { status: "aborted" },
+      "chat.send": { status: "started" },
+    },
+  });
+  await host.sessions.refresh({ agentId: "main", force: true });
+  const selection = switchChatModel(host, `openai/${model}`);
+  const send = handleSendChat(host);
+  try {
+    await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await expect(selection).resolves.toBe(true);
+    await send;
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    expect(host.chatMessage).toBe(approval);
+  } finally {
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await Promise.allSettled([selection, send]);
+  }
+});
+
+function pendingModelHost(chatMessage: string) {
+  const patch = createDeferred<SessionsPatchResult>();
+  const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+  initial.sessions[0]!.sessionId = "main";
+  const host = modelHost({
+    currentSessionId: "main",
+    chatMessage,
+    requestHandlers: {
+      "sessions.patch": () => patch.promise,
+      "sessions.list": initial,
+      "chat.send": { status: "started" },
+    },
+  });
+  return { host, patch };
+}
+
+function startTimedSend(host: ReturnType<typeof modelHost>) {
+  const recorded: Array<{ interaction?: string; outcome?: string }> = [];
+  const fakeGateway = {
+    snapshot: {
+      phase: "connected",
+      client: {
+        request: async (method: string, params?: unknown) => {
+          if (method === CONTROL_UI_INTERACTIONS_METHOD && params && typeof params === "object") {
+            const samples = (
+              params as { samples?: Array<{ interaction?: string; outcome?: string }> }
+            ).samples;
+            if (Array.isArray(samples)) {
+              recorded.push(...samples);
+            }
+          }
+          return { accepted: 1 };
+        },
+      },
+      hello: {
+        features: { methods: [CONTROL_UI_INTERACTIONS_METHOD] },
+        auth: { role: "operator", scopes: ["operator.write"] },
+      },
+    },
+    connectionRevision: 1,
+    subscribe: () => () => {},
+  } as unknown as Parameters<typeof startControlUiInteractionTiming>[0];
+  const stopTiming = startControlUiInteractionTiming(
+    fakeGateway,
+    { getState: () => ({ location: { pathname: "/chat/main" } }), subscribe: () => () => {} },
+    "",
+    () => true,
+  );
+  let admittedRunId = "";
+  const selection = switchChatModel(host, `openai/${model}`);
+  const send = handleSendChat(host, undefined, {
+    onOutboxAdmitted: ({ runId }) => {
+      admittedRunId = runId;
+    },
+  });
+  return { recorded, stopTiming, selection, send, runId: () => admittedRunId };
+}
+
+it("explains why a message returns to the composer when its settings change is interrupted", async () => {
+  const text = "Send after an interrupted change";
+  const { host, patch } = pendingModelHost(text);
+  const change = patchChatSessionSettings(host, host.sessionKey, { fastMode: true });
+  const send = handleSendChat(host);
+  await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+  patch.reject(new Error("Connection closed"));
+  await expect(change).rejects.toThrow("Connection closed");
+  await expect(send).resolves.toBe(false);
+  expect(requestCalls(host.request, "chat.send")).toEqual([]);
+  expect(host.chatQueue).toEqual([]);
+  expect(host.chatMessage).toBe(text);
+  expect(host.chatError).toBe(INTERRUPTED_SETTINGS_WAIT_ERROR);
+});
+
+it("settles send timing as error when pre-dispatch model settings fail instead of leaving it to abandon", async () => {
+  const { host, patch } = pendingModelHost("Send with broken model switch");
+  await host.sessions.refresh({ agentId: "main", force: true });
+  const { recorded, stopTiming, selection, send, runId } = startTimedSend(host);
+  try {
+    await waitForFast(() => expect(runId()).not.toBe(""));
+    expect(getControlUiSendTiming(runId())).not.toBeNull();
+    patch.reject(new Error("Model switch rejected"));
+    await expect(selection).resolves.toBe(false);
+    await expect(send).resolves.toBe(false);
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    expect(getControlUiSendTiming(runId())).toBeNull();
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+
+    // Hiding the tab after the pre-dispatch failure must record send:error and never a bogus send:abandoned.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(recorded.some((s) => s.interaction === "send" && s.outcome === "error")).toBe(true);
+    expect(recorded.some((s) => s.interaction === "send" && s.outcome === "abandoned")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    stopTiming();
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await Promise.allSettled([selection, send]);
+  }
+});
+
+it("cancels send timing without recording error when the user removes a waiting-model message", async () => {
+  const { host, patch } = pendingModelHost("Cancel while model switch is pending");
+  await host.sessions.refresh({ agentId: "main", force: true });
+  const { recorded, stopTiming, selection, send, runId } = startTimedSend(host);
+  try {
+    await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+    expect(runId()).not.toBe("");
+    expect(getControlUiSendTiming(runId())).not.toBeNull();
+    expect(removeQueuedMessage(host, host.chatQueue[0]!.id, { discard: true })).toBe("removed");
+    expect(getControlUiSendTiming(runId())).toBeNull();
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await expect(selection).resolves.toBe(true);
+    await expect(send).resolves.toBe(false);
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(recorded.filter((s) => s.interaction === "send")).toEqual([]);
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    stopTiming();
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await Promise.allSettled([selection, send]);
+  }
+});

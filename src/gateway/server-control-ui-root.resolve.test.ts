@@ -1,11 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareLocalAgentAvatar } from "../agents/identity-avatar-file-runtime.js";
 import { loadAgentIdentityFromFile } from "../agents/identity-file.js";
@@ -35,6 +31,7 @@ vi.mock("node:os", async (importOriginal) => ({
   availableParallelism: () => 4,
 }));
 
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import type { ControlUiFileRead, ControlUiFileSnapshot } from "./control-ui-file.js";
 import {
   createGatewayControlUiRootLifecycle,
@@ -408,12 +405,10 @@ describe("createGatewayControlUiRootLifecycle", () => {
       const readBeforeContention = () => {
         const pending = read();
         reads.push(pending);
-        return withinTest(
-          awaitGateBeforeSettlement(
-            pending,
-            contention.promise,
-            "File reader waited for shared compute admission",
-          ),
+        return waitForGate(
+          pending,
+          contention.promise,
+          "File reader waited for shared compute admission",
           signal,
         );
       };

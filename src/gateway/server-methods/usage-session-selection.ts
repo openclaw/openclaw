@@ -20,6 +20,7 @@ import {
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import { withSessionHistoryWorkerDatabases } from "../../config/sessions/session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "../../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -289,23 +290,25 @@ export async function selectUsageSessions(params: {
     }
     const currentId = normalizeOptionalString(base.sessionId);
     const history = historicalIds(base.storeEntry);
-    const ids = [...new Set(currentId ? [currentId, ...history] : history)];
-    readFamilyOwners(ids.filter((id) => id !== base.sessionId));
-    const includedSessionIds = ids.filter(
-      (id) =>
-        id === base.sessionId ||
-        familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
-          base.sessionId,
-    );
+    const historicalSessionIds = new Set(currentId ? [currentId, ...history] : history);
+    const includeCurrent = historicalSessionIds.delete(base.sessionId);
+    readFamilyOwners(historicalSessionIds);
+    const includedSessionIds = includeCurrent ? [base.sessionId] : [];
+    const instances = includeCurrent ? [currentInstance] : [];
+    for (const id of historicalSessionIds) {
+      const identity = usageSessionIdentity(base.agentId, id);
+      if (!selectBySessionId(familyOwners.get(identity)?.entry, base.sessionId)) {
+        continue;
+      }
+      includedSessionIds.push(id);
+      const instance = discoveredByIdentity.get(identity);
+      if (instance) {
+        instances.push(instance);
+      }
+    }
     return {
       ...base,
-      instances: includedSessionIds.flatMap((id) => {
-        const instance =
-          id === base.sessionId
-            ? currentInstance
-            : discoveredByIdentity.get(usageSessionIdentity(base.agentId, id));
-        return instance ? [instance] : [];
-      }),
+      instances,
       scope: "family",
       sessionFamilyKey: base.storeEntry?.usageFamilyKey ?? base.key,
       currentSessionId: base.sessionId,

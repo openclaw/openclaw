@@ -13,7 +13,10 @@ import type {
 } from "./native-subagent-monitor-types.js";
 import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
 import {
+  hasCanonicalRunId,
+  hasGenericRunId,
   matchesNativeAssignmentLifecycle,
+  sameRunId,
   type CodexNativeSubagentPendingAssignment,
 } from "./native-subagent-pending-assignments.js";
 import { DEFAULT_RECOVERY_POLL_DELAYS_MS } from "./native-subagent-recovery-coordinator.js";
@@ -135,8 +138,8 @@ function sameWorker(entry: Pending, assignment: Pending): boolean {
   );
 }
 
-function findAssignmentByRunId(rows: readonly Pending[] | undefined, runId: string) {
-  return rows?.find((row) => row.runId === runId);
+function findAssignmentByRun(rows: readonly Pending[] | undefined, assignment: Pending) {
+  return rows?.find((row) => sameRunId(row, assignment));
 }
 
 function savedSuccessor(
@@ -165,7 +168,7 @@ function savedSuccessor(
   const later = interrupted ? chain.slice(chain.indexOf(interrupted) + 1) : [recovery.nativeTurnId];
   for (const id of later) {
     const matches = (row: Pending) =>
-      row.nativeTurnId === id && row.runId !== assignment.runId && sameWorker(row, assignment);
+      row.nativeTurnId === id && !sameRunId(row, assignment) && sameWorker(row, assignment);
     const live = rows.find(matches);
     if (live) {
       return interrupted ? { supersededBy: live, retiredTurnId: interrupted } : undefined;
@@ -178,9 +181,7 @@ function savedSuccessor(
         continue;
       }
       const initialAlias =
-        !assignment.nativeTurnId &&
-        start === id &&
-        delivered.runId === codexNativeSubagentRunId(assignment.childThreadId, id);
+        !assignment.nativeTurnId && start === id && hasCanonicalRunId(delivered, id);
       const retiredTurnId = initialAlias ? id : interrupted;
       if (
         !retiredTurnId ||
@@ -195,7 +196,7 @@ function savedSuccessor(
     }
     const next = cached.find(matches);
     if (next) {
-      const current = findAssignmentByRunId(rows, next.runId);
+      const current = findAssignmentByRun(rows, next);
       return {
         supersededBy:
           current?.nativeTurnId &&
@@ -250,18 +251,19 @@ function recoveryConflict(
     return state === "completed" || state === "failed" ? "assignment" : "worker";
   }
 
-  if (
-    !row.nativeTurnId ||
-    (row.nativeTurnId === first && row.runId === codexNativeSubagentRunId(row.childThreadId))
-  ) {
+  if (!row.nativeTurnId || (row.nativeTurnId === first && hasGenericRunId(row))) {
     return undefined;
   }
   const confirmed = (entry: Pending) => order && findPendingAssignment(order, entry);
   const known = confirmed(row);
-  const unordered = [...waitPeers, ...peers].filter(
+  for (const other of waitPeers) {
+    if (sameWorker(other, row)) {
+      peers.push(other);
+    }
+  }
+  const unordered = peers.filter(
     (other) =>
-      sameWorker(other, row) &&
-      other.runId !== row.runId &&
+      !sameRunId(other, row) &&
       other.nativeTurnId !== row.nativeTurnId &&
       needsTurnOrder(other, recovery) &&
       (!known || !confirmed(other)),
@@ -290,7 +292,7 @@ function findPendingAssignment(
     (entry) =>
       sameWorker(entry, assignment) &&
       ((assignment.nativeTurnId !== undefined && entry.nativeTurnId === assignment.nativeTurnId) ||
-        (entry.runId === assignment.runId &&
+        (sameRunId(entry, assignment) &&
           (!recovery ||
             entry.nativeTurnId === assignment.nativeTurnId ||
             entry.nativeTurnId === recovery.nativeTurnId ||
@@ -870,7 +872,7 @@ export class CodexNativeSubagentAssignmentInventory {
           }
           const { childThreadId } = saved;
           const previousRows = priorFailures?.get(childThreadId);
-          const retry = findAssignmentByRunId(previousRows, saved.runId);
+          const retry = findAssignmentByRun(previousRows, saved);
           // Retries read the whole worker history. A reused run ID alone
           // cannot tell a resumed turn from an independent follow-up.
           const assignment =
@@ -1003,7 +1005,7 @@ export class CodexNativeSubagentAssignmentInventory {
               return;
             }
             if (!applied) {
-              defer(saved, findAssignmentByRunId(pending, successor.runId) ? "worker" : "row");
+              defer(saved, findAssignmentByRun(pending, successor) ? "worker" : "row");
               continue;
             }
             if (!retirement) {
@@ -1082,7 +1084,7 @@ export class CodexNativeSubagentAssignmentInventory {
             pending.some(
               (entry) =>
                 entry.childThreadId === childThreadId &&
-                entry.runId !== assignment.runId &&
+                !sameRunId(entry, assignment) &&
                 (entry.submission || !surviving) &&
                 entry.nativeTurnId === recovery.nativeTurnId,
             )

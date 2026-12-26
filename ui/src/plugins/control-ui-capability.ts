@@ -78,5 +78,5 @@ export type ControlUiPluginCapability = {
     surface: ControlUiSurface,
   ) => ControlUiRegistration<ControlUiReplacement> | undefined;
   selectReplacement: (surface: ControlUiSurface, key: string | null) => void;
-  reportError: (pluginId: string, error: unknown) => void;
+  reportError: (pluginId: string, error: unknown, page?: AbortSignal) => void;
 };

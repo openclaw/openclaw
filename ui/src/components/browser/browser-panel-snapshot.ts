@@ -1,3 +1,4 @@
+import { t } from "../../i18n/index.ts";
 import {
   captureBrowserScreenshot,
   fetchBrowserScreenshotDataUrl,
@@ -24,6 +25,7 @@ import { sessionBrowserTabList } from "./browser-session-tab-list.ts";
 const ACTION_REFRESH_DELAY_MS = 350;
 
 interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
+  | "login"
   | "running"
   | "canAutoResizeViewport"
   | "tabs"
@@ -153,12 +155,15 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       controller.native.activeTab ||
       !client ||
       !controller.operations.isLive(epoch, client) ||
-      controller.activeTargetId !== targetId ||
-      controller.mode !== "interact"
+      controller.activeTargetId !== targetId
     ) {
       return;
     }
-    if (controller.clearUnavailableView() || controller.stream.ownsView(targetId)) {
+    if (
+      controller.clearUnavailableView() ||
+      controller.mode !== "interact" ||
+      controller.stream.ownsView(targetId)
+    ) {
       return;
     }
     if (controller.screenshotUnavailable) {
@@ -193,6 +198,16 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       captureRevision = stream.frameRevision;
       const route = controller.operations.route;
       const host = controller.host;
+      if (
+        controller.login &&
+        controller.tabs.some(
+          (tab) => tab.id === targetId && tab.targetId === controller.login?.tab.targetId,
+        )
+      ) {
+        controller.setState("view", null);
+        controller.reportError(new Error(t("browser.signInReconnect")));
+        return;
+      }
       const shot = await captureBrowserScreenshot(client, targetId, controller.selectMenu?.id);
       if (!captureCurrent()) {
         return;

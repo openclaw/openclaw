@@ -357,9 +357,10 @@ export async function startAgentOnboardingConversation(
   using _ = { [Symbol.dispose]: () => releaseAuthorization?.() };
   let response: Parameters<GatewayRequestHandlerOptions["respond"]> | undefined;
   const setup = opening === "template" && templateSetupPrompt !== undefined;
-  const runId = setup
-    ? `agents.create:${agentId}:template-setup:${randomUUID()}`
-    : `agents.create:${agentId}:${opening === "template" ? "template-greeting" : "onboarding-question"}`;
+  const runId =
+    opening === "template"
+      ? `agents.create:${agentId}:template-${setup ? "setup" : "greeting"}:${randomUUID()}`
+      : `agents.create:${agentId}:onboarding-question`;
   const stopModelRequestWatch = onModelRequested
     ? onAgentEventForRun(runId, (event) => {
         if (event.stream === "run_status" && event.data.phase === "starting_model") {

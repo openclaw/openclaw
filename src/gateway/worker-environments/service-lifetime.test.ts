@@ -19,6 +19,7 @@ import {
 import { installWorkerPlacementReconcileGuard } from "../server-worker-placement-reconcile-guard.js";
 import * as nodeTunnelSupport from "./node-worker-tunnel.test-support.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { create } from "./provider-lifecycle.test-support.js";
 import * as support from "./service.test-support.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import { workerEnvironmentProjections } from "./store-projection.js";
@@ -316,12 +317,9 @@ describe("worker environment service", () => {
         await workerService.reconcileOnce();
         await workerService.reconcileOnce();
         expect(maintainProviders).toHaveBeenCalledOnce();
-        await expect(
-          workerService.createWithRequest({
-            profileId: "development",
-            idempotencyKey: "during-maintenance",
-          }),
-        ).resolves.toMatchObject({ state: "ready" });
+        await expect(create(workerService, "during-maintenance")).resolves.toMatchObject({
+          state: "ready",
+        });
         if (closingOwner === "scheduler") {
           scheduler.beginClose();
           expect(maintainProviders.mock.calls[0]![0].aborted).toBe(true);
@@ -484,11 +482,7 @@ describe("worker environment service", () => {
       const workerService = support.createService(support.createProvider({ provision }), {
         providerCallTimeoutMs: 5,
       });
-      const creationResult = workerService
-        .createWithRequest({
-          profileId: "development",
-          idempotencyKey: "request-provision-transition-timeout",
-        })
+      const creationResult = create(workerService, "request-provision-transition-timeout")
         .then(
           (value) => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error }),
@@ -667,15 +661,10 @@ describe("worker environment service", () => {
         teardownStarted.resolve();
       },
     });
-    const creationResult = workerService
-      .createWithRequest({
-        profileId: "development",
-        idempotencyKey: "request-stop-provider-timeout",
-      })
-      .then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
+    const creationResult = create(workerService, "request-stop-provider-timeout").then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
     const mutation = {};
     let stopped = false;
     let stopping: Promise<void> | undefined;
@@ -873,17 +862,11 @@ describe("worker environment service", () => {
     });
     const provision = vi.fn(support.createProvider().provision);
     const workerService = support.createService(support.createProvider({ provision }));
-    const first = workerService.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "request-queued-before-stop",
-    });
+    const first = create(workerService, "request-queued-before-stop");
     await support.waitForFast(() =>
       expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1),
     );
-    const queued = workerService.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "request-queued-before-stop",
-    });
+    const queued = create(workerService, "request-queued-before-stop");
     const queuedResult = expect(queued).rejects.toMatchObject({
       code: "invalid_state",
     } satisfies Partial<WorkerEnvironmentServiceError>);
@@ -909,10 +892,7 @@ describe("worker environment service", () => {
     });
     const destroy = vi.fn(async () => {});
     const workerService = support.createService(support.createProvider({ destroy }));
-    const creation = workerService.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "request-destroy-before-stop",
-    });
+    const creation = create(workerService, "request-destroy-before-stop");
     try {
       await withinTest(
         awaitGateBeforeSettlement(bootstrapEntered.promise, creation, "Creation skipped bootstrap"),
@@ -972,10 +952,7 @@ describe("worker environment service", () => {
       return support.BOOTSTRAP_RECEIPT;
     });
     const workerService = support.createService(support.createProvider());
-    const creation = workerService.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "request-stop-after-reconcile-failure",
-    });
+    const creation = create(workerService, "request-stop-after-reconcile-failure");
     try {
       await withinTest(
         awaitGateBeforeSettlement(bootstrapEntered.promise, creation, "Creation skipped bootstrap"),
@@ -1198,12 +1175,7 @@ describe("worker environment service", () => {
         destroyRequestedAtMs: null,
         lastError: initial.lastError,
       });
-      await expect(
-        workerService.createWithRequest({
-          profileId: "development",
-          idempotencyKey: "request-after-stop",
-        }),
-      ).rejects.toMatchObject({
+      await expect(create(workerService, "request-after-stop")).rejects.toMatchObject({
         code: "invalid_state",
       } satisfies Partial<WorkerEnvironmentServiceError>);
       await expect(workerService.destroy(environmentId)).rejects.toMatchObject({
