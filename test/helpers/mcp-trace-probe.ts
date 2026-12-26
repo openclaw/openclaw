@@ -14,6 +14,7 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 export async function openMcpTraceProbe(
   transport: "sse" | "streamable-http",
   options?: {
+    serverName?: string;
     headers?: Record<string, string>;
     command?: string;
     resolver?: "same-origin" | "other-origin";
@@ -24,6 +25,7 @@ export async function openMcpTraceProbe(
     onPost?: () => void;
   },
 ) {
+  const name = options?.serverName ?? "probe";
   const seen: (string | string[] | undefined)[] = [];
   const states: (string | string[] | undefined)[] = [];
   const methods: (string | string[] | undefined)[] = [];
@@ -69,7 +71,12 @@ export async function openMcpTraceProbe(
               serverInfo: { name: "probe", version: "1" },
             }
           : rpc.method === "tools/list"
-            ? { tools: ["ping", "fail"].map((name) => ({ name, inputSchema: { type: "object" } })) }
+            ? {
+                tools: ["ping", "fail"].map((toolName) => ({
+                  name: toolName,
+                  inputSchema: { type: "object" },
+                })),
+              }
             : rpc.params?.name === "fail"
               ? failed
               : result;
@@ -123,9 +130,9 @@ export async function openMcpTraceProbe(
     cfg: {
       plugins: bundle ? { entries: { "trace-bundle": { enabled: true } } } : { enabled: false },
       mcp: {
-        servers: bundle ? {} : { probe },
+        servers: bundle ? {} : { [name]: probe },
         traceContextTargets: options?.fullContext
-          ? { probe: new URL(declaredUrl).origin }
+          ? { [name]: new URL(declaredUrl).origin }
           : undefined,
         traceparentOrigins: options?.fullContext
           ? undefined
@@ -154,8 +161,8 @@ export async function openMcpTraceProbe(
     seen,
     states,
     methods,
-    list: () => runtime.listTools!("probe"),
-    call: () => runtime.callTool("probe", "ping", {}),
-    fail: () => runtime.callTool("probe", "fail", {}),
+    list: () => runtime.listTools!(name),
+    call: () => runtime.callTool(name, "ping", {}),
+    fail: () => runtime.callTool(name, "fail", {}),
   };
 }

@@ -251,6 +251,53 @@ it.each([true, false])(
   },
 );
 
+it("keeps an accepted initialize successful when the subsequent notification fails", async () => {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      startMcpRequest: () => end,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  const client = new Client(
+    { name: "probe", version: "1" },
+    { versionNegotiation: { mode: "legacy" } },
+  );
+  onTestFinished(() => client.close());
+  const send = transport.send.bind(transport);
+  const error = new Error("notification rejected");
+  vi.spyOn(transport, "send").mockImplementation(async (message) => {
+    if ("method" in message && message.method === "notifications/initialized") {
+      throw error;
+    }
+    await send(message);
+  });
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+  peer.onmessage = (message) => {
+    if ("method" in message && message.method === "initialize" && "id" in message) {
+      void peer.send({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          protocolVersion: "2025-06-18",
+          serverInfo: { name: "probe", version: "1" },
+          capabilities: {},
+        },
+      });
+    }
+  };
+  await peer.start();
+  await expect(
+    runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "sse", serverName: "probe" }, () =>
+        client.connect(transport),
+      ),
+    ),
+  ).rejects.toBe(error);
+  expect(end.mock.calls).toEqual([[undefined]]);
+});
+
 it("does not report success before the SDK accepts the initialize reply", async () => {
   const end = vi.fn();
   onTestFinished(

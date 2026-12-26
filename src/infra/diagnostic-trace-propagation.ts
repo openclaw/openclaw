@@ -28,6 +28,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
+    owner: DiagnosticTraceContext,
   ) => EndMcpRequest | undefined;
   postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
@@ -142,13 +143,15 @@ export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceCont
   return exported && freezeDiagnosticTraceContext(exported);
 }
 
-const restoredMcpTrace = new AsyncContext<true>(Symbol.for("openclaw.restoredMcpTrace"));
+const restoredMcpTrace = new AsyncContext<DiagnosticTraceContext | true>(
+  Symbol.for("openclaw.restoredMcpTrace"),
+);
 
 export function runWithRestoredMcpTrace<T>(
   trace: DiagnosticTraceContext | undefined,
   run: () => T,
 ): T {
-  return restoredMcpTrace.run(true, () => runWithDiagnosticTraceContext(trace, run));
+  return restoredMcpTrace.run(trace ?? true, () => runWithDiagnosticTraceContext(trace, run));
 }
 
 export function startDiagnosticMcpRequest(
@@ -161,7 +164,15 @@ export function startDiagnosticMcpRequest(
   }
   const trace = createChildDiagnosticTraceContext(parent);
   try {
-    const end = start(trace, request);
+    const restored = restoredMcpTrace.getStore();
+    const owner =
+      restored &&
+      restored !== true &&
+      restored.traceId === parent.traceId &&
+      restored.spanId === parent.spanId
+        ? restored
+        : parent;
+    const end = start(trace, request, owner);
     if (end) {
       return {
         trace,

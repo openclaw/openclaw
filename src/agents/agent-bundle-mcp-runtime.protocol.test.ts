@@ -332,10 +332,12 @@ it("keeps the tool parent for detached polls of a job without dates or lifetime"
   const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
   const spans: [string, string | undefined][] = [];
   const legacy: boolean[] = [];
+  const owners: object[] = [];
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
       resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
-      startMcpRequest: (child, request) => {
+      startMcpRequest: (child, request, owner) => {
+        owners.push(owner);
         legacy.push(Boolean(captureMcpTrace(false)));
         spans.push([request.method, child.parentSpanId]);
         return () => {};
@@ -363,6 +365,7 @@ it("keeps the tool parent for detached polls of a job without dates or lifetime"
   ).resolves.toMatchObject({ content: [{ type: "text", text: "done" }] });
   expect(seen).toEqual(["tools/call finishes", "tasks/get finishes"]);
   expect(legacy).toEqual([true, false]);
+  expect(owners[1]).toBe(owners[0]);
   expect(spans).toEqual([
     ["tools/call", trace.spanId],
     ["tasks/get", trace.spanId],

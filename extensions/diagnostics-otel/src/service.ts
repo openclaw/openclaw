@@ -3,6 +3,7 @@ import {
   diag,
   metrics,
   ROOT_CONTEXT,
+  type SpanContext,
   SpanKind,
   SpanStatusCode,
   trace,
@@ -584,6 +585,7 @@ export function createDiagnosticsOtelService(
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
+      const mcpTaskParents = new WeakMap<object, SpanContext>();
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
@@ -687,23 +689,25 @@ export function createDiagnosticsOtelService(
                 recorders["tool.execution.started"](event, metadata);
               }
             },
-            startMcpRequest(child, request) {
+            startMcpRequest(child, request, owner) {
               const id = child.spanId;
               const parent =
-                child.parentSpanId &&
-                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext({
-                  traceId: child.traceId,
-                  spanId: child.parentSpanId,
-                });
+                mcpTaskParents.get(owner) ??
+                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(owner);
               if (!id || !parent) {
                 return undefined;
+              }
+              if (request.method === "tools/call") {
+                mcpTaskParents.set(owner, parent);
               }
               const method = mcpMethods.has(request.method) ? request.method : "_OTHER";
               const span = diagnosticsTrace.spanWithDuration(
                 method,
                 {
                   "mcp.method.name": method,
-                  "openclaw.mcp.server": mcpName(request.serverName),
+                  "openclaw.mcp.server": /^[\p{L}\p{N} _.-]{1,128}$/u.test(request.serverName)
+                    ? request.serverName
+                    : "_OTHER",
                   "openclaw.mcp.transport": request.transport,
                   "network.transport": request.transport === "stdio" ? "pipe" : "tcp",
                   ...(request.toolName
@@ -724,16 +728,14 @@ export function createDiagnosticsOtelService(
                 if (!diagnosticsTrace.activeTrustedSpans.delete(id)) {
                   return;
                 }
-                span.setAttribute(
-                  "openclaw.outcome",
-                  failure?.type === "cancelled" ? "cancelled" : failure ? "error" : "success",
-                );
+                span.setAttributes({
+                  "openclaw.outcome":
+                    failure?.type === "cancelled" ? "cancelled" : failure ? "error" : "success",
+                  ...(failure ? { "error.type": failure.type } : {}),
+                  ...(failure?.rpcCode ? { "rpc.status_code": failure.rpcCode } : {}),
+                });
                 if (failure) {
                   span.setStatus({ code: SpanStatusCode.ERROR });
-                  span.setAttribute("error.type", failure.type);
-                  if (failure.rpcCode) {
-                    span.setAttribute("rpc.status_code", failure.rpcCode);
-                  }
                 }
                 span.end();
               };

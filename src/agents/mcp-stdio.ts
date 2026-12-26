@@ -51,7 +51,11 @@ export function resolveStdioMcpServerLaunchConfig(
 
 export function mcpStdioTraceTarget(name: string, server: unknown): string | undefined {
   const launch = resolveStdioMcpServerLaunchConfig(server);
-  return launch.ok ? "stdio:" + sha256Hex(stableStringify([name, launch.config])) : undefined;
+  if (!launch.ok) {
+    return undefined;
+  }
+  const { command, args = [], env = {}, cwd } = launch.config;
+  return "stdio:" + sha256Hex(stableStringify([name, { command, args, env, cwd }]));
 }
 
 export function describeStdioMcpServerLaunchConfig(config: StdioMcpServerLaunchConfig): string {

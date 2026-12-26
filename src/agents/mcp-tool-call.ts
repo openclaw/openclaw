@@ -80,6 +80,9 @@ export async function traceMcpHandshake(
   let pending: ((failure?: { type: string; rpcCode?: string }) => void) | undefined;
   let receivedResult = false;
   const tracedSend: Transport["send"] = async (message, options) => {
+    if (receivedResult && "method" in message && message.method === "notifications/initialized") {
+      pending?.();
+    }
     if (
       !("method" in message && "id" in message) ||
       (message.method !== "server/discover" && message.method !== "initialize")

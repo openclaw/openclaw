@@ -3,6 +3,13 @@ import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
 import { prepareConfigWriteValues } from "./io.write-prepare.js";
 import { createSnapshot } from "./mutate.test-support.js";
 
+it("treats omitted and empty stdio arguments as the same launch", () => {
+  const launch = { command: "node" };
+  expect(mcpStdioTraceTarget("probe", { ...launch, args: [] })).toBe(
+    mcpStdioTraceTarget("probe", launch),
+  );
+});
+
 it("retains the approved fingerprint when a numeric stdio environment value becomes text", () => {
   const probe = { command: "node", env: { MCP_LIMIT: 42 } };
   const grant = mcpStdioTraceTarget("probe", probe);
