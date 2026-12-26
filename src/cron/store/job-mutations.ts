@@ -442,7 +442,14 @@ export function planCronJobMutation(
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
-    applyCronSaver({ job: nextJob, previousJob, saver: options.saver });
+    applyCronSaver({
+      job: nextJob,
+      previousJob,
+      saver: options.saver,
+      togglesOnly:
+        mutation.kind === "update" &&
+        Object.keys(mutation.patch).every((key) => key === "enabled"),
+    });
     if (changedOwner) {
       const accepted = options.saver?.profileId === nextJob.ownerProfileId;
       if (accepted && previousJob?.runtimeAuthority) {
