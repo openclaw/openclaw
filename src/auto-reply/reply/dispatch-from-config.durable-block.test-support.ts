@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { deliverAgentHarnessUserInputPrompt } from "../../agents/harness/user-input-bridge.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import {
@@ -317,6 +318,42 @@ export function registerDurableBlockRoutingTests(): void {
       }),
     );
     expect(onBlockReplyQueued).toHaveBeenCalledOnce();
+  });
+
+  it("sends an unvoiced speech-only durable block as text", async () => {
+    setNoAbort();
+    mocks.routeReply.mockReset().mockResolvedValue({ ok: true, delivered: true, messageId: "1" });
+    installThreadingTestPlugin({ id: "telegram" });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "telegram:999",
+      }),
+      cfg: automaticDirectReplyConfig,
+      dispatcher: createDispatcher(),
+      replyResolver: async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const send = requireBlockReplyHandler(opts?.onBlockReply);
+        const context = { deliveryIntentId: "block-reply:v1:codex-app-server:thread:turn:speech" };
+        await send(
+          setReplyPayloadMetadata(
+            { text: "", replyToId: "message-7", replyToTag: true },
+            { tts: { tagged: true, text: "Spoken update." } },
+          ),
+          context,
+        );
+        await send({ text: "" }, context);
+        return undefined;
+      },
+    });
+
+    expect(mocks.routeReply).toHaveBeenCalledOnce();
+    expect(mocks.routeReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ text: "Spoken update.", replyToId: "message-7" }),
+      }),
+    );
   });
 
   it("keeps same-channel blocks without a stable intent on the dispatcher", async () => {

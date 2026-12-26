@@ -28,6 +28,7 @@ import {
   SessionTranscriptReadFenceError,
   withSessionContextAdmission,
 } from "../config/sessions/session-transcript-read-fence.js";
+import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import type {
   TranscriptTurnAdmission,
   TranscriptEntryAnchor,
@@ -312,6 +313,7 @@ async function withMirrorWrite<T>(
       appendMessageWithMessageSequence: (options) =>
         locked.appendMessageWithMessageSequence({
           ...options,
+          message: prepareMirrorMessage(options.message),
           ...(params.config !== undefined ? { config: params.config } : {}),
         }),
       readMessageFacts: async (factParams) => {
@@ -329,6 +331,12 @@ async function withMirrorWrite<T>(
     mode,
     "withCodexSessionTranscriptMirrorWriteLock",
   );
+}
+
+function prepareMirrorMessage<TMessage>(message: TMessage): TMessage {
+  return isRecord(message) && message.role === "assistant"
+    ? applyAssistantDeliveryDirectives(structuredClone(message))
+    : message;
 }
 
 function isAgentMessageRecord(value: unknown): value is AgentMessage & Record<string, unknown> {

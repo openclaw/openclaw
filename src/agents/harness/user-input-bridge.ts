@@ -1,6 +1,10 @@
-import { markReplyPayloadForSourceSuppressionDelivery } from "../../auto-reply/reply-payload.js";
+import {
+  markReplyPayloadForSourceSuppressionDelivery,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { runWithQuestionChannelDeliveries } from "../../infra/question-channel-runtime.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
+import type { AssistantMessage } from "../../llm/types.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import type {
   AgentHarnessQuestionGatewayCall,
@@ -19,6 +23,11 @@ export type AgentHarnessUserInputPromptOptions = {
   secretWarning?: string;
   otherLabel?: string;
   presentation?: MessagePresentation;
+  /** Applied to `onBlockReply` only; `onPartialReply` receives plain text. */
+  delivery?: Pick<
+    NonNullable<AssistantMessage["openclawDelivery"]>,
+    "audioAsVoice" | "replyToCurrent" | "replyToId" | "tts"
+  >;
 };
 
 export type RunAgentHarnessGatewayQuestionParams = {
@@ -102,9 +111,16 @@ export async function deliverAgentHarnessUserInputPrompt(
 ): Promise<void> {
   const text = formatAgentHarnessUserInputPrompt(questions, options);
   if (params.onBlockReply) {
-    await params.onBlockReply(
-      markReplyPayloadForSourceSuppressionDelivery({ text, presentation: options.presentation }),
-    );
+    const { audioAsVoice, replyToCurrent, replyToId, tts } = options.delivery ?? {};
+    const payload = markReplyPayloadForSourceSuppressionDelivery({
+      text,
+      presentation: options.presentation,
+      ...(audioAsVoice ? { audioAsVoice } : {}),
+      ...(replyToCurrent ? { replyToCurrent } : {}),
+      ...(replyToId ? { replyToId } : {}),
+      ...(replyToCurrent || replyToId ? { replyToTag: true } : {}),
+    });
+    await params.onBlockReply(tts ? setReplyPayloadMetadata(payload, { tts }) : payload);
     return;
   }
   await params.onPartialReply?.({ text });

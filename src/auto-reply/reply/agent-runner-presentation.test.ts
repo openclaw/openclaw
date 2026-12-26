@@ -1,9 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { deliverAgentHarnessUserInputPrompt } from "../../agents/harness/user-input-bridge.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
+  getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
@@ -27,6 +29,7 @@ function createPresentation(
     onBlockReply?: GetReplyOptions["onBlockReply"];
     onPreparedBlockReply?: GetReplyOptions["onPreparedBlockReply"];
     pipeline?: AgentTurnParams["blockReplyPipeline"];
+    blockStreamingEnabled?: boolean;
   } = {},
 ) {
   const typing = createTypingController({});
@@ -45,7 +48,7 @@ function createPresentation(
         mode: "never",
       }),
     replyOperation: options.replyOperation,
-    blockStreamingEnabled: true,
+    blockStreamingEnabled: options.blockStreamingEnabled ?? true,
     blockReplyPipeline: options.pipeline ?? null,
     applyReplyToMode: (payload: ReplyPayload) => payload,
   } as unknown as AgentTurnParams;
@@ -111,6 +114,41 @@ it.each(["direct", "buffered"] as const)(
     } finally {
       pipeline?.stop();
       typing.cleanup();
+    }
+  },
+);
+
+it.each([true, false])(
+  "retries a speech-only async update through the block handler (streaming=%s)",
+  async (blockStreamingEnabled) => {
+    const onPreparedBlockReply = vi
+      .fn<NonNullable<GetReplyOptions["onPreparedBlockReply"]>>()
+      .mockRejectedValueOnce(new Error("channel unavailable"))
+      .mockResolvedValue(undefined);
+    const presentation = createPresentation({ onPreparedBlockReply, blockStreamingEnabled });
+    const handler = expectDefined(presentation.blockReplyHandler, "block reply handler");
+    const context = { deliveryIntentId: "block-reply:v1:codex-app-server:thread:turn:item" };
+    const tts = { tagged: true as const, text: "Spoken update." };
+    const send = (delivery: { replyToCurrent: true; tts?: typeof tts }) =>
+      deliverAgentHarnessUserInputPrompt(
+        { onBlockReply: (payload) => handler(payload, context) },
+        [],
+        { intro: "", delivery },
+      );
+    try {
+      await expect(send({ replyToCurrent: true, tts })).rejects.toThrow("channel unavailable");
+      await send({ replyToCurrent: true, tts });
+      expect(onPreparedBlockReply).toHaveBeenCalledTimes(2);
+      for (const [plan] of onPreparedBlockReply.mock.calls) {
+        expect(plan.payload).toMatchObject({ text: "", replyToCurrent: true, replyToTag: true });
+        expect(getReplyPayloadMetadata(plan.payload)?.tts).toEqual(tts);
+      }
+
+      await send({ replyToCurrent: true });
+      await handler(setReplyPayloadMetadata({ text: "NO_REPLY" }, { silentReply: true }), context);
+      expect(onPreparedBlockReply).toHaveBeenCalledTimes(2);
+    } finally {
+      presentation.typing.cleanup();
     }
   },
 );
