@@ -250,7 +250,7 @@ it("reports the inherited order after clearing a local override with --json", as
       order: inheritedOrder,
       sharedStoreWrite: true,
     });
-    await setAuthProfileOrder({ provider: "synthetic", order: ["synthetic:manual"] });
+    await setAuthProfileOrder({ agentDir, provider: "synthetic", order: ["synthetic:manual"] });
     expect(loadAuthProfileStoreWithoutExternalProfiles(agentDir).order?.synthetic).toEqual([
       "synthetic:manual",
     ]);
@@ -269,7 +269,7 @@ it("reports the inherited order after clearing a local override with --json", as
         ...(action === "set" ? ["synthetic:manual"] : []),
       ];
       await runRegisteredCli({
-        register: (program: Command) => registerModelsCli(program),
+        register: (program: Command) => registerModelsCli(program.enablePositionalOptions()),
         argv: args,
       });
       return writeJson.mock.calls.map(([value]) => value);
