@@ -16,6 +16,7 @@ import { hasLegacyAcpMigrationProvenanceColumn } from "../../state/openclaw-agen
 import { ensureOpenClawAgentProgressCardSchemaInTransaction } from "../../state/openclaw-agent-progress-card-schema.js";
 import { ensureSessionParticipantsSchema } from "../../state/openclaw-agent-session-participants-schema.js";
 import { copyLegacyAcpMigrationSourcesForRepair } from "./session-accessor.sqlite-acp-provenance.js";
+import { resolveSqliteCanonicalRepairLookupKeys } from "./session-accessor.sqlite-delivery-repair.js";
 import {
   projectSqliteSessionParticipants,
   readParticipantRecord,
@@ -39,11 +40,29 @@ type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries">;
 export function readSessionNodeArtifactFingerprint(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionKey: string,
+  compareAs?: string,
 ): string {
   const db = getSessionKysely(database.db);
   const present = readSessionNodeArtifactTables(database);
   const fingerprint = createHash("sha256");
   const inventories = {
+    // Cross-file comparison includes input state that source cleanup would
+    // delete. Exact-key mutation guards already track it per generation.
+    ...(compareAs === undefined
+      ? {}
+      : {
+          session_pending_inputs: db
+            .selectFrom("session_pending_inputs")
+            .selectAll()
+            .where("session_key", "=", sessionKey)
+            .orderBy("seq"),
+          session_input_completions: db
+            .selectFrom("session_input_completions")
+            .selectAll()
+            .where("session_key", "=", sessionKey)
+            .orderBy("session_id")
+            .orderBy("idempotency_key"),
+        }),
     board_tabs: db
       .selectFrom("board_tabs")
       .selectAll()
@@ -84,11 +103,25 @@ export function readSessionNodeArtifactFingerprint(
       .orderBy("emoji")
       .orderBy("identity_id"),
   };
+  const serialize = (table: string, row: object) => {
+    if (compareAs === undefined) {
+      return JSON.stringify(row);
+    }
+    const copy: Record<string, unknown> = { ...row, session_key: compareAs };
+    if (table === "session_pending_inputs") {
+      // The order matters but the sequence counter belongs to the source file.
+      delete copy.seq;
+    }
+    if (table === "heartbeat_outcomes" && copy.run_session_key === sessionKey) {
+      copy.run_session_key = compareAs;
+    }
+    return JSON.stringify(copy);
+  };
   for (const [table, query] of Object.entries(inventories)) {
     fingerprint.update(table).update("\n");
     if (present.has(table)) {
-      for (const row of iterateSqliteQuerySync<unknown>(database.db, query)) {
-        fingerprint.update(JSON.stringify(row)).update("\n");
+      for (const row of iterateSqliteQuerySync<object>(database.db, query)) {
+        fingerprint.update(serialize(table, row)).update("\n");
       }
     }
   }
@@ -102,11 +135,34 @@ export function readSessionNodeArtifactFingerprint(
         .where("session_key", "=", sessionKey)
         .orderBy("name"),
     )) {
-      fingerprint.update(JSON.stringify(metadata)).update("\n");
+      fingerprint.update(serialize("board_widgets", metadata)).update("\n");
       fingerprint.update(html === null ? "null\n" : `bytes:${html.byteLength}\n`);
       if (html !== null) {
         fingerprint.update(html).update("\n");
       }
+    }
+  }
+  if (compareAs !== undefined) {
+    const keys = resolveSqliteCanonicalRepairLookupKeys(compareAs, [sessionKey]);
+    const deliveries = db
+      .selectFrom("conversation_deliveries")
+      .where("source_session_key", "in", keys);
+    fingerprint.update("conversation_deliveries\n");
+    for (const row of iterateSqliteQuerySync(
+      database.db,
+      deliveries.selectAll().orderBy("operation_id"),
+    )) {
+      fingerprint.update(JSON.stringify({ ...row, source_session_key: compareAs })).update("\n");
+    }
+    const progress = getNodeSqliteKysely<AgentCacheDatabase>(database.db)
+      .selectFrom("cache_entries")
+      .selectAll()
+      .where("scope", "=", "conversation-progress")
+      .where("key", "in", deliveries.select("operation_id"))
+      .orderBy("key");
+    fingerprint.update("conversation-progress\n");
+    for (const row of iterateSqliteQuerySync(database.db, progress)) {
+      fingerprint.update(JSON.stringify(row)).update("\n");
     }
   }
   const provenance = hasLegacyAcpMigrationProvenanceColumn(database.db)
@@ -640,6 +696,8 @@ function readSessionNodeArtifactTables(
           "session_progress_cards",
           "session_suggestions",
           "session_reactions",
+          "session_pending_inputs",
+          "session_input_completions",
         ]),
     ).rows.flatMap((row) => (row.name ? [row.name] : [])),
   );

@@ -48,6 +48,7 @@ export type CanonicalSessionCandidateFact = Omit<
   "entry" | "expectedEntry" | "rawEntryJson" | "rawSnapshotRevision"
 > & {
   inventoryFact: CanonicalSessionRepairFact;
+  canonicalAgentId: string;
   lineageRepairRequired: boolean;
   recoveryMove?: string;
   keyOnlyMoves?: string[];
@@ -332,6 +333,7 @@ function collectCanonicalSessionCandidateFacts(
       return Object.assign(
         {
           agentId: target.agentId,
+          canonicalAgentId,
           canonicalKey,
           inventoryFact,
           recoveryMove: moved.get(inventoryFact),
@@ -394,6 +396,38 @@ function lineageKeys(item: CanonicalSessionCandidateFact) {
   ].filter((key): key is string => Boolean(key));
 }
 
+function scopedKey(key: string, agentId: string) {
+  return key === "global" || key === "unknown" ? `${key}\0${agentId}` : key;
+}
+
+function groupByOwner(item: CanonicalSessionCandidateFact) {
+  return scopedKey(item.canonicalKey, item.agentId);
+}
+
+// A child cannot move away from a deferred parent, and may itself be a
+// parent. Walk the reverse links once, including cycles and out-of-order rows.
+function blockedLineage(candidates: CanonicalSessionCandidateFact[], deferred: Set<string>) {
+  if (!deferred.size) {
+    return deferred;
+  }
+  const children = new Map<string, string[]>();
+  for (const row of candidates) {
+    for (const key of lineageKeys(row)) {
+      const parent = scopedKey(key, row.canonicalAgentId);
+      const linked = children.get(parent) ?? [];
+      linked.push(groupByOwner(row));
+      children.set(parent, linked);
+    }
+  }
+  const blocked = new Set(deferred);
+  for (const key of blocked) {
+    for (const child of children.get(key) ?? []) {
+      blocked.add(child);
+    }
+  }
+  return blocked;
+}
+
 // References with generation IDs can be recovered on the next inventory pass.
 // Key-only references must move in the same source transaction as the parent.
 function planRecoveryBatch(candidates: CanonicalSessionCandidateFact[], deferred: Set<string>) {
@@ -433,6 +467,7 @@ function planRecoveryBatch(candidates: CanonicalSessionCandidateFact[], deferred
   }
 
   const visited = new Set<string>();
+  const blocked = blockedLineage(candidates, deferred);
   for (const move of moves) {
     if (visited.has(move.canonicalKey)) {
       continue;
@@ -458,6 +493,7 @@ function planRecoveryBatch(candidates: CanonicalSessionCandidateFact[], deferred
     }
     if (
       [...keys].some((k) => deferred.has(k)) ||
+      [...family].some((row) => blocked.has(groupByOwner(row))) ||
       [...sources.values()].some((rows) => rows.length > CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT)
     ) {
       for (const key of keys) {
@@ -503,26 +539,15 @@ export function collectCanonicalSessionRepairPlan(
   const preparation = planRecoveryBatch(candidates, deferred);
   const deferredRecoveryGroups = new Set(
     candidates
-      .filter((item) => deferred.has(item.canonicalKey))
-      .map((item) => item.recoveryMove ?? item.canonicalKey),
+      .filter((item) => deferred.has(groupByOwner(item)))
+      .map((item) => item.recoveryMove ?? groupByOwner(item)),
   ).size;
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
-  const byCanonicalKey = groupRecords(candidates, (candidate) => {
-    const sentinelOwner =
-      candidate.canonicalKey === "global" || candidate.canonicalKey === "unknown"
-        ? candidate.agentId
-        : "";
-    return `${candidate.canonicalKey}\0${sentinelOwner}`;
-  });
+  const byCanonicalKey = groupRecords(candidates, groupByOwner);
+  const blocked = blockedLineage(candidates, deferred);
   const placementKeys = new Map<string, CanonicalPlacementKey | null>();
   const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey].flatMap(([groupKey, group]) => {
-    if (
-      deferred.size &&
-      group.some(
-        (item) =>
-          deferred.has(item.canonicalKey) || lineageKeys(item).some((key) => deferred.has(key)),
-      )
-    ) {
+    if (blocked.has(groupKey)) {
       return [];
     }
     const first = group[0]!;

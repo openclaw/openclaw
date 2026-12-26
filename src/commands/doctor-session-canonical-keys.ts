@@ -18,6 +18,7 @@ import { writeTranscriptArchive } from "../config/sessions/session-accessor.sqli
 import {
   copySessionNodeArtifactsForRepair,
   deleteSessionMembersForRepair,
+  readSessionNodeArtifactFingerprint,
 } from "../config/sessions/session-accessor.sqlite-node-artifacts.js";
 import { replaceSessionOwnerInTransaction } from "../config/sessions/session-accessor.sqlite-owner.js";
 import { UnreadableInputCompletionError } from "../config/sessions/session-accessor.sqlite-pending-inputs-repair.js";
@@ -42,6 +43,7 @@ import {
   projectExistingAgentDatabaseTargets,
   resolveTargetSqliteOptions,
 } from "../infra/session-sqlite-migration-readers.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { normalizeMainKey } from "../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -392,39 +394,61 @@ async function repairCanonicalSessionGroupsInSingleDatabase(
   return result.archivedTranscriptDirectories;
 }
 
-function recoveryCopiesMatch(
-  candidates: readonly CanonicalSessionCandidate[],
-  env: NodeJS.ProcessEnv,
-) {
-  let first: ReturnType<typeof readComparisonClaim>;
-  for (const {
-    agentId,
-    sqlitePath,
-    storePath,
-    sessionKey,
-    canonicalKey,
-    rawEntryJson,
-  } of candidates) {
-    if (rawEntryJson !== undefined) {
-      return false;
-    }
-    const result = withOpenClawAgentDatabaseReadOnly(
-      (db) =>
-        readComparisonClaim(
+function readRetainedCopy(candidate: CanonicalSessionCandidateFact, env: NodeJS.ProcessEnv) {
+  const { agentId, sqlitePath, storePath, sessionKey, canonicalKey, inventoryFact } = candidate;
+  if (inventoryFact.rawCompareRequired) {
+    return undefined;
+  }
+  const result = withOpenClawAgentDatabaseReadOnly(
+    (db) =>
+      runSqliteReadSnapshotSync(db.db, () => {
+        const claim = readComparisonClaim(
           db,
           { databaseAgentId: agentId, path: sqlitePath, ownerStorePath: storePath },
           sessionKey,
           canonicalKey,
-        ),
-      { agentId, path: sqlitePath, env },
-    );
-    if (!result.found || !result.value) {
+        );
+        // Restoring an archive to compare it would already change a deferred group.
+        if (!claim || claim.generations.some((item) => item.coldArchive)) {
+          return undefined;
+        }
+        return {
+          ...claim,
+          nodeArtifactFingerprint: readSessionNodeArtifactFingerprint(db, sessionKey, canonicalKey),
+        };
+      }),
+    { agentId, path: sqlitePath, env },
+  );
+  return result.found ? result.value : undefined;
+}
+
+function safeToConsolidate(
+  candidates: readonly CanonicalSessionCandidateFact[],
+  env: NodeJS.ProcessEnv,
+) {
+  if (candidates.length < 2) {
+    return true;
+  }
+  const databaseKey = createOpenClawAgentDatabasePathMatcher().createIndex();
+  const files = new Map(candidates.map((row) => [databaseKey(row.sqlitePath), row.agentId]));
+  // A second file owned by the same agent isn't the wrong-owner alias repair.
+  if (
+    files.size < 2 ||
+    (new Set(files.values()).size === files.size &&
+      !recoveryKeyPattern.test(candidates[0]!.canonicalKey))
+  ) {
+    return true;
+  }
+  let first: ReturnType<typeof readRetainedCopy>;
+  for (const candidate of candidates) {
+    const claim = readRetainedCopy(candidate, env);
+    if (!claim) {
       return false;
     }
-    const claim = result.value;
     if (
       first &&
-      (first.generations.length !== claim.generations.length ||
+      (first.nodeArtifactFingerprint !== claim.nodeArtifactFingerprint ||
+        first.generations.length !== claim.generations.length ||
         first.generations.some(
           (generation, index) =>
             generation.window.session_id !== claim.generations[index]?.window.session_id,
@@ -441,24 +465,17 @@ function recoveryCopiesMatch(
 async function repairCanonicalSessionGroup(
   candidates: readonly CanonicalSessionCandidate[],
   params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
-): Promise<string[] | "deferred"> {
+): Promise<string[]> {
   const selected = selectCanonicalSessionCandidate(candidates, params);
   if (!selected) {
     return [];
   }
-  await ensureTranscriptGenerationsForCanonicalRepair(candidates, params.env);
   const winner = selected.winner;
   const destination = selected.destination;
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
   const databaseKey = isSameDatabasePath.createIndex();
   const byDatabase = groupRecords(candidates, (candidate) => databaseKey(candidate.sqlitePath));
-  if (
-    byDatabase.size > 1 &&
-    recoveryKeyPattern.test(winner.canonicalKey) &&
-    !recoveryCopiesMatch(candidates, params.env)
-  ) {
-    return "deferred";
-  }
+  await ensureTranscriptGenerationsForCanonicalRepair(candidates, params.env);
 
   const destinationStore = byDatabase.get(databaseKey(destination.sqlitePath)) ?? [];
   const archivedDirectories = new Set<string>();
@@ -683,6 +700,19 @@ export async function repairCanonicalSessionKeys(params: {
   }
   const repairContext = { cfg: params.cfg, env, deferredKeys };
   let plan = collectCanonicalSessionRepairPlan(repairContext, stores);
+  // Decide before moving any child. Replanning after each write must not hash
+  // every remaining transcript again. Recheck only the next group at commit.
+  if (params.apply) {
+    const before = deferredKeys.size;
+    for (const group of plan.groups) {
+      if (!safeToConsolidate(group.candidates, env)) {
+        deferredKeys.add(group.groupKey);
+      }
+    }
+    if (deferredKeys.size !== before) {
+      plan = collectCanonicalSessionRepairPlan(repairContext, stores);
+    }
+  }
   const foundGroups = plan.groups.length;
   let removedRows = plan.groups.reduce((total, group) => total + group.removedRows, 0);
   const skipped = new Set<string>();
@@ -708,6 +738,14 @@ export async function repairCanonicalSessionKeys(params: {
         const pending = new Set(next.groups.map((group) => group.groupKey));
         repairedGroups += plan.groups.filter((group) => !pending.has(group.groupKey)).length;
         plan = next;
+        continue;
+      }
+      const nextGroup = plan.groups[0]!;
+      if (repairBatches && !safeToConsolidate(nextGroup.candidates, env)) {
+        deferredKeys.add(nextGroup.groupKey);
+        removedRows -= nextGroup.removedRows;
+        plan = collectCanonicalSessionRepairPlan(repairContext, stores);
+        plan.groups = plan.groups.filter((group) => !skipped.has(group.groupKey));
         continue;
       }
       const candidateGroups = plan.groups.slice(0, CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT);
@@ -761,13 +799,6 @@ export async function repairCanonicalSessionKeys(params: {
               return null;
             },
           );
-      if (directories === "deferred") {
-        deferredKeys.add(candidates[0]!.canonicalKey);
-        removedRows -= candidateGroups[0]!.removedRows;
-        plan = collectCanonicalSessionRepairPlan(repairContext, stores);
-        plan.groups = plan.groups.filter((group) => !skipped.has(group.groupKey));
-        continue;
-      }
       if (directories === null) {
         skipped.add(candidateGroups[0]!.groupKey);
         plan.groups.shift();

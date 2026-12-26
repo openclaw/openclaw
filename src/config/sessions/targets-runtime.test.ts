@@ -24,6 +24,7 @@ import { replaceSessionEntryInDatabase } from "./session-accessor.sqlite-entry-m
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
@@ -660,7 +661,17 @@ it.each(["stored alias", "third store"] as const)(
   },
 );
 
-it.each(["reordered events", "different metadata", "legacy parent", "legacy JSON"] as const)(
+it.each([
+  "reordered events",
+  "ordinary key",
+  "saved tab",
+  "receipt",
+  "delivery",
+  "cold archive",
+  "different metadata",
+  "legacy parent",
+  "legacy JSON",
+] as const)(
   "keeps divergent retained histories readable across Doctor passes (%s)",
   async (scenario) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -672,15 +683,32 @@ it.each(["reordered events", "different metadata", "legacy parent", "legacy JSON
       if (scenario === "legacy JSON") {
         cfg.session = { mainKey: "work" };
       }
-      const current = legacy ? `agent:scribe:${suffix}` : "agent:scribe:legacy-main-conflict-1";
+      const current =
+        legacy || scenario === "ordinary key"
+          ? `agent:scribe:${suffix}`
+          : "agent:scribe:legacy-main-conflict-1";
       const previous = legacy ? `agent:main:${suffix}` : current;
-      const stores = ["scribe", "former"].map((directory, index) => {
+      const directories =
+        scenario === "ordinary key" ? ["earlier", "former"] : ["scribe", "former"];
+      const stores = directories.map((directory, index) => {
         const path = state.statePath("agents", directory, "agent", "openclaw-agent.sqlite");
         const sessionId = legacy && index ? "historical" : "shared";
         const sessionKey = index ? previous : current;
         const scope = { agentId, env, path };
         const db = openOpenClawAgentDatabase(scope);
         runOpenClawAgentWriteTransaction((database) => {
+          if (scenario === "ordinary key" && !index) {
+            replaceSessionEntryInDatabase(database, "agent:scribe:grandchild", {
+              sessionId: "grandchild",
+              updatedAt: 1,
+              spawnedBy: "agent:scribe:before",
+            });
+            replaceSessionEntryInDatabase(database, "agent:scribe:before", {
+              sessionId: "before",
+              updatedAt: 1,
+              parentSessionKey: current,
+            });
+          }
           writeSessionEntry(
             database,
             sessionKey,
@@ -692,7 +720,9 @@ it.each(["reordered events", "different metadata", "legacy parent", "legacy JSON
             { allowStoredAliases: true, previousEntry: null },
           );
           const events =
-            index && scenario === "reordered events" ? ["second", "first"] : ["first", "second"];
+            index && (scenario === "reordered events" || scenario === "ordinary key")
+              ? ["second", "first"]
+              : ["first", "second"];
           for (const id of events) {
             appendTranscriptEventInTransaction(
               database,
@@ -702,6 +732,38 @@ it.each(["reordered events", "different metadata", "legacy parent", "legacy JSON
             );
           }
           if (index) {
+            if (scenario === "delivery") {
+              database.db.exec(
+                "INSERT INTO conversations (conversation_id, channel, account_id, kind, peer_id, delivery_target, metadata_json, created_at, updated_at) VALUES ('chat','webchat','default','direct','peer','peer','{}',1,1)",
+              );
+              database.db
+                .prepare(
+                  "INSERT INTO conversation_deliveries (operation_id, operation_kind, conversation_id, source_session_key, message_hash, status, created_at, updated_at) VALUES ('receipt','turn','chat',?,'message','sent',1,1)",
+                )
+                .run(sessionKey);
+            }
+            if (scenario === "receipt") {
+              database.db
+                .prepare(
+                  "INSERT INTO session_input_completions(session_key,session_id,idempotency_key,run_id,request_hash,outcome_json,succeeded,completed_at) VALUES (?, ?, 'input', 'run', 'request', '{}', 1, 1)",
+                )
+                .run(sessionKey, sessionId);
+            }
+            if (scenario === "saved tab") {
+              database.db
+                .prepare(
+                  "INSERT INTO board_tabs (session_key, tab_id, title, position, created_by, revision) VALUES (?, 'plan', 'Plan', 0, 'user', 1)",
+                )
+                .run(sessionKey);
+            }
+            if (scenario === "cold archive") {
+              // A deferred collision must not even require the external file to be mounted.
+              database.db
+                .prepare(
+                  "INSERT INTO session_transcript_cold_archives (session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES (?, 'generation', ?, ?, 2, 1, 1, 1, 1, 'file')",
+                )
+                .run(sessionId, "a".repeat(64) + ".jsonl.zst", "a".repeat(64));
+            }
             if (legacy) {
               replaceSessionEntryInDatabase(database, "agent:scribe:child", {
                 sessionId: "child",
@@ -732,7 +794,14 @@ it.each(["reordered events", "different metadata", "legacy parent", "legacy JSON
               "SELECT session_key, current_session_id, entry_json, parent_session_key, spawned_by FROM session_nodes WHERE session_key <> ? ORDER BY session_key",
             )
             .all("agent:scribe:independent"),
-          events: readTranscriptEventRows(db, sessionId).map((row) => row.eventJson),
+          tabs: db.db
+            .prepare("SELECT session_key, tab_id, title FROM board_tabs ORDER BY tab_id")
+            .all(),
+          receipts: db.db.prepare("SELECT * FROM session_input_completions").all(),
+          deliveries: db.db.prepare("SELECT * FROM conversation_deliveries").all(),
+          events:
+            readSessionColdTranscript(db.db, sessionId) ??
+            readTranscriptEventRows(db, sessionId).map((row) => row.eventJson),
         }));
       const original = snapshot();
       for (let pass = 0; pass < 2; pass++) {
@@ -757,6 +826,76 @@ it.each(["reordered events", "different metadata", "legacy parent", "legacy JSON
     });
   },
 );
+
+it("keeps conflicting global sessions scoped to their owner and repairs proven aliases", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { scribe: {}, editor: {} } },
+    };
+    const env = state.env;
+    const seed = (agentId: string, directory: string) => {
+      const path = state.statePath("agents", directory, "agent", "openclaw-agent.sqlite");
+      const scope = { env, agentId, path };
+      const db = openOpenClawAgentDatabase(scope);
+      runOpenClawAgentWriteTransaction((database) => {
+        replaceSessionEntryInDatabase(database, "global", { sessionId: directory, updatedAt: 1 });
+        if (agentId === "scribe") {
+          const key = directory === agentId ? "agent:scribe:notes" : "notes";
+          writeSessionEntry(
+            database,
+            key,
+            { sessionId: "notes", updatedAt: 1 },
+            { allowStoredAliases: true, previousEntry: null },
+          );
+          database.db
+            .prepare(
+              "INSERT INTO board_tabs (session_key, tab_id, title, position, created_by, revision) VALUES (?, 'plan', 'Plan', 0, 'user', 1)",
+            )
+            .run(key);
+          database.db
+            .prepare(
+              "INSERT INTO heartbeat_outcomes (session_key, run_session_key, outcome, summary, occurred_at, updated_at) VALUES (?, ?, 'done', 'Done', 1, 1)",
+            )
+            .run(key, key);
+          database.db
+            .prepare(
+              "INSERT INTO session_pending_inputs (seq,input_id,session_key,session_id,idempotency_key,run_id,request_hash,message_json,lifecycle_generation,state,accepted_at) VALUES (?,'input',?,'notes','once','run','request','{}','generation','queued',1)",
+            )
+            .run(directory === agentId ? 5 : 10, key);
+        } else {
+          writeSessionEntry(
+            database,
+            "agent:scribe:misplaced",
+            { sessionId: "linked", parentSessionKey: "global", updatedAt: 1 },
+            { allowStoredAliases: true, previousEntry: null },
+          );
+        }
+      }, scope);
+      return db.db;
+    };
+    const current = seed("scribe", "scribe");
+    const former = seed("scribe", "former");
+    const prior = seed("editor", "prior");
+    await repairCanonicalSessionKeys({ cfg, env, apply: true });
+    expect(prior.prepare("SELECT session_key FROM session_nodes").all()).toEqual([
+      { session_key: "agent:scribe:misplaced" },
+    ]);
+    expect(
+      current
+        .prepare("SELECT current_session_id FROM session_nodes WHERE session_key='global'")
+        .get(),
+    ).toMatchObject({ current_session_id: "scribe" });
+    expect(
+      former.prepare("SELECT session_key, current_session_id FROM session_nodes").all(),
+    ).toEqual([{ session_key: "global", current_session_id: "former" }]);
+    expect(current.prepare("SELECT session_key, title FROM board_tabs").all()).toEqual([
+      { session_key: "agent:scribe:notes", title: "Plan" },
+    ]);
+    expect(
+      loadSessionEntryReadOnly({ agentId: "editor", env, sessionKey: "global" })?.sessionId,
+    ).toBe("prior");
+  });
+});
 
 it("splits 65 independent recovery renames across bounded transactions", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
