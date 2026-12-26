@@ -48,7 +48,10 @@ export async function resolveWorktreeGcRoots(defaultPath: string, configuredPath
       return undefined;
     });
   const defaultRoot = await resolve(defaultPath);
-  const customPath = configuredPath !== defaultPath ? configuredPath : undefined;
+  const customPath =
+    configuredPath && worktreePathKey(configuredPath) !== worktreePathKey(defaultPath)
+      ? configuredPath
+      : undefined;
   const customRoot = customPath ? await resolve(customPath) : undefined;
   const customError = customPath ? errors.get(customPath) : undefined;
   return {
@@ -123,14 +126,15 @@ export function createOrphanPathProtection(
       }
     }
     for (const root of roots) {
-      if (
-        !root ||
-        worktreePathKey(root) === defaultPath ||
-        (unreadable && root !== configuredRoot)
-      ) {
+      if (!root || worktreePathKey(root) === defaultPath) {
         continue;
       }
-      const canonical = await existingCanonicalPathKey(root);
+      const canonical = await existingCanonicalPathKey(root).catch((error: unknown) => {
+        if (unreadable && isWorktreePermissionError(error)) {
+          return undefined;
+        }
+        throw error;
+      });
       if (canonical && canonical !== defaultRoot) {
         customRoots.add(canonical);
         storageRoots.add(canonical);

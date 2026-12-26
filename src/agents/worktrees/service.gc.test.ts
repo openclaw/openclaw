@@ -1061,11 +1061,11 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.readFile(path.join(replacement, "edits"), "utf8")).toBe("uncaptured");
   });
 
-  async function leaveRetirement(storage: string, parent = "0123456789abcdef") {
+  async function leaveRetirement(storage: string, parent = "0123456789abcdef", id = "expired") {
     const directory = path.join(
       storage,
       parent,
-      ".openclaw-removing-expired.01234567-89ab-4def-8abc-0123456789ab",
+      `.openclaw-removing-${id}.01234567-89ab-4def-8abc-0123456789ab`,
     );
     await fs.mkdir(directory, { recursive: true });
     await fs.writeFile(path.join(directory, "edits"), "unverified");
@@ -1242,17 +1242,36 @@ describe("ManagedWorktreeService garbage collection", () => {
           removedAt: now,
         }),
       );
+      const readable = [retired];
+      for (const id of ["current", "former"]) {
+        const storage = id === "current" ? worktreeRoot : path.join(root, "former");
+        const directory = await leaveRetirement(storage, "0123456789abcdef", id);
+        readable.push(directory);
+        await insertRegistryWorktree(
+          env,
+          makeWorktreeRecord(repo, id, {
+            path: path.join(path.dirname(directory), id),
+            removedAt: now,
+          }),
+        );
+      }
       const ordinary = path.join(stateDir, "worktrees", "other", "ordinary");
       await fs.mkdir(ordinary, { recursive: true });
       service = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
       await fs.chmod(blocked, 0o000);
       try {
         const result = await service.gc({ retryDeferred: true });
-        expect(result).toMatchObject({
-          outcome: "deferred",
-          orphansDeleted: 0,
-          retiredCheckoutPaths: [retired],
-        });
+        expect(result).toMatchObject({ outcome: "deferred", orphansDeleted: 0 });
+        expect(result.retiredCheckoutPaths.toSorted()).toEqual(readable.toSorted());
+        for (const directory of readable.slice(1)) {
+          expect(result.issues).toContainEqual(
+            expect.objectContaining({
+              id: directory,
+              outcome: "deferred",
+              reason: expect.stringContaining("access"),
+            }),
+          );
+        }
         expect(result.issues).toContainEqual(
           expect.objectContaining({ stage: "orphans", id: "blocked", outcome: "deferred" }),
         );
@@ -1599,7 +1618,7 @@ describe("ManagedWorktreeService garbage collection", () => {
 
   const layouts = ["ancestor", "nested", "symlink"];
   if (process.platform !== "win32") {
-    layouts.push("unavailable", "file above configured");
+    layouts.push("unavailable", "unavailable slash-suffixed", "file above configured");
   }
   it.each(layouts)("resumes retired checkouts with %s root", async (layout) => {
     const ancestor = path.join(root, "custom");
@@ -1616,7 +1635,8 @@ describe("ManagedWorktreeService garbage collection", () => {
     const initial = new ManagedWorktreeService({ env, getConfig });
     const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
     const parent = path.dirname(record.path);
-    const brokenDefault = layout === "unavailable";
+    const withSeparator = layout === "unavailable slash-suffixed";
+    const brokenDefault = layout === "unavailable" || withSeparator;
     const brokenParent = layout === "file above configured";
     if (brokenDefault) {
       await fs.symlink("worktrees", path.join(stateDir, "worktrees"));
@@ -1649,6 +1669,9 @@ describe("ManagedWorktreeService garbage collection", () => {
     );
     if (layout !== "symlink") {
       worktreeRoot = brokenDefault ? path.join(stateDir, "worktrees") : ancestor;
+      if (withSeparator) {
+        worktreeRoot += path.sep;
+      }
       await fs.mkdir(unrelated);
       await fs.writeFile(path.join(unrelated, "keep"), "private");
     } else {
@@ -1692,8 +1715,13 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.chmod(defaultRoot, 0o600);
     }
     try {
-      const result = await restarted.gc(brokenParent ? { retryDeferred: true } : undefined);
+      const result = await restarted.gc(
+        brokenParent || withSeparator ? { retryDeferred: true } : undefined,
+      );
       expect(result.orphansDeleted).toBe(1);
+      if (withSeparator) {
+        expect(result.failedCount).toBe(1);
+      }
       if (brokenDefault || blocked || brokenParent) {
         expect(result.issues).toContainEqual(
           expect.objectContaining({

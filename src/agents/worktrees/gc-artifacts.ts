@@ -531,7 +531,7 @@ async function reconcileOrphans(
       );
     }
   }
-  const parents = unreadable ? listed : retirementParents(byId.values(), defaultRoot, listed);
+  const parents = retirementParents(byId.values(), defaultRoot, listed);
   let deleted = 0;
   const remaining = new Map<
     string,
@@ -697,7 +697,15 @@ async function reconcileOrphans(
         continue;
       }
       if (reportOnly) {
-        skip("unresolved worktree root");
+        if (alreadyRetired) {
+          preserve(
+            unreadable
+              ? "A registered worktree path is unreadable; restore access before retrying orphan cleanup"
+              : "Cannot resolve the worktree root; check storage before retrying orphan cleanup",
+            recordedParent ? recordId : undefined,
+          );
+          skip(unreadable ? "unreadable registered path" : "unresolved worktree root");
+        }
         continue;
       }
       if (
