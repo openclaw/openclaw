@@ -323,7 +323,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         displayName: title ?? "Forked conversation",
         parentSessionKey: parentKey,
         fork: true,
-        ...(parent.visibility === "draft" ? { visibility: "draft" as const } : {}),
         ...(active ? { forkFrom: "last-completed" as const } : {}),
         commandSource: `${conversation.channel}:fork`,
         creation: {

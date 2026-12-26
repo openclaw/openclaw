@@ -277,7 +277,8 @@ it.each([
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const fixture = await createAdminIngressFixture(state, "role", "discord");
       using _ = { [Symbol.dispose]: () => fixture.unregister() };
-      await prepareUserProfileCatalog();
+      const catalog = await prepareUserProfileCatalog();
+      using _catalog = { [Symbol.dispose]: () => catalog.release() };
       registerSessionBindingAdapterV2({
         version: 2,
         channel: "discord",
@@ -321,7 +322,6 @@ it.each([
             id: fixture.admins[creator === "self" ? 0 : 1]!.profile.id,
           },
           ...(sandbox ? { sandbox } : {}),
-          ...(creator === "self" ? { visibility: "draft" as const } : {}),
         },
       );
       await appendTranscriptMessage(
@@ -386,9 +386,9 @@ it.each([
       }
       expect(text).toMatch(/^Fork created: fork-thread\./);
       const childKey = records[0]?.targetSessionKey ?? "";
-      const child = loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath });
-      expect(child?.sandbox).toBe(sandbox);
-      expect(child?.visibility).toBe(creator === "self" ? "draft" : undefined);
+      expect(loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath })?.sandbox).toBe(
+        sandbox,
+      );
     }),
   );
 });
