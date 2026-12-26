@@ -3,6 +3,8 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.chat.chatMarkdownExtensions
+import ai.openclaw.app.ui.chat.parseChatMarkdown
 import ai.openclaw.app.ui.isHomeSession
 import ai.openclaw.app.ui.sessionPresentationTitle
 import android.Manifest
@@ -31,6 +33,17 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.task.list.items.TaskListItemMarker
+import org.commonmark.node.Code
+import org.commonmark.node.Link
+import org.commonmark.node.Node
+import org.commonmark.node.ThematicBreak
+import org.commonmark.renderer.NodeRenderer
+import org.commonmark.renderer.text.CoreTextContentNodeRenderer
+import org.commonmark.renderer.text.TextContentNodeRendererContext
+import org.commonmark.renderer.text.TextContentRenderer
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -353,6 +366,49 @@ private suspend fun boundedConversationReplyStep(
     null
   }
 
+private val notificationPlainTextRenderer: TextContentRenderer by lazy {
+  TextContentRenderer
+    .builder()
+    .extensions(chatMarkdownExtensions.filterNot { it is StrikethroughExtension })
+    .nodeRendererFactory { context: TextContentNodeRendererContext ->
+      object : CoreTextContentNodeRenderer(context) {
+        override fun visit(code: Code) {
+          context.writer.write(code.literal)
+        }
+
+        override fun visit(link: Link) {
+          visitChildren(link)
+        }
+
+        override fun visit(thematicBreak: ThematicBreak) {
+          context.writer.block()
+        }
+      }
+    }.nodeRendererFactory { context: TextContentNodeRendererContext ->
+      object : NodeRenderer {
+        override fun getNodeTypes(): Set<Class<out Node>> = setOf(Strikethrough::class.java)
+
+        override fun render(node: Node) {
+          var child = node.firstChild
+          while (child != null) {
+            context.render(child)
+            child = child.next
+          }
+        }
+      }
+    }.nodeRendererFactory { context: TextContentNodeRendererContext ->
+      object : NodeRenderer {
+        override fun getNodeTypes(): Set<Class<out Node>> = setOf(TaskListItemMarker::class.java)
+
+        override fun render(node: Node) {
+          context.writer.write(if ((node as TaskListItemMarker).isChecked) "☑ " else "☐ ")
+        }
+      }
+    }.build()
+}
+
+internal fun conversationNotificationPlainText(markdown: String): String = notificationPlainTextRenderer.render(parseChatMarkdown(markdown)).trim()
+
 internal class ConversationReplyNotifier(
   private val context: Context,
 ) {
@@ -364,7 +420,8 @@ internal class ConversationReplyNotifier(
   ): Boolean =
     synchronized(publicationLock) {
       val target = ConversationNotificationTarget.from(owner, runId) ?: return@synchronized false
-      val text = assistantText.trim().takeIf(String::isNotEmpty) ?: return@synchronized false
+      val trimmed = assistantText.trim().takeIf(String::isNotEmpty) ?: return@synchronized false
+      val text = conversationNotificationPlainText(assistantText).takeIf(String::isNotEmpty) ?: trimmed
       if (!canPostNotifications()) return@synchronized false
       val generation = checkNotNull(publicationGeneration(target, PendingIntent.FLAG_CANCEL_CURRENT))
       try {

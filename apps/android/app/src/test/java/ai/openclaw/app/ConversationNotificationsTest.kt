@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Parcel
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -269,6 +270,34 @@ class ConversationNotificationsTest {
     assertEquals(1, notification.actions.size)
     assertEquals("Reply", action.title.toString())
     assertEquals(1, action.remoteInputs.size)
+  }
+
+  @Test
+  fun assistantReplyNotificationStripsMarkdownFromBothTextFields() {
+    val notification =
+      postAssistantReply(
+        target,
+        "**The nightly backup now takes ~~45 minutes~~ 38 minutes.** Details are in `backup.log`.\n\n" +
+          "- [x] Back up photos\n- [ ] Verify restore\n\n---\n\nDone.",
+      )
+    val expected =
+      "The nightly backup now takes 45 minutes 38 minutes. Details are in backup.log.\n" +
+        "- ☑ Back up photos\n- ☐ Verify restore\nDone."
+
+    assertEquals(expected, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    val style = requireNotNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification))
+    val messages = style.messages
+    assertEquals(listOf(expected), messages.map { it.text.toString() })
+  }
+
+  @Test
+  fun assistantReplyNotificationKeepsIndentedCodeBlockLiteral() {
+    val notification = postAssistantReply(target, "    print(\"**ready**\")")
+    val expected = "print(\"**ready**\")"
+
+    assertEquals(expected, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    val style = requireNotNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification))
+    assertEquals(listOf(expected), style.messages.map { it.text.toString() })
   }
 
   @Test

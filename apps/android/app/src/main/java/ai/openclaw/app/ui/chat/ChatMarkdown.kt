@@ -97,20 +97,20 @@ private val sourceMappedMarkdownParser: Parser by lazy {
   createChatMarkdownParser(IncludeSourceSpans.BLOCKS_AND_INLINES)
 }
 
-private fun createChatMarkdownParser(sourceSpans: IncludeSourceSpans): Parser {
-  val extensions: List<Extension> =
-    listOf(
-      AutolinkExtension.create(),
-      StrikethroughExtension.create(),
-      TablesExtension.create(),
-      TaskListItemsExtension.create(),
-    )
-  return Parser
+internal val chatMarkdownExtensions: List<Extension> =
+  listOf(
+    AutolinkExtension.create(),
+    StrikethroughExtension.create(),
+    TablesExtension.create(),
+    TaskListItemsExtension.create(),
+  )
+
+private fun createChatMarkdownParser(sourceSpans: IncludeSourceSpans): Parser =
+  Parser
     .builder()
-    .extensions(extensions)
+    .extensions(chatMarkdownExtensions)
     .includeSourceSpans(sourceSpans)
     .build()
-}
 
 /** Renders gateway/chat Markdown using the restricted mobile-safe feature set. */
 @Composable

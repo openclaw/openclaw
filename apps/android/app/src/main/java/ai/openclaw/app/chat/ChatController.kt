@@ -7714,8 +7714,7 @@ class ChatController internal constructor(
     val canonical = message?.get("openclawPrivateCommand").asObjectOrNull()
     val text =
       (canonical?.get("text").asStringOrNull() ?: parseAssistantDeltaText(payload))
-        ?.trim()
-        ?.takeIf(String::isNotEmpty) ?: return
+        ?.takeIf(String::isNotBlank) ?: return
     runCatching { onAssistantReplyFinalized(verifiedOwner, normalizedRunId, text) }
   }
 
