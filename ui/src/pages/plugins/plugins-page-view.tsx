@@ -117,6 +117,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
     return `${location.pathname}${location.search}`;
   };
   let catalogPanel!: HTMLDivElement;
+  let installedOrigin: { id: string; epoch: number } | undefined;
   let returnPosition: { top: number; selection: string } | undefined;
   const catalogSelection = () => {
     const state = discovery();
@@ -274,25 +275,40 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   }));
 
   function CatalogInventory() {
+    const origin = installedOrigin;
+    installedOrigin = undefined;
     const catalogRead = createMemo(() => props.page.catalogRead());
     const loading = () => {
       latest(catalogRead);
       return page().routeLoading() || isPending(catalogRead);
     };
-    return <Inventory loading={loading()} />;
+    return (
+      <Inventory
+        loading={loading()}
+        returnPluginId={
+          origin?.epoch === page().gateway.epoch && !page().routeData?.location.hash
+            ? origin.id
+            : undefined
+        }
+      />
+    );
   }
 
-  function Inventory(inventoryProps: { loading: boolean }) {
+  function Inventory(inventoryProps: { loading: boolean; returnPluginId?: string }) {
     return (
       <PluginSettingsInventory
         {...shared()}
         loading={inventoryProps.loading}
+        returnPluginId={inventoryProps.returnPluginId}
         tab={page().settingsTab()}
         query={query()}
         onTabChange={actions.selectSettingsTab}
         onQueryChange={setQuery}
         pluginHref={(pluginId) => pathForPluginSettings(pluginId, page().context.basePath)}
-        onOpenPlugin={(pluginId) => actions.openPluginSettings(pluginId)}
+        onOpenPlugin={(id) => {
+          installedOrigin = { id, epoch: page().gateway.epoch };
+          actions.openPluginSettings(id);
+        }}
       />
     );
   }
