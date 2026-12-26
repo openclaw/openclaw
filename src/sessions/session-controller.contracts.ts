@@ -486,6 +486,7 @@ export type SessionControllerSourceCustody = {
   releaseAuthority?: () => void;
   releaseCallbacks?: () => void;
   failure?: unknown;
+  accessCheckRetries?: number;
   disposeSource?: () => void;
   rpcAdopted?: boolean;
   rpcAccepted?: boolean;
@@ -613,6 +614,7 @@ export type SessionControllerMailbox = {
   wake(): void;
   dispatch?: (claim: SessionControllerMailboxClaim) => Promise<void>;
   dispatchEnabled?: boolean;
+  stalled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   abortController: AbortController;
   readonly items: FollowupRun[];
