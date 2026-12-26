@@ -1053,17 +1053,22 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
   const respond = async () => {
     const live = await readTarget();
     const expectedTarget = structuredClone(live);
-    let writeStarted = false;
+    let itemWriteStarted = false;
     const admit = async (method) => {
       const current = await readTarget();
       if (admissionKey(current) !== admissionKey(expectedTarget)) {
-        const retryable =
-          !writeStarted &&
-          Boolean(context.payload.pull_request) &&
-          (method === "addLabels" || method === "removeLabel");
-        throw new BarnacleAdmissionError(`target changed before ${method}`, retryable);
+        if (
+          !itemWriteStarted &&
+          context.payload.pull_request &&
+          (method === "addLabels" || method === "removeLabel")
+        ) {
+          throw new BarnacleAdmissionError(`target changed before ${method}`, true);
+        }
+        throw new Error("Barnacle target changed during response admission");
       }
-      writeStarted = true;
+      if (method !== "createLabel" && method !== "updateLabel") {
+        itemWriteStarted = true;
+      }
     };
     const guarded = { ...github, rest: { ...github.rest, issues: { ...github.rest.issues } } };
     for (const method of [

@@ -1087,15 +1087,14 @@ describe("Barnacle unified lifecycle", () => {
             context: { repo: h.options.context.repo, payload },
             expectedAppId: 2729701,
           };
-          let failure;
-          try {
-            await runBarnacleAutoResponse(options);
-          } catch (error) {
-            failure = error;
+          const run = runBarnacleAutoResponse(options);
+          if (["reason-label", "body", "head"].includes(change)) {
+            await assert.rejects(run, /changed during response admission/);
+          } else {
+            await run;
           }
           assert.equal(changed, true);
           if (change === "none") {
-            assert.equal(failure, undefined);
             assert.deepEqual(
               h.writes,
               surface === "reply" ? ["warning"] : ["warning", "close", "lock"],
@@ -1108,9 +1107,6 @@ describe("Barnacle unified lifecycle", () => {
             assert.equal(h.state.comments.length, 101);
             assert.equal(h.state.pr.state, "open");
             assert.equal(h.state.pr.locked, undefined);
-            if (failure) {
-              assert.match(failure.message, /changed during response admission/);
-            }
           }
         });
       }

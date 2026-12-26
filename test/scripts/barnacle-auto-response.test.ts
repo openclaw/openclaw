@@ -441,26 +441,44 @@ describe("barnacle-auto-response", () => {
   });
 
   it.each([
-    {
-      change: "a concurrent size label",
+    ...["current", "outdated", "missing"].map((definition) => ({
+      change: `a concurrent size label (repository label definition: ${definition})`,
+      definition,
       updates: [{ labels: [{ name: "gateway" }, { name: "size: XS" }] }],
       expected: [expectedAddLabels(123, [candidateLabels.needsPrContext])],
-    },
+    })),
     {
       change: "the author filling in the PR body",
+      definition: "current",
       updates: [{ body: prContextBody("pnpm test passed.") }],
       expected: [],
     },
     {
       change: "a second change during reassessment",
+      definition: "current",
       updates: [{ title: "Fix gateway status" }, { title: "Fix gateway status again" }],
       expected: [],
     },
-  ])("recomputes candidate labels at most once after $change", async ({ updates, expected }) => {
+  ])("recomputes candidate labels at most once after $change", async (scenario) => {
+    const { definition, updates, expected } = scenario;
     const context = barnacleContext({ title: "Fix status", body: "Fixes #100" }, ["gateway"]);
     const files = [file("src/gateway/server.ts")];
     const { calls, github, state } = barnacleGithub(files, {}, context);
-    const getLabel = vi.spyOn(github.rest.issues, "getLabel");
+    const issues = github.rest.issues;
+    const name = candidateLabels.needsPrContext;
+    const original = issues.getLabel;
+    const getLabel = vi.spyOn(issues, "getLabel").mockImplementation(async (params) => {
+      if (params.name !== name || definition === "current") {
+        return original(params);
+      }
+      if (definition === "missing") {
+        throw Object.assign(new Error("not found"), { status: 404 });
+      }
+      const { data } = await original(params);
+      return { data: { ...data, description: "outdated" } };
+    });
+    const updateLabel = vi.spyOn(issues, "updateLabel");
+    const createLabel = vi.spyOn(issues, "createLabel");
     let reads = 0;
     github.paginate = async () => {
       Object.assign(state, updates[reads++]);
@@ -469,6 +487,9 @@ describe("barnacle-auto-response", () => {
     await runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
     expect(reads).toBe(2);
     expect(getLabel).toHaveBeenCalledTimes(Object.keys(managedLabelSpecs).length);
+    const repair = [[{ ...repo, name, ...managedLabelSpecs[name] }]];
+    expect(updateLabel.mock.calls).toStrictEqual(definition === "outdated" ? repair : []);
+    expect(createLabel.mock.calls).toStrictEqual(definition === "missing" ? repair : []);
     expect(calls.addLabels).toStrictEqual(expected);
     expectNoActions(calls, ["removeLabel", "createComment", "update", "lock"]);
   });
@@ -490,7 +511,7 @@ describe("barnacle-auto-response", () => {
     );
     const run = () =>
       runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
-    await run();
+    await expect(run()).rejects.toThrow("Barnacle target changed during response admission");
     expectNoActions(calls, ["addLabels", "createComment", "update", "lock"]);
     await run();
     expect(calls.removeLabel).toStrictEqual([expectedRemoveLabel(123, "r: too-many-prs")]);
