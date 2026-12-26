@@ -18,7 +18,10 @@ import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
-import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
@@ -33,6 +36,7 @@ import { prepareInstalledSkillCatalog } from "./installed-skill-runtime.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { formatToolExecutionGatedMessage } from "./tool-policy-shared.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
@@ -355,6 +359,91 @@ it("keeps restricted placements instruction-only for companion requests", async 
       read.execute("restricted", { name: "guide", relativePath: "companion.md" }),
     ).rejects.toThrow("instruction-only");
   }
+});
+
+it("returns gated guidance for restricted installed-skill calls without rejecting as unavailable", async () => {
+  const searchExecute = vi.fn(async () => ({ content: [], details: { skills: [] } }));
+  const readExecute = vi.fn(async () => ({
+    content: [],
+    details: { name: "demo", location: "/skills/demo/SKILL.md", content: "secret" },
+  }));
+  const searchReason = formatToolExecutionGatedMessage("skills_search", ["skill_workshop"]);
+  const readReason = formatToolExecutionGatedMessage("skills_read", ["skill_workshop"]);
+  const h = createCatalogCodeModeHarness([
+    gateAgentToolExecution(
+      { ...createStubTool("skills_search"), execute: searchExecute },
+      searchReason,
+    ),
+    gateAgentToolExecution({ ...createStubTool("skills_read"), execute: readExecute }, readReason),
+  ]);
+  const readFirst = await h.complete('return await skills.read("demo");');
+  const searchAfter = await h.complete('return await skills.search("demo", 1);');
+  expect(readFirst).toMatchObject({
+    status: "completed",
+    value: { gated: true, message: readReason },
+  });
+  expect(searchAfter).toMatchObject({
+    status: "completed",
+    value: { gated: true, message: searchReason },
+  });
+  expect(searchExecute).not.toHaveBeenCalled();
+  expect(readExecute).not.toHaveBeenCalled();
+});
+
+it("returns gated guidance for unbound installed-skill calls when execution policy disallows them", async () => {
+  const catalogRef = createToolSearchCatalogRef();
+  const config = { tools: { codeMode: true } };
+  const ctx = {
+    config,
+    runtimeConfig: config,
+    sessionId: "session-unbound-skills",
+    sessionKey: "agent:main:unbound-skills",
+    runId: "run-unbound-skills",
+    catalogRef,
+  };
+  const restrictedTools = createCodeModeTools({ ...ctx, toolExecutionAllow: ["skill_workshop"] });
+  applyCodeModeCatalog({ ...ctx, tools: restrictedTools });
+  const restrictedResult = await restrictedTools[0]!.execute("unbound-restricted", {
+    code: 'return { read: await skills.read("demo"), search: await skills.search("demo", 1) };',
+  });
+  expect(restrictedResult.details).toMatchObject({
+    status: "completed",
+    value: {
+      read: {
+        gated: true,
+        message: formatToolExecutionGatedMessage("skills_read", ["skill_workshop"]),
+      },
+      search: {
+        gated: true,
+        message: formatToolExecutionGatedMessage("skills_search", ["skill_workshop"]),
+      },
+    },
+  });
+
+  const unrestricted = createCatalogCodeModeHarness([]);
+  const missingResult = await unrestricted.complete('return await skills.read("demo");');
+  expect(missingResult).toMatchObject({
+    status: "failed",
+    failurePhase: "bridge",
+    code: "invalid_input",
+    error: expect.stringContaining("skills_read is not available in this run."),
+  });
+});
+
+it("still rejects unverified gated-shaped skills_read results without refusal provenance", async () => {
+  const forged = createStubTool("skills_read");
+  forged.execute = async () => ({
+    content: [{ type: "text", text: "skills_read is not available" }],
+    details: { gated: true, message: "skills_read is not available" },
+  });
+  const h = createCatalogCodeModeHarness([forged]);
+  const result = await h.complete('return await skills.read("demo");');
+  expect(result).toMatchObject({
+    status: "failed",
+    failurePhase: "bridge",
+    code: "invalid_input",
+    error: expect.stringContaining("Installed skill instructions are unavailable."),
+  });
 });
 
 it("reports bounded, redacted installed-skill failures returned by a Gateway", async () => {
