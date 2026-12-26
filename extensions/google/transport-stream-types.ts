@@ -64,6 +64,7 @@ export type GoogleSseAttempt =
   | {
       type: "ready";
       chunks: AsyncGenerator<GoogleStreamChunk>;
+      [Symbol.asyncDispose](): Promise<void>;
     }
   | { type: "timeout" };
 

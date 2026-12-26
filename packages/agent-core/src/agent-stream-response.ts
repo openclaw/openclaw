@@ -464,6 +464,11 @@ export async function streamAgentResponse(
                   partialIndex = context.messages.length;
                   context.messages.push(fragment);
                   await emit({ type: "message_start", message: { ...fragment } });
+                  // A listener can abort while starting the fragment after an
+                  // async tool. Drop this update but still settle the terminal event.
+                  if (signal?.aborted) {
+                    continue;
+                  }
                 } else {
                   context.messages[partialIndex] = fragment;
                 }

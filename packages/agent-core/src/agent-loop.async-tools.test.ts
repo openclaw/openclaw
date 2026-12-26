@@ -358,6 +358,40 @@ it("persists an execution identity for a done-only async length response", async
   expect(result.at(-1)).toMatchObject(fixtures.expectedToolResult("lookup", false));
 });
 
+it("settles the fragment without publishing a delta when its start aborts the run", async () => {
+  const response = createAssistantMessageEventStream();
+  const lookup = call("lookup");
+  const text = { type: "text" as const, text: "answer" };
+  const agent = new Agent({
+    initialState: { model, tools: [tool("lookup", async () => ({ content: [], details: {} }))] },
+    streamFn: () => response,
+  });
+  const events: AgentEvent[] = [];
+  let starts = 0;
+  agent.subscribe((event) => {
+    events.push(event);
+    if (event.type === "message_start" && event.message.role === "assistant") {
+      starts += 1;
+      if (starts === 2) {
+        agent.abort();
+      }
+    }
+  });
+  const run = agent.prompt("look up");
+  cleanup(run, [response]);
+  startCalls(response, [lookup]);
+  response.push(textDelta(1, text.text, assistant([lookup, text])));
+  fixtures.finishMessageStream(response, assistant([lookup, text], "aborted"), "aborted");
+  await run;
+  expect(starts).toBe(2);
+  expect(events.some(isTextDelta)).toBe(false);
+  expect(assistants(agent.state.messages).at(-1)).toMatchObject({
+    content: [text],
+    stopReason: "aborted",
+  });
+  expect(agent.state.streamingMessage).toBeUndefined();
+});
+
 it("persists async calls before admission and keeps the live answer visible through tool completion", async () => {
   const gate = createDeferred();
   const lookupStarted = createDeferred();
