@@ -254,6 +254,62 @@ it("keeps the cached tail mounted when full history replaces the boot window", a
   }
 });
 
+it("keeps the newest messages in view in every painted frame while full history arrives", async () => {
+  await page.viewport(1200, 900);
+  saveChatSessionScrollPosition("end-follow-browser", "agent:main:end-follow", {
+    scrollTop: 0,
+    anchorToEnd: true,
+  });
+  const host = new EndFollowFixture();
+  fixture = host;
+  host.earlierRowHeight = 120;
+  host.lastRowHeight = 120;
+  const historyRow = (key: string): TranscriptRow => {
+    const content = document.createElement("div");
+    content.style.height = "120px";
+    return { kind: "content", key, content };
+  };
+  const older = Array.from({ length: 78 }, (_, index) => historyRow(`history-${index}`));
+  host.olderRows = older.slice(-6);
+  host.style.cssText = "display: block; width: 800px";
+  document.body.append(host);
+  await host.settleUpdates();
+  await settleFrames();
+  const thread = host.querySelector<HTMLElement>(".chat-thread")!;
+  const savedEndTop = () => {
+    const row = thread.querySelector<HTMLElement>('[data-virtual-row-key="growing-run"]');
+    return row?.isConnected
+      ? Math.round(row.getBoundingClientRect().top - thread.getBoundingClientRect().top)
+      : null;
+  };
+  const before = savedEndTop()!;
+  const painted: (number | null)[] = [];
+  const afterPaint = new MessageChannel();
+  afterPaint.port1.addEventListener("message", () => painted.push(savedEndTop()));
+  afterPaint.port1.start();
+  let frame = requestAnimationFrame(function sample() {
+    afterPaint.port2.postMessage(null);
+    frame = requestAnimationFrame(sample);
+  });
+  try {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        host.olderRows = older;
+        host.terminalRows = [historyRow("unread")];
+        host.requestRender();
+        resolve();
+      });
+    });
+    await host.settleUpdates();
+    await expect.poll(savedEndTop).toBe(before - 120);
+    await settleFrames();
+  } finally {
+    cancelAnimationFrame(frame);
+    afterPaint.port1.close();
+  }
+  expect([...new Set(painted)].filter((top) => top !== before && top !== before - 120)).toEqual([]);
+});
+
 it.each([true, false])(
   "preserves footer-only resize intent while following: %s",
   async (following) => {
