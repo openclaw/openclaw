@@ -40,10 +40,7 @@ export function sessionWorktreeAvailability(
   observation: SessionWorktreeObservation | null | undefined,
   sessionKey?: string,
 ): SessionWorktreeAvailability | undefined {
-  if (observation?.restoreBlockedBy === "local-workspace-projection") {
-    return "unavailable";
-  }
-  if (observation?.restoreBlockedBy === "storage-unavailable") {
+  if (observation?.restoreBlockedBy) {
     return undefined;
   }
   const record = observation?.record;
@@ -241,7 +238,7 @@ export async function resolveSessionWorktree(params: {
     params.deferRestore &&
     (availability === "removed-snapshot" ||
       availability === "removed-fresh" ||
-      observation.restoreBlockedBy === "local-workspace-projection")
+      observation.restoreBlockedBy)
   ) {
     return undefined;
   }

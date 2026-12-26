@@ -403,6 +403,15 @@ describe.each([
           await expect(client.request("sessions.diff", { sessionKey })).rejects.toThrow(
             "Reconnect or mount the original storage",
           );
+          const { sessionId } = loadSessionEntry({ agentId: "main", sessionKey })!;
+          await client.request("sessions.patch", {
+            key: sessionKey,
+            expectedSessionId: sessionId,
+            archived: true,
+          });
+          const replies = await sendChannelMessage(sessionKey, "Continue while disconnected.");
+          expect(replies.join(" ")).toContain("Reconnect or mount the original storage");
+          failed = createDeferredCore<string>();
         } finally {
           await fs.rename(`${parent}-offline`, parent);
         }
@@ -804,19 +813,20 @@ describe.each([
       ).toHaveLength(1);
       expect(requests).toHaveLength(requestsBeforeRemoval);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
-        session: { worktreeState: "unavailable" },
-      });
-      expect(await client.request("sessions.list", { rowMode: "sidebar" })).toMatchObject({
-        sessions: (incognito ? expect.not : expect).arrayContaining([
-          expect.objectContaining({
-            key: sessionKey,
-            ...(!incognito && {
-              worktreeState: "unavailable",
-            }),
-          }),
-        ]),
-      });
+      const described = await client.request<{ session: { key: string; worktreeState?: string } }>(
+        "sessions.describe",
+        { key: sessionKey },
+      );
+      const sidebar = await client.request<{
+        sessions: Array<{ key: string; worktreeState?: string }>;
+      }>("sessions.list", { rowMode: "sidebar" });
+      for (const row of [
+        described.session,
+        sidebar.sessions.find((item) => item.key === sessionKey),
+      ]) {
+        expect(row).toMatchObject({ key: sessionKey });
+        expect(row?.worktreeState).toBeUndefined();
+      }
       const restoreTarget = {
         id: created.worktree.id,
         ownerKind: "session" as const,
