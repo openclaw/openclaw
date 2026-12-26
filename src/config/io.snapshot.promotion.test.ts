@@ -532,32 +532,29 @@ describe("last-known-good promotion after accepted writes", () => {
     { change: "unstamped source", before: undefined, after: "2026.11.7", accepted: false },
     { change: "era changed", before: "2026.11.6", after: "2026.11.7", accepted: false },
     { change: "version lowered", before: "2099.1.1", after: "2026.12.21", accepted: false },
-  ])(
-    "checks recovery metadata on compaction ($change)",
-    async (testCase) => {
-      const { before, after, accepted } = testCase;
-      const migrations = "migrations" in testCase ? testCase.migrations : undefined;
-      const { configPath, io } = acceptedWriteFixture();
-      const config = verboseConfig();
-      const verbose = JSON.stringify(
-        { ...config, meta: before ? { lastTouchedVersion: before, migrations } : undefined },
-        null,
-        10,
-      );
-      const compact = JSON.stringify({
-        ...config,
-        meta: after ? { lastTouchedVersion: after } : undefined,
-      });
-      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
-      fs.writeFileSync(configPath, verbose);
-      await promoteCurrent(io);
-      fs.writeFileSync(configPath, compact);
-      const source = await io.readConfigFileSnapshot();
-      expect(source.valid).toBe(true);
-      await expectPromotion(io, source, accepted);
-      await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
-    },
-  );
+  ])("checks recovery metadata on compaction ($change)", async (testCase) => {
+    const { before, after, accepted } = testCase;
+    const migrations = "migrations" in testCase ? testCase.migrations : undefined;
+    const { configPath, io } = acceptedWriteFixture();
+    const config = verboseConfig();
+    const verbose = JSON.stringify(
+      { ...config, meta: before ? { lastTouchedVersion: before, migrations } : undefined },
+      null,
+      10,
+    );
+    const compact = JSON.stringify({
+      ...config,
+      meta: after ? { lastTouchedVersion: after } : undefined,
+    });
+    expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+    fs.writeFileSync(configPath, verbose);
+    await promoteCurrent(io);
+    fs.writeFileSync(configPath, compact);
+    const source = await io.readConfigFileSnapshot();
+    expect(source.valid).toBe(true);
+    await expectPromotion(io, source, accepted);
+    await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
+  });
 
   it.each([true, false])(
     "checks utility separation during compaction (retained: %s)",
