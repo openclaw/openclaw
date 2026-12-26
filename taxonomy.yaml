@@ -216,6 +216,10 @@ profiles:
       - tools.browser-automation
       - tools.tool-invocation-and-execution
       - tools.sandbox-and-tool-policy
+  - id: stable
+    description: Same live release QA coverage as the historical release profile.
+    channelDriver: live
+    categoryIds: *release-qa-categories
   - id: beta
     description: Full release QA coverage using mock providers and Crabline channels.
     channelDriver: crabline

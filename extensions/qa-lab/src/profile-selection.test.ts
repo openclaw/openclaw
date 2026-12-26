@@ -172,3 +172,13 @@ it("lets flow-only consumers exclude a channel-declared script without changing 
     { scenario, reasons: ["execution.kind=flow"] },
   ]);
 });
+
+it("keeps stable and the historical release profile on the same live coverage", () => {
+  const stable = resolveQaRunProfileMembership({ profile: "stable" });
+  const release = resolveQaRunProfileMembership({ profile: "release" });
+  expect(stable.profile.channelDriver).toBe("live");
+  expect(stable.categories.map(({ id }) => id)).toEqual(release.categories.map(({ id }) => id));
+  expect(createQaProfileEvidenceShardPlan("stable").shards).toEqual(
+    createQaProfileEvidenceShardPlan("release").shards,
+  );
+});

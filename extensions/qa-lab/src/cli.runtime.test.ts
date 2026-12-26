@@ -615,7 +615,7 @@ describe("qa cli", () => {
     {
       options: { profile: "nightly" },
       error:
-        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, beta, all, got "nightly".',
+        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, stable, beta, all, got "nightly".',
     },
   ])("rejects invalid profile selection $options", async ({ options, error }) => {
     await expect(runQaProfileCommand(options)).rejects.toThrow(error);

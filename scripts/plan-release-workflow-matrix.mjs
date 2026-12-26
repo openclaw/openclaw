@@ -2,6 +2,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parseLaneSelection } from "./lib/docker-e2e-plan.mts";
 import { allReleasePathLanes } from "./lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "./lib/plugin-prerelease-test-plan.mts";
+import { parseReleaseContextRef } from "./lib/release-context.mjs";
 import { parseUpgradeSurvivorBaselineSpecs } from "./lib/upgrade-survivor-policy.mjs";
 import { planTargetedDockerLaneGroups } from "./plan-targeted-docker-lane-groups.mjs";
 
@@ -315,6 +316,16 @@ export function createReleaseCheckSelection(options = {}) {
   const selected = (name) => groups.includes(name);
   const independent = phase !== "candidate";
   const candidate = phase !== "independent";
+  const extendedStable =
+    parseReleaseContextRef(options.targetContextRef ?? "")?.kind === "extended-stable branch";
+  let qaProfile = "";
+  if (independent && (group === "all" || group === "qa")) {
+    if (extendedStable || options.releaseProfile === "stable") {
+      qaProfile = "stable";
+    } else if (options.releaseProfile === "beta" || options.releaseProfile === "minimum") {
+      qaProfile = "beta";
+    }
+  }
   const result = {
     release_check_groups_json: JSON.stringify(groups),
     install_smoke_scheduled: independent && selected("install-smoke"),
@@ -324,6 +335,7 @@ export function createReleaseCheckSelection(options = {}) {
     package_acceptance_scheduled:
       candidate && (selected("package") || selected("qualified-package")),
     qa_parity_scheduled: independent && selected("qa-parity"),
+    qa_profile: qaProfile,
     qa_live_scheduled: independent && selected("qa-live"),
     docker_required: candidate && selected("live-e2e") && isBlank(options.repoLiveSuiteFilter),
   };

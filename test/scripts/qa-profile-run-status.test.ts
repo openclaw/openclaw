@@ -81,7 +81,10 @@ function fixture(layout: "named" | "direct" = "named") {
     const directory =
       layout === "direct"
         ? input
-        : path.join(input, `qa-profile-evidence-shard-${plan.include[index]!.id}-${artifactSha}`);
+        : path.join(
+            input,
+            `qa-profile-evidence-shard-all-${plan.include[index]!.id}-${artifactSha}`,
+          );
     put(path.join(directory, "qa-evidence.json"), '{"fixture":"unchanged"}\n');
     return put(
       path.join(directory, statusFile),
@@ -105,6 +108,44 @@ function fixture(layout: "named" | "direct" = "named") {
   };
   return { root, input, output, env, status, put, writeShard, collect };
 }
+
+it("isolates release and maturity shards for the same revision", () => {
+  const { jobs } = parse(
+    fs.readFileSync(path.join(repoRoot, ".github/workflows/qa-profile-evidence.yml"), "utf8"),
+  );
+  const upload = jobs.run_qa_profile_shard.steps.find(
+    (step: { name: string }) => step.name === "Upload QA profile shard evidence",
+  ).with.name;
+  const download = jobs.aggregate_qa_profile.steps.find(
+    (step: { id: string }) => step.id === "download_shards",
+  ).with.pattern;
+  const render = (template: string, profile: string) =>
+    template
+      .replace("${{ needs.plan_qa_profile.outputs.profile }}", profile)
+      .replace("${{ matrix.id }}", plan.include[0]!.id)
+      .replace("${{ needs.validate_selected_ref.outputs.selected_revision }}", targetSha);
+  const profiles = ["stable", "all"];
+  const names = profiles.map((profile) => render(upload, profile));
+  const f = fixture();
+  for (const profile of profiles) {
+    const name = render(upload, profile);
+    expect(names.filter((entry) => path.matchesGlob(entry, render(download, profile)))).toEqual([
+      name,
+    ]);
+    f.put(path.join(f.input, name, "qa-evidence.json"), "{}");
+    f.put(
+      path.join(f.input, name, statusFile),
+      JSON.stringify({ ...f.status(), profile, exitCode: profile === "stable" ? 1 : 0 }),
+    );
+  }
+  for (const profile of profiles) {
+    const { result } = f.collect({ QA_PROFILE: profile });
+    expect(result.shards).toMatchObject([
+      { id: "shard-01", exitCode: profile === "stable" ? 1 : 0 },
+    ]);
+    expect(result.diagnostics.evidenceFiles).toBe(1);
+  }
+});
 
 it("retains a direct survivor and leaves downloaded evidence untouched", () => {
   const f = fixture("direct");
