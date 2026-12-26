@@ -22,6 +22,7 @@ import {
 import type { MemoryManagerProviderFactory } from "./manager-registry.js";
 import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
+  canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
@@ -35,8 +36,8 @@ const log = createSubsystemLogger("memory");
 export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   protected readonly automaticRebuildNotice: { sequence: number; warning: string };
   private cacheRetireSince?: number;
-  protected constructor(notice?: { sequence: number; warning: string }) {
-    super();
+  protected constructor(notice?: { sequence: number; warning: string }, cliSignal?: AbortSignal) {
+    super(cliSignal);
     this.automaticRebuildNotice = notice ?? { sequence: 0, warning: "" };
   }
 
@@ -96,6 +97,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   ) {
     return createEmbeddingProvider({
       createProvider,
+      ...(this.cliSignal ? { signal: this.cliSignal } : {}),
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
       ...(this.acquireLocalService ? { acquireLocalService: this.acquireLocalService } : {}),
@@ -168,6 +170,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async runSync(params?: MemorySyncParams): Promise<MemorySyncOutcome> {
+    this.cliSignal?.throwIfAborted();
     const hasTargetSessionRequest = hasTargetedSessionSyncParams(params);
     let needsFullReindex = Boolean(params?.force && !hasTargetSessionRequest);
     const isSearchBootstrap = params?.reason === "search-bootstrap";
@@ -208,6 +211,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         });
       }
       const vectorReady = syncProvider ? await this.ensureVectorReady() : false;
+      this.cliSignal?.throwIfAborted();
       const meta = this.database.facts.meta;
       if (this.database.ensuredVectorDimensions !== meta?.vectorDims) {
         this.database.ensuredVectorDimensions = undefined;
@@ -235,9 +239,15 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const hasIndexedChunks = this.database.facts.hasIndexedChunks;
       const indexIdentity = resolveMemoryIndexIdentityState({
         meta,
-        provider: syncProvider ? { id: syncProvider.id, model: syncProvider.model } : null,
+        provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
         providerAliases: syncProviderIdentities.slice(1),
+        providerRebuildFrom: this.syncProviderGeneration
+          ? this.syncProviderGeneration.kind === "semantic"
+            ? this.syncProviderGeneration.runtime?.indexRebuildFrom
+            : undefined
+          : this.providerRuntime?.indexRebuildFrom,
+        documentPrefix: this.settings.inputFormat?.document,
         configuredSources: resolveConfiguredSourcesForMeta(this.sources),
         configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
         chunkTokens: this.settings.chunking.tokens,
@@ -293,11 +303,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         indexIdentity.status === "mismatched" &&
         indexIdentity.owner === "openclaw" &&
         !hasTargetArchiveFiles;
-      const needsConfiguredScopeReindex =
-        indexIdentity.status === "mismatched" &&
-        indexIdentity.owner === "configuration" &&
-        indexIdentity.code === "scope" &&
-        !hasTargetArchiveFiles;
+      const needsConfigurationReindex =
+        !hasTargetArchiveFiles && canRepairIndexConfiguration(indexIdentity, meta);
       const canRunRetryFullReindex =
         indexIdentity.status !== "missing" || needsInitialIndex || canRebuildMissingIdentity;
       const retryFullReindexRequested = this.memoryFullRetryDirty || this.sessionsFullRetryDirty;
@@ -319,7 +326,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           (needsInitialIndex ||
             needsMissingIdentityReindex ||
             needsRuntimeVersionReindex ||
-            needsConfiguredScopeReindex)) ||
+            needsConfigurationReindex)) ||
         (!hasTargetArchiveFiles &&
           !deferAutomaticFullReindex &&
           ((this.memoryFullRetryDirty && canRunRetryFullReindex) ||
@@ -361,7 +368,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         return;
       }
 
-      const shouldSyncMemory = this.sources.has("memory") && (this.dirty || isSearchBootstrap);
+      const shouldSyncMemory =
+        this.sources.has("memory") && (this.dirty || isSearchBootstrap || params?.reason === "cli");
       const shouldSyncSessions = this.shouldSyncSessions(params, needsFullSessionReindex);
       recoveringSessionFullRetry = this.sessionsFullRetryDirty && shouldSyncSessions;
 
@@ -497,6 +505,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async activateFallbackProvider(reason: string): Promise<boolean> {
+    this.cliSignal?.throwIfAborted();
     if (this.closed) {
       return false;
     }

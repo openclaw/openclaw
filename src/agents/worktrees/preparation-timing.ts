@@ -31,12 +31,9 @@ type PreparationPhase =
   | "registrationInspect"
   | "commitPrepare"
   | "cloneEstimate"
-  | "indexLocate"
   | "checkoutDestination"
   | "checkoutMarker"
   | "promptReady"
-  | "warmPoolTake"
-  | "warmPoolApply"
   | "templateRelease"
   | "provision"
   | "provisionEstimate"
@@ -106,6 +103,7 @@ type PreparationTimingState = {
   enabled: boolean;
   template: TemplateState;
   templateDetails: TemplateDetails;
+  probeWorkers?: Partial<Record<"canonical" | "projection", number>>;
   copyDetails?: ProvisionCopyDetails;
   phases: Partial<Record<PreparationPhase, number>>;
   activePhases: number;
@@ -115,6 +113,13 @@ type PreparationTimingState = {
 };
 const log = createSubsystemLogger("agents/worktrees");
 const preparation = new AsyncLocalStorage<PreparationTimingState>();
+
+export function recordWorkspaceProbeWorker(target: "canonical" | "projection", workerId: number) {
+  const current = preparation.getStore();
+  if (current?.enabled) {
+    (current.probeWorkers ??= {})[target] = workerId;
+  }
+}
 
 export function markManagedWorktreePreparation() {
   const current = preparation.getStore();
@@ -284,6 +289,7 @@ export async function withWorktreePreparationTiming<T>(
           durationMs,
           unattributedMs,
           phaseDurationsMs,
+          ...(current.probeWorkers ? { probeWorkers: current.probeWorkers } : {}),
           reuseDominantPhase,
         });
         emit?.({

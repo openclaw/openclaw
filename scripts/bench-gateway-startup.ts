@@ -1866,9 +1866,6 @@ async function seedSlowAgentFixture(root: string, mib: number, gateDelayMs: numb
     } finally {
       await agentDb.closeOpenClawAgentDatabasesAsync();
     }
-    for (const database of databases) {
-      rmSync(`${database.path}.seal`, { force: true });
-    }
     writeFileSync(
       path.join(root, "slow-agent-fixture.json"),
       JSON.stringify(

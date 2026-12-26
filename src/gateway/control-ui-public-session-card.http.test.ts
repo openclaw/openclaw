@@ -6,7 +6,8 @@ import {
   buildControlUiPublicSessionSharePath,
 } from "@openclaw/session-url-contract/public-share";
 import { expect, it, vi, type MockInstance } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   patchSessionEntryCore,
@@ -202,26 +203,21 @@ it.for([false, true])("serves and revokes cards (custom: %s)", async (custom, { 
       expect(await revoked.text()).toBe("This public session is unavailable.");
       expect(renderer.calls).toBe(1);
 
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+      const gate = createEnteredGate();
       renderer.beforeReturn = async () => {
-        entered.resolve();
-        await withinTest(release.promise, signal);
+        await withinTest(gate.hold(), signal);
       };
       const pending = publication("pending");
       const rendering = request(pending.cardPath);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            rendering,
-            "Public card returned before reaching the renderer",
-          ),
+        await gate.waitForEntry(
+          rendering,
+          "Public card returned before reaching the renderer",
           signal,
         );
         await patchSessionEntryCore(pending.locator, () => ({ publicShare: undefined }));
       } finally {
-        release.resolve();
+        gate.release();
       }
       await expectFallback(await rendering);
       expect(renderer.calls).toBe(2);

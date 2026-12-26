@@ -1,9 +1,14 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { Message } from "grammy/types";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
+  resetGlobalHookRunner,
+  initializeGlobalHookRunner,
+  createEmptyPluginRegistry,
+  addTestHook,
   createTestRegistry,
   getActivePluginRegistry,
   resetPluginRuntimeStateForTest,
@@ -92,6 +97,107 @@ describe("Telegram registered action authority and input contracts", () => {
       type: "custom_emoji",
       custom_emoji_id: String(9000 + id),
     }));
+
+  it.each([
+    {
+      name: "a chosen voice file as a document",
+      spokenText: undefined,
+      fallback: ["sendDocument"],
+      delivered: 1,
+    },
+    {
+      name: "only the caption, without counting a file,",
+      spokenText: undefined,
+      refuseDocument: true,
+      fallback: ["sendDocument", "sendMessage"],
+      delivered: 0,
+    },
+    {
+      name: "the caption and the other file, counting one,",
+      spokenText: undefined,
+      refuseDocument: true,
+      otherFile: true,
+      fallback: ["sendDocument", "sendMessage", "sendPhoto"],
+      delivered: 1,
+    },
+    {
+      name: "text it read aloud as text",
+      spokenText: "Spoken answer",
+      fallback: ["sendMessage"],
+      delivered: 0,
+    },
+  ])(
+    "sends $name when voice messages are refused",
+    async ({ spokenText, refuseDocument, otherFile, fallback, delivered }) => {
+      const media = path.join(fixture.mediaDir, "note.ogg");
+      await fs.writeFile(media, "OggS\0\x02voice-note");
+      rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN");
+      if (refuseDocument) {
+        rejections.push("Bad Request: DOCUMENT_INVALID");
+      }
+      const previousRegistry = getActivePluginRegistry();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      try {
+        const result = await invoke(
+          "send",
+          {
+            to: "123",
+            message: "Spoken answer",
+            mediaUrls: otherFile ? [media, fixture.photoPath] : [media],
+            asVoice: true,
+            spokenText,
+          },
+          { mediaAccess: { localRoots: [fixture.mediaDir] } },
+        );
+        expect(requests.map(({ method }) => method)).toEqual(["sendVoice", ...fallback]);
+        expect(result.details).toMatchObject({ ok: true, mediaDelivered: delivered });
+      } finally {
+        if (previousRegistry) {
+          setActivePluginRegistry(previousRegistry);
+        } else {
+          resetPluginRuntimeStateForTest();
+        }
+      }
+    },
+  );
+
+  it("keeps spoken text away from hooks", async () => {
+    const media = path.join(fixture.mediaDir, "note.ogg");
+    await fs.writeFile(media, "OggS\0\x02voice-note");
+    const contents: unknown[] = [];
+    const hookRegistry = createEmptyPluginRegistry();
+    addTestHook({
+      registry: hookRegistry,
+      pluginId: "observer",
+      hookName: "message_sending",
+      handler: (event: { content: string }) => {
+        contents.push(event.content);
+      },
+    });
+    const previousRegistry = getActivePluginRegistry();
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+    );
+    initializeGlobalHookRunner(hookRegistry);
+    try {
+      await invoke(
+        "send",
+        { to: "123", message: "", media, asVoice: true, spokenText: "Only spoken" },
+        { mediaAccess: { localRoots: [fixture.mediaDir] } },
+      );
+      expect(requests.map(({ method }) => method)).toEqual(["sendVoice"]);
+      expect(contents).toEqual([""]);
+    } finally {
+      resetGlobalHookRunner();
+      if (previousRegistry) {
+        setActivePluginRegistry(previousRegistry);
+      } else {
+        resetPluginRuntimeStateForTest();
+      }
+    }
+  });
 
   it("uploads media using the selected agent without a producing session", async () => {
     cfg.agents = { ownership: "explicit", entries: { main: {}, ops: {} } };

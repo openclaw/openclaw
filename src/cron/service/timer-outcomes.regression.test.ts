@@ -90,6 +90,7 @@ it("keeps a command trigger's consecutive failure count when paused-parent wordi
       admitScheduledOccurrence: async ({ job }) => ({
         pause: { reason: "removed", parentSessionKey },
         release() {},
+        async admitRequester() {},
         async mint(run) {
           return {
             result: buildScheduledExecutionContext(job, {
@@ -790,11 +791,22 @@ it.each([true, false])("schedules a skipped one-shot with a saved provider reset
   expect(job.state.consecutiveErrors).toBe(1);
 });
 
-it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
-  const resetAt = startedAt + 45_000;
+it("keeps a deferred startup catch-up when Run Now succeeds after a skip", () => {
+  const catchup = startedAt + 3 * 60_000;
   const { job, apply } = outcomeFixture(startedAt, {
-    schedule: { kind: "cron", expr: "0 6 * * *", tz: "UTC" },
+    schedule: { kind: "cron", expr: "0 0 * * *", tz: "UTC" },
+    state: { lastRunStatus: "skipped", nextRunAtMs: catchup, startupCatchupAtMs: catchup },
   });
+  apply({ status: "ok", delivered: true }, { scheduleMode: "preserve" });
+  expect(job.state.nextRunAtMs).toBe(catchup);
+});
+
+it.each([
+  [{ kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt }, -5_000, 24],
+  [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6],
+] as const)("a forced success cancels the retry for %j", (jobSchedule, endOffsetMs, hours) => {
+  const resetAt = startedAt + 45_000;
+  const { job, apply } = outcomeFixture(startedAt, { schedule: jobSchedule });
   apply({
     status: "error",
     error: "429 rate limited",
@@ -802,6 +814,12 @@ it("moves a quick retry to a reset just past its backoff instead of the next dai
     rateLimitResetAt: resetAt,
   });
   expect(job.state.nextRunAtMs).toBe(resetAt);
+
+  apply(
+    { status: "ok", delivered: true, startedAt: resetAt - 10_000, endedAt: resetAt + endOffsetMs },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.nextRunAtMs).toBe(startedAt + hours * 60 * 60_000);
 });
 
 it.each([
@@ -1362,3 +1380,78 @@ it("tells an unrouted one-shot's agent session that its run ended without an acc
     "This one-time run has ended; sign in, then run it again.",
   );
 });
+
+it.each(["at", "every"] as const)(
+  "preserves restart retry identity on plain pause/resume and demotes on edits (%s)",
+  (kind) => {
+    const scheduleSpec =
+      kind === "at"
+        ? { kind: "at" as const, at: new Date(startedAt).toISOString() }
+        : { kind: "every" as const, everyMs: 60_000, anchorMs: startedAt };
+    const { job: base, apply } = outcomeFixture(startedAt, {
+      schedule: scheduleSpec,
+      payload: { kind: "agentTurn", message: "original" },
+    });
+    apply({ ...restartFailure(), sessionId: "sess-a", startedAt, endedAt: startedAt + 1 });
+    const atMs = base.state.nextRunAtMs!;
+    expect(base.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+
+    const { job: mainJob, apply: applyMain } = outcomeFixture(startedAt, {
+      schedule: scheduleSpec,
+      sessionTarget: "session:agent:main:main",
+      payload: { kind: "agentTurn", message: "ping" },
+    });
+    applyMain({ ...restartFailure(), sessionId: "sess-main", startedAt, endedAt: startedAt + 1 });
+    expect(mainJob.state.restartRetryConsumed).toBe(true);
+
+    const mutate = (
+      from: CronStoredJob,
+      patch: Partial<CronStoredJob>,
+      now: number,
+      schedulingInputsRequested = true,
+    ) => {
+      const nextJob = { ...structuredClone(from), ...patch };
+      finalizeUpdatedJob({
+        job: from,
+        nextJob,
+        now,
+        schedulingInputsRequested,
+        scheduleChanged: false,
+      });
+      return nextJob;
+    };
+
+    const paused = mutate(base, { enabled: false }, startedAt + 1_000);
+    if (kind === "at") {
+      expect(paused.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+      const resumed = mutate(paused, { enabled: true }, startedAt + 2_000);
+      expect(resumed.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+      expect(resumed.state.nextRunAtMs).toBe(atMs);
+    } else {
+      expect(paused.state.restartRetryConsumed).toBeUndefined();
+      const later = startedAt + 10 * 60_000;
+      const resumed = mutate(paused, { enabled: true }, later);
+      expect(resumed.state.restartRetryConsumed).toBeUndefined();
+      expect(resumed.state.nextRunAtMs).toBeGreaterThan(later);
+    }
+
+    const updatedPayload = { kind: "agentTurn" as const, message: "updated" };
+    expect(
+      typeof mutate(base, { enabled: false, payload: updatedPayload }, startedAt + 1_000).state
+        .restartRetryConsumed,
+    ).not.toBe("object");
+    expect(
+      typeof mutate(paused, { enabled: true, payload: updatedPayload }, startedAt + 2_000).state
+        .restartRetryConsumed,
+    ).not.toBe("object");
+
+    const running = {
+      ...structuredClone(base),
+      state: { ...base.state, runningAtMs: startedAt + 500 },
+    };
+    expect(
+      mutate(running, { payload: updatedPayload }, startedAt + 600, false).state
+        .restartRetryConsumed,
+    ).toBe(true);
+  },
+);

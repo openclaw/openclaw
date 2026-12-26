@@ -23,6 +23,7 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import { retryMissingFileAfterEarlierCalls } from "../retry-missing-file.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema, optionalPositiveIntegerSchema } from "../schema/typebox.js";
@@ -454,22 +455,26 @@ export function createImageTool(options?: {
                 maxBytes,
                 imageCompression,
               })
-            : await imageWebMedia.loadWebMedia(resolvedImage, {
-                maxBytes,
-                imageCompression,
-                ...(sandboxConfig
-                  ? {
-                      sandboxValidated: true,
-                      readFile: createSandboxBridgeReadFile({ sandbox: sandboxConfig }),
-                    }
-                  : {
-                      localRoots: mediaLocalRoots,
-                      inboundRoots: mediaInboundRoots,
-                      ssrfPolicy: remoteMediaSsrfPolicy,
-                      ...(isHttpUrl ? resolveRemoteMediaDownloadOptions(options?.config) : {}),
-                      ...(signal ? { requestInit: { signal } } : {}),
-                    }),
-              });
+            : await retryMissingFileAfterEarlierCalls(
+                () =>
+                  imageWebMedia.loadWebMedia(resolvedImage, {
+                    maxBytes,
+                    imageCompression,
+                    ...(sandboxConfig
+                      ? {
+                          sandboxValidated: true,
+                          readFile: createSandboxBridgeReadFile({ sandbox: sandboxConfig }),
+                        }
+                      : {
+                          localRoots: mediaLocalRoots,
+                          inboundRoots: mediaInboundRoots,
+                          ssrfPolicy: remoteMediaSsrfPolicy,
+                          ...(isHttpUrl ? resolveRemoteMediaDownloadOptions(options?.config) : {}),
+                          ...(signal ? { requestInit: { signal } } : {}),
+                        }),
+                  }),
+                signal,
+              );
           signal?.throwIfAborted();
           if (media.kind !== "image") {
             throw new Error(`Unsupported media type: ${media.kind}`);

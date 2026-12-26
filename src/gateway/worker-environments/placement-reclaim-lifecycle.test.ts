@@ -48,7 +48,24 @@ it.each([
       ...support.BUNDLE_ARTIFACT,
       ...build,
     });
-    await support.seedBootstrapping(environmentId);
+    const intent = await environments.createIntent({
+      environmentId,
+      providerId: "fake",
+      profileId: "development",
+      profileSnapshot: { settings: { region: "test" }, executionMode: "remote-exec" },
+      provisionOperationId: `provision:${environmentId}`,
+    });
+    await environments.transition({ environmentId, from: intent.state, to: "provisioning" });
+    await environments.transition({
+      environmentId,
+      from: "provisioning",
+      to: "bootstrapping",
+      patch: {
+        leaseId: `lease:${environmentId}`,
+        sshEndpoint: support.SSH_ENDPOINT,
+        sharedHost: false,
+      },
+    });
     await environments.transition({
       environmentId,
       from: "bootstrapping",
@@ -66,7 +83,7 @@ it.each([
       to: "attached",
       patch: support.attachedPatch(environmentId, REQUEST.sessionId),
     });
-    const active = await harness.placements.seedActive(attached.ownerEpoch);
+    const active = await harness.placements.seedActive(attached.ownerEpoch, "remote-exec");
     if (active.state !== "active") {
       throw new Error("expected active placement");
     }
@@ -124,8 +141,6 @@ it.each([
       getEnvironment: (id) => environments.get(id),
       listEnvironments: () => environments.list(),
       getTransport: () => transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
       workspaceTransfer: transfer,
     });
     tunnels.bindWorkspaceBindingResolver(async () => ({
@@ -138,7 +153,7 @@ it.each([
       ownerEpoch: attached.ownerEpoch,
       deviceId: attached.nodeDeviceId!,
       sessionId: active.sessionId,
-      executionMode: "worker-turn",
+      executionMode: "remote-exec",
       expectedBuild: build,
     });
     const workspace = await harness.environments.startTunnel({
@@ -179,7 +194,7 @@ it.each([
       });
     }
     const service = support.createService(
-      support.createProvider({ supportedExecutionModes: ["worker-turn"], destroy }),
+      support.createProvider({ supportedExecutionModes: ["remote-exec"], destroy }),
       { nodeTunnelManager: tunnels, providerCallTimeoutMs: 1_000 },
     );
     let primaryError: unknown;
@@ -234,12 +249,12 @@ it.each([
           name: "WorkerTunnelOwnerDisconnectedError",
           message: expect.stringContaining("Reconnect the original device"),
         });
-        const intent = await placements.getPlacementMoveAsync(active.sessionId);
-        expect(intent).toBeDefined();
-        if (!intent) {
+        const moveIntent = await placements.getPlacementMoveAsync(active.sessionId);
+        expect(moveIntent).toBeDefined();
+        if (!moveIntent) {
           throw new Error("Disconnected move lost its retry intent");
         }
-        const projected = projectWorkerPlacementMove(intent);
+        const projected = projectWorkerPlacementMove(moveIntent);
         expect(projected.error).toContain("Reconnect");
         expect(projected.retry).toEqual({
           expected: placementSource(active),

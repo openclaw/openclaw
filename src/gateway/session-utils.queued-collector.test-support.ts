@@ -186,7 +186,13 @@ export function useQueuedCollectorFixture() {
       ...bindSessionRowProjection({}, () => projection),
       loadGatewayModelCatalog: async () => [],
       addChatRun: vi.fn(),
-      logGateway: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      logGateway: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        isEnabled: () => false,
+      },
       getSessionEventSubscriberConnIds: () => new Set(["observer"]),
       broadcastToConnIds: vi.fn(),
     }) as unknown as Context;

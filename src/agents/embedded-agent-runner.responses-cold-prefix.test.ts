@@ -14,6 +14,7 @@ import {
 } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { labelRuntimeContextText } from "../llm/types.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
@@ -25,6 +26,7 @@ import { upsertAuthProfileAsync } from "./auth-profiles/profiles.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wire.test-support.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "./embedded-agent-runner/session-prompt-update.js";
 import {
   GPT5_BEHAVIOR_CONTRACT,
   GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
@@ -425,7 +427,16 @@ it.each([
       const model = "gpt-5.5";
       const alternate = "gpt-5.4";
       const switched = api === "openai-responses" && !varyStyle;
-      const styles = ["friendly", "off", "off", "on", undefined] as const;
+      const styles = [
+        { personality: "friendly" },
+        { personality: "off", update: "## Interaction Style\n(removed)" },
+        { personality: "off" },
+        {
+          personality: "on",
+          update: `${GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY}\n(Placed after the opening text.)`,
+        },
+        { personality: undefined },
+      ] as const;
       const models = varyStyle
         ? styles.map(() => model)
         : switched
@@ -512,6 +523,7 @@ it.each([
       const requests: Array<Record<string, unknown>> = [];
       const prefixes: ReturnType<typeof snapshotProviderPrefix>[] = [];
       const history = new Map<string, unknown[]>();
+      const styleInputs: unknown[][] = [];
       configureAiTransportHost({
         ...host,
         requiresManagedTransport: () => true,
@@ -543,13 +555,7 @@ it.each([
               ),
               "style text appears only inside instruction updates",
             ).toBe(false);
-            const historyRows = effectiveInput.filter(isRecord);
-            expect(historyRows.filter((item) => item.role === "user")).toHaveLength(
-              requests.length,
-            );
-            expect(historyRows.filter((item) => item.role === "assistant")).toHaveLength(
-              requests.length - 1,
-            );
+            styleInputs.push(effectiveInput);
           }
           prefixes.push(
             snapshotProviderPrefix(
@@ -580,9 +586,11 @@ it.each([
           const turn = index + 1;
           const config = varyStyle ? structuredClone(baseConfig) : baseConfig;
           if (varyStyle) {
-            const personality = styles[index];
+            const personality = styles[index]?.personality;
             if (personality) {
-              config.plugins!.entries!.openai = { config: { personality } };
+              // The disabled style must persist across reopening and a change of key spelling.
+              const key = index === 1 ? "OpenAI" : "openai";
+              config.plugins!.entries![key] = { config: { personality } };
             }
             // Reopen from persisted state while style is disabled. The replay must keep both turns.
             if (index === 2) {
@@ -637,21 +645,48 @@ it.each([
           expect(cacheKey).toMatch(/^openclaw-[0-9a-f]{32}$/);
           expect(keys).toEqual(styles.map(() => cacheKey));
           expect(requests[2]?.previous_response_id).toBeUndefined();
-          const updates = (index: number) =>
-            JSON.stringify(requests[index]?.input).split("System prompt update.").length - 1;
-          for (const [index, personality] of styles.entries()) {
+          const expectedStyleHistory: Array<{ role: string; text: unknown }> = [];
+          for (const [index, step] of styles.entries()) {
+            const turn = index + 1;
+            const messages = styleInputs[index]!.filter(isRecord).map(({ role, content }) => ({
+              role,
+              text: Array.isArray(content)
+                ? content
+                    .filter(isRecord)
+                    .map((part) => part.text)
+                    .join("\n")
+                : content,
+            }));
+            if (turn > 1) {
+              expectedStyleHistory.push({ role: "assistant", text: `answer ${turn - 1}` });
+            }
+            expectedStyleHistory.push({
+              role: "user",
+              text: expect.stringContaining(`turn ${turn}`),
+            });
+            if ("update" in step) {
+              expectedStyleHistory.push({
+                role: "system",
+                text: labelRuntimeContextText(`${SYSTEM_PROMPT_UPDATE_HEADER}\n\n${step.update}`),
+              });
+            }
+            expect(
+              messages.filter(
+                ({ role, text }) =>
+                  role === "user" ||
+                  role === "assistant" ||
+                  (typeof text === "string" && text.includes("System prompt update.")),
+              ),
+              `effective wire history at personality turn ${turn}`,
+            ).toEqual(expectedStyleHistory);
             expect(
               requests[index]?.instructions === friendly,
               `pinned instructions at turn ${index + 1}`,
             ).toBe(true);
             if (index > 0) {
-              const changed = (personality === "off") !== (styles[index - 1] === "off");
               assertStableProviderPrefix(prefixes[index - 1]!, prefixes[index]!, {
                 label: `personality turn ${index + 1}`,
               });
-              expect(updates(index), `style update at turn ${index + 1}`).toBe(
-                updates(index - 1) + (changed ? 1 : 0),
-              );
             }
           }
           expect(JSON.stringify(requests[1]?.input)).not.toContain(

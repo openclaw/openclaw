@@ -520,6 +520,13 @@ export async function syncCanonicalGitHubIdentity(
 ) {
   return unwrap(await write("userProfiles.syncGitHub", input, options));
 }
+export async function createCanonicalUserProfile(
+  displayName: string,
+  options: ProfileWriteOptions,
+) {
+  return unwrap(await write("userProfiles.create", { displayName }, options));
+}
+
 export async function ensureCanonicalGatewayOwnerProfile(
   displayName: string | null | (() => Promise<string | null>),
   options: ProfileWriteOptions = {},

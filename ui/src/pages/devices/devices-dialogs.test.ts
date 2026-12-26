@@ -1,12 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
 import { t } from "../../i18n/index.ts";
 import { createInitialDevicesState } from "../../lib/nodes/page-operations.ts";
 import * as toast from "../../lib/toast.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createDevicesDialogs, type DevicesDialogHost } from "./devices-dialogs.ts";
 
 vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
@@ -45,10 +46,7 @@ async function openAlias(host: DevicesDialogHost) {
 
 beforeEach(() => void vi.mocked(showInputDialog).mockReset().mockResolvedValue(null));
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("Devices dialogs editAlias", () => {
   it("reports an editor opening failure without starting a page operation", async () => {

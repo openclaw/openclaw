@@ -9,15 +9,13 @@ read_when:
 
 # Storage locations
 
-A storage location names a destination for OpenClaw artifacts. Core storage owns
-location identity, encryption, and health checks. Providers transfer objects, and
-each consumer decides what to store and retain. Configuring a location does not
-schedule a backup or move existing data.
+A storage location is a named destination for OpenClaw files such as backups, with
+its own encryption setting. Adding one does not schedule a backup or move existing
+data.
 
-The built-in `filesystem` provider supports an existing directory, including an
-external disk or a mounted network filesystem. Additional providers come from
-plugins. Referencing a bundled provider in config enables its owner plugin through
-the normal plugin policy; an explicit disable still applies.
+The built-in `filesystem` provider uses an existing directory, including an external
+disk or a mounted network filesystem. Plugins add other providers. Using a bundled
+provider in config enables its plugin, unless you disabled that plugin.
 
 For Cloudflare R2 object storage, follow the
 [Cloudflare plugin setup](/plugins/cloudflare) to create a bucket, configure
@@ -61,9 +59,8 @@ openclaw storage list --json
 ```
 
 Initialization writes `openclaw-storage.json` at the location root. Running `init`
-again with the same encryption settings and passphrase is safe. Runtime operations
-never create this marker: an empty mountpoint must not silently become storage on
-the system disk.
+again with the same encryption settings and passphrase is safe. Only `init` creates
+this file, so an unmounted disk does not silently become storage on the system disk.
 
 ## Configuration reference
 
@@ -87,20 +84,16 @@ Provider settings must be finite, bounded JSON: at most 32 nesting levels, 4,096
 values, 512 keys per object, string lengths of 65,536, and 256 KiB when serialized.
 Secret-bearing settings, including `accessKeyId`, `secretAccessKey`, and nested
 credentials, must use valid SecretRefs. Provider-specific validation can impose
-additional constraints. SecretRefs remain references until the provider requests
-their values through the core secret resolver.
+additional constraints.
 
 ## Choose encryption deliberately
 
-With a passphrase, core storage encrypts object streams before the provider receives
-them and decrypts them when read. The `OCSTOR1` format uses scrypt to derive a master
-key and authenticated AES-256-GCM segments with a separate key for every object.
-An incorrect passphrase produces `wrong-key` and refuses access. Changing the
-configured passphrase does not re-encrypt existing data.
+With a passphrase, OpenClaw encrypts files before the provider receives them, using
+AES-256-GCM with a key derived by scrypt. A wrong passphrase gives `wrong-key` and no
+access. Changing the passphrase does not re-encrypt existing data.
 
 Keep both the passphrase and the location marker. Losing either can make encrypted
-objects unreadable. Object names and the initialization marker remain visible to
-the storage provider; encryption protects object contents.
+objects unreadable. The storage provider can still see object names and the marker.
 
 Set `encryption: "none"` only as an explicit operator choice, such as a destination
 already protected by disk encryption. **Backups can contain credentials.** Without
@@ -112,37 +105,29 @@ Backups use `backups/<namespace>/` within a location. The namespace defaults to
 the sanitized hostname; use `--namespace <name>` to choose a stable, distinct
 name for each installation sharing the destination.
 
-The first upload creates an `owner.json` claim containing the installation's
-durable Gateway device ID, hostname, and claim time. It uses the same location
-encryption settings as the archives. Backup creation checks the claim before
-archiving and again before retention. A different device ID refuses the backup
-and records a failed attempt, preventing a hostname collision from sharing
-retention. Retention never deletes the claim.
+The first upload claims the namespace for that installation. A backup from a different
+installation is refused and recorded as a failed attempt, so two hosts with the same
+name do not delete each other's backups.
 
-Pass `--claim-namespace` to `backup create --to <location>` to deliberately take
-over a namespace, for example after moving to new hardware. `backup enable --to`
-also accepts the flag and stores it in the scheduled command only when explicitly
-passed; those scheduled runs can then replace another installation's claim.
-Prefer a separate namespace when both installations will continue running.
+To take over a namespace, for example after a move to new hardware, pass
+`--claim-namespace` to `backup create --to <location>`. `backup enable --to` also
+accepts the flag. Its scheduled runs can then replace another installation's claim, so
+use a separate namespace when both installations keep running.
 
-Recovery remains read-only: `backup list`, `backup verify`, and `backup restore`
-with `--from <location>` do not require or change the claim. Listing without
-`--namespace` also shows available namespaces and their claim hostnames. A
-restored installation carries its original device identity and can continue its
-namespace. A cloned copy running concurrently shares that identity and must use
-its own `--namespace` to avoid sharing retention.
+`backup list`, `backup verify`, and `backup restore` with `--from <location>` never
+change the claim. `backup list` without `--namespace` also shows the available
+namespaces and their hosts.
 
-Backup status and Doctor preserve the newest attempt and newest successful result
-for every backup kind and target alongside the newest 200 global attempts. A busy
-job cannot hide an infrequent destination's last result. See
-[Backups](/install/backups#copy-backups-offsite) and the
-[Backup CLI](/cli/backup#recorded-runs-and-freshness) for commands and status details.
+A restored installation keeps its identity and continues its namespace. A cloned copy
+has the same identity, so give it its own `--namespace` if both run at the same time.
+
+See [Backups](/install/backups#copy-backups-offsite) and the
+[Backup CLI](/cli/backup#recorded-runs-and-freshness).
 
 ## Diagnose a location
 
 `openclaw storage list` checks configured locations. `openclaw storage test <name>`
-also writes a temporary `.openclaw-probe-<uuid>` object at the location root, reads and verifies it, then
-deletes it. Every storage command supports `--json`; see the
+also writes, reads, and deletes a temporary `.openclaw-probe-<uuid>` file there. Every storage command supports `--json`; see the
 [CLI reference](/cli/storage).
 
 | State           | Next step                                                                                                                               |
@@ -153,9 +138,13 @@ deletes it. Every storage command supports `--json`; see the
 | `wrong-key`     | Restore the original passphrase or correct the SecretRef. Do not replace the marker to hide the mismatch.                               |
 | `error`         | Read the returned message and correct provider settings, permissions, or the reported backend failure.                                  |
 
-Gateway clients can list configured locations with `storage.locations.list` without
-storage I/O, and request a health check with `storage.locations.probe { name }`.
-Both require operator read scope. Initialization remains an explicit CLI operation.
+Gateway clients can list locations with `storage.locations.list` and check one with
+`storage.locations.probe { name }`. Both require operator read scope. Only the CLI can
+initialize a location.
 
-See [Configuration reference](/gateway/configuration-reference) for other config
-domains and [Secrets](/gateway/secrets) for secret provider setup.
+## Related
+
+- [Backups](/install/backups)
+- [Storage CLI](/cli/storage)
+- [Configuration reference](/gateway/configuration-reference)
+- [Secrets](/gateway/secrets)

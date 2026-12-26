@@ -6,9 +6,7 @@ read_when:
   - Working on mitigations for T-PERSIST-001, T-PERSIST-002, T-PERSIST-003
 ---
 
-Threats in the persistence tactic (AML.TA0006) of the [MITRE ATLAS](https://atlas.mitre.org/) framework. Each entry lists the ATLAS technique, attack vector, affected components, current mitigations, residual risk, and recommendations.
-
-The trust boundaries and data flows these threats cross are defined in the [threat model index](/security/THREAT-MODEL-ATLAS), which also holds the risk matrix, the recommendations summary, and the ATLAS technique mapping.
+Threats in the persistence tactic (AML.TA0006) of [MITRE ATLAS](https://atlas.mitre.org/). The [threat model index](/security/THREAT-MODEL-ATLAS) has the trust boundaries, risk matrix, and recommendations.
 
 ## T-PERSIST-001: Malicious skill installation
 

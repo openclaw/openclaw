@@ -56,16 +56,17 @@ function parseOneByteRange(value: string, size: number): ByteSlice | "invalid" |
 
 export function resolveByteResponse(params: {
   file: Pick<FileIdentity, "size">;
-  validators?: ReturnType<typeof createImmutableFileValidators>;
+  validators?: { etag: string; mtimeMs?: number };
   nowMs?: number;
   method?: string;
   request?: Pick<IncomingMessage, "headers" | "headersDistinct">;
 }) {
   const etag = params.validators?.etag;
   const originatedAtMs = params.nowMs ?? Date.now();
-  const lastModifiedMs = params.validators
-    ? Math.floor(Math.min(params.validators.mtimeMs, originatedAtMs) / 1_000) * 1_000
-    : undefined;
+  const lastModifiedMs =
+    params.validators?.mtimeMs !== undefined
+      ? Math.floor(Math.min(params.validators.mtimeMs, originatedAtMs) / 1_000) * 1_000
+      : undefined;
   const lastModified =
     lastModifiedMs === undefined ? undefined : new Date(lastModifiedMs).toUTCString();
   const headers = params.request?.headers;

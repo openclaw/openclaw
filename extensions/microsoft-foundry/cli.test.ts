@@ -34,7 +34,6 @@ describe("azLoginDeviceCodeWithOptions", () => {
           stdout: "🚀",
           stderr: "😊",
           code: 1,
-          noOutputTimedOut: false,
         });
       },
     );
@@ -57,7 +56,7 @@ describe("azLoginDeviceCodeWithOptions", () => {
 
   it("allows post-auth work after the 15-minute device-code lifetime", async () => {
     runUtf8CommandWithTimeoutMock.mockResolvedValueOnce(
-      commandResult({ code: 124, killed: true, termination: "timeout", noOutputTimedOut: false }),
+      commandResult({ code: 124, killed: true, termination: "timeout" }),
     );
 
     const err = await azLoginDeviceCodeWithOptions({}).catch((e: unknown) => e);

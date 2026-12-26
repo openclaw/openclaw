@@ -114,7 +114,11 @@ function readP95(
         { name: "supersedesEntryId", path: "$.supersedesEntryId" },
       ]).as("payload_fields"),
     );
-  if (params.sessionIds) {
+  if (params.sample !== undefined && params.sessionIds?.length === 1) {
+    // A single window has a fixed update time. Equality lets SQLite seek it
+    // and walk the event index backwards without sorting the whole transcript.
+    candidates = candidates.where("w.session_id", "=", sqliteStringSet(params.sessionIds));
+  } else if (params.sessionIds) {
     const sessionIds = params.sessionIds;
     candidates = candidates.where((eb) =>
       eb(

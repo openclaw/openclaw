@@ -1,3 +1,4 @@
+import type { SkillsWorkshopListResult } from "@openclaw/gateway-protocol";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { pathForRoute, type RouteId } from "../app-route-paths.ts";
@@ -10,6 +11,7 @@ import {
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
+import { selectAgentFileWorkspace } from "./agent-file-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   createNativeEmbedLayoutMethodResponses,
@@ -182,6 +184,69 @@ suite.define(() => {
       );
     });
   }
+
+  it("lists the chosen agent's learned skills in embedded Skill workshop", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true, serviceWorkers: "block" },
+      async ({ page }) => {
+        await installNativeEmbed(page, { platform: "ios", formFactor: "phone" });
+        const learned = (agentId: string): SkillsWorkshopListResult => ({
+          agentId,
+          mode: "auto",
+          root: `/tmp/synthetic-workshop/${agentId}`,
+          skills: [
+            {
+              name: `${agentId}-checklist`,
+              description: "Synthetic learned skill",
+              files: ["SKILL.md"],
+              sizeBytes: 30,
+              updatedAtMs: Date.now(),
+              useCount: 1,
+            },
+          ],
+          archived: [],
+          drafts: [],
+        });
+        await installMockGateway(page, {
+          operatorScopes: ["operator.admin", "operator.read"],
+          featureMethods: [
+            ...defaultControlUiFeatureMethods,
+            "skills.workshop.list",
+            "skills.workshop.changes",
+          ],
+          methodResponses: {
+            "agents.list": {
+              agents: [
+                { id: "main", name: "Main" },
+                { id: "research", name: "Research" },
+              ],
+              defaultId: "main",
+              mainKey: "main",
+              scope: "agent",
+            },
+            "skills.workshop.list": {
+              cases: ["main", "research"].map((agentId) => ({
+                match: { agentId },
+                response: learned(agentId),
+              })),
+            },
+            "skills.workshop.changes": { changes: [] },
+          },
+        });
+        await page.goto(new URL(pathForRoute("skill-workshop"), suite.server.baseUrl).toString());
+        const skills = page.locator(".sw-row__name");
+        await expect.poll(() => skills.allTextContents()).toEqual(["main-checklist"]);
+        await selectAgentFileWorkspace(page, "Research");
+        await expect.poll(() => skills.allTextContents()).toEqual(["research-checklist"]);
+
+        await evaluateControlUiContext(page, (context) => context.navigate("agents"));
+        await waitForControlUiRoute(page, { routeId: "agents" });
+        await expect
+          .poll(() => page.locator(".settings-sidebar__agent .agent-select__label").textContent())
+          .toBe("Main");
+      },
+    );
+  });
 
   it("keeps embedded Back and settings navigation usable while offline", async () => {
     await suite.withPage(

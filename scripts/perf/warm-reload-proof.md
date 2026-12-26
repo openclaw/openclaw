@@ -509,7 +509,7 @@ post-window readiness reads do not supply paint metrics. `harness` and
 Without `--paint-holding`, the Team benchmark retains its legacy reset-document
 navigation; that mode does not establish real-old-page timing.
 
-See the [fixed-build calibration](warm-reload-harness-calibration.md) for the
+See the [fixed-build calibration](https://github.com/openclaw/openclaw/blob/20bc9c662bd459bf2dd2bcf93cd79886fd480bff/scripts/perf/warm-reload-harness-calibration.md) for the
 eight-pair A/A-adjusted probe comparisons, reload ordinals, trace clocks and
 twelve-reload steady baselines.
 

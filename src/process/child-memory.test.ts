@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import {
+  type HostExecMemoryUsage,
   getHostExecMemoryBudget,
   readCgroupMemoryUsage,
   watchHostExecMemory,
@@ -298,6 +299,116 @@ it.each(["ENOENT", "ESRCH"])(
   },
 );
 
+it.each([
+  "before rollup",
+  "before task discovery",
+  "after task enumeration",
+  "during an empty children read",
+  "between status and rollup when reaped",
+])("does not stop a command for a child that exits %s", async (exit) => {
+  const files: Record<string, string> = {
+    "/proc/100/status": "VmRSS: 80 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 80 kB\n",
+    "/proc/100/task/100/children": "200",
+    "/proc/200/status": "VmRSS: 96 kB\n",
+    "/proc/200/smaps_rollup": "rollup\nPss: 64 kB\n",
+    "/proc/200/task/200/children": "",
+  };
+  const gone = Object.assign(new Error("gone"), { code: "ENOENT" });
+  let reaped = false;
+  const depart = () => {
+    delete files["/proc/200/smaps_rollup"];
+    if (exit === "before rollup" || exit === "during an empty children read") {
+      files["/proc/200/status"] = "State: Z (zombie)\n";
+    } else {
+      reaped = true;
+      delete files["/proc/200/status"];
+      delete files["/proc/200/task/200/children"];
+    }
+  };
+  mockFiles(
+    files,
+    (file) => {
+      if (
+        (file === "/proc/200/smaps_rollup" &&
+          (exit === "before rollup" || exit === "between status and rollup when reaped")) ||
+        (file === "/proc/200/task/200/children" && exit === "during an empty children read")
+      ) {
+        depart();
+      }
+    },
+    exit === "before rollup" ? "ESRCH" : "ENOENT",
+  );
+  procfs.readdir.mockImplementation(async (dir) => {
+    if (dir === "/proc/100/task") {
+      return ["100"];
+    }
+    if (exit === "before task discovery" || reaped) {
+      throw gone;
+    }
+    if (exit === "after task enumeration") {
+      depart();
+    }
+    return ["200"];
+  });
+  const { onLimit, onDiagnostic } = watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(onLimit).not.toHaveBeenCalled();
+  expect(onDiagnostic).not.toHaveBeenCalled();
+  if (exit === "before rollup" || exit === "between status and rollup when reaped") {
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/smaps_rollup");
+  } else if (exit === "before task discovery") {
+    expect(procfs.readdir).toHaveBeenCalledWith("/proc/200/task");
+  } else {
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/task/200/children");
+  }
+
+  files["/proc/100/task/100/children"] = "";
+  files["/proc/100/smaps_rollup"] = "rollup\nPss: 144 kB\n";
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(onLimit).toHaveBeenCalledOnce();
+});
+
+it.each(["zombie", "live"])(
+  "uses current status for a %s child without rollup support",
+  async (state) => {
+    const files = {
+      "/proc/100/status": "VmRSS: 80 kB\n",
+      "/proc/100/task/100/children": "200",
+      "/proc/200/status": "VmRSS: 96 kB\n",
+      "/proc/200/task/200/children": "",
+    };
+    mockFiles(files, (file) => {
+      if (file === "/proc/200/smaps_rollup" && state === "zombie") {
+        files["/proc/200/status"] = "State: Z (zombie)\n";
+      }
+    });
+    procfs.readdir.mockImplementation(async (dir) =>
+      dir === "/proc/100/task" ? ["100"] : ["200"],
+    );
+    const { onLimit, onDiagnostic } = watch();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/smaps_rollup");
+    expect(onLimit).toHaveBeenCalledTimes(state === "live" ? 1 : 0);
+    if (state === "zombie") {
+      expect(onDiagnostic).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("still charges a live command when its last listed worker thread disappears", async () => {
+  mockFiles({
+    "/proc/100/status": "VmRSS: 144 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 144 kB\n",
+    "/proc/100/task/100/children": "",
+  });
+  procfs.readdir.mockResolvedValueOnce(["100", "101"]).mockResolvedValue(["100"]);
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(procfs.readFile).toHaveBeenCalledWith("/proc/100/task/101/children");
+  expect(onLimit).toHaveBeenCalledOnce();
+});
+
 it("deduplicates overlapping roots and shares procfs reads without scanning unrelated processes", async () => {
   const files = {
     "/proc/100/status": "VmRSS:\t16 kB\n",
@@ -433,6 +544,48 @@ it.each(["half the budget", "new descendants"])(
   },
 );
 
+it("shares a single timer across a burst of new watches and their quiet samples", async () => {
+  const readUsage = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try {
+    for (let i = 0; i < 32; i++) {
+      stops.push(watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() }));
+    }
+    expect(timer).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1000);
+    await Promise.all(readUsage.mock.results.map(({ value }) => value));
+    expect(readUsage).toHaveBeenCalledTimes(32);
+    expect(timer).toHaveBeenCalledTimes(2);
+    stops.splice(0).forEach((stop) => stop());
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+it("advances a quiet timer for a new watch and restores it when that watch stops", async () => {
+  const quiet = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const peer = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const add = (readUsage: typeof quiet) => {
+    const stop = watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() });
+    stops.push(stop);
+    return stop;
+  };
+  add(quiet);
+  await vi.advanceTimersByTimeAsync(1000);
+  add(peer);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(peer).toHaveBeenCalledOnce();
+  expect(quiet).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(2500);
+  add(peer)();
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(quiet).toHaveBeenCalledOnce();
+  expect(peer).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(quiet).toHaveBeenCalledTimes(2);
+});
+
 it("retries failed samples and cancels pending reads without retaining callbacks", async () => {
   const blocked = createDeferred<string>();
   const denied = Object.assign(new Error("denied"), { code: "EACCES" });
@@ -468,3 +621,59 @@ it("keeps a stalled tree from blocking a peer's aggregate enforcement", async ()
   blocked.resolve("VmRSS:\t16 kB\n");
   await vi.advanceTimersByTimeAsync(0);
 });
+
+it.each(["larger", "smaller", "failed", "stalled", "stopped", "outweighed"] as const)(
+  "ranks a late confirmed peer against a pending tree (%s)",
+  async (outcome) => {
+    const rollup = createDeferred<string>();
+    const peer = createDeferred<HostExecMemoryUsage>();
+    const nextPeer = createDeferred<HostExecMemoryUsage>();
+    procfs.readdir.mockResolvedValue(["1"]);
+    procfs.readFile.mockImplementation(async (file) => {
+      if (file.endsWith("/children")) {
+        return file.startsWith("/proc/100/") ? "101 102" : "";
+      }
+      if (file.endsWith("/status")) {
+        return "VmRSS: 60 kB\n";
+      }
+      return rollup.promise;
+    });
+    const tree = watch();
+    const onLimit = vi.fn();
+    stops.push(
+      watchHostExecMemory({
+        readUsage: vi.fn(() => nextPeer.promise).mockReturnValueOnce(peer.promise),
+        onLimit,
+        onDiagnostic: vi.fn(),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/100/smaps_rollup");
+    peer.resolve({ memoryBytes: (outcome === "outweighed" ? 200 : 140) * 1024, swapBytes: 0 });
+    await vi.advanceTimersByTimeAsync(1);
+    if (outcome === "outweighed") {
+      expect(onLimit).toHaveBeenCalledOnce();
+      expect(tree.onLimit).not.toHaveBeenCalled();
+      return;
+    }
+    expect(onLimit).not.toHaveBeenCalled();
+    expect(tree.onLimit).not.toHaveBeenCalled();
+
+    if (outcome === "failed") {
+      procfs.readFile.mockRejectedValue(new Error("unavailable"));
+      rollup.reject(new Error("unavailable"));
+    } else if (outcome === "stopped") {
+      tree.stop();
+    } else if (outcome === "stalled") {
+      await vi.advanceTimersByTimeAsync(1000);
+    } else {
+      rollup.resolve(`Rss: 60 kB\nPss: ${outcome === "larger" ? 60 : 30} kB\n`);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(
+      procfs.readFile.mock.calls.filter(([path]) => path === "/proc/100/smaps_rollup"),
+    ).toHaveLength(1);
+    expect(tree.onLimit).toHaveBeenCalledTimes(outcome === "larger" ? 1 : 0);
+    expect(onLimit).toHaveBeenCalledTimes(outcome === "larger" ? 0 : 1);
+  },
+);

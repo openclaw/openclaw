@@ -1,12 +1,10 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { runAbortableTimeout } from "./with-timeout.js";
 
 describe("runAbortableTimeout", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("names the operation pending when the deadline fires", async () => {
     vi.useFakeTimers();

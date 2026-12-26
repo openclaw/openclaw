@@ -32,6 +32,14 @@ type BedrockEmbeddingClient = {
 
 export const DEFAULT_BEDROCK_EMBEDDING_MODEL = "amazon.titan-embed-text-v2:0";
 
+export function normalizeBedrockEmbeddingModel(model: string): string {
+  return normalizeEmbeddingModelWithPrefixes({
+    model,
+    defaultModel: DEFAULT_BEDROCK_EMBEDDING_MODEL,
+    prefixes: ["bedrock/", "amazon-bedrock/", "aws/"],
+  });
+}
+
 function inferFamily(modelId: string): BedrockEmbeddingFamily {
   const id = normalizeLowercaseStringOrEmpty(stripInferenceProfilePrefix(modelId));
   if (id.startsWith("amazon.titan-embed-text-v2")) {
@@ -177,6 +185,9 @@ export async function createBedrockEmbeddingProvider(
     provider: {
       id: "bedrock",
       model: client.model,
+      // Unknown custom models may ignore the requested width. Only publish
+      // a width we can verify against a registered model contract.
+      dimensions: spec ? client.dimensions : undefined,
       maxInputTokens: spec?.maxTokens,
       embed: async (input, optionsValue) => {
         const text = typeof input === "string" ? input : input.text;
@@ -195,11 +206,7 @@ function resolveBedrockEmbeddingClient(
   options: MemoryEmbeddingProviderCreateOptions,
   BedrockRuntimeClient: AwsSdk["BedrockRuntimeClient"],
 ): BedrockEmbeddingClient {
-  const model = normalizeEmbeddingModelWithPrefixes({
-    model: options.model,
-    defaultModel: DEFAULT_BEDROCK_EMBEDDING_MODEL,
-    prefixes: ["bedrock/", "amazon-bedrock/", "aws/"],
-  });
+  const model = normalizeBedrockEmbeddingModel(options.model);
   const spec = resolveBedrockEmbeddingSpec(model);
   const providerConfig = options.config.models?.providers?.["amazon-bedrock"];
   let endpoint =
@@ -245,10 +252,12 @@ function resolveBedrockEmbeddingClient(
 
   let dimensions: number | undefined;
   if (options.dimensions != null) {
+    // Known fixed-width models omit the dimension on the wire. Reject a mismatch
+    // before a cache can be keyed by a length the model never returns.
     const validDims =
       spec?.family === "cohere-v4" && spec.validDims
         ? [...spec.validDims, 384, 768].toSorted((a, b) => a - b)
-        : spec?.validDims;
+        : (spec?.validDims ?? (spec ? [spec.dims] : undefined));
     if (validDims && !validDims.includes(options.dimensions)) {
       throw new Error(
         `Invalid dimensions ${options.dimensions} for ${model}. Valid values: ${validDims.join(", ")}`,

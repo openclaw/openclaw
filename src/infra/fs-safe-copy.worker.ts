@@ -22,9 +22,12 @@ import type {
   FsSafeExecCommand,
   FsSafeStoreCommand,
   FsSafeProvisionCopy,
+  FsSafeSessionMemoryCommand,
+  FsSafeWorkspaceObservationCommand,
   ProvisionCopyDetails,
 } from "./fs-safe-copy-worker-contract.js";
 import { normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
+import type { SavedOutputRequest } from "./saved-output-files.js";
 import type { ScratchTreeRequest } from "./scratch-cleanup-tree.js";
 import { encodeNativeWorkerFailure } from "./worker-native-error.js";
 
@@ -132,12 +135,22 @@ if (parentPort) {
     | FsSafeStoreCommand
     | FsSafeBundledIdentityCommand
     | FsSafeExecCommand
+    | FsSafeSessionMemoryCommand
     | FsSafeCanonicalPathsCommand
+    | FsSafeWorkspaceObservationCommand
     | ScratchTreeRequest
+    | SavedOutputRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "probe-workspace-file":
+        case "inspect-workspace-directory": {
+          const { observeWorkspacePath } = await import("./workspace-file-observation.js");
+          return await control.runNativeSection(() =>
+            withWorkerFsSafeNativeMode(command.nativeMode, () => observeWorkspacePath(command)),
+          );
+        }
         case "bundled-plugin-identity":
           return await control.runNativeSection(async () => {
             const { captureBundledPluginRuntimeIdentity } =
@@ -173,10 +186,18 @@ if (parentPort) {
               prepareExecScratchDirectory(command.workspaceDir, {
                 preferredDir: command.preferredDir,
                 stateDir: command.stateDir,
+                allowMissingWorkspace: command.allowMissingWorkspace,
               }),
             );
             return { type: "exec-scratch", directory };
           });
+        case "publish-session-memory-note": {
+          const { writeSessionMemoryNote } = await import("./session-memory-note-filesystem.js");
+          return await withWorkerFsSafeNativeMode(command.nativeMode, async () => ({
+            type: "publish-session-memory-note",
+            path: await writeSessionMemoryNote(command, control.throwIfCancelled),
+          }));
+        }
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");
@@ -193,6 +214,12 @@ if (parentPort) {
               progress = next;
               checkpoint();
             }),
+          );
+        }
+        case "saved-output": {
+          const { runSavedOutputRequest } = await import("./saved-output-files.js");
+          return await control.runNativeSection(() =>
+            runSavedOutputRequest(command, control.throwIfCancelled),
           );
         }
         case "create-host-file-exclusive":

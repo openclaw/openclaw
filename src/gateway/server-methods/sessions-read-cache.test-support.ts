@@ -138,7 +138,7 @@ export function requestContext(config: OpenClawConfig): GatewayRequestContext {
     getSessionEventSubscriberConnIds: () => new Set(),
     forgetConnectionAncestors: vi.fn(),
     loadGatewayModelCatalog: async () => [],
-    logGateway: { debug: vi.fn() },
+    logGateway: { debug: vi.fn(), isEnabled: () => false },
   } as unknown as GatewayRequestContext;
 }
 

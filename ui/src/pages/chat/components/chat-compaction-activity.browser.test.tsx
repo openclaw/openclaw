@@ -45,7 +45,13 @@ it("keeps idle compaction visible with tools hidden and preserves its disclosure
   expect(view.container.querySelector(".chat-compaction-activity")).toBe(row);
   expect(row.open).toBe(true);
   expect(row.textContent).toContain("Compacted context");
-  await expect.poll(() => row.textContent).toContain("saved 60k tokens (75%)");
+  await expect
+    .poll(() => row.querySelector(".chat-tool-kv"), {
+      message: "Expected compaction details to mount in the original disclosure",
+      timeout: 30_000,
+    })
+    .not.toBeNull();
+  expect(row.textContent).toContain("saved 60k tokens (75%)");
   expect(row.textContent).toContain("Duration: 2.5s");
   expect(view.container.querySelector(".chat-divider")).toBeNull();
 });

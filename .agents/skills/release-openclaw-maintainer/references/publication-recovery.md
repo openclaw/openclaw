@@ -91,7 +91,7 @@ Classify a failure before changing Git state:
   and select an explicit reviewed exact Q through a new admission and
   successful parent. Missing contracts need a deliberate Q repair or candidate
   backport, not a moving-main fallback. Follow the
-  [frozen-C recovery procedure](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate);
+  [frozen-C recovery procedure](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate);
   never edit the old request or relabel a failed FRV.
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
@@ -171,7 +171,7 @@ beta floor. Inspect that existing run before resuming; do not dispatch another
 sync merely because the parent's wait expired.
 
 Publication recovery keeps the original candidate and tag. For pre-publication
-tag changes, follow the [release policy](../../../../docs/reference/RELEASING.md#version-naming).
+tag changes, follow the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
 Routine release authority does not authorize destructive tag rewrites; an
 exceptional operator request must name its exact scope. Mac-only packaging
 recovery keeps the original tag and follows

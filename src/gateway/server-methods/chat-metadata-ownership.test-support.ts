@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { assert, expect, it, type Mock } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -75,17 +75,15 @@ export function registerMetadataRevocationCases(create: () => PersonalMetadataFi
       { client, clients, authProfileId, config, metadata, readChatMetadata, request },
       loss,
     ) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const abort = new AbortController();
       readChatMetadata.mockImplementationOnce(async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return metadata;
       });
       const pending = request({ agentId: "main", authProfileId }, { signal: abort.signal });
       try {
-        await Promise.race([entered.promise, pending]);
+        await Promise.race([gate.entered, pending]);
         expect(readChatMetadata).toHaveBeenCalledOnce();
         if (loss === "disconnect") {
           clients.delete(client);
@@ -95,7 +93,7 @@ export function registerMetadataRevocationCases(create: () => PersonalMetadataFi
           abort.abort();
         }
       } finally {
-        release.resolve();
+        gate.release();
         await pending;
       }
       return pending;

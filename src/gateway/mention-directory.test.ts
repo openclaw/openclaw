@@ -21,6 +21,7 @@ import {
   mentionRoles,
 } from "./mention-inbox.test-support.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { soloClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
@@ -278,10 +279,7 @@ it("propagates a response exception once after directory preparation fails", () 
       .mockRejectedValueOnce(new Error("synthetic directory failure"));
     const responseError = new Error("synthetic response failure");
     const onResponse = vi.fn<GatewayRequestHandlerOptions["respond"]>((ok, _payload, error) => {
-      expect({ ok, error }).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE", retryable: true },
-      });
+      expectRpcFailure({ ok, error }, { code: "UNAVAILABLE", retryable: true });
       throw responseError;
     });
     try {
@@ -481,10 +479,7 @@ it("applies creation and current visibility policy without accepting unavailable
   withInbox(async (f) => {
     const list = (params: Record<string, unknown>) =>
       f.call("users.mentionable", params, f.aliceClient);
-    expect(await list({ agentId: "main" })).toMatchObject({
-      ok: true,
-      payload: { truncated: false },
-    });
+    expectRpcSuccess(await list({ agentId: "main" }), { truncated: false });
     expectUsers(await list({ agentId: "main", visibility: "draft" }), []);
     expect(await list({ agentId: "missing" })).toMatchObject({ ok: false });
     const session = { sessionKey: SESSION_KEY };

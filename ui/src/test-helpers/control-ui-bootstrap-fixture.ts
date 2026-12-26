@@ -20,6 +20,7 @@ type BootstrapFixtureScenario = Pick<
   | "cliAgentsEnabled"
   | "pluginAssetsRequireAuth"
   | "openclawIdEnabled"
+  | "audioRecordingsEnabled"
 > & {
   bootstrapPreferences?: ControlUiBootstrapConfig["preferences"];
   methodResponses: Record<string, unknown>;
@@ -35,6 +36,7 @@ export function buildControlUiMockBootstrapConfig(
     preferences: normalizedScenario.bootstrapPreferences,
     pluginAssetsRequireAuth: normalizedScenario.pluginAssetsRequireAuth,
     openclawIdEnabled: normalizedScenario.openclawIdEnabled,
+    audioRecordingsEnabled: normalizedScenario.audioRecordingsEnabled,
     pluginFrameGrants: (normalizedScenario.pluginAssetsRequireAuth
       ? (nativeCatalog?.plugins ?? [])
       : []

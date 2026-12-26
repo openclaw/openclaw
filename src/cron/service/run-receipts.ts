@@ -14,6 +14,7 @@ export function createCronReceiptExecutionIdentity(
   state: CronServiceState,
   receipt: CronRunReceiptHandle,
   context: OpenClawStateWorkerContext,
+  preserveBinding = false,
 ): CronExecutionIdentityAdmission {
   const { jobId, receiptId } = receipt;
   let executionBinding: Promise<void> | undefined;
@@ -29,6 +30,9 @@ export function createCronReceiptExecutionIdentity(
           const binding = parseExecutionIdentityAdmissionToken(token);
           if (binding.runId !== admitted.operationalRunInstance.runId) {
             throw new Error("Cron execution identity does not match its admitted run");
+          }
+          if (preserveBinding) {
+            return;
           }
           const retained = await runOpenClawStateWorkerOperation(context, (scope) =>
             scope.execute({
@@ -66,6 +70,7 @@ export function markServiceCronJobActive(
       ? toAgentStoreSessionKey({ agentId: runReceipt.agentId, requestKey: sessionKey })
       : undefined,
     stateIdentityKey: context.admission.identity.key,
+    storeKey: runReceipt.storeKey,
     preserveAcrossGenerationAdvance: !runsDetachedFromMainSession(job),
   });
   return marker;

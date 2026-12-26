@@ -282,6 +282,19 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
     }
   }
 }
+.template-plugin-preview {
+  & .oc-dialog__header {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+  }
+  & .oc-dialog__description {
+    margin-inline-start: 44px;
+  }
+  & .oc-dialog__title,
+  & .oc-dialog__body {
+    overflow-wrap: anywhere;
+  }
+}
 .template-automation-message {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -597,17 +610,6 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
 
 .agents-home__explore .plugin-catalog-section__header {
   min-height: 28px;
-}
-
-.agents-home__template-error {
-  position: relative;
-  z-index: 2;
-  margin: 0 0 0 54px;
-  overflow-wrap: anywhere;
-  color: var(--danger);
-  font-size: 13px;
-  line-height: 1.4;
-  pointer-events: none;
 }
 
 .agents-home__template-empty {

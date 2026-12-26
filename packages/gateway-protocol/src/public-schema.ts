@@ -128,6 +128,8 @@ export {
   NodePairApproveParamsSchema,
   NodePairRejectParamsSchema,
   NodePairRemoveParamsSchema,
+  NodeUpdateParamsSchema,
+  NodeUpdateStatusSchema,
   NodeListParamsSchema,
   NodePluginToolDescriptorSchema,
   NodePluginToolsUpdateParamsSchema,

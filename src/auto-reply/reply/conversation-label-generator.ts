@@ -5,6 +5,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
@@ -217,8 +218,11 @@ async function runLabelAttempts(
       if (label) {
         return label;
       }
-    } catch {
+    } catch (error) {
       assertCurrent();
+      if (error instanceof AgentHarnessModelRequestPolicyError) {
+        throw error;
+      }
       failures.push(attempt.phase);
       if (!failureWarnings.peek(modelRef)) {
         failureWarnings.check(modelRef);
