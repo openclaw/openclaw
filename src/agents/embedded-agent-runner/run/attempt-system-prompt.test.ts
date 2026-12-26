@@ -1257,6 +1257,28 @@ describe("embedded session prompt delivery", () => {
     expect(guidance).not.toMatch(/message\(action=|target required|final=true|user gets nothing/);
   });
 
+  it("offers reminders only on a message typed in a chat window", async () => {
+    const offer = "offer reminders in one multiSelect";
+    const turnText = async (
+      attemptOverrides: Partial<EmbeddedRunAttemptParams>,
+      additionalToolNames = ["ask_user", "automations"],
+    ) => {
+      const { prepared } = await preparePermissionPrompt({
+        additionalToolNames,
+        attemptOverrides: { messageChannel: "webchat", ...attemptOverrides },
+      });
+      return (prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text).join("\n");
+    };
+    const typed = { currentInboundContext: { text: "context", typedInChatWindow: true as const } };
+    expect(await turnText(typed)).toContain(offer);
+    expect(await turnText({ currentInboundContext: { text: "context" } })).not.toContain(offer);
+    expect(await turnText(typed, ["ask_user"])).not.toContain(offer);
+    expect(await turnText({ ...typed, messageChannel: "telegram" })).not.toContain(offer);
+    expect(
+      await turnText({ ...typed, sessionKey: "agent:main:dashboard:incognito-private" }),
+    ).not.toContain(offer);
+  });
+
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {
     const shared = {
       config: { messages: { groupChat: { visibleReplies: "message_tool" as const } } },

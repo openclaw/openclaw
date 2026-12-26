@@ -137,6 +137,7 @@ export type CurrentInboundPromptContext = {
   resumableText?: string;
   promptJoiner?: "\n\n" | "\n" | " ";
   injectedGoalContexts?: string[];
+  typedInChatWindow?: true;
 };
 
 export type SteeringInboundContext = CurrentInboundPromptContext & {

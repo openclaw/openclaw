@@ -658,6 +658,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             ...(resumableRoomEventContext ? { resumableText: resumableRoomEventContext } : {}),
             promptJoiner: inboundUserContextPromptJoiner,
             ...(activeGoalContext ? { injectedGoalContexts: [activeGoalContext] } : {}),
+            ...(ctx.SourceModality === "text" ? { typedInChatWindow: true as const } : {}),
           }
         : undefined;
     if (currentInboundContext && groupParticipation && optionalBotRequest) {

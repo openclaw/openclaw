@@ -26,7 +26,6 @@ import {
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
-import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { listDeliverableMessageChannels } from "../utils/message-channel.js";
 import type { BootstrapMode } from "./bootstrap-mode.js";
 import { buildBootstrapSystemPromptSection } from "./bootstrap-prompt.js";
@@ -293,11 +292,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   const restartCommandsEnabled = params.restartCommandsEnabled !== false;
   const messageToolAvailable = availableTools.has("message");
   const hasAutomations = availableTools.has(AUTOMATIONS_TOOL_NAME);
-  const canOfferReminders =
-    isOpenClawMainPromptSurface(promptSurface) &&
-    hasAutomations &&
-    availableTools.has("ask_user") &&
-    !isIncognitoSessionKey(runtimeInfo?.sessionKey);
   const readToolName = resolveToolName("read");
   const waitHints = [
     hasExec ? `${resolveToolName("exec")} awaitResults=true` : "",
@@ -649,10 +643,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         ],
         "## Control UI Side Chat",
         "Side chat opens a separate fork with normal session permissions. It does not interrupt the original conversation or automatically send replies back.",
-        canOfferReminders && [
-          "## Reminders",
-          `Once per trip, deadline or price goal of the user's own, offer reminders in one multiSelect \`${resolveToolName("ask_user")}\`, only on a message with source_modality "text"; save only those chosen. Never re-offer.`,
-        ],
       ],
     messaging: () =>
       buildMessagingSection({

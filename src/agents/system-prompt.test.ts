@@ -452,24 +452,6 @@ describe("buildAgentSystemPrompt", () => {
     );
     expect(renderPrompt({ toolNames: ["read"] })).not.toContain("3rd request");
   });
-  it("offers reminders only in Control UI chats that can ask and create automations", () => {
-    const offer = "offer reminders in one multiSelect";
-    const tools = ["ask_user", "automations"];
-    const render = (toolNames: string[], channel = "webchat", sessionKey = "agent:main:main") =>
-      renderPrompt({ toolNames, runtimeInfo: { channel, sessionKey } });
-    expect(render(tools)).toContain(offer);
-    expect(render(tools, "telegram")).not.toContain(offer);
-    expect(render(tools, "webchat", "agent:main:dashboard:incognito-private")).not.toContain(offer);
-    expect(render(["automations"])).not.toContain(offer);
-    expect(render(["ask_user"])).not.toContain(offer);
-    expect(
-      renderPrompt({
-        toolNames: tools,
-        runtimeInfo: { channel: "webchat", sessionKey: "agent:main:main" },
-        promptSurface: "cli_backend",
-      }),
-    ).not.toContain(offer);
-  });
 
   it("repeats the exec wait rule only when the exec description is deferred", () => {
     const waitRule = "Waiting on a command: end the turn if its exit wakes you";
