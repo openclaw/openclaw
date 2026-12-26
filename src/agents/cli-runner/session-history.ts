@@ -187,16 +187,20 @@ export async function prepareCliSessionHistoryInput(
     return undefined;
   }
 
+  const render = (entry: CliSessionReseedMessage, fallback?: string) => {
+    const line = renderHistoryMessage(entry, fallback);
+    return line && params.escapeFileReferences ? escapeCliFileReferences(line) : line;
+  };
   const firstEntry = params.messages[0];
   const firstIsCompaction = firstEntry?.role === "compactionSummary";
-  const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
+  const summaryRendered = firstIsCompaction ? render(firstEntry) : undefined;
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
   let tailRaw = "";
   const noticeSpans: Array<[start: number, end: number]> = [];
   for (const entry of tailMessages) {
     const media = entry.role === "user" ? entry.images : undefined;
-    const line = renderHistoryMessage(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
+    const line = render(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
     if (line) {
       tailRaw += tailRaw ? "\n\n" : "";
       if (isSchedulerNoticeContextMessage(entry)) {
@@ -215,6 +219,9 @@ export async function prepareCliSessionHistoryInput(
     const split = noticeSpans.find(([start, end]) => cut > start && cut < end);
     const keep = split ? tailRaw.length - split[1] : budget;
     kept = keep > 0 ? sliceUtf16Safe(tailRaw, -keep).trimStart() : "";
+    if (params.escapeFileReferences) {
+      kept = kept.replace(/^@/u, "");
+    }
     return kept;
   };
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
@@ -265,7 +272,7 @@ export async function prepareCliSessionHistoryInput(
     "",
     "<conversation_history>",
     CLI_SESSION_RESEED_CURRENCY_GUIDANCE,
-    params.escapeFileReferences ? escapeCliFileReferences(renderedHistory) : renderedHistory,
+    renderedHistory,
     "</conversation_history>",
     "",
     "<next_user_message>",
