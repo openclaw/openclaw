@@ -386,6 +386,8 @@ it("signs in and refreshes a protected MCP tool only in the session that enabled
         },
       },
     };
+    const { run, set } = createCli();
+    await set(server);
     const toolOverrides = { mcpServers: { fixture: true } };
     const runtime = createSessionMcpRuntime({
       cfg,
@@ -427,6 +429,18 @@ it("signs in and refreshes a protected MCP tool only in the session that enabled
       expect(cfg.mcp?.servers?.fixture).toMatchObject({
         enabled: false,
         oauth: { clientSecret: secretRef },
+      });
+
+      const identity = {
+        ...operatorMcpOAuthIdentity("fixture", server.url),
+        oauth: server.oauth,
+      };
+      await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toMatchObject({
+        state: "authorized",
+      });
+      await run("logout", "fixture");
+      await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toMatchObject({
+        state: "unauthenticated",
       });
     } finally {
       vi.unstubAllEnvs();
