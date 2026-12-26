@@ -123,7 +123,7 @@ interrupted activation.
 
 When updating by hand, use the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR` as the node.
 
-Reinstalling the node service keeps the `NODE_EXTRA_CA_CERTS` file path. To use another CA file, set `NODE_EXTRA_CA_CERTS` when you run the install command.
+Reinstalling the node service keeps the `NODE_EXTRA_CA_CERTS` file path and the `NODE_USE_SYSTEM_CA` setting. To use another CA file, set `NODE_EXTRA_CA_CERTS` when you run the install command.
 
 ## Auto-updater
 
