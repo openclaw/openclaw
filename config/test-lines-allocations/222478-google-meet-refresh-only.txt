@@ -1,0 +1,2 @@
+# Exact net regression-test lines for #222478: Google Meet refresh-token-only grants omit undefined credential fields before the durable plugin-state write.
+21
