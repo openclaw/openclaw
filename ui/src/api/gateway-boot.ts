@@ -235,16 +235,15 @@ export class EarlyGateway {
         throw new Error("Early Gateway retired");
       }
       if (options.includeLiveToolOutput) {
+        const coordinator = runtime.getGatewaySessionMessageSubscriptionCoordinator(this.client);
         try {
-          const upgraded = await runtime
-            .getGatewaySessionMessageSubscriptionCoordinator(this.client)
-            .acquire(this.sessionKey, {
-              includeApprovals: subscription.includeApprovals,
-              includeLiveToolOutput: true,
-              opening:
-                deadline === undefined ? undefined : { timeoutMs: remainingMonotonicMs(deadline) },
-              signal: options.signal,
-            });
+          const upgraded = await coordinator.acquire(this.sessionKey, {
+            includeApprovals: subscription.includeApprovals,
+            includeLiveToolOutput: true,
+            opening:
+              deadline === undefined ? undefined : { timeoutMs: remainingMonotonicMs(deadline) },
+            signal: options.signal,
+          });
           if (
             !this.active ||
             (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))
@@ -253,9 +252,7 @@ export class EarlyGateway {
           }
           return upgraded;
         } finally {
-          void runtime
-            .releaseGatewaySessionMessageSubscription(subscription)
-            .catch(() => undefined);
+          coordinator.abandon(subscription, options.retainFailedCleanup);
         }
       }
       if (!historyMatches) {

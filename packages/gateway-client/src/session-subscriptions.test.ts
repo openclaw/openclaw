@@ -88,13 +88,19 @@ it.each([false, true])(
   },
 );
 
-it("keeps the public bundled history timeout unless the caller opts in", async () => {
-  const { client, request } = createStalledRequestClient("unused", "main");
-  await new Coordinator(client).acquire("main", { initialHistory: { limit: 10 } });
+it("times out public bundled history without a compensating request", async () => {
+  vi.useFakeTimers();
+  const { client, request } = createStalledRequestClient("sessions.messages.subscribe", "main");
+  const failed = new Coordinator(client)
+    .acquire("main", { initialHistory: { limit: 10 } })
+    .catch((error: unknown) => error);
   expect(request.mock.calls[0]?.[2]).toEqual({
     timeoutMs: 30_000,
     initialHistoryResponseWindow: true,
   });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(await failed).toMatchObject({ requestSent: true, timeoutMs: 30_000 });
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 it.each([false, true])(
@@ -119,10 +125,17 @@ it.each([false, true])(
       return { key: params.key };
     });
     await expect(
-      coordinator.acquire("main", { initialHistory: { limit: 10 }, includeApprovals }),
+      coordinator.acquire("main", {
+        initialHistory: { limit: 10 },
+        includeApprovals,
+        opening: { timeoutMs: 45_000 },
+      }),
     ).rejects.toMatchObject({ requestSent: true });
     expect(observers.size).toBe(0);
-    const reopened = coordinator.acquire("main", { includeApprovals });
+    const reopened = coordinator.acquire("main", {
+      includeApprovals,
+      opening: { timeoutMs: 14_500 },
+    });
     const id = request.mock.calls[0]?.[1].subscriptionId;
     expect([...observers]).toEqual([id]);
     cleanup.resolve();

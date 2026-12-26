@@ -58,7 +58,6 @@ type GatewayPendingRequestsOptions = Pick<
   | "createRequestTimeoutError"
   | "createRequestAbortError"
   | "requestTimeoutMs"
-  | "connectTimeoutMs"
   | "nowMs"
   | "onRequestTiming"
   | "traceRequest"
@@ -243,20 +242,20 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
-      const armTimeout = (start: number, delay = timeoutMs) => {
-        if (delay === undefined) {
+      const armTimeout = (start: number) => {
+        if (timeoutMs === undefined) {
           return;
         }
-        deadline = start + delay;
+        deadline = start + timeoutMs;
         timeout = setTimeout(() => {
           if (!retire("CLIENT_TIMEOUT")) {
             return;
           }
           reject(
-            this.opts.createRequestTimeoutError?.(method, delay, requestSent) ??
-              new GatewayProtocolRequestTimeoutError({ method, timeoutMs: delay, requestSent }),
+            this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
+              new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
           );
-        }, delay);
+        }, timeoutMs);
         timeout.unref?.();
       };
       if (deferUntilHello === "cursor") {
@@ -270,16 +269,8 @@ export class GatewayPendingRequests {
             armTimeout(this.nowMs());
           }
         };
-      } else {
-        armTimeout(
-          pending.startedAtMs,
-          deferUntilHello && options?.initialHistoryResponseWindow && timeoutMs !== undefined
-            ? Math.max(
-                timeoutMs,
-                resolveFiniteTimeoutDelayMs(this.opts.connectTimeoutMs, timeoutMs),
-              )
-            : timeoutMs,
-        );
+      } else if (!deferUntilHello || options?.initialHistoryResponseWindow !== "afterHello") {
+        armTimeout(pending.startedAtMs);
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
@@ -321,16 +312,16 @@ export class GatewayPendingRequests {
             if (limit !== undefined && bytes > limit) {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
+            if (startInitialHistoryWindow) {
+              clearTimeout(timeout);
+              armTimeout(this.nowMs());
+            }
             inFlight = true;
             sender.send(frame);
             if (!isPending()) {
               return;
             }
             requestSent = inFlight;
-            if (startInitialHistoryWindow && requestSent && timeoutMs !== undefined) {
-              clearTimeout(timeout);
-              armTimeout(this.nowMs());
-            }
             this.#invoke("sent", () => options?.onSent?.(id));
           } catch (error) {
             failSend(error);

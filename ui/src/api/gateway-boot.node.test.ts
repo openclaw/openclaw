@@ -292,7 +292,11 @@ it.each(["inline", "inline with approvals", "retry succeeds", "both replies lost
         method: "sessions.messages.unsubscribe",
         params: { subscriptionId: activeId },
       });
-      ws.emitMessage(gatewaySuccessFrame(release.id, {}));
+      ws.emitMessage(
+        inline
+          ? gatewayErrorFrame(release.id, { code: "UNAVAILABLE", message: "busy", retryable: true })
+          : gatewaySuccessFrame(release.id, {}),
+      );
     }
     for (const ms of [61_000, 76_000, 91_000, 107_000]) {
       await advanceTo(ms);
@@ -304,6 +308,28 @@ it.each(["inline", "inline with approvals", "retry succeeds", "both replies lost
         .filter((frame) => frame.method === "sessions.messages.subscribe"),
     ).toHaveLength(2);
     expect(wsInstances).toHaveLength(1);
+    if (inline) {
+      const reopened = state.sessions.subscribeMessages(key, {
+        includeLiveToolOutput: true,
+        includeApprovals: scenario === "inline with approvals",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const next = JSON.parse(ws.sent.at(-1)!);
+      expect(next).toMatchObject({
+        method: "sessions.messages.subscribe",
+        params: { subscriptionId: activeId },
+      });
+      ws.emitMessage(gatewaySuccessFrame(next.id, { key }));
+      const leave = state.sessions.unsubscribeMessages(await reopened);
+      await vi.advanceTimersByTimeAsync(0);
+      const last = JSON.parse(ws.sent.at(-1)!);
+      expect(last).toMatchObject({
+        method: "sessions.messages.unsubscribe",
+        params: { subscriptionId: activeId },
+      });
+      ws.emitMessage(gatewaySuccessFrame(last.id, {}));
+      await leave;
+    }
     expect(state.chatMessage).toBe("draft");
     expect(ws.lastClose).toBeNull();
   },

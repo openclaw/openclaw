@@ -8,13 +8,14 @@ import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-supp
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { setChatHistoryCursor } from "./session-message-cache.ts";
 
 let requestId = 0;
 const createClient = useHandshakeHarness({ randomUUID: () => `opening-${++requestId}` });
 const method = "sessions.messages.subscribe";
 const key = "agent:main:selected";
 
-it.each(["late", "slow hello", "lost", "both lost", "replaced", "dead"])(
+it.each(["late", "slow hello", "saved cursor", "lost", "both lost", "replaced", "dead"])(
   "keeps opening history scoped after slow connect: %s",
   async (scenario) => {
     await preloadSessionMessageSubscriptions();
@@ -24,6 +25,10 @@ it.each(["late", "slow hello", "lost", "both lost", "replaced", "dead"])(
     client.start();
     const state = makeChatHost({ client, sessionKey: key, chatMessage: "draft", hello: null });
     state.connected = false;
+    const pipelined = scenario === "saved cursor";
+    if (pipelined) {
+      setChatHistoryCursor(state, "saved");
+    }
     const pending = syncSelectedSessionMessageSubscription(state, {
       beforeHello: true,
       initialHistory: true,
@@ -34,11 +39,18 @@ it.each(["late", "slow hello", "lost", "both lost", "replaced", "dead"])(
     await vi.advanceTimersByTimeAsync(29_227);
     ws.emitOpen();
     await vi.advanceTimersByTimeAsync(20_975);
-    ws.emitConnectChallenge({ nonce: "opening", ts: Date.now() });
+    ws.emitConnectChallenge({
+      nonce: "opening",
+      ts: Date.now(),
+      capabilities: pipelined ? ["chat-cursor-subscribe-pipeline-v1"] : [],
+    });
     await client.connectSent;
-    if (scenario === "slow hello") {
+    if (scenario === "slow hello" || pipelined) {
       await vi.advanceTimersByTimeAsync(50_000);
-      expect(subscriptions()).toHaveLength(0);
+      expect(subscriptions()).toHaveLength(pipelined ? 1 : 0);
+      if (pipelined) {
+        expect(subscriptions()[0].params.initialHistory.cursor).toBe("saved");
+      }
       expect(ws.lastClose).toBeNull();
     }
     ws.emitMessage(
@@ -69,6 +81,7 @@ it.each(["late", "slow hello", "lost", "both lost", "replaced", "dead"])(
       ws.emitMessage({ type: "event", event: "tick" });
     }
     await vi.advanceTimersByTimeAsync(977);
+    expect(ws.lastClose).toBeNull();
     expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
     expect(subscriptions()).toHaveLength(1);
     if (scenario === "replaced") {

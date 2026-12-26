@@ -250,7 +250,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       const early = takeEarlyGatewaySubscription(
         client,
         normalizedKey,
-        options,
+        subscriptionOptions,
         startup?.adoptHistory,
       );
       const subscription =

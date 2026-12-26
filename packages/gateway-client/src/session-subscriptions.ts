@@ -29,6 +29,8 @@ export type GatewaySessionInitialHistoryResult =
   | { ok: true; payload: unknown }
   | { ok: false; error: ErrorShape };
 
+type RetainFailedCleanup = (retry: () => Promise<void>) => () => void;
+
 export type GatewaySessionMessageSubscriptionOptions = {
   agentId?: string | null;
   mode?: "narration";
@@ -36,6 +38,7 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
   opening?: { timeoutMs: number; onSent?: () => void };
+  retainFailedCleanup?: RetainFailedCleanup;
   signal?: AbortSignal;
 };
 
@@ -118,9 +121,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
 
   async acquire(
     key: string,
-    options: GatewaySessionMessageSubscriptionOptions & {
-      retainFailedCleanup?: (retry: () => Promise<void>) => () => void;
-    } = {},
+    options: GatewaySessionMessageSubscriptionOptions = {},
   ): Promise<GatewaySessionMessageSubscription> {
     const normalizedKey = key.trim();
     if (!normalizedKey) {
@@ -184,7 +185,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         needsAdmission = true;
         break;
       }
-      if (existing.admission === "uncertain" && !existing.handles.size && !existing.pending.size) {
+      if (
+        waiter.opening &&
+        existing.admission === "uncertain" &&
+        !existing.handles.size &&
+        !existing.pending.size
+      ) {
         existing.release = null;
       }
       if (!existing.release) {
@@ -243,6 +249,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       return subscription;
     } catch (error) {
       if (
+        waiter.opening &&
         waiter.initialHistory &&
         error instanceof GatewayProtocolRequestTimeoutError &&
         error.requestSent &&
@@ -253,22 +260,15 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       throw error;
     } finally {
       entry.pending.delete(waiter);
-      const abandoned =
-        entry.admission === "uncertain" && !entry.pending.size && !entry.handles.size;
-      if ((abandoned || (signal?.aborted && entry.admission === "active")) && !this.#retired) {
-        const cleanup = this.#release(entry).catch((error: unknown) => {
-          if (retainFailedCleanup && !this.#retired) {
-            const retry = () =>
-              entry.admission === "uncertain" ? this.#release(entry) : Promise.resolve();
-            (entry.cleanupRegistrations ??= new Set()).add(retainFailedCleanup(retry));
-          }
-          if (!abandoned) {
-            throw error;
-          }
-        });
-        if (!abandoned) {
-          await cleanup;
-        }
+      if (signal?.aborted && entry.admission === "active" && !this.#retired) {
+        await this.#cleanup(entry, retainFailedCleanup);
+      } else if (
+        waiter.opening &&
+        entry.admission === "uncertain" &&
+        !entry.pending.size &&
+        !entry.handles.size
+      ) {
+        void this.#cleanup(entry, retainFailedCleanup).catch(() => undefined);
       } else if (
         entry.admission === "pending" &&
         !entry.pending.size &&
@@ -278,6 +278,28 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         this.#entries.delete(entry);
       }
     }
+  }
+
+  abandon(
+    subscription: GatewaySessionMessageSubscription,
+    retainFailedCleanup?: RetainFailedCleanup,
+  ): void {
+    const owner = sessionMessageSubscriptionOwners.get(subscription);
+    if (owner?.coordinator === this) {
+      this.#finishRelease(owner.entry, subscription);
+      void this.#cleanup(owner.entry, retainFailedCleanup).catch(() => undefined);
+    }
+  }
+
+  #cleanup(entry: SessionMessageSubscriptionEntry, retainFailedCleanup?: RetainFailedCleanup) {
+    return this.#release(entry).catch((error: unknown) => {
+      if (retainFailedCleanup && !this.#retired) {
+        const retry = () =>
+          entry.admission === "uncertain" ? this.#release(entry) : Promise.resolve();
+        (entry.cleanupRegistrations ??= new Set()).add(retainFailedCleanup(retry));
+      }
+      throw error;
+    });
   }
 
   release(subscription: GatewaySessionMessageSubscription): Promise<void> {
@@ -559,7 +581,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
             : Math.min(opening.timeoutMs, DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
           : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
         ...(bounded ? { background: true, onSent: opening.onSent } : {}),
-        ...(history?.initialHistory ? { initialHistoryResponseWindow: true } : {}),
+        ...(history?.initialHistory
+          ? { initialHistoryResponseWindow: bounded ? "afterHello" : true }
+          : {}),
       },
     );
   }
