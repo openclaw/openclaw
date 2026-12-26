@@ -489,6 +489,28 @@ it.each([
   },
 );
 
+it("resumes regular pressure checks after shared swap becomes small private swap", async () => {
+  let shared = true;
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const reads = procfs.readFile.mockImplementation(async (file) => {
+    if (file.endsWith("/children")) {
+      return "101 102 103";
+    }
+    return file.endsWith("/status")
+      ? `VmRSS: 20 kB\nVmSwap: ${shared ? 24 : 1} kB\n`
+      : `rollup\nRss: 20 kB\nPss: 20 kB\nSwap: ${shared ? 24 : 1} kB\nSwapPss: ${shared ? 6 : 1} kB\n`;
+  });
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(2000);
+  shared = false;
+  await vi.advanceTimersByTimeAsync(1000);
+  reads.mockClear();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(8);
+  expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
+  expect(onLimit).not.toHaveBeenCalled();
+});
+
 it("does not confirm cached swap charges for children that exited during a quiet poll", async () => {
   let exiting = false;
   let exited = false;
@@ -630,6 +652,8 @@ it.each([
   { count: 2, rss: 63, total: 132, peerPss: 129 },
   { count: 2, rss: 65, total: 132, peerPss: 131 },
   { count: 3, rss: 44, total: 135, peerPss: 133 },
+  { count: 2, rss: 64, total: 140, peerPss: 138 },
+  { count: 2, rss: 65, total: 140, peerPss: 138 },
 ])(
   "confirms an understated command with $count PIDs at $rss kB each before stopping a smaller peer",
   async ({ count, rss, total, peerPss }) => {

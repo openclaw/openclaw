@@ -14,7 +14,7 @@ const rollupRssField = Buffer.from("\nRss:");
 const pssField = Buffer.from("\nPss:");
 const swapPssField = Buffer.from("\nSwapPss:");
 const quietIntervalMs = 5000;
-const rssRankingMargin = 0.05;
+const rssRankingMargin = 0.1;
 
 function readStatusNumber(buffer: Buffer, field: Buffer): number {
   const start = buffer.indexOf(field);
@@ -557,9 +557,7 @@ function assess() {
           if (confirmedDimension === "swapBytes") {
             return estimate > confirmedLargest;
           }
-          return estimate <= budget.memoryBytes
-            ? estimate >= confirmedLargest / 2
-            : estimate >= confirmedLargest * (1 - rssRankingMargin);
+          return estimate > confirmedLargest * (1 - rssRankingMargin);
         });
       }
       if (!confirmedDimension || needsRankConfirmation) {
@@ -730,7 +728,7 @@ export function watchHostExecMemory(
           watch.rssOvercount = Math.max(0, memoryBytes - watch.usage.memoryBytes);
           watch.sharedSwap = swapBytes > watch.usage.swapBytes;
           watch.recheck ||= watch.sharedSwap;
-        } else if (watch.usage.swapBytes === 0) {
+        } else if (watch.usage.swapBytes === 0 || watch.usage.swapBytes < swapBytes) {
           watch.sharedSwap = false;
         }
         intervalMs = newDescendant || watch.recheck ? 1000 : quietIntervalMs;
