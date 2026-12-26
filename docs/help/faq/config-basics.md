@@ -36,7 +36,7 @@ read_when:
   </Accordion>
 
   <Accordion title="Why do I need a token on localhost now?">
-    Gateway authentication is on by default, so that other local processes cannot use the Gateway. If you set no token or password, the Gateway creates a temporary token at each start. The `openclaw` CLI on the same account still works; other clients need a token, password, or approved pairing.
+    Gateway authentication is on by default, so that other local processes cannot use the Gateway. If you set no token or password, the Gateway creates a temporary token at each start. Same-account CLI commands such as `openclaw health` can use device pairing. With a startup-generated token, `openclaw logs` still needs a configured token or password. See [Logs when credentials are missing](/cli/logs#when-credentials-are-missing). Other clients need a token, password, or approved pairing.
 
     For a permanent token, run `openclaw doctor --generate-gateway-token`, or set `gateway.auth.token` or `OPENCLAW_GATEWAY_TOKEN`. To turn authentication off on loopback, set `gateway.auth.mode: "none"`.
 
@@ -71,7 +71,7 @@ read_when:
 
     Recover:
 
-    1. Check `openclaw logs --follow` for `Invalid config at`, `Config write rejected:`, or `config reload skipped (invalid config)`.
+    1. Check `openclaw logs --follow` for `Invalid config at`, `Config write rejected:`, or `config reload skipped (invalid config)`. If it reports missing credentials, read the foreground Gateway's console or its log file instead. See [Logs when credentials are missing](/cli/logs#when-credentials-are-missing).
     2. Look for `openclaw.json.last-good` and the newest `openclaw.json.bak`, `openclaw.json.clobbered.*`, or `openclaw.json.rejected.*` beside the config.
     3. If one has the settings you want, save a copy of the current file, then copy the backup over it. Run `openclaw config validate` to check the result. `openclaw doctor --fix` restores a copy by itself only when `gateway.mode` is missing or the file has invalid values it cannot repair. It saves the replaced file as `.clobbered.*`.
     4. Put back missing settings with `openclaw config set`.
