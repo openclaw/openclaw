@@ -280,6 +280,7 @@ describe("ModelSetupPage catalog icons", () => {
     });
     authButton(page, "provider-auth")?.click();
     await vi.waitFor(() => expect(releaseProgress).toBeTypeOf("function"));
+    await vi.dynamicImportSettled();
     await waitForText(page, "Downloading");
 
     const competingMutation = runtimeConfig.runExternalMutation(async () => {
