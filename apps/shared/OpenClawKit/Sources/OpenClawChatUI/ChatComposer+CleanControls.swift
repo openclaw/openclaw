@@ -103,7 +103,7 @@ extension OpenClawChatComposer {
                 .frame(maxWidth: .infinity)
                 .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
             ChatDictationFinishButton(phase: control.phase) {
-                if self.dictationDelivery.request(send: false) { control.finish() }
+                if self.dictationDelivery.request(send: false, in: self.viewModel) { control.finish() }
             }
             ChatComposerPrimaryButton(
                 role: .send,
@@ -118,7 +118,7 @@ extension OpenClawChatComposer {
                     queueModes: [],
                     action: { _ in
                         guard self.canRequestDictationSend(control),
-                              self.dictationDelivery.request(send: true) else { return }
+                              self.dictationDelivery.request(send: true, in: self.viewModel) else { return }
                         control.finish()
                     }),
                 stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),

@@ -55,7 +55,7 @@ struct ChatDictationRelay {
 
         var errorDescription: String? {
             switch self {
-            case .microphone: String(localized: "Allow microphone access to dictate.")
+            case .microphone: String(localized: "Enable OpenClaw in Settings → Privacy & Security → Microphone.")
             case .unavailable: String(localized: "Gateway dictation failed. Check your connection and try again.")
             case .refused: String(
                     localized: "Gateway dictation is unavailable. Choose System (Apple Speech) in Voice & Talk.")

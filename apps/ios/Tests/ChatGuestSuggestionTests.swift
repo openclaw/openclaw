@@ -96,7 +96,7 @@ struct ChatGuestSuggestionTests {
         control.partialTranscript = ""
         #expect(!delivery.canRequestSend(control, in: model))
         let snapshot = model.currentSessionSnapshot()
-        _ = delivery.request(send: true)
+        _ = delivery.request(send: true, in: model)
         delivery.complete("Add a museum stop.", for: snapshot, in: model)
         let ready = delivery.consume(for: model)
         try #require(ready)
@@ -105,7 +105,7 @@ struct ChatGuestSuggestionTests {
         #expect(model.sessionParticipation.suggestions.pending.map(\.id) == ["s-1"])
         #expect(model.messages.isEmpty && model.input.isEmpty)
 
-        _ = delivery.request(send: true)
+        _ = delivery.request(send: true, in: model)
         model.sessionParticipation.suggestions.addLease = nil
         delivery.complete("Keep this draft.", for: snapshot, in: model)
         let revoked = delivery.consume(for: model)

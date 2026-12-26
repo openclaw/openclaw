@@ -84,14 +84,13 @@ final class GatewayChatDictation {
     func finish() {
         guard self.phase == .listening else { return }
         self.phase = .processing
-        self.armDeadline(seconds: 25)
+        // Each append has its own timeout. A healthy backlog can take longer than the final event wait.
         self.stopAudio()
     }
 
-    private func armDeadline(seconds: Int) {
-        self.deadline?.cancel()
+    private func armFinalEventDeadline() {
         self.deadline = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            do { try await Task.sleep(for: .seconds(25)) } catch { return }
             guard !Task.isCancelled else { return }
             self?.fail(.timeout)
         }
@@ -258,7 +257,6 @@ final class GatewayChatDictation {
 
     private func close(transport: RealtimeTalkRelayTransport, session: AnyCodable) async throws {
         // Upload is complete. The Gateway runs file transcription inside close using its own timeout.
-        self.deadline?.cancel()
         self.relay?.close()
         let request = Task {
             _ = try await transport.request("talk.session.close", ["sessionId": session], .infinity)
@@ -277,7 +275,7 @@ final class GatewayChatDictation {
         }
         try self.check()
         // Bound the final event wait only after the Gateway has acknowledged close.
-        self.armDeadline(seconds: 25)
+        self.armFinalEventDeadline()
     }
 
     func uploadAudio(

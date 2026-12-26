@@ -91,19 +91,45 @@ extension OpenClawChatViewModel {
 
 @MainActor
 struct ChatDictationDelivery {
-    private(set) var pending: Bool?
-    private var ready: OpenClawChatViewModel.SessionSnapshot?
+    /// Send authorizes only the draft visible at the tap, plus the final transcript.
+    private struct Draft: Equatable {
+        let session: OpenClawChatViewModel.SessionSnapshot
+        let revision: UInt64
+        let text: String
+        let attachmentIDs: [UUID]
+        let preparingIDs: [UUID]
+        let reply: OpenClawChatReplyTarget?
+        let mentions: [ChatMentionPick]
+
+        @MainActor init(_ model: OpenClawChatViewModel) {
+            self.session = model.currentSessionSnapshot()
+            self.revision = model.composerRevision(for: model.sessionKey)
+            self.text = model.input
+            self.attachmentIDs = model.composerAttachments.map(\.id)
+            self.preparingIDs = model.composerPreparingAttachments.map(\.id)
+            self.reply = model.replyTarget
+            self.mentions = model.composerMentionPicks
+        }
+    }
+
+    private enum State {
+        case idle, draft
+        case requested(Draft)
+        case ready(Draft)
+    }
+
+    private var state: State = .idle
 
     func canRequestSend(_ control: OpenClawChatDictationControl, in model: OpenClawChatViewModel) -> Bool {
-        guard self.pending == nil, control.phase == .listening,
+        guard case .idle = self.state, control.phase == .listening,
               control.allowsSendWithoutPreview || model.hasDraftToSend || !control.partialTranscript.isEmpty
         else { return false }
         return model.usesSuggestionComposer ? model.canAcceptSuggestion : model.canAcceptDraft
     }
 
-    mutating func request(send: Bool) -> Bool {
-        guard self.pending == nil else { return false }
-        self.pending = send
+    mutating func request(send: Bool, in model: OpenClawChatViewModel) -> Bool {
+        guard case .idle = self.state else { return false }
+        self.state = send ? .requested(Draft(model)) : .draft
         return true
     }
 
@@ -114,13 +140,16 @@ struct ChatDictationDelivery {
     {
         guard model.isCurrentSession(session), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        let unchanged = if case let .requested(draft) = self.state {
+            draft == Draft(model)
+        } else { false }
         model.appendDictationTranscript(text, for: session)
-        if self.pending == true, model.canSend { self.ready = session }
+        self.state = unchanged && model.canSend ? .ready(Draft(model)) : .draft
     }
 
     mutating func consume(for model: OpenClawChatViewModel) -> Bool {
         defer { self = Self() }
-        guard let ready else { return false }
-        return model.isCurrentSession(ready) && model.canSend
+        guard case let .ready(draft) = self.state else { return false }
+        return draft == Draft(model) && model.canSend
     }
 }

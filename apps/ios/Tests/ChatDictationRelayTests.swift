@@ -155,6 +155,16 @@ struct ChatDictationRelayTests {
     @Test(arguments: [30, 120, 300])
     @MainActor func `dictation drains in order despite slow acknowledgements`(seconds: Int) async throws {
         #expect(GatewayChatDictation.recordingLimitSeconds == 300)
+        let elapsed = try await self.verifyUpload(seconds: seconds, acknowledgement: 0.4)
+        #expect(elapsed < Double(seconds) + 1)
+    }
+
+    @Test @MainActor func `dictation drains a backlog longer than the final event timeout`() async throws {
+        let elapsed = try await self.verifyUpload(seconds: 180, acknowledgement: 1.2)
+        #expect(elapsed > 205 && elapsed < 218)
+    }
+
+    @MainActor private func verifyUpload(seconds: Int, acknowledgement: Double) async throws -> Double {
         let capture = TimedCapture()
         let frames = AsyncThrowingStream<RealtimeTalkAudioFrame, Error>(unfolding: {
             await capture.next(until: seconds)
@@ -162,7 +172,7 @@ struct ChatDictationRelayTests {
         var received = Data()
         var sizes: [Int] = []
         try await GatewayChatDictation().uploadAudio(from: frames) { chunk in
-            capture.elapsed += 0.4
+            capture.elapsed += acknowledgement
             sizes.append(chunk.count)
             received.append(chunk)
         }
@@ -171,7 +181,7 @@ struct ChatDictationRelayTests {
         #expect(sizes.count == seconds)
         #expect(sizes.dropLast().allSatisfy { $0 == 8000 })
         #expect(sizes.last == received.count % 8000)
-        #expect(capture.elapsed < Double(seconds) + 1)
+        return capture.elapsed
     }
 
     @Test @MainActor func `closing dictation allows a full file transcription after upload`() async throws {
@@ -407,8 +417,8 @@ struct ChatDictationRelayTests {
                 model.input = draft
                 let session = model.currentSessionSnapshot()
                 var delivery = ChatDictationDelivery()
-                let first = delivery.request(send: send)
-                let second = delivery.request(send: true)
+                let first = delivery.request(send: send, in: model)
+                let second = delivery.request(send: true, in: model)
                 #expect(first && !second)
                 delivery.complete("Hello", for: session, in: model)
                 #expect(model.input == (draft.isEmpty ? "Hello" : "Before Hello"))
@@ -419,13 +429,37 @@ struct ChatDictationRelayTests {
         }
     }
 
+    @Test @MainActor func `edits after dictation send require a fresh tap`() {
+        for edit in ["text", "undo", "attachment", "after completion"] {
+            let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+            defer { model.detachTransport() }
+            let session = model.currentSessionSnapshot()
+            var delivery = ChatDictationDelivery()
+            _ = delivery.request(send: true, in: model)
+            if edit == "text" || edit == "undo" { model.input = "Second thought." }
+            if edit == "undo" { model.input = "" }
+            if edit == "attachment" {
+                model.attachments = [OpenClawPendingAttachment(
+                    url: nil, data: Data([1]), fileName: "note.txt", mimeType: "text/plain", preview: nil)]
+            }
+            delivery.complete("Hello", for: session, in: model)
+            if edit == "after completion" { model.input += " Later." }
+            let send = delivery.consume(for: model)
+            #expect(!send, "Unexpected send after \(edit)")
+            #expect(model.input.contains("Hello"))
+            if edit == "text" { #expect(model.input == "Second thought. Hello") }
+            if edit == "after completion" { #expect(model.input == "Hello Later.") }
+            if edit == "attachment" { #expect(model.attachments.count == 1) }
+        }
+    }
+
     @Test @MainActor func `empty busy and switched dictation never send old drafts`() {
         for event in ["empty", "busy", "switch", "late switch"] {
             let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
             model.input = "Before"
             let session = model.currentSessionSnapshot()
             var delivery = ChatDictationDelivery()
-            _ = delivery.request(send: true)
+            _ = delivery.request(send: true, in: model)
             if event == "switch" { model.switchSession(to: "other") }
             delivery.complete(event == "empty" ? "  " : "Hello", for: session, in: model)
             if event == "late switch" { model.switchSession(to: "other") }
@@ -456,7 +490,7 @@ struct ChatDictationRelayTests {
                 finish: {},
                 cancel: {})
             ChatDictationActions.start(control, task: $state.task, delivery: $state.delivery, viewModel: model)
-            _ = state.delivery.request(send: true)
+            _ = state.delivery.request(send: true, in: model)
             if outcome == "cancel" { ChatDictationActions.cancel(task: $state.task, control: control) }
             await state.task?.value
             let send = state.delivery.consume(for: model)
