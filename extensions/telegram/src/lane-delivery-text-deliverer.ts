@@ -335,6 +335,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             ...(activeSnapshot.sourceTextMode ? { textMode: activeSnapshot.sourceTextMode } : {}),
             buttons,
           });
+          stream.markButtonsReplaced();
           buttonsAttached = true;
         } catch (err) {
           buttonAttachmentError = err;

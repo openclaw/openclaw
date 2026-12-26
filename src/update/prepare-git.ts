@@ -12,7 +12,10 @@ import {
 } from "../infra/iroh-native-build.js";
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { applyPathPrepend } from "../infra/path-prepend.js";
+import { trimLogTail } from "../infra/restart-sentinel.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
+import { isFailedUpdateStep } from "../infra/update-run-step.js";
+import { MAX_LOG_CHARS } from "../infra/update-runner-command.js";
 import {
   prepareCandidateCommandEnv,
   resolveGitUpdateCommandEnv,
@@ -22,7 +25,6 @@ import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { runsOnBun } from "./preflight.js";
-import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
   | { ok: true; releaseRoot: string; version: string }
@@ -115,26 +117,22 @@ export async function prepareGit(params: {
       cwd,
       env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
     });
-  const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
-    name,
-    argv,
-    cwd,
-    runCommand,
-    timeoutMs: remaining(),
-    env,
-    stepIndex: 0,
-    totalSteps: 1,
-    progress: {
-      onStepStart: async ({ name: stepName }) => {
-        await params.onStep?.(stepName, "in_progress");
-      },
-      onStepComplete: async ({ name: stepName, exitCode }) => {
-        if (exitCode === 0) {
-          await params.onStep?.(stepName, "completed");
-        }
-      },
-    },
-  });
+  const run = async (name: string, argv: string[], cwd: string, commandEnv = env) => {
+    reason = `${name}-failed`;
+    await params.onStep?.(name, "in_progress");
+    const result = await runCommand(argv, { cwd, env: commandEnv });
+    if (isFailedUpdateStep({ ...result, exitCode: result.code }) || result.signal) {
+      throw new Error(
+        name === "worktree"
+          ? trimLogTail(result.stderr, MAX_LOG_CHARS) ||
+              "Could not create the candidate Git worktree."
+          : result.stderr || result.stdout || `${name} exited ${result.code}`,
+      );
+    }
+    await params.onStep?.(name, "completed");
+  };
+  const runPnpm = (name: string, commandEnv: NodeJS.ProcessEnv, ...args: string[]) =>
+    run(name, ["pnpm", name, ...args], releaseRoot, commandEnv);
   try {
     // Bun can shadow the Node that pnpm needs when its own directory leads PATH.
     if (runsOnBun(params.node)) {
@@ -154,20 +152,16 @@ export async function prepareGit(params: {
     }
     reason = "worktree-failed";
     if (!params.replayedRoot) {
-      await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
+      const argv = gitCommandArgv(params.checkout, [
+        "worktree",
+        "add",
+        "--detach",
+        releaseRoot,
+        params.sha,
+      ]);
+      remaining();
+      await run("worktree", argv, params.checkout);
     }
-    const runPnpm = async (name: string, commandEnv: NodeJS.ProcessEnv, ...args: string[]) => {
-      reason = `${name}-failed`;
-      await params.onStep?.(name, "in_progress");
-      const result = await runCommand(["pnpm", name, ...args], {
-        cwd: releaseRoot,
-        env: commandEnv,
-      });
-      if (result.code !== 0 || result.killed || result.signal) {
-        throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
-      }
-      await params.onStep?.(name, "completed");
-    };
     reason = "package-manager-unavailable";
     const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
       timeoutMs: remaining(),

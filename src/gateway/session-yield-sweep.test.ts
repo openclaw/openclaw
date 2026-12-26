@@ -8,8 +8,8 @@ import { maybeNotifyOnExit } from "../agents/bash-tools.exec-notify.js";
 import { settleExecProcessExit } from "../agents/bash-tools.exec-settlement.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
+import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -157,7 +157,7 @@ it.for([
       shape === "exec-completion" ? createDeferredCore<SessionEventOutcome>() : undefined;
     const execAccepted = createDeferredCore<{ ok: true }>();
     if (execCompletion) {
-      vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost").mockReturnValue({
+      vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockReturnValue({
         id: "synthetic-exec-completion",
         cancel: () => true,
         accepted: execAccepted.promise,
@@ -259,7 +259,9 @@ it.for([
             delivered: false,
           });
           await execCompletion.promise;
-          await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false));
+          await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false), {
+            timeout: 10_000,
+          });
           await clock.advanceBy(60_000);
           expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
         }

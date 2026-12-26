@@ -111,6 +111,7 @@ type ReplyAuthorProps = Parameters<typeof createReplyPreviewResolver>[1];
 
 export type ChatComposerProps = ChatAttachmentControlsProps & {
   paneId: string;
+  ownsRouteComposer?: () => boolean;
   getTranscriptElement?: () => HTMLElement | null;
   getScrollToLatestElement?: () => HTMLButtonElement | null;
   onComposerShellRef?: (element: HTMLElement) => void | (() => void);
@@ -142,6 +143,10 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   runStatus?: ChatRunUiStatus | null;
   startupStatus?: ChatRunStartupStatus | null;
   waitingApproval?: boolean;
+  hasOwnApproval?: boolean;
+  participantApproval?:
+    | import("../session-approval-projection.ts").ParticipantApprovalNotice
+    | null;
   fallbackStatus?: FallbackStatus | null;
   progressCardVisibility?: PresentationBinding;
   readingHistory?: boolean;

@@ -5,17 +5,21 @@ import { readSessionTranscriptAccountingAsync } from "../../gateway/session-tran
 import { capturePersistedModelPromptProjection } from "../../sessions/user-turn-transcript-updates.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
+import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import { applySessionEntryLifecycleMutation } from "./session-accessor.sqlite-projection.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.types.js";
 import type { SessionActor, SessionActorAuthority } from "./session-actor-contract.js";
 import { createSessionActorFactory } from "./session-actor-durable.js";
+import { retainSessionActorAccounting } from "./session-actor-replica.js";
 import { summaryFacts, transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { recordSessionParticipantInWorker } from "./session-sharing-store.async.js";
@@ -72,6 +76,81 @@ function appendMessage(
     authority,
   );
 }
+
+it("carries the first exact history read across ordinary appends in a cold long chat", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    await captureRuntimeConfigAsyncReader()();
+    const fixture = createSessionCompoundWorkerFixture();
+    const scope = { ...fixture.scope, env };
+    const events = Array.from({ length: 4096 }, (_, i) =>
+      messageEvent(`m-${i}`, i ? `m-${i - 1}` : null, { role: "user", content: "é" }),
+    );
+    runOpenClawAgentWriteTransaction(
+      (database) =>
+        appendTranscriptEventsInTransaction(database, scope, events, {
+          scheduleProjectionReconcile: false,
+        }),
+      { agentId: scope.agentId, path: fixture.database.path },
+    );
+    const { actor } = await acquireActor(fixture, env);
+    const reads = vi.spyOn(historyLane.pool, "run");
+    const account = () =>
+      readSessionTranscriptAccountingAsync(scope, { includeByteSize: true, includeUsage: false });
+    let eventCount = events.length;
+    let byteSize = events.reduce(
+      (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1,
+      0,
+    );
+    try {
+      await actor.read(authority);
+      expect(await account()).toEqual({ eventCount: events.length, byteSize });
+      expect(reads).toHaveBeenCalledTimes(1);
+      await patchSessionEntryCore(scope, () => ({ label: "Renamed" }));
+      expect(actor.snapshot(authority)?.entry?.label).toBe("Renamed");
+      for (const id of ["next", "last"]) {
+        const outcome = await appendMessage(actor, scope, id, { role: "user", content: id }, 10);
+        assert(outcome.kind === "committed");
+        const appended = outcome.receipt.transcript.appendedEvents;
+        assert(appended?.length === 1);
+        byteSize += Buffer.byteLength(JSON.stringify(appended[0]!.event)) + 1;
+        eventCount++;
+        expect(await account()).toEqual({ eventCount, byteSize });
+      }
+      expect(reads).toHaveBeenCalledTimes(1);
+      const previous = actor.snapshot(authority)!.transcript;
+      assert(previous.contextStats);
+      const event = {
+        ...events[0]!,
+        message: { role: "user", content: "é", __openclaw: { steerTargetRunId: "new-run" } },
+      };
+      const expectedEventJson = JSON.stringify(events[0]);
+      await expect(
+        rewriteTranscriptEventRowsExact(scope, {
+          expectedGeneration: previous.version.generation,
+          rows: [{ seq: 0, expectedEventJson, event }],
+        }),
+      ).resolves.not.toBeNull();
+      await actor.read(authority);
+      const current = actor.snapshot(authority)!.transcript.version;
+      expect(current.rawSeq).toBe(previous.version.rawSeq);
+      expect(current.generation).toBe(previous.version.generation);
+      expect(current.updatedAt).not.toBe(previous.version.updatedAt);
+      retainSessionActorAccounting(
+        { ...scope, path: fixture.database.path },
+        {
+          sessionId: scope.sessionId,
+          version: previous.version,
+          stats: previous.contextStats,
+        },
+      );
+      byteSize += Buffer.byteLength(JSON.stringify(event)) - Buffer.byteLength(expectedEventJson);
+      expect(await account()).toEqual({ eventCount, byteSize });
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      reads.mockRestore();
+      await actor.release();
+    }
+  }));
 
 it("reuses durable summaries and accounting while refreshing transcript writes and resets", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
