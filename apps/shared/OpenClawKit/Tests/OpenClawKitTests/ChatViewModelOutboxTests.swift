@@ -667,6 +667,17 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 }
 
+func outboxHistoryRows(_ entryIDs: [String]) -> [AnyCodable] {
+    entryIDs.enumerated().map { index, id in
+        AnyCodable([
+            "role": "assistant",
+            "content": [["type": "text", "text": id]],
+            "timestamp": 500.0 + Double(index),
+            "__openclaw": ["id": id],
+        ] as [String: Any])
+    }
+}
+
 func outboxSessionEntry(
     key: String,
     thinkingLevels: [String],
@@ -1596,8 +1607,42 @@ struct ChatViewModelOutboxTests {
         if !isSent { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip") }
     }
 
-    @Test(arguments: [false, true]) @MainActor
-    func `a steering message is decided by the live chat instead of an older copy`(historyFails: Bool) async throws {
+    @Test @MainActor func `a chat saved without its last entry by an earlier version is still checked`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "background", text: "Written offline", createdAt: Date().timeIntervalSince1970, sessionKey: "other")))
+        await store.storeCanonicalTranscript(
+            sessionKey: "other",
+            agentID: "main",
+            messages: OpenClawChatViewModel.decodeMessages(outboxHistoryRows(["last-read"])),
+            canonicalMessageIdempotencyKeys: [])
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .branches([OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
+            $0.activePathEntryIDs = ["new-tip"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status != .failed }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(await store.loadCommands().map(\.id) == ["background"])
+        #expect(await transport.state.sentMessages.isEmpty)
+    }
+
+    @Test(arguments: [["last-read", "new-tip"], ["new-tip"], nil] as [[String]?]) @MainActor
+    func `a steering message is decided by the live chat and never holds a plain one`(
+        liveEntries: [String]?) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -1607,20 +1652,14 @@ struct ChatViewModelOutboxTests {
         try #require(await store.updateLastActiveLeafEntryID("last-read", expectedEpoch: 0, for: scope))
         try #require(await store.enqueueCommand(outboxTestCommand(
             id: "steer", text: "Go left", createdAt: Date().timeIntervalSince1970, queueMode: .steer)))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "plain", text: "Then stop", createdAt: Date().timeIntervalSince1970 + 1)))
         let transport = OutboxTestTransport(healthy: true)
-        @Sendable func rows(entryID: String) -> [AnyCodable] {
-            [AnyCodable([
-                "role": "assistant",
-                "content": [["type": "text", "text": entryID]],
-                "timestamp": 500.0,
-                "__openclaw": ["id": entryID],
-            ] as [String: Any])]
-        }
         await transport.state.update {
             $0.supportsInputCustody = true
             $0.advertisedMethods = ["sessions.branches.list"]
             $0.branchListingBehavior = .legacyAdminScopeRejection
-            $0.staleHistoryRows = rows(entryID: "last-read")
+            $0.staleHistoryRows = outboxHistoryRows(["last-read"])
         }
         let model = await makeOutboxViewModel(transport: transport, outbox: store)
         defer { model.detachTransport() }
@@ -1629,17 +1668,18 @@ struct ChatViewModelOutboxTests {
         try #require(model.messages.contains { $0.transcriptMessageID == "last-read" })
         model.applyTransportHealth(false)
         await transport.state.update {
-            $0.historyFails = historyFails
-            $0.staleHistoryRows = rows(entryID: "new-tip")
+            $0.historyFails = liveEntries == nil
+            $0.staleHistoryRows = outboxHistoryRows(liveEntries ?? [])
         }
         let reconciled = await model.reconcileOutboxBranchScope(
             scope,
             branches: [OpenClawChatSessionBranch(
                 leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)],
             previousState: store.branchState(for: scope))
-        #expect(reconciled == !historyFails)
-        #expect(await store.loadCommands().map(\.status) == [historyFails ? .queued : .failed])
-        if historyFails { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "last-read") }
+        #expect(reconciled)
+        let isStillOnPath = liveEntries?.contains("last-read") == true
+        let statuses = await Dictionary(uniqueKeysWithValues: store.loadCommands().map { ($0.id, $0.status) })
+        #expect(statuses == ["steer": isStillOnPath ? .queued : .failed, "plain": .queued])
     }
 
     @Test @MainActor func `a lost route keeps a moved background chat queued`() async throws {

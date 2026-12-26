@@ -90,6 +90,8 @@ extension OpenClawChatViewModel {
         var latestLiveHistoryRequestID: UInt64 = 0
         /// Newest history request shown in the open chat, complete or not.
         var latestAppliedHistoryRequestID: UInt64 = 0
+        /// Entries the Gateway returned for the open chat, without rows this view kept on its own.
+        var confirmedEntryIDs: Set<String> = []
         /// Shared across outbox refreshes until the person opens another chat.
         var olderHistoryLoads = 0
         /// Reported by the presenting view: on screen, unobscured, and the app active.
@@ -238,6 +240,22 @@ extension OpenClawChatViewModel {
     func captureOutboxBranchState(for session: SessionSnapshot) async -> OpenClawChatOutboxBranchState? {
         guard let outbox, let scope = self.outboxBranchScope(for: session) else { return nil }
         await self.pendingCacheWriteTask?.value
+        return await self.outboxBranchState(for: scope, in: outbox)
+    }
+
+    /// Earlier versions could save a transcript without its last entry while a message waited.
+    private func outboxBranchState(
+        for scope: OpenClawChatOutboxScope,
+        in outbox: any OpenClawChatCommandOutbox) async -> OpenClawChatOutboxBranchState?
+    {
+        guard let state = await outbox.branchState(for: scope) else { return nil }
+        guard state.lastActiveLeafEntryID == nil, state.hadPendingCommands, let transcriptCache else { return state }
+        let saved = await transcriptCache.loadTranscript(
+            sessionKey: scope.sessionKey,
+            agentID: Self.transcriptCacheAgentID(sessionKey: scope.sessionKey, agentID: scope.agentID))
+        guard let tip = Self.transcriptLeafEntryID(in: saved),
+              await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: state.epoch, for: scope)
+        else { return state }
         return await outbox.branchState(for: scope)
     }
 
@@ -250,6 +268,7 @@ extension OpenClawChatViewModel {
         guard let outbox, let scope = self.outboxBranchScope(for: session),
               let tip = message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines), !tip.isEmpty
         else { return }
+        self.outboxRestoreEvidence.confirmedEntryIDs.insert(tip)
         let state = Task { await outbox.branchState(for: scope) }
         let previous = self.pendingCacheWriteTask
         self.pendingCacheWriteTask = Task.detached {
@@ -293,13 +312,22 @@ extension OpenClawChatViewModel {
                    !self.usesWebConversation, !self.isTranscriptCurrent
                 {
                     await self.refreshHistoryAfterRun()
-                    guard visibleSession() != nil, self.isTranscriptCurrent else { return false }
+                    guard visibleSession() != nil else { return false }
+                    if !self.isTranscriptCurrent {
+                        // Without that read only the Gateway can decide, so steering messages are held.
+                        guard checksLeaf, await self.transport.gatewayChecksExpectedLeaf() == true
+                        else { return false }
+                    }
                 }
             }
         }
-        let activeTranscriptEntryIDs = visibleSession() != nil
-            ? Set(self.messages.compactMap(\.transcriptMessageID))
-            : []
+        let activeTranscriptEntryIDs: Set<String> = if visibleSession() == nil {
+            []
+        } else if self.usesWebConversation {
+            Set(self.messages.compactMap(\.transcriptMessageID))
+        } else {
+            self.isTranscriptCurrent ? self.outboxRestoreEvidence.confirmedEntryIDs : []
+        }
         guard let commands = await outbox.reconcileBranchScope(
             scope,
             previousState: previousState,
@@ -331,7 +359,7 @@ extension OpenClawChatViewModel {
             }, by: Self.outboxBranchScope(for:))
             for (scope, scopedCommands) in grouped where !self.reconciledOutboxBranchScopes.contains(scope) {
                 guard let command = scopedCommands.first,
-                      let state = await outbox.branchState(for: scope)
+                      let state = await self.outboxBranchState(for: scope, in: outbox)
                 else { continue }
                 do {
                     let response = try await self.requestSessionBranchListing(

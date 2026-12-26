@@ -1052,6 +1052,9 @@ extension OpenClawChatViewModel {
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
         self.outboxRestoreEvidence.latestAppliedHistoryRequestID = request.id
+        let entryIDs = Set(incoming.compactMap(\.transcriptMessageID))
+        self.outboxRestoreEvidence.confirmedEntryIDs = isDelta
+            ? self.outboxRestoreEvidence.confirmedEntryIDs.union(entryIDs) : entryIDs
         self.cancelTranscriptCacheRead()
         self.isShowingCachedTranscript = false
         self.recordTranscriptPresentationTarget(from: payload, isDelta: isDelta)
