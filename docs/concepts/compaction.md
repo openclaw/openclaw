@@ -85,7 +85,8 @@ When the agent has the `sessions_search` and `sessions_history` tools, the check
 
 1. If a reply is missing a heading, cites a message that does not exist, or is far over budget, OpenClaw asks for the checkpoint **once more**, stating what was wrong.
 2. If the original request is too large or does not produce a usable checkpoint, OpenClaw makes a separate summary request with images replaced by text placeholders. To fit the request, it shortens the oldest tool results first. If it still needs room, it replaces large tool arguments with placeholders before omitting older messages. The saved conversation keeps the full arguments. This request also gets one rewrite.
-3. If that also fails, **no checkpoint is written**: the history stays as it was. Each summary request that reported usage still adds a usage receipt to the transcript (never sent to the model), so session usage and cost totals include it. Before a model request, the turn continues when it still fits in the context window and stays below the history guard. Otherwise, the turn reports the compaction failure, including provider request errors such as insufficient balance. Resolve that error and retry in the same conversation; resetting the session does not fix a provider error. If nothing can be compacted, the turn reports the context limit instead. `/compact` reports the failure.
+3. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. Before a request, it tries the model's other saved accounts first. `/compact` stays on the current account before trying the fallback models.
+4. If every option fails, **no checkpoint is written**: the history stays as it was. Each summary request that reported usage still adds a usage receipt to the transcript (never sent to the model), so session usage and cost totals include it. Before a model request, the turn continues when it still fits in the context window and stays below the history guard. Otherwise, the turn reports the compaction failure, including provider request errors such as insufficient balance. Resolve that error and retry in the same conversation; resetting the session does not fix a provider error. If nothing can be compacted, the turn reports the context limit instead. `/compact` reports the failure.
 
 If the chat says OpenClaw couldn't summarize its older messages, send `/compact`, then try again.
 
@@ -122,7 +123,7 @@ Configure compaction under `agents.defaults.compaction` in `openclaw.json`:
 | `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction threshold.                                                                                                                                                                                                                                                                    |
 | `memoryFlush.forceFlushTranscriptBytes` | `"2mb"`   | Also run the flush when the model-visible history reaches this size. `0` disables it.                                                                                                                                                                                                                                                                |
 
-Compaction uses the session's own model and account.
+Compaction uses the session's own model and account, and its fallback models only [when a checkpoint fails](#when-the-checkpoint-fails).
 
 ### Compaction notices
 
