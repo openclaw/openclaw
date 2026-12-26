@@ -592,7 +592,7 @@ describe("exec shell snapshots", () => {
       .addOption(new Option("-x, --hidden-paired-password <word>", "Hidden paired").hideHelp())
       .addOption(new Option("--choice-password <word>", "Choices").choices(["a)b", "two"]))
       .option("--flag-password", "Flag without value");
-    const callCmd = program
+    program
       .command("gateway")
       .command("call")
       .option("--api-key <key>", "Required API key")
@@ -602,7 +602,6 @@ describe("exec shell snapshots", () => {
       .addOption(new Option("-y, --hidden-paired-api-key <key>", "Hidden paired key").hideHelp())
       .addOption(new Option("--choice-api-key <key>", "Key choices").choices(["a)b", "two"]))
       .option("--flag-api-key", "Flag key without value");
-    void callCmd;
     fs.writeFileSync(path.join(home, "completion.zsh"), getCompletionScript("zsh", program));
     writeRc(
       home,
@@ -792,6 +791,8 @@ describe("exec shell snapshots", () => {
       'fn_secret() { echo "--password=[d]:password:"; }',
       "alias bad='echo \"--password=[d]:password:\"'",
       'fn_secret() {\n  cat <<EOF\n"--password=[d]:password:"\nEOF\n}',
+      'fn_secret() { _arguments -C "--x[$prefix"\x27password=hunter2\x27"]:arg:"; }',
+      'fn_secret() {\n  cat <<EOF\n_arguments -C "--x[$prefix"\x27password=hunter2\x27"]:arg:"\nEOF\n}',
     ];
     for (const line of cases) {
       const { home, wrap } = setup(zsh);

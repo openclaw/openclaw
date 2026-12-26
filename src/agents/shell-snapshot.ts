@@ -46,14 +46,13 @@ const SECRET_SHELL_STATE_PATTERNS = [
   /\b(ghp_|github_pat_|sk-[A-Za-z0-9]|xox[baprs]-|ya29\.|AIza[0-9A-Za-z_-]|AKIA[0-9A-Z]{16})/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const;
-const ZSH_SINGLE_OPTION_SPEC_RE =
-  /^([!*+]?(?:\([^)]*\))?)(--?[A-Za-z0-9_.-]+)(=?\[(?:\\.|[^\]\\])*\])(:{1,2})([A-Za-z0-9_-]+)(:(?:\((?:\\.|[^)\\])*\))?)$/;
-const ZSH_PAIRED_OPTION_SPEC_RE =
-  /^([!*+]?\([^)]*\))\{(--?[A-Za-z0-9_.-]+=?),(--?[A-Za-z0-9_.-]+=?)\}(\[(?:\\.|[^\]\\])*\])(:{1,2})([A-Za-z0-9_-]+)(:(?:\((?:\\.|[^)\\])*\))?)$/;
+const ZSH_RAW_SINGLE_SPEC_RE =
+  /^(["'])([!*+]?(?:\([^)]*\))?)(--?[A-Za-z0-9_.-]+)(=?(?:\[(?:\\.|[^\]\\])*\]:{1,2}))([A-Za-z0-9_-]+)(:(?:\((?:\\(?:\\\)|[^\n])|[^)\\\n])*\))?\1)$/;
+const ZSH_RAW_PAIRED_SPEC_RE =
+  /^(["'])([!*+]?\([^)]*\))\1\{(--?[A-Za-z0-9_.-]+=?),(--?[A-Za-z0-9_.-]+=?)\}(["'])(\[(?:\\.|[^\]\\])*\]:{1,2})([A-Za-z0-9_-]+)(:(?:\((?:\\(?:\\\)|[^\n])|[^)\\\n])*\))?\5)$/;
 
-function readZshWord(text: string, start: number): { end: number; joined: string } | null {
+function findZshWordEnd(text: string, start: number): number | null {
   let i = start;
-  let joined = "";
   while (i < text.length && !" \t\n;&|".includes(text[i]!)) {
     const c = text[i]!;
     if (c === "'") {
@@ -61,37 +60,21 @@ function readZshWord(text: string, start: number): { end: number; joined: string
       if (close === -1) {
         return null;
       }
-      joined += text.slice(i + 1, close);
       i = close + 1;
     } else if (c === '"') {
       i++;
       while (i < text.length && text[i] !== '"') {
-        if (text[i] === "\\" && i + 1 < text.length) {
-          const next = text[i + 1]!;
-          if (next !== "\n") {
-            joined +=
-              next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
-          }
-          i += 2;
-        } else {
-          joined += text[i++];
-        }
+        i += text[i] === "\\" && i + 1 < text.length ? 2 : 1;
       }
       if (i >= text.length) {
         return null;
       }
       i++;
-    } else if (c === "\\" && i + 1 < text.length) {
-      if (text[i + 1] !== "\n") {
-        joined += text[i + 1];
-      }
-      i += 2;
     } else {
-      joined += c;
-      i++;
+      i += c === "\\" && i + 1 < text.length ? 2 : 1;
     }
   }
-  return { end: i, joined };
+  return i;
 }
 
 function neutralizeZshArgumentsOptionLabels(shellState: string): string {
@@ -115,35 +98,36 @@ function neutralizeZshArgumentsOptionLabels(shellState: string): string {
     out.push(shellState.slice(i, wsEnd + 10));
     i = wsEnd + 10;
     while (i < shellState.length) {
-      while (i < shellState.length) {
-        if (shellState[i] === " " || shellState[i] === "\t") {
-          out.push(shellState[i++]!);
-        } else if (shellState[i] === "\\" && shellState[i + 1] === "\n") {
-          out.push("\\\n");
-          i += 2;
-        } else {
-          break;
-        }
+      const gapStart = i;
+      while (
+        i < shellState.length &&
+        (shellState[i] === " " ||
+          shellState[i] === "\t" ||
+          (shellState[i] === "\\" && shellState[i + 1] === "\n"))
+      ) {
+        i += shellState[i] === "\\" ? 2 : 1;
       }
+      out.push(shellState.slice(gapStart, i));
       const ch = shellState[i];
       if (i >= shellState.length || ch === "\n" || ch === ";" || ch === "&" || ch === "|") {
         break;
       }
-      const word = readZshWord(shellState, i);
-      if (!word) {
+      const wordEnd = findZshWordEnd(shellState, i);
+      if (wordEnd === null) {
         out.push(shellState.slice(i));
         return out.join("");
       }
-      const m1 = ZSH_SINGLE_OPTION_SPEC_RE.exec(word.joined);
-      const m2 = m1 ? null : ZSH_PAIRED_OPTION_SPEC_RE.exec(word.joined);
+      const raw = shellState.slice(i, wordEnd);
+      const m1 = ZSH_RAW_SINGLE_SPEC_RE.exec(raw);
+      const m2 = m1 ? null : ZSH_RAW_PAIRED_SPEC_RE.exec(raw);
       out.push(
         m1
-          ? `${m1[1]}opt${m1[3]}${m1[4]}arg${m1[6]}`
+          ? `${m1[1]}${m1[2]}opt${m1[4]}arg${m1[6]}`
           : m2
-            ? `${m2[1]}{opt,opt2}${m2[4]}${m2[5]}arg${m2[7]}`
-            : shellState.slice(i, word.end),
+            ? `${m2[1]}${m2[2]}${m2[1]}{opt,opt2}${m2[5]}${m2[6]}arg${m2[8]}`
+            : raw,
       );
-      i = word.end;
+      i = wordEnd;
     }
   }
   return out.join("");
