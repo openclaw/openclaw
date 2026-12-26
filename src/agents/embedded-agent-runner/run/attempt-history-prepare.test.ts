@@ -273,10 +273,6 @@ it("bounds a detached checkpoint memory flush to its model window and keeps a fi
   const fixture = createFixture();
   fixture.input.attempt.trigger = "memory";
   fixture.input.attempt.sessionPersistence = "detached";
-  // The checkpoint flush before a compaction cannot shrink after an overflow,
-  // so its first request has to fit: the bound runs in the prompt phase,
-  // before that request, whether or not compaction recovery is available.
-  fixture.input.attempt.disableCompactionRecovery = true;
   const oldReply = createAssistantOutput(model);
   oldReply.content = [{ type: "text", text: "Old answer." }];
   const recentReply = createAssistantOutput(model);
@@ -298,9 +294,6 @@ it("bounds a detached checkpoint memory flush to its model window and keeps a fi
       pendingPrompt: "Write the durable notes for this conversation.",
       tools: [{ name: "read", description: "Read", parameters: {} }],
     });
-  // The prompt phase bounds copied working context with this same call; a flush
-  // history larger than the window must drop the oldest whole turn instead of
-  // sending a request the provider rejects as too long.
   expect(boundForkWorkingContext(fixture.agent.state.messages, budget(2_048), 512)).toMatchObject(
     original.slice(2),
   );
@@ -308,8 +301,6 @@ it("bounds a detached checkpoint memory flush to its model window and keeps a fi
     boundForkWorkingContext(fixture.agent.state.messages, budget(1_000_000), 512),
   ).toHaveLength(original.length);
 
-  // The newest turn is never dropped: if it alone exceeds the window, the
-  // bound keeps it (and only it) instead of emptying the flush history.
   const oversized = createFixture();
   oversized.input.attempt.trigger = "memory";
   oversized.input.attempt.sessionPersistence = "detached";

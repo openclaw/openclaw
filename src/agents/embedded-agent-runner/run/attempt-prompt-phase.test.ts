@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
@@ -22,6 +23,7 @@ import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -41,12 +43,14 @@ import {
   prepareSessionSystemPrompt,
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
+import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type {
   PromptPreflightCall,
   PromptSubmissionCall,
 } from "./attempt-prompt-phase.test-support.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
+import { projectCopiedForkMessages } from "./fork-working-context.js";
 
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
@@ -122,6 +126,102 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       expect(mocks.submitPrompt.mock.calls[0]?.[0]).not.toHaveProperty("compactBeforeRequest");
     },
   );
+
+  function setupDetachedMemoryFlush(params: {
+    contextTokenBudget: number;
+    copiedCount: number;
+    maxTokens: number;
+    messages: AgentMessage[];
+    preview: (messages: AgentMessage[]) => AgentMessage[];
+    resolveOutputTokens?: () => Promise<number>;
+  }) {
+    const fixture = createFixture({ pendingImageCount: 0 });
+    const { input } = fixture;
+    input.attempt.trigger = "memory";
+    input.attempt.sessionPersistence = "detached";
+    input.attempt.model = {
+      ...input.attempt.model,
+      contextWindow: params.contextTokenBudget,
+      maxTokens: params.maxTokens,
+    };
+    const activeSession = input.prepared.sessionRuntime.agentSession.activeSession;
+    activeSession.agent.state.tools = [];
+    activeSession.agent.state.messages = projectCopiedForkMessages(
+      params.messages,
+      new WeakSet(params.messages.slice(0, params.copiedCount)),
+    );
+    input.prepared.sessionRuntime.transport.resolveOutputTokens = params.resolveOutputTokens;
+    const context = mocks.preparePromptContext();
+    mocks.preparePromptContext.mockReturnValue({
+      ...context,
+      contextTokenBudget: params.contextTokenBudget,
+      previewHistoryForCurrentPrompt: params.preview,
+      projectHistoryForCurrentPrompt: (messages: AgentMessage[]) => messages,
+    });
+    return { ...fixture, activeSession };
+  }
+
+  it("keeps a fitting tool-heavy flush whole by sizing the truncated preview", async () => {
+    const messages: AgentMessage[] = [
+      { role: "user", content: "Keep this decision.", timestamp: 1 },
+      createAssistant(testModel, "Working."),
+      makeTextToolResult("call-1", "read", "x".repeat(48_000), false, 2),
+      makeTextToolResult("call-2", "read", "y".repeat(48_000), false, 3),
+      makeTextToolResult("call-3", "read", "z".repeat(48_000), false, 4),
+      { role: "user", content: "Remember the recent decision.", timestamp: 5 },
+      createAssistant(testModel, "Recent answer."),
+    ];
+    const fixture = setupDetachedMemoryFlush({
+      contextTokenBudget: 32_000,
+      copiedCount: 5,
+      maxTokens: 1_024,
+      messages,
+      preview: (history) =>
+        truncateOversizedToolResultsInMessages(
+          history,
+          32_000,
+          16_000,
+          96_000,
+          createToolResultPromptProjectionState(),
+          true,
+        ).messages,
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(fixture.activeSession.agent.state.messages).toHaveLength(messages.length);
+    expect(JSON.stringify(fixture.activeSession.agent.state.messages)).toContain(
+      "Keep this decision.",
+    );
+  });
+
+  it("sizes a flush with the transport output reservation, not the catalog maximum", async () => {
+    const messages: AgentMessage[] = [
+      { role: "user", content: "word ".repeat(80_000), timestamp: 1 },
+      createAssistant(testModel, "Old answer."),
+      { role: "user", content: "Remember the recent decision.", timestamp: 2 },
+      createAssistant(testModel, "Recent answer."),
+    ];
+    const resolveOutputTokens = vi.fn(async () => 32_000);
+    const fixture = setupDetachedMemoryFlush({
+      contextTokenBudget: 200_000,
+      copiedCount: 2,
+      maxTokens: 128_000,
+      messages,
+      preview: (history) => history,
+      resolveOutputTokens,
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(resolveOutputTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ maxTokens: 128_000 }),
+      { maxTokens: undefined, hasTools: false },
+    );
+    expect(fixture.activeSession.agent.state.messages).toHaveLength(messages.length);
+  });
 
   it.each(["", "Required engine instructions. 中文。"])(
     "reuses assembly pressure through foreground preparation (%s)",

@@ -14,7 +14,10 @@ import {
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import {
+  createCompactionRequestBudget,
+  readCompactionOutputLimit,
+} from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { buildAssistantMessage } from "../../stream-message-shared.js";
@@ -453,14 +456,19 @@ export async function runEmbeddedAttemptPromptPhase(
         attempt.sessionForkRequest?.recentHistory ||
         (attempt.trigger === "memory" && attempt.sessionPersistence === "detached")
       ) {
+        const explicitMaxTokens = resolveMaxTokensParam(effectiveExtraParams);
+        const transportOutput = readCompactionOutputLimit(
+          await sessionRuntime.transport.resolveOutputTokens?.(attempt.model, {
+            maxTokens: explicitMaxTokens,
+            hasTools: activeSession.agent.state.tools.length > 0,
+          }),
+        );
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,
-          Math.min(
-            attempt.model.maxTokens,
-            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
-          ),
-          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
+          transportOutput.replyTokens ??
+            Math.min(attempt.model.maxTokens, explicitMaxTokens ?? attempt.model.maxTokens),
+          promptContext.previewHistoryForCurrentPrompt(activeSession.messages),
         );
         if (history !== activeSession.messages) {
           copiedHistoryBounded = true;

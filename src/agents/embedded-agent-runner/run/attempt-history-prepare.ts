@@ -192,13 +192,6 @@ export async function prepareEmbeddedAttemptHistory(
         : undefined;
     explicitChatFork = inherited !== undefined;
     let copiedHistory = inherited;
-    // A detached memory flush replays the source history whole, outside the
-    // switch view the foreground chat gets. Marking all but the newest turn
-    // copied lets the prompt phase bound it to the flush model's window
-    // (whole turns, full history when it fits) instead of sending a request
-    // the provider rejects. The newest turn stays protected: if it alone
-    // exceeds the window, the flush keeps today's failure-and-retry path
-    // rather than succeeding on an empty history and losing its notes.
     if (attempt.trigger === "memory" && attempt.sessionPersistence === "detached") {
       const messages = activeSession.messages;
       const lastUser = messages.findLastIndex(
