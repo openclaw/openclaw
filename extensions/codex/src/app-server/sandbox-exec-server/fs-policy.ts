@@ -84,10 +84,12 @@ function resolveFsSandboxEntry(entry: JsonObject, cwd: string): ResolvedFsSandbo
     const absolutePattern = normalizeSandboxGlobPattern(
       pattern.startsWith("/") ? pattern : pathPosix.join(cwd, pattern),
     );
+    const matchers = compileSandboxGlobMatchers(absolutePattern, access);
     return {
       kind: "glob",
       pattern: absolutePattern,
-      matcher: compileSandboxGlobMatcher(absolutePattern),
+      matcher: matchers.matcher,
+      legacyMatcher: matchers.legacyMatcher,
       literalPrefix: sandboxGlobLiteralPrefix(absolutePattern),
       access,
     };
@@ -135,7 +137,7 @@ export function assertResolvedFsSandboxAccess(
 ): void {
   if (!policy?.unrestricted && policy) {
     for (const request of requests) {
-      const access = resolveFsAccess(policy, request.path);
+      const access = resolveFsAccess(policy, request.path, request.access);
       if (request.access === "read" ? access === "none" : access !== "write") {
         throw new Error(`Codex fs sandbox denied ${request.access} access to ${request.path}`);
       }
@@ -143,12 +145,20 @@ export function assertResolvedFsSandboxAccess(
   }
 }
 
-function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAccessMode {
+function resolveFsAccess(
+  policy: ResolvedFsSandboxPolicy,
+  rawPath: string,
+  requestAccess: "read" | "write",
+): FsAccessMode {
   const target = normalizeSandboxAbsolutePath(rawPath, "fs path");
   let selected: { specificity: number; rank: number; access: FsAccessMode } | undefined;
   for (const entry of policy.entries) {
     const matches =
-      entry.kind === "path" ? pathContains(entry.path, target) : entry.matcher(target);
+      entry.kind === "path"
+        ? pathContains(entry.path, target)
+        : entry.access === "none" || (requestAccess === "write" && entry.access === "read")
+          ? entry.legacyMatcher(target)
+          : entry.matcher(target);
     if (!matches) {
       continue;
     }
@@ -190,7 +200,7 @@ export function assertNoReadOnlyDescendant(
       pathContains(target, protectedPath) &&
       target !== protectedPath &&
       protectedPath &&
-      resolveFsAccess(policy, protectedPath) !== "write"
+      resolveFsAccess(policy, protectedPath, "write") !== "write"
     );
   });
   if (protectedDescendant) {
@@ -247,7 +257,10 @@ function compileSandboxGlobLiteral(text: string): SandboxGlobLiteral {
   return { kind: "literal", points, fallback };
 }
 
-function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
+function tokenizeSandboxGlobPattern(
+  pattern: string,
+  preserveClassSeparators: boolean,
+): SandboxGlobToken[] {
   const tokens: SandboxGlobToken[] = [];
   let literal = "";
   const flushLiteral = () => {
@@ -277,7 +290,13 @@ function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
       flushLiteral();
       const compiledClass = compileSandboxGlobCharacterClass(pattern, index);
       const classPattern = new RegExp(compiledClass.source, "u");
-      tokens.push({ kind: "single", matches: (targetChar) => classPattern.test(targetChar) });
+      const matchesClass = preserveClassSeparators
+        ? (targetChar: string) => classPattern.test(targetChar)
+        : (targetChar: string) => targetChar !== "/" && classPattern.test(targetChar);
+      tokens.push({
+        kind: "single",
+        matches: matchesClass,
+      });
       index = compiledClass.endIndex;
     } else {
       literal += char ?? "";
@@ -578,9 +597,29 @@ function matchSandboxGlobTokens(url: string, tokens: readonly SandboxGlobToken[]
   );
 }
 
-function compileSandboxGlobMatcher(pattern: string): (target: string) => boolean {
-  const tokens = tokenizeSandboxGlobPattern(pattern);
+function compileSandboxGlobMatcher(
+  pattern: string,
+  preserveClassSeparators: boolean,
+): (target: string) => boolean {
+  const tokens = tokenizeSandboxGlobPattern(pattern, preserveClassSeparators);
   return (target) => matchSandboxGlobTokens(target, tokens);
+}
+
+function compileSandboxGlobMatchers(
+  pattern: string,
+  access: FsAccessMode,
+): {
+  matcher: (target: string) => boolean;
+  legacyMatcher: (target: string) => boolean;
+} {
+  if (access === "none") {
+    const legacy = compileSandboxGlobMatcher(pattern, true);
+    return { matcher: legacy, legacyMatcher: legacy };
+  }
+  const strict = compileSandboxGlobMatcher(pattern, false);
+  return access === "read"
+    ? { matcher: strict, legacyMatcher: compileSandboxGlobMatcher(pattern, true) }
+    : { matcher: strict, legacyMatcher: strict };
 }
 
 function compileSandboxGlobCharacterClass(
