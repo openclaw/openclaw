@@ -781,11 +781,17 @@ export function runWithCronJobDiagnostics<T>(
   job: DiagnosticCronJob,
   run: () => T,
 ): T {
-  return cronRun.run({ runId, messageSpanId: getActiveDiagnosticTraceContext()?.spanId, job }, run);
+  return cronRun.run(
+    {
+      runId,
+      messageSpanId: getActiveDiagnosticTraceContext()?.spanId,
+      job: Object.freeze({ ...job }),
+    },
+    run,
+  );
 }
 
 export type DiagnosticEventPrivateData = Readonly<{
-  cronJob?: DiagnosticCronJob;
   errorMessage?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;
@@ -796,6 +802,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    cronJob?: DiagnosticCronJob;
     workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
     retainPostgres?: () => () => void;
@@ -865,6 +872,7 @@ function reservePostgres(budget: { used: number }, slots: number): PostgresReser
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
+  cronJob?: DiagnosticCronJob;
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   privateData?: DiagnosticExporterPrivateData;
   hostPostgres?: true;
@@ -944,6 +952,7 @@ function dispatchDiagnosticEvent(
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticExporterPrivateData,
   options: {
+    cronJob?: DiagnosticCronJob;
     hostPluginId?: string;
     workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
     hostPostgres?: true;
@@ -1008,6 +1017,13 @@ function dispatchDiagnosticEvent(
             const other = { ...privateValue };
             delete other.postgres;
             privateValue = Object.freeze(other);
+          }
+          if (otel && (options.cronJob || Object.hasOwn(privateValue, "cronJob"))) {
+            const attributed = { ...privateValue, cronJob: options.cronJob };
+            if (!options.cronJob) {
+              delete attributed.cronJob;
+            }
+            privateValue = Object.freeze(attributed);
           }
           if (otel && (options.workerDatabase || Object.hasOwn(privateValue, "workerDatabase"))) {
             const attributed = { ...privateValue, workerDatabase: options.workerDatabase };
@@ -1211,8 +1227,8 @@ function emitDiagnosticEventWithTrust(
       enriched.workerSlot = undefined;
     }
   }
-  const { hostPluginId, internal = false } = options;
-  let { privateData } = options;
+  const { hostPluginId, internal = false, privateData } = options;
+  let cronJob: DiagnosticCronJob | undefined;
   if (
     (trusted &&
       (enriched.type === "harness.run.started" ||
@@ -1224,10 +1240,10 @@ function emitDiagnosticEventWithTrust(
     if (
       owner &&
       (enriched.type === "message.processed"
-        ? owner.messageSpanId === enriched.trace?.spanId
+        ? owner.messageSpanId && owner.messageSpanId === enriched.trace?.spanId
         : owner.runId === enriched.runId)
     ) {
-      privateData = { ...privateData, cronJob: owner.job };
+      cronJob = owner.job;
     }
   }
   const trustedTraceContext = options.trustedTraceContext === true;
@@ -1264,6 +1280,7 @@ function emitDiagnosticEventWithTrust(
     const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
+      cronJob,
       workerDatabase: options.workerDatabase,
       privateData,
       hostPluginId,
@@ -1309,7 +1326,7 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
   }
 }
 
@@ -1477,11 +1494,13 @@ export function emitTrustedDiagnosticEventWithPrivateData(
   let sanitized = privateData;
   if (
     privateData &&
-    (Object.hasOwn(privateData, "hostPluginId") ||
+    (Object.hasOwn(privateData, "cronJob") ||
+      Object.hasOwn(privateData, "hostPluginId") ||
       Object.hasOwn(privateData, "postgres") ||
       Object.hasOwn(privateData, "workerDatabase"))
   ) {
     sanitized = { ...privateData };
+    Reflect.deleteProperty(sanitized, "cronJob");
     Reflect.deleteProperty(sanitized, "hostPluginId");
     Reflect.deleteProperty(sanitized, "postgres");
     Reflect.deleteProperty(sanitized, "workerDatabase");

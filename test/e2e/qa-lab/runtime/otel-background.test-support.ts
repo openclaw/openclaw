@@ -1,6 +1,14 @@
 import { observeIsolatedCompletionUsage } from "../../../../src/agents/isolated-completion-diagnostics.js";
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
 import {
+  emitInternalDiagnosticEvent,
+  emitTrustedDiagnosticEvent,
+  runWithCronJobDiagnostics,
+  waitForDiagnosticEventsDrained,
+} from "../../../../src/infra/diagnostic-events.js";
+import {
+  createChildDiagnosticTraceContext,
+  createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../../../src/infra/diagnostic-trace-context.js";
@@ -65,7 +73,38 @@ export function runOtelObserverCompletion(
   );
 }
 
-export async function sendOtelCronAnnouncement(trace: DiagnosticTraceContext) {
+export function sendOtelCronAnnouncement() {
+  const message = { channel: "cron", trace: createDiagnosticTraceContext() };
+  const job = { id: "test-job", name: "Daily report" };
+  const harness = {
+    runId: "cron-run",
+    harnessId: "openclaw",
+    trace: createChildDiagnosticTraceContext(message.trace),
+  };
+  return runWithDiagnosticTraceContext(message.trace, () =>
+    runWithCronJobDiagnostics(harness.runId, job, async () => {
+      emitInternalDiagnosticEvent({
+        type: "message.dispatch.started",
+        ...message,
+        source: "cron-isolated",
+      });
+      emitTrustedDiagnosticEvent({ type: "harness.run.started", ...harness });
+      emitTrustedDiagnosticEvent({
+        type: "harness.run.completed",
+        ...harness,
+        outcome: "completed",
+        durationMs: 1,
+      });
+      await waitForDiagnosticEventsDrained();
+      const result = await deliverAnnouncement(harness.trace);
+      await waitForDiagnosticEventsDrained();
+      emitInternalDiagnosticEvent({ type: "message.processed", ...message, outcome: "completed" });
+      return result;
+    }),
+  );
+}
+
+async function deliverAnnouncement(trace: DiagnosticTraceContext) {
   const prior = captureActivePluginRegistrySnapshot();
   const id = "matrix";
   const outbound = createDirectOutboundTestAdapter({ channel: id });

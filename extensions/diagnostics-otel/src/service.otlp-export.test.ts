@@ -526,26 +526,7 @@ test("exports independent observer roots and a cron announcement under its ended
   for (const purpose of ["session-observer", "session-activity-summary"] as const) {
     await runOtelObserverCompletion(purpose);
   }
-  const cronJob = { id: "test-job", name: "Daily report" };
-  const message = { channel: "cron", trace: createDiagnosticTraceContext() };
-  const harness = {
-    ...runBase,
-    harnessId: "openclaw",
-    trace: createChildDiagnosticTraceContext(message.trace),
-  };
-  emit({ type: "message.dispatch.started", ...message, source: "cron-isolated" });
-  emitTrustedDiagnosticEventWithPrivateData(
-    { type: "harness.run.started", ...harness },
-    { cronJob },
-  );
-  emit({ type: "harness.run.completed", ...harness, ...completed });
-  await waitForDiagnosticEventsDrained();
-  expect(await sendOtelCronAnnouncement(harness.trace)).toMatchObject([{ messageId: "msg-test" }]);
-  await waitForDiagnosticEventsDrained();
-  emitTrustedDiagnosticEventWithPrivateData(
-    { type: "message.processed", ...message, ...completed },
-    { cronJob },
-  );
+  expect(await sendOtelCronAnnouncement()).toMatchObject([{ messageId: "msg-test" }]);
   await service.stop?.(ctx);
 
   const spans = receiver.capturedSpans;

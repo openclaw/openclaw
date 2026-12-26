@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as diagnostics from "../../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
 import * as trace from "../../infra/diagnostic-trace-context.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -156,11 +157,15 @@ describe("runCronIsolatedAgentTurn diagnostic events", () => {
     "attributes only the scheduled harness and message to the $sessionTarget job",
     async ({ sessionTarget, displayName, expected }) => {
       const jobs: unknown[] = [];
-      const stop = diagnostics.onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
-        if (event.type === "harness.run.started" || event.type === "message.processed") {
-          jobs.push(data.cronJob);
-        }
-      });
+      const stop = diagnostics.onTrustedInternalDiagnosticEvent(
+        markTrustedOtelDiagnosticListener(
+          (event, _metadata, data: diagnostics.DiagnosticExporterPrivateData) => {
+            if (event.type === "harness.run.started" || event.type === "message.processed") {
+              jobs.push(data.cronJob);
+            }
+          },
+        ),
+      );
       try {
         harness.mockRunCronFallbackPassthrough();
         harness.runEmbeddedAgentMock.mockImplementationOnce(async ({ runId }) => {

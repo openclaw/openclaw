@@ -6,14 +6,13 @@ import {
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
-  DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { cronJobSpanAttributes, redactOtelAttributes } from "./service-attributes.js";
 import {
   assignOtelContentAttr,
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
-import type { DiagnosticHandlers } from "./service-events.js";
+import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import { assignOtelModelContentAttributes } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
@@ -35,7 +34,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
   function recordHarnessRunFinished(
     evt: Extract<DiagnosticEventPayload, { type: "harness.run.completed" | "harness.run.error" }>,
     metadata: DiagnosticEventMetadata,
-    privateData: DiagnosticEventPrivateData,
+    privateData: OtelDiagnosticEventPrivateData,
   ) {
     const errorType =
       evt.type === "harness.run.error"
