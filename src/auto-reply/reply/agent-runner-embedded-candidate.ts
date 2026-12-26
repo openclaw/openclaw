@@ -59,19 +59,20 @@ export async function runEmbeddedFallbackCandidate(
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
     SourceReplyRunParams["resolveReplyDeliveryFacts"]
-  > = async (minimumAssistantMessageIndex) => {
+  > = async (minimumAssistantMessageIndex, refusedAssistantMessageIndex) => {
     let source: ReplyDeliveryState = "pending";
     const terminal = await resolveTerminalReplyDelivery({
       blockReplyPipeline: turn.blockReplyPipeline,
       directBlockDeliveries: params.directBlockDeliveries,
       minimumAssistantMessageIndex,
-      resolveReplyDelivery: async (minimum) => {
-        const facts = await turn.opts?.resolveReplyDeliveryFacts?.(minimum);
+      refusedAssistantMessageIndex,
+      resolveReplyDelivery: async (minimum, refused) => {
+        const facts = await turn.opts?.resolveReplyDeliveryFacts?.(minimum, refused);
         if (facts) {
           source = facts.source;
           return facts.terminal;
         }
-        source = (await turn.opts?.resolveReplyDelivery?.(minimum)) ?? "missing";
+        source = (await turn.opts?.resolveReplyDelivery?.(minimum, refused)) ?? "missing";
         return source;
       },
     });
@@ -181,6 +182,7 @@ export async function runEmbeddedFallbackCandidate(
           normalizeOptionalString(turn.sessionCtx.GroupSubject),
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
+        requestedThinkLevel: params.plan.requestedThinkLevel,
         ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,
@@ -327,8 +329,8 @@ export async function runEmbeddedFallbackCandidate(
           return eventHandler(event);
         },
         onBlockReply: params.presentation.blockReplyHandler,
-        resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
-          (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
+        resolveReplyDelivery: async (minimum, refused) =>
+          (await resolveReplyDeliveryFacts(minimum, refused)).terminal,
         resolveReplyDeliveryFacts,
         confirmSourceProgress:
           !turn.opts?.resolveReplyDelivery && !turn.opts?.resolveReplyDeliveryFacts

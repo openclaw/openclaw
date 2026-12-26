@@ -82,6 +82,8 @@ An agent can ask to change OpenClaw itself, such as its config or plugins, throu
 Set `autoApproveChanges` under [`tools.openclaw`](/gateway/config-tools/built-in-tools#tools.openclaw), or under `agents.entries.<agentId>.tools.openclaw` for one agent. The agent's value wins.
 
 <Warning>
+Changes to a channel bot's own settings, such as [Telegram privacy mode](/channels/telegram/setup), always need your approval, even with **Full access** or `autoApproveChanges: true`.
+
 **Full access** and `autoApproveChanges: true` let the agent install plugins and configure services, which can run code on the host. This is true even when its command and file tools are denied.
 </Warning>
 

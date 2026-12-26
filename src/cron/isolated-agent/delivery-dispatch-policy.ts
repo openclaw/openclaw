@@ -18,7 +18,6 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
-import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
@@ -188,29 +187,17 @@ export async function logCronDeliveryWarn(message: string): Promise<void> {
 }
 
 export function resolveStaleCronDeliveryError(
-  params: Pick<DispatchCronDeliveryParams, "job" | "runStartedAt" | "cfgWithAgentDefaults">,
+  params: Pick<DispatchCronDeliveryParams, "job" | "runStartedAt">,
 ): string | undefined {
+  if (params.job.schedule.kind === "at") {
+    return undefined;
+  }
   const scheduledAt = params.job.state?.nextRunAtMs;
   const scheduledAtMs = hasScheduledNextRunAtMs(scheduledAt) ? scheduledAt : params.runStartedAt;
-  const activeHoursSinceMs = Math.max(
-    scheduledAtMs,
-    params.job.state?.admissionDeferred?.activeHoursEligibleAtMs ?? scheduledAtMs,
-  );
-  const eligibleAtMs =
-    params.job.schedule.kind === "at"
-      ? (firstCronActiveTimeInRange(
-          params.job.activeHours,
-          activeHoursSinceMs,
-          params.runStartedAt,
-          params.cfgWithAgentDefaults.agents?.defaults?.userTimezone,
-        ) ?? activeHoursSinceMs)
-      : scheduledAtMs;
-  const startDelayMs = params.runStartedAt - eligibleAtMs;
+  const startDelayMs = params.runStartedAt - scheduledAtMs;
   if (startDelayMs > STALE_CRON_DELIVERY_MAX_START_DELAY_MS) {
     const nowMs = Date.now();
-    const eligibility =
-      eligibleAtMs === scheduledAtMs ? "" : ` eligible at ${new Date(eligibleAtMs).toISOString()},`;
-    return `skipping stale delivery scheduled at ${new Date(scheduledAtMs).toISOString()},${eligibility} started ${Math.round(startDelayMs / 60_000)}m late, current age ${Math.round((nowMs - scheduledAtMs) / 60_000)}m`;
+    return `skipping stale delivery scheduled at ${new Date(scheduledAtMs).toISOString()}, started ${Math.round(startDelayMs / 60_000)}m late, current age ${Math.round((nowMs - scheduledAtMs) / 60_000)}m`;
   }
   return undefined;
 }
@@ -237,17 +224,19 @@ export async function maybeApplyTtsToCronPayloads(params: {
   }
   const { maybeApplyTtsToPayload } = await ttsRuntimeLoader.load();
   return await Promise.all(
-    params.payloads.map((payload) =>
-      maybeApplyTtsToPayload({
-        payload,
-        preparedTtsPreferences,
-        cfg: params.cfg,
-        channel: params.delivery.channel,
-        kind: "final",
-        ttsAuto: params.ttsAuto,
-        agentId: params.agentId,
-        accountId: params.delivery.accountId,
-      }),
+    params.payloads.map(async (payload) =>
+      payload.isStatusNotice
+        ? payload
+        : await maybeApplyTtsToPayload({
+            payload,
+            preparedTtsPreferences,
+            cfg: params.cfg,
+            channel: params.delivery.channel,
+            kind: "final",
+            ttsAuto: params.ttsAuto,
+            agentId: params.agentId,
+            accountId: params.delivery.accountId,
+          }),
     ),
   );
 }

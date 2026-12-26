@@ -120,7 +120,7 @@ openclaw message send --channel discord \
 | `--delivery <json>`     | Delivery preferences.                                                                                                          |
 | `--reply-to <id>`       | Reply to a message. On Slack, a thread timestamp.                                                                              |
 | `--thread-id <id>`      | Telegram forum topic, or Slack thread timestamp.                                                                               |
-| `--force-document`      | Send images and videos without channel compression (Slack, Telegram, WhatsApp).                                                |
+| `--force-document`      | Send images and videos without channel compression (Slack, Telegram, WhatsApp). On WhatsApp, also send audio as a document.    |
 | `--silent`              | Send without a notification (Telegram, Discord).                                                                               |
 | `--gif-playback`        | Play a video as a GIF (WhatsApp).                                                                                              |
 

@@ -140,7 +140,7 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
     });
     expect(await select("openclaw")).toMatchObject({
       ok: false,
-      error: expect.stringContaining("run openclaw update, then reconnect"),
+      error: expect.stringContaining("run openclaw update, then start the node again"),
     });
     for (const runtimeId of [undefined, "codex"]) {
       expect(await node(runtimeId)).not.toHaveProperty("issues");

@@ -111,6 +111,26 @@ describe("readDescendantSubagentFallbackReply", () => {
     ["token", [terminalRun({ disposition: "visible", text: "NO_REPLY" }, "NO_REPLY")], "NO_REPLY"],
     ["missing terminal token", [terminalRun(undefined, "NO_REPLY")], undefined],
     ["missing terminal answer", [terminalRun(undefined, "captured answer")], undefined],
+    [
+      "early and final answers joined",
+      [{ ...terminalRun(undefined, "early\n\nfinal"), expectsCompletionMessage: true }],
+      "early\n\nfinal",
+    ],
+    [
+      "joined answer with its final reply",
+      [terminalRun({ disposition: "visible", text: "final" }, "early\n\nfinal")],
+      "early\n\nfinal",
+    ],
+    [
+      "required run with only a silent token",
+      [{ ...terminalRun(undefined, "NO_REPLY"), expectsCompletionMessage: true }],
+      undefined,
+    ],
+    [
+      "failed run without terminal answer",
+      [{ ...terminalRun(undefined, "captured", "error"), expectsCompletionMessage: true }],
+      undefined,
+    ],
     ["null result", [createDescendantRun({ cleanup: "delete", resultText: null })], undefined],
     ["old", [createDescendantRun({ endedAt: 900, resultText: "old" })], undefined],
     [

@@ -20,7 +20,27 @@ sidebarTitle: "Setup"
   </Step>
 
   <Step title="Configure token and DM policy">
-    Let the CLI write the token into your config:
+    Run guided setup and paste the token when asked:
+
+```bash
+openclaw channels add --channel telegram
+```
+
+    Setup checks the token with Telegram, then offers to connect your own
+    Telegram account. Scan the QR code or open the link, tap **Start**, return
+    to setup, and confirm the account it shows. Setup then sets `dmPolicy: "allowlist"` with
+    only that account, so you can skip the pairing step below. The link carries
+    a one-time code.
+
+    Confirm only your own account. An allowed account can also use the bot in
+    groups, and open the Control UI with [`/controlui`](/channels/telegram/mini-app) when the Gateway has a
+    public HTTPS address.
+
+    Setup offers this only for a new account that uses pairing and has no
+    approved senders, direct chat rules, or group access settings. If you skip it, DMs keep using
+    pairing.
+
+    To save a token without the guided steps:
 
 ```bash
 openclaw channels add --channel telegram --token <bot-token>
@@ -62,6 +82,8 @@ openclaw channels status --probe
   </Step>
 
   <Step title="Approve your first DM">
+    Skip this step if you connected your account during setup.
+
     Open Telegram and send any message to your bot. That message creates the
     pairing request the next command lists:
 
@@ -97,12 +119,19 @@ openclaw pairing approve telegram <CODE>
   <Accordion title="Privacy mode and group visibility">
     Telegram bots default to **Privacy Mode**, which limits which group messages they receive.
 
-    To see all group messages, either:
+    To see all group messages, do one of these:
 
-    - disable privacy mode via `/setprivacy`, or
+    - run `openclaw channels add`, choose Telegram, and answer **Yes** when it asks whether the bot may receive every message in all its groups,
+    - disable privacy mode in BotFather via `/setprivacy`, or
     - make the bot a group admin.
 
-    After toggling privacy mode, remove and re-add the bot in each group so Telegram applies the change.
+    Setup asks this only when it can reach Telegram, and changes the bot after your configuration is saved. Run it again and answer **No** to turn privacy mode back on.
+
+    You can also ask your agent, if you own the Gateway. It proposes the change, and OpenClaw asks you to approve it, naming the bot and what it will be able to read. It asks every time, even with Full access.
+
+    With privacy mode on, a plain `@<bot_username>` message may not reach the bot. Commands addressed to it, such as `/status@<bot_username>`, and replies to its messages do.
+
+    You do not need to restart the Gateway after changing privacy mode. If group messages still do not arrive, remove and re-add the bot in that group.
 
   </Accordion>
 

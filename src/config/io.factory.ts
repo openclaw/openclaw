@@ -207,3 +207,18 @@ export async function readConfigSnapshotBeforeEngineSelection(
   }
   return snapshot;
 }
+
+export async function mayConfigureLocalGateway(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  try {
+    const { config, valid } = await createConfigIO({
+      env,
+      observe: false,
+      pluginValidation: "skip",
+    }).readConfigFileSnapshot();
+    return !valid || config.gateway?.mode === "local";
+  } catch {
+    return true;
+  }
+}

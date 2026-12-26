@@ -823,18 +823,6 @@ openclaw-desktop-panel {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 12px;
   }
-  .desktop-environment__label,
-  .desktop-environment__qualifier {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .desktop-environment__label[data-identifier="true"],
-  .desktop-environment__qualifier {
-    direction: rtl;
-    text-align: match-parent;
-  }
   .desktop-environment__qualifier {
     color: var(--muted);
     font-size: 11px;

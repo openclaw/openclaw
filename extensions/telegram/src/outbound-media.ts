@@ -129,7 +129,7 @@ export function resolveTelegramOutboundMediaSenders(params: {
         return await method.call(params.api, params.chatId, params.plan.file, {
           ...effectiveParams,
           ...(durationMs ? { duration: Math.max(1, Math.round(durationMs / 1000)) } : {}),
-          ...(label === "document" && params.forceDocument
+          ...(label === "document" && (params.forceDocument || params.plan.kind === "audio")
             ? { disable_content_type_detection: true }
             : {}),
         });

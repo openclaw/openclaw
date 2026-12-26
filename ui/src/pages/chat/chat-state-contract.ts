@@ -10,13 +10,14 @@ import type {
   ChatGuardianNotice,
   ChatQueueItem,
   ChatReplyTarget,
+  ChatRunError,
 } from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
-import type { ChatDraftWithRecall } from "./input-history.ts";
-import type { ChatRunError, LocalTerminalReconcile } from "./run-lifecycle.ts";
+import type { ChatDraftWithRecall, ChatInputHistoryState } from "./input-history.ts";
+import type { LocalTerminalReconcile } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
 import type {
@@ -85,11 +86,11 @@ export type ChatState = StreamCausalBoundaryState & {
   lastError: string | null;
   chatError?: string | null;
   chatRunError?: ChatRunError | null;
-  chatDismissedRunErrorId?: string | null;
   lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
   chatReplyTarget?: ChatReplyTarget | null;
   agentsError?: string | null;
   resetChatInputHistoryNavigation?: () => void;
+  chatLocalInputHistoryBySession?: ChatInputHistoryState["chatLocalInputHistoryBySession"];
   assistantAgentId?: string | null;
   agentsList?: ChatAgentsListSnapshot | null;
   agentsSelectedId?: string | null;

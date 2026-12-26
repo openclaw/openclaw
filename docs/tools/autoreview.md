@@ -28,16 +28,30 @@ Install the Auto Review skill in one of these places:
 
 - `~/.agents/skills/autoreview` for the Gateway user, if the Gateway uses its default state directory
 - A managed skill installation
-- A skill library
+- A skill library for the Python skill. Native executables can exceed the library's 1 MiB per-file limit.
 
 The sandbox must:
 
-- Run a POSIX system with `/usr/bin/python3`.
+- Run a POSIX system. A native skill needs an executable built for the sandbox OS and architecture. The Python skill needs `/usr/bin/python3`.
 - Mount the skill read-only. SSH sandboxes do not support this.
 - Have no write access to the original skill, directly or through a symlink.
 
 A skill named `autoreview` inside the repository does not count. If the tool is unavailable,
 check these points. Do not give the agent host shell access instead.
+
+Choose a native build for the **sandbox guest's OS and architecture**. Development build
+[`097c8b4`](https://github.com/openclaw/autoreview/blob/097c8b4082721a2fe5c25b5ddb0eb984925460af/skills/autoreview/SKILL.md)
+includes the skill that calls the session's `autoreview` tool. On a matching machine,
+run `autoreview skill export --dir /absolute/staging/autoreview` and verify it with
+`autoreview skill verify --dir /absolute/staging/autoreview`. For a different host architecture,
+extract the guest archive into an empty staging directory, for example `/absolute/staging/guest`.
+Install the complete `/absolute/staging/guest/skills/autoreview` directory under the name
+`autoreview` in a protected skill root. It includes
+`SKILL.md`, `skill.json`, and `scripts/autoreview`. Keep the previous installation for rollback.
+[Native build and export instructions](https://github.com/openclaw/autoreview/blob/097c8b4082721a2fe5c25b5ddb0eb984925460af/README.md#install-the-matching-development-skill)
+
+The plugin verifies the native receipt in the sandbox before starting a review. If verification
+fails, reinstall the skill for that guest. The Gateway selects and runs the reviewer.
 
 ## Inputs and results
 

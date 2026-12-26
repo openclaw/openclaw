@@ -42,6 +42,13 @@ function createReport(
   return { markdown, lines, field };
 }
 
+function formatAttendanceFlag(flag: boolean | undefined, byMs: number | undefined): string {
+  if (flag === undefined) {
+    return "n/a";
+  }
+  return flag ? formatDuration(byMs) : "no";
+}
+
 export function renderAttendance(
   result: GoogleMeetAttendanceResult,
   format: "summary" | "markdown",
@@ -57,8 +64,8 @@ export function renderAttendance(
     field("First joined", formatOptional(row.firstJoinTime ?? row.earliestStartTime));
     field("Last left", formatOptional(row.lastLeaveTime ?? row.latestEndTime));
     field("Duration", formatDuration(row.durationMs));
-    field("Late", row.late ? formatDuration(row.lateByMs) : "no");
-    field("Early leave", row.earlyLeave ? formatDuration(row.earlyLeaveByMs) : "no");
+    field("Late", formatAttendanceFlag(row.late, row.lateByMs));
+    field("Early leave", formatAttendanceFlag(row.earlyLeave, row.earlyLeaveByMs));
     field("Sessions", row.sessions.length);
     for (const session of row.sessions) {
       lines.push(

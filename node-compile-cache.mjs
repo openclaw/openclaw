@@ -6,11 +6,18 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainThread } from "node:worker_threads";
+import { isForegroundGatewayRunArgv } from "./gateway-run-argv.mjs";
 
 if (isMainThread && process.env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED === "gateway") {
   // Node has already started uncached. Restore worker caching after the respawn.
   delete process.env.NODE_DISABLE_COMPILE_CACHE;
   delete process.env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED;
+}
+
+if (isMainThread && !process.env.UV_THREADPOOL_SIZE && isForegroundGatewayRunArgv(process.argv)) {
+  process.env.UV_THREADPOOL_SIZE = "16";
+  void fs.stat(process.execPath).catch(() => {});
+  delete process.env.UV_THREADPOOL_SIZE;
 }
 
 const MAX_BYTES = 512 * 1024 * 1024;
