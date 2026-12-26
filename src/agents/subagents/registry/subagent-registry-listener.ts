@@ -1,4 +1,5 @@
 import {
+  type AgentEventPayload,
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
   onAgentEvent,
@@ -80,29 +81,33 @@ export function createSubagentRegistryListener(config: {
       if (evt.stream !== "lifecycle") {
         return;
       }
+      const entry = runs.get(evt.runId);
+      if (entry) {
+        void handleLifecycleEvent(evt, entry).catch((err: unknown) => {
+          subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
+        });
+      }
+    });
+
+    async function handleLifecycleEvent(evt: AgentEventPayload, original: SubagentRunRecord) {
       const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
       const watchdogStopped = run?.watchdogStopped === true;
-      // Capture the event owner before admission so it survives emitter teardown.
+      // Capture before admission so emitter teardown cannot erase the event owner.
+      // A closing database rejects this handler through the same warning as a failed write.
       const lifecycleGeneration = evt.lifecycleGeneration ?? getAgentEventLifecycleGeneration();
       const context = captureOpenClawStateWorkerContext();
-      let entry = runs.get(evt.runId);
-      void runWithGatewayDetachedWorkContinuation(async () => {
-        if (
-          !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
-          (entry && !isSameSubagentRunOwner(runs.get(evt.runId), entry))
-        ) {
+      return runWithGatewayDetachedWorkContinuation(async () => {
+        let entry = original;
+        const runId = entry.runId;
+        const isCurrent = () =>
+          isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+          isSameSubagentRunOwner(runs.get(runId), entry);
+        if (!isCurrent()) {
           return;
         }
         assertSubagentRegistryWriteSourceCurrent(context);
         const phase = evt.data?.phase;
-        if (!entry) {
-          return;
-        }
-        const runId = entry.runId;
         const startedAt = typeof evt.data?.startedAt === "number" ? evt.data.startedAt : undefined;
-        const isCurrent = () =>
-          isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-          isSameSubagentRunOwner(runs.get(runId), entry);
         const assertCurrent = () => {
           assertSubagentRegistryWriteSourceCurrent(context);
           if (!isCurrent()) {
@@ -265,10 +270,9 @@ export function createSubagentRegistryListener(config: {
           completion,
           `lifecycle-${terminalOutcome.reason}-event`,
         );
-      }, "subagents:lifecycle-event").catch((err: unknown) => {
-        subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
-      });
-    });
+      }, "subagents:lifecycle-event");
+    }
+
     listenerStop = () => {
       stopAgent();
       stopSession();
