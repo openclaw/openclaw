@@ -729,8 +729,7 @@ async function submitChat(
     recordHistory();
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
-    const joinsActiveRun =
-      allowActiveRunSend && followUpMode !== "followup" && followUpMode !== "collect";
+    const joinsActiveRun = allowActiveRunSend && !activeRunQueueMode;
     if (!inlineEdit && !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }

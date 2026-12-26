@@ -278,10 +278,10 @@ export function chatOutboxItemWaits(
   if (reconnectSafeQueuedSendState(host) === "waiting-reconnect") {
     return true;
   }
-  if (joinsActiveRun) {
+  if (item.queueMode === "steer" || item.queueMode === "interrupt") {
     return false;
   }
-  if (isChatBusy(host) || hasDirectSessionRun(host)) {
+  if (!joinsActiveRun && (isChatBusy(host) || hasDirectSessionRun(host))) {
     return true;
   }
   const outbox = readChatOutboxLane(host, scope);

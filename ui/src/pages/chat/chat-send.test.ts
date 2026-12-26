@@ -1428,7 +1428,10 @@ describe("handleSendChat", () => {
     },
   );
 
-  it("leaves the reader in place when a message waits behind a failed command", async () => {
+  it.each([
+    { state: "an idle chat", chatRunId: null },
+    { state: "a run that inherits Steer", chatRunId: "active-run" },
+  ])("leaves the reader in place behind a failed command in $state", async ({ chatRunId }) => {
     const scrollToEnd = vi.fn(() => true);
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       callback(0);
@@ -1440,7 +1443,8 @@ describe("handleSendChat", () => {
       chatQueue: [
         { ...createQueuedLocalCommand("failed-command", "/compact"), sendState: "failed" },
       ],
-      chatRunId: null,
+      chatRunId,
+      chatFollowUpMode: "steer",
       chatHasAutoScrolled: true,
       chatFollowLocked: true,
       chatScrollElement: () => document.createElement("div"),
