@@ -231,6 +231,11 @@ it.each(["visibility", "focus"])(
   },
 );
 
+function answerWakeCheck(check: (typeof wsInstances)[number] | undefined) {
+  check?.emitOpen();
+  check?.emitConnectChallenge({ nonce: "wake-check", ts: Date.now() });
+}
+
 async function sleepWithoutPageEvent() {
   vi.setSystemTime(Date.now() + 40_000);
   await vi.advanceTimersByTimeAsync(1_000);
@@ -251,7 +256,7 @@ it.each(["late timer", "focus"])(
     await vi.advanceTimersByTimeAsync(3_600);
     expect(socket.lastClose).toBeNull();
     const check = wsInstances.at(-1)!;
-    check.emitOpen();
+    answerWakeCheck(check);
     await vi.advanceTimersByTimeAsync(2_500);
     expect(check.lastClose?.code).toBe(1000);
     expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
@@ -259,12 +264,24 @@ it.each(["late timer", "focus"])(
   },
 );
 
+it("keeps the old socket when the fresh one opens but the Gateway stays silent on it", async () => {
+  const { socket } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(500);
+  wsInstances[1]!.emitOpen();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(socket.lastClose).toBeNull();
+  socket.emitMessage({ type: "res", id: healthProbes(socket)[0].id, ok: true, payload: {} });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(socket.lastClose).toBeNull();
+});
+
 it("keeps a slow socket after sleep when its reply trails the fresh one", async () => {
   const { socket } = await connectRecovery();
   await sleepWithoutPageEvent();
   await vi.advanceTimersByTimeAsync(500);
   expect(wsInstances).toHaveLength(2);
-  wsInstances[1]!.emitOpen();
+  answerWakeCheck(wsInstances[1]!);
   await vi.advanceTimersByTimeAsync(400);
   socket.emitMessage({ type: "res", id: healthProbes(socket)[0].id, ok: true, payload: {} });
   await sleepWithoutPageEvent();
@@ -290,7 +307,7 @@ it.each([
   await sleepWithoutPageEvent();
   await vi.advanceTimersByTimeAsync(600);
   const command = snapshot.client.request(method, {}, options);
-  wsInstances[1]!.emitOpen();
+  answerWakeCheck(wsInstances[1]!);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(socket.lastClose).toBeNull();
   const { id } = JSON.parse(socket.sent.findLast((frame) => frame.includes(method))!);
@@ -304,7 +321,7 @@ it("replaces a socket that died in sleep while a read sent during the check is u
   await sleepWithoutPageEvent();
   await vi.advanceTimersByTimeAsync(600);
   void snapshot.client.request("sessions.list", {}).catch(() => {});
-  wsInstances[1]!.emitOpen();
+  answerWakeCheck(wsInstances[1]!);
   await vi.advanceTimersByTimeAsync(2_000);
   expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
 });
@@ -316,7 +333,7 @@ it("keeps the full deadline while an accepted install awaits its result", async 
   socket.emitMessage({ type: "res", id, ok: true, payload: { status: "accepted" } });
   window.dispatchEvent(new FocusEvent("focus"));
   await vi.advanceTimersByTimeAsync(600);
-  wsInstances[1]?.emitOpen();
+  answerWakeCheck(wsInstances[1]);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(socket.lastClose).toBeNull();
   socket.emitMessage({ type: "res", id, ok: true, payload: { ok: true } });
@@ -328,7 +345,7 @@ it("starts a new wake check after a quick switch away and back", async () => {
   await vi.advanceTimersByTimeAsync(300);
   window.dispatchEvent(new FocusEvent("focus"));
   await vi.advanceTimersByTimeAsync(800);
-  wsInstances[1]!.emitOpen();
+  answerWakeCheck(wsInstances[1]!);
   await vi.advanceTimersByTimeAsync(200);
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));

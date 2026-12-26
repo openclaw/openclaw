@@ -428,12 +428,14 @@ export async function sendPreparedChatQueueItem(
           mentions: submitted.mentions,
           attachments: attachments.length ? attachments : undefined,
           runId,
-          resentOnReconnect: true,
           sessionKey: route,
           agentId: prepared.agentId,
           ...(sendingItem.offlineTarget === "guarded"
             ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
             : {}),
+          ...(sendingItem.offlineTarget === "guarded" && options?.retryAbortedAttempt
+            ? {}
+            : { resentOnReconnect: true }),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
           ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),

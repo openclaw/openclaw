@@ -129,8 +129,8 @@ async function opensFreshSocket(url: string, signal: AbortSignal): Promise<boole
   let socket: ReturnType<typeof createBrowserGatewaySocket> | undefined;
   try {
     socket = createBrowserGatewaySocket(url, {
-      open: () => opened.resolve(true),
-      message: () => {},
+      open: () => {},
+      message: () => opened.resolve(true),
       error: fail,
       close: fail,
     });
