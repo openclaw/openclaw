@@ -7,6 +7,13 @@ import {
 } from "./request.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 
+export function limitCodexServiceTier(
+  tier: CodexServiceTier | null | undefined,
+  fastModeDisabled?: boolean,
+) {
+  return fastModeDisabled && tier === "priority" ? null : tier;
+}
+
 export async function resolveCodexUltrafastServiceTier(params: {
   enabled: boolean;
   serviceTier?: CodexServiceTier | null;
