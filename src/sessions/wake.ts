@@ -41,7 +41,10 @@ import {
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { fold, readPendingOwed, withhold, type Owed } from "./owed.js";
-import { resolvePendingInputEndCause } from "./user-turn-transcript-processing.js";
+import {
+  resolvePendingInputEndCause,
+  resolveStoppedResultEndCause,
+} from "./user-turn-transcript-processing.js";
 
 /** Results that finish close together share one turn. */
 const SETTLE_MS = 1_000;
@@ -122,14 +125,15 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
           runId,
         });
     const { admit, ...rest } = wake;
+    const requestOwners = standIn ? [standIn] : (owners ?? []);
     waiting.push({
       ...rest,
       admits: new Set([admit]),
       standIn,
       parts: [part],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
-      releaseRequest: holdExecRequestOwners(standIn ? [standIn] : (owners ?? []), () =>
-        withhold(wake.owed, "user-stop"),
+      releaseRequest: holdExecRequestOwners(requestOwners, () =>
+        withhold(wake.owed, stopCause(requestOwners)),
       ),
     });
   }
@@ -203,7 +207,7 @@ async function wakeOnce(
       return;
     }
     if (isStopped(head)) {
-      return await end(waiting, head, "user-stop");
+      return await end(waiting, head, stopCause(ownersOf(head)));
     }
     const turn = runTurn(head, target);
     // From here on the turn counts as work itself.
@@ -213,11 +217,17 @@ async function wakeOnce(
     if (!unread) {
       return finish(waiting, head, outcome.status === "completed");
     }
+    if (isStopped(head)) {
+      return await end(waiting, head, stopCause(ownersOf(head)));
+    }
+    if (outcome.admissionDeferred) {
+      throw new Error(outcome.error ?? "the turn did not start");
+    }
     if (outcome.status === "completed") {
       // The turn ran and refused the result. Asking again would only repeat that turn.
       return await end(waiting, head, "failed", "interrupted");
     }
-    if (outcome.status === "cancelled" && !outcome.admissionDeferred) {
+    if (outcome.status === "cancelled") {
       return await end(waiting, head, "user-stop");
     }
     if (outcome.retryable === false) {
@@ -241,7 +251,7 @@ async function wakeOnce(
 /** Reads the row again: it may have been read, withdrawn or stopped while it waited. */
 async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
   if (isStopped(item)) {
-    await end(waiting, item, "user-stop");
+    await end(waiting, item, stopCause(ownersOf(item)));
     return false;
   }
   const stored = await readPendingOwed(item.owed);
@@ -411,16 +421,22 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
   if (item.taken) {
     return item.cancelTurn?.() ?? true;
   }
-  void end(waiting, item, "user-stop").catch((error: unknown) => {
+  void end(waiting, item, stopCause(ownersOf(item))).catch((error: unknown) => {
     log.warn(`result ${item.owed.id} could not be withdrawn yet (${formatErrorMessage(error)})`);
   });
   return true;
 }
 
+const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
+  standIn ? [standIn] : (readExecRequestOwners(options ?? {}) ?? []);
+
 const isStopped = (item: Waiting) =>
   item.parts.every((part) => part.withdrawn) ||
-  item.standIn?.signal.aborted === true ||
-  readExecRequestOwners(item.options ?? {})?.some((owner) => owner.signal.aborted) === true;
+  ownersOf(item).some((owner) => owner.signal.aborted);
+
+const stopCause = (owners: readonly ExecRequestOwner[]) =>
+  resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
+  "user-stop";
 
 async function end(
   waiting: Waiting[],
