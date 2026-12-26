@@ -32,6 +32,7 @@ describe("scanShellOperatorKinds", () => {
     ["echo [[ true ==$\ntouch x ]]", ["newline-sequence"]],
     ["true; [[ -f a && -f b ]]", ["sequence"]],
     ["true\n[[ -f a && -f b ]]", ["newline-sequence"]],
+    ["case x in x) true ;; esac", []],
     ["true ^ ``\ntouch x", ["newline-sequence"]],
     ["echo $(id)", []],
     ["echo `id`", []],

@@ -744,7 +744,15 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
     if (char === ";") {
       finishWord(index);
       if (source[index + 1] === ";" || source[index + 1] === "&") {
-        return null;
+        hasCommand = false;
+        wordStarted = false;
+        segmentHasNonAssignmentWord = false;
+        pending = null;
+        index += 2;
+        if (char === ";" && source[index] === "&") {
+          index += 1;
+        }
+        continue;
       }
       if (!addSeparator("sequence")) {
         return null;

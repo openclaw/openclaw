@@ -566,6 +566,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "true # ;\ntrue",
     "true [[",
     "true [[ a && true ]]",
+    "true # setup && cleanup\ntrue",
   ])("keeps ordinary separator text eligible for the allowlist: %j", async (command) => {
     expect(await evaluate(command)).toMatchObject({ allowlistSatisfied: true });
   });
