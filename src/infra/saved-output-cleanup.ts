@@ -1,7 +1,10 @@
 import { opendir } from "node:fs/promises";
 import path from "node:path";
-import { IDLE_GC_MS } from "../agents/worktrees/retention.js";
-import { LOOSE_EXEC_OUTPUT, OUTPUT_FOLDER } from "../shared/saved-output-expiry.js";
+import {
+  LOOSE_EXEC_OUTPUT,
+  OUTPUT_FOLDER,
+  SAVED_OUTPUT_IDLE_MS,
+} from "../shared/saved-output-expiry.js";
 import { hasErrnoCode } from "./errno.js";
 import type { SavedOutputOperation, SavedOutputResult } from "./saved-output-files.js";
 import { isScratchInspectionCheckpoint } from "./scratch-cleanup-tree.js";
@@ -53,7 +56,7 @@ export async function cleanSavedOutput(params: {
   result: ScratchCleanupResult;
 }): Promise<void> {
   const { root, directory, now, result, signal } = params;
-  const cutoff = now - IDLE_GC_MS;
+  const cutoff = now - SAVED_OUTPUT_IDLE_MS;
   const run = async (operation: SavedOutputOperation): Promise<SavedOutputResult> => {
     params.assertCurrent();
     const names =

@@ -65,7 +65,7 @@ export function savedOutputExpiredMessage(file: string): string | undefined {
         OUTPUT_FOLDER.test(basename(dir)) &&
         /^[a-z-]+-[0-9a-f]{16}\.log$/.test(name);
   return expires
-    ? `Saved output expired or missing: ${file}. OpenClaw removes saved output after 7 days without activity in the chat, so it has most likely expired. If you still need it and the step that produced it is safe to repeat, run that step again.`
+    ? `Saved output expired or missing: ${file}. OpenClaw removes saved output after 30 days without activity in the chat, so it has most likely expired. If you still need it and the step that produced it is safe to repeat, run that step again.`
     : undefined;
 }
 

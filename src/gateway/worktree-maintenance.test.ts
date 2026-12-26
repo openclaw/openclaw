@@ -160,7 +160,7 @@ it("reports scratch progress and deferrals before GC and preserves completed rem
 });
 
 it.runIf(process.platform !== "win32")(
-  "expires saved command output after 7 idle days, but not an active chat's or a running command's",
+  "expires saved command output after 30 idle days, but not an active chat's or a running command's",
   async () => {
     const dirs = createTrackedTempDirs();
     try {
@@ -171,7 +171,7 @@ it.runIf(process.platform !== "win32")(
       const day = 24 * 60 * 60 * 1000;
       const age = (file: string, days: number) =>
         fs.utimes(file, (now - days * day) / 1000, (now - days * day) / 1000);
-      const chat = async (sessionId: string, fileDays: number[], folderDays = 8) => {
+      const chat = async (sessionId: string, fileDays: number[], folderDays = 31) => {
         const folder = path.join(
           root,
           spillRootName(),
@@ -201,7 +201,7 @@ it.runIf(process.platform !== "win32")(
           },
           { sessionId, updatedAt: now - days * day, usageFamilySessionIds: earlier },
         );
-      await record("idle", 8, "idle");
+      await record("idle", 31, "idle");
       await record("active", 1, "active");
       await record("compacted", 1, "compacted", ["before-compaction"]);
       await record("cron:job", 1, "latest-run", ["earlier-run"]);
@@ -209,40 +209,40 @@ it.runIf(process.platform !== "win32")(
       const expired = [
         await chat(
           "idle",
-          Array.from({ length: 300 }, () => 8),
+          Array.from({ length: 300 }, () => 31),
         ),
-        await chat("no-record", [8]),
-        await chat("earlier-run", [8]),
+        await chat("no-record", [31]),
+        await chat("earlier-run", [31]),
         await chat("empty", []),
       ];
       for (let index = 0; index < 140; index++) {
-        expired.push(await loose(`openclaw-exec-${index.toString(16).padStart(16, "a")}.log`, 8));
+        expired.push(await loose(`openclaw-exec-${index.toString(16).padStart(16, "a")}.log`, 31));
       }
-      const publicFolder = await chat("public", [8]);
+      const publicFolder = await chat("public", [31]);
       await fs.chmod(publicFolder, 0o755);
       const foreign = path.join(root, "openclaw-exec-0123456789abcdef.log");
       await fs.mkdir(foreign);
       await fs.writeFile(path.join(foreign, "notes.txt"), "proof");
-      await age(path.join(foreign, "notes.txt"), 30);
-      await age(foreign, 30);
+      await age(path.join(foreign, "notes.txt"), 40);
+      await age(foreign, 40);
       const kept = [
-        path.join(await chat("active", [8]), "openclaw-exec-0000000000000000.log"),
-        path.join(await chat("before-compaction", [8]), "openclaw-exec-0000000000000000.log"),
-        path.join(await chat("before-resume", [8]), "openclaw-exec-0000000000000000.log"),
-        path.join(await chat("other-gateway", [8], 1), "openclaw-exec-0000000000000000.log"),
-        path.join(await chat("newer-file", [6]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("active", [31]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("before-compaction", [31]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("before-resume", [31]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("other-gateway", [31], 1), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("newer-file", [29]), "openclaw-exec-0000000000000000.log"),
         path.join(publicFolder, "openclaw-exec-0000000000000000.log"),
         path.join(foreign, "notes.txt"),
-        await loose("openclaw-exec-fedcba9876543210.log", 6),
-        await loose("openclaw-exec-notes.log", 30),
-        await loose("another-program.log", 30),
+        await loose("openclaw-exec-fedcba9876543210.log", 29),
+        await loose("openclaw-exec-notes.log", 40),
+        await loose("another-program.log", 40),
       ];
       for (const owner of [undefined, { agentId: "main", sessionId: "quiet" }]) {
         const stream = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
         await stream.close();
-        await age(stream.path, 30);
+        await age(stream.path, 40);
         if (owner) {
-          await age(path.dirname(stream.path), 30);
+          await age(path.dirname(stream.path), 40);
         }
         addSession(
           Object.assign(createProcessSessionFixture({ id: stream.path }), { outputFile: stream }),
