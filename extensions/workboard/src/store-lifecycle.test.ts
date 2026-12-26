@@ -24,6 +24,56 @@ function setup(hook?: "beforeCardWrite" | "beforeCardLookup", keepOpen = false) 
 const expectClosed = (work: Promise<unknown>) =>
   expect(work).rejects.toThrow("workboard store is closed.");
 
+it.each(["projection", "prepared launch"] as const)(
+  "skips a %s write whose generation stops before SQLite admission",
+  async (operation) => {
+    const { entered, resume, store, stores, hold } = setup("beforeCardWrite");
+    const card = await store.create({ title: "Lifecycle admission", status: "ready" });
+    const claim = await store.claim(card.id, { ownerId: "worker" });
+    const { launch } = await store.prepareExecutionLaunch(card.id, {
+      requestedSessionKey: "subagent:workboard-admission",
+      now: 100,
+      scope: { ownerId: "worker", token: claim.token },
+    });
+    const before = await stores.cards.lookup(card.id);
+    const changed = vi.fn();
+    store.onChange = changed;
+    const generation = new AbortController();
+    const write = (isCurrent: () => boolean) =>
+      operation === "prepared launch"
+        ? store.failPreparedLaunch(
+            card.id,
+            { expectedLaunch: launch, reason: "expired", failedAt: 101 },
+            isCurrent,
+          )
+        : store.syncLifecycle(
+            card.id,
+            {
+              targetStatus: "review",
+              executionStatus: "review",
+              sourceUpdatedAt: 101,
+              stale: undefined,
+              now: 101,
+            },
+            isCurrent,
+          );
+
+    hold();
+    const pending = write(() => !generation.signal.aborted);
+    try {
+      await entered.promise;
+      generation.abort();
+    } finally {
+      resume.resolve();
+    }
+    await expect(pending).resolves.toBe(false);
+    expect(changed).not.toHaveBeenCalled();
+    await expect(stores.cards.lookup(card.id)).resolves.toEqual(before);
+    await expect(write(() => true)).resolves.toBe(true);
+    expect(changed).toHaveBeenCalledOnce();
+  },
+);
+
 it("joins queued mutations before closing and rejects new work", async () => {
   const { entered, resume, close, store, stores, hold } = setup("beforeCardWrite", true);
   hold();
