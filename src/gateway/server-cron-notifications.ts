@@ -53,6 +53,7 @@ import {
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { operatorRefusalGuidance, readOperatorRefusalCause } from "./operator-refusal.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -711,9 +712,18 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
+      const refusal = readOperatorRefusalCause(params.evt.error);
+      const recovery = refusal
+        ? operatorRefusalGuidance(refusal)
+        : params.evt.error === "cron: job disabled before launch" ||
+            params.evt.error === "cron: queued job schedule changed or was disabled"
+          ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
+          : undefined;
       const guidance =
-        params.evt.failureGuidance ??
-        "The main task did not start. Check Automation history before using Run now. If an automatic retry is pending, wait for it.";
+        [recovery, params.evt.failureGuidance].filter(Boolean).join(" ") ||
+        (params.runNotStarted
+          ? "The main task did not start. Check Automation history before using Run now. If an automatic retry is pending, wait for it."
+          : "Check Automation history to see why the run was skipped before using Run now.");
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
