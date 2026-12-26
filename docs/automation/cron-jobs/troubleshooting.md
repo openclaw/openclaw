@@ -39,6 +39,7 @@ openclaw automations runs <jobId> --limit 20
 openclaw automations show <jobId>
 openclaw logs --follow
 openclaw doctor
+openclaw doctor --lint --all
 ```
 
 <AccordionGroup>
@@ -81,6 +82,14 @@ openclaw doctor
     - With `delivery.target: "owner"`, delivery is unavailable when no owner DM is found. `delivery.directPolicy: "block"` suppresses DM delivery.
     - `followup queue: input withheld; refusing replay` means a queued follow-up lost its permission and was not run. Check the run history and the session's `withheld` notice before starting fresh work.
     - A session queue capacity error means the target has too much waiting work. Let it finish before retrying.
+
+  </Accordion>
+  <Accordion title="Job skips itself with “scratch is explicitly empty”">
+    - A run with `status: "ok"` and the summary `Automation scratch is explicitly empty` means the job started, evaluated `payload.skipIfScratchEmpty`, and skipped without a model call. This is by design: blank text, comments, headings, fence markers, and empty checklist stubs all count as an empty checklist, and a quiet skip raises no alert because nothing failed.
+    - Check what the job actually evaluates: `openclaw automations scratch <jobId> --json`. The common trap is a scratch that looks like a to-do list but contains only Markdown headings, such as `# TODO: check X`. When the scheduler takes the empty-scratch path, it does not send that stored content to the model.
+    - For future runs of a recurring job, store task text: `openclaw automations scratch <jobId> --set "Check X and report"`. Removing the scratch with `--unset` also stops the suppression because a missing scratch does not skip runs. A one-time `at` job that already consumed its run must be rescheduled and enabled, or recreated if it was deleted; changing its scratch does not schedule another run.
+    - These count as empty scratch: `# TODO: check X`, `## Checks` with no content, and `- [ ]`. `- [ ] check X` is non-empty because it contains task text. For a recurring heartbeat with no pending session event, empty scratch causes the quiet skip; pending work or missing scratch lets the run proceed.
+    - To stop a quiet heartbeat completely, disable the job (`openclaw automations disable <jobId>`) instead of relying on the empty scratch; see [Silent token suppression](/cli/cron#silent-token-suppression) for how `NO_REPLY` stays quiet when a run does execute.
 
   </Accordion>
   <Accordion title="Automations or heartbeat appear to prevent /new-style rollover">
