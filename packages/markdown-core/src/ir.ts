@@ -236,28 +236,30 @@ function appendHeadingSeparator(state: RenderState, nextBlockStart: number | und
   state.headingLineEnd = undefined;
 }
 
-// Markdown reads text right below a table as short rows. Move those last rows out as a paragraph.
 function moveTextBelowTables(state: StateCore): void {
   const lines = state.src.split("\n");
   const tokens: typeof state.tokens = [];
-  let table = state.tokens[0];
+  let tableStart = 0;
   let isRow = false;
   let textStart = Infinity;
   for (const token of state.tokens) {
     tokens.push(token);
     if (token.type === "table_open") {
-      table = token;
+      tableStart = tokens.length - 1;
     } else if (token.type === "tbody_open") {
       textStart = Infinity;
     } else if (token.type === "tr_open") {
-      const line = lines[token.map?.[0] ?? 0] ?? "";
-      isRow = line.includes("|") || !tokenizeHtmlTags(line).next().done;
+      isRow = lines[token.map?.[0] ?? 0]?.includes("|") ?? false;
+    } else if (token.children?.some((child) => child.type === RAW_HTML_TOKEN_TYPE)) {
+      isRow = true;
     } else if (token.type === "tr_close" && isRow) {
       textStart = tokens.length;
-    } else if (token.type === "table_close" && table?.map) {
+    } else if (token.type === "table_close") {
+      const table = tokens[tableStart];
+      const headers = tokens.slice(tableStart, textStart).filter((t) => t.type === "th_open");
       const rows = tokens.slice(textStart, -2);
       const cells = rows.filter((_, at) => rows[at - 2]?.type === "tr_open");
-      if (rows[0]?.map && cells.length > 0) {
+      if (headers.length > 1 && table?.map && rows[0]?.map && cells.length > 0) {
         const open = new state.Token("paragraph_open", "p", 1);
         const close = new state.Token("paragraph_close", "p", -1);
         open.level = close.level = table.level;
@@ -321,7 +323,7 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
   if (options.tableMode && options.tableMode !== "off") {
     md.enable("table");
     if (options.separateTableText) {
-      md.core.ruler.after("block", "markdown_core_table_text", moveTextBelowTables);
+      md.core.ruler.after("inline", "markdown_core_table_text", moveTextBelowTables);
     }
     md.block.ruler.before("table", "markdown_core_table_source", (state, line, _end, silent) => {
       // SAFETY: markdownToIRWithMeta creates and passes this parser's RenderEnv.

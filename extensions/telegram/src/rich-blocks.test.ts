@@ -190,6 +190,7 @@ describe("markdownToTelegramRichBlocks", () => {
   const table = "A | B\n---|---\n1 | 2\n";
   it.each([
     ["Tail", "Tail"],
+    ["Use `<br>` for a line break.", "Use <code>&lt;br&gt;</code> for a line break."],
     ["Tail  \nDone", "Tail\nDone"],
     ["**Total:** 3\nDone", "<b>Total:</b> 3\nDone"],
     ["[More](https://example.test)", '<a href="https://example.test">More</a>'],
@@ -209,6 +210,7 @@ describe("markdownToTelegramRichBlocks", () => {
   });
 
   it.each([
+    ["Status |\n--- |\nReady |\nWaiting", ["table"]],
     [table + "Tail\n~~~\necho a | cat\n~~~", ["table", "paragraph", "pre"]],
     [table.replace(/^(?=.)/gmu, "> ") + "> Tail\n" + table, ["blockquote", "table"]],
   ])("keeps the block after table text: %s", (source, types) => {
