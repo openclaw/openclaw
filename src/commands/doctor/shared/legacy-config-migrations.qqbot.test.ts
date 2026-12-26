@@ -335,7 +335,9 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ["everything denied", { tools: { deny: ["*"] } }, true],
     ["no limit", { tools: {} }, false],
   ])("says that the group's automations fail after migrating %s", (_name, group, fails) => {
-    const { changes } = migrateChannel({ groups: { G1: group, "*": group } });
+    const { changes } = migrateChannel({
+      groups: { G1: group, "*": structuredClone(group) },
+    });
     for (const groupId of ["G1", "*"]) {
       const notices = changes.filter((change) =>
         change.startsWith(
