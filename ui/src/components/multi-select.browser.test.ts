@@ -90,7 +90,7 @@ it("does not commit a disabled choice but keeps available choices usable", async
   await pressKey(element, "Enter");
   await waitForSolid(() => expect(props.onChange).toHaveBeenCalledWith(["fixture/ready"]));
 });
-it.each(["content", "trigger"])(
+it.each(["content", "trigger", "list"])(
   "keeps the highlighted %s value distinct from listbox structure",
   async (value) => {
     const { element, props } = await createMultiSelect({
