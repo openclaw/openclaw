@@ -35,7 +35,8 @@ const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
 const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
 const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
 
-type TableRow = { raw: string[]; cells: string[] };
+type CodeRun = { index: number; width: number; paired: boolean };
+type TableRow = { raw: string[]; cells: string[]; runs?: CodeRun[] };
 type TableSection = "header" | "body";
 
 function splitTableRow(line: string, recoverDetached?: TableSection): TableRow | undefined {
@@ -47,7 +48,8 @@ function splitTableRow(line: string, recoverDetached?: TableSection): TableRow |
     return undefined;
   }
   const pipes: number[] = [];
-  scanInline(line, { pipes, recoverDetached });
+  const runs: CodeRun[] | undefined = line.includes("`") ? [] : undefined;
+  scanInline(line, { pipes, recoverDetached, runs });
   const raw: string[] = [];
   let start = 0;
   for (const index of pipes) {
@@ -62,12 +64,58 @@ function splitTableRow(line: string, recoverDetached?: TableSection): TableRow |
   if (cells.at(-1) === "") {
     cells.pop();
   }
-  return cells.length > 0 ? { raw, cells } : undefined;
+  return cells.length > 0 ? { raw, cells, runs } : undefined;
+}
+
+function isTableDelimiter(row: TableRow | undefined) {
+  return row?.cells.every((cell) => /^:?-+:?$/.test(cell));
+}
+
+function tableRowCandidates(lines: string[]): (TableRow | undefined)[] {
+  const rows = lines.map((line) => splitTableRow(line));
+  if (!rows.some((row) => row?.runs?.some((run) => !run.paired))) {
+    return rows;
+  }
+  const closingWidths = new Set<number>();
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index] ?? "";
+    const row = rows[index];
+    const { startsBlock, separate } = readBlockLine(line, []);
+    const bordered = row && row.cells.length > 1 && !row.raw[0]?.trim() && !row.raw.at(-1)?.trim();
+    if (
+      startsBlock ||
+      separate ||
+      bordered ||
+      isTableDelimiter(row) ||
+      isTableDelimiter(rows[index + 1])
+    ) {
+      closingWidths.clear();
+      continue;
+    }
+    if (!line.includes("`")) {
+      continue;
+    }
+    const runs = row?.runs ?? [];
+    if (!row) {
+      scanInline(line, { runs });
+    }
+    const firstPipe = row?.raw[0]?.length ?? line.length;
+    if (runs.some((run) => !run.paired && run.index < firstPipe && closingWidths.has(run.width))) {
+      rows[index] = undefined;
+    }
+    for (const run of runs) {
+      const attached = run.index > 0 && !/[\s|]/.test(line.charAt(run.index - 1));
+      if (!run.paired || !row || row.raw.length === 1 || attached) {
+        closingWidths.add(run.width);
+      }
+    }
+  }
+  return rows;
 }
 
 function collectTableRows(lines: string[]): Map<number, TableRow> {
   const result = new Map<number, TableRow>();
-  const rows = lines.map((line) => splitTableRow(line));
+  const rows = tableRowCandidates(lines);
   const rowAt = (index: number, columns: number, section: TableSection = "body") => {
     const row = rows[index];
     const line = lines[index];
@@ -79,7 +127,7 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
   };
   for (let index = 0; index < lines.length - 1; index += 1) {
     const delimiter = rows[index + 1];
-    if (!delimiter || !delimiter.cells.every((cell) => /^:?-+:?$/.test(cell))) {
+    if (!delimiter || !isTableDelimiter(delimiter)) {
       continue;
     }
     const columns = delimiter.cells.length;
@@ -93,7 +141,10 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
       index++;
       if (row.raw.length > 1) {
         result.set(index, row);
-      } else if (/[|`]/.test((row.raw[0] ?? "").replace(INLINE_CODE_OR_NUL, ""))) {
+      } else if (
+        isTableDelimiter(rows[index + 2]) ||
+        /[|`]/.test((row.raw[0] ?? "").replace(INLINE_CODE_OR_NUL, ""))
+      ) {
         break;
       }
     }
@@ -427,7 +478,11 @@ function crossesTableCells(text: string, span: RegExpExecArray, section: TableSe
 
 function scanInline(
   text: string,
-  options: LinkOptions & { pipes?: number[]; recoverDetached?: TableSection },
+  options: LinkOptions & {
+    pipes?: number[];
+    recoverDetached?: TableSection;
+    runs?: CodeRun[];
+  },
 ): Map<number, number> {
   const { pipes, recoverDetached } = options;
   const skips = new Map<number, number>();
@@ -442,6 +497,7 @@ function scanInline(
       const span = CODE_SPAN_OR_RUN.exec(text);
       if (span) {
         const [match, run] = span;
+        options.runs?.push({ index, width: (run ?? match).length, paired: Boolean(run) });
         const detached = recoverDetached && run && crossesTableCells(text, span, recoverDetached);
         index += (detached ? run : match).length - 1;
       }

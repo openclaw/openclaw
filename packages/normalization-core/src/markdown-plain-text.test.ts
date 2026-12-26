@@ -275,6 +275,51 @@ describe("flattenMarkdownToPlainText", () => {
       "A B Use one \\| two [docs](u). See more. Outside | prose",
     ],
     [
+      "a pipe on the opening line of multiline code after a table",
+      "A | B\n--- | ---\nUse `one | two\n[docs](u)`. See [more](v).",
+      "A B Use one | two [docs](u). See more.",
+    ],
+    [
+      "a second table after prose with a literal pipe",
+      "A | B\n--- | ---\nUse `a | b`.\nC | D\n--- | ---\nE | F",
+      "A B Use a | b. C D E F",
+    ],
+    [
+      "a delimiter-shaped value inside a continuous table",
+      "A | B\n--- | ---\nX | Y\n--- | ---\nC | D",
+      "A B X Y --- --- C D",
+    ],
+    [
+      "a table row with an unmatched run before a paragraph break",
+      "A | B\n--- | ---\nStart `` | [docs](u)\n\n[more](v)``",
+      "A B Start `` docs more``",
+    ],
+    [
+      "a table row with an unmatched run before code and a link destination in the next row",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n`ok` | [more](v`x)",
+      "A B Start ` docs ok more",
+    ],
+    [
+      "an unmatched table marker before a backtick in a later link destination",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nSee [other](v`x)",
+      "A B Start ` docs X Y See other",
+    ],
+    [
+      "a prose separator after the closing marker of a multiline code span",
+      "A | B\n--- | ---\nUse `one | two\n[docs](u)` | [help](v).",
+      "A B Use one | two [docs](u) | help.",
+    ],
+    [
+      "a second code example after the closing marker of a multiline span",
+      "A | B\n--- | ---\nUse `one | two\nx | [docs](u)`. Type ``a`b``. See [text](u`x).",
+      "A B Use one | two x | [docs](u). Type a`b. See text.",
+    ],
+    [
+      "a bordered row separates an unmatched marker from later multiline code",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nUse `one\n[docs](u)`.",
+      "A B Start ` docs X Y Use one [docs](u).",
+    ],
+    [
       "a pipe inside code before a multiline example following a table",
       "A | B\n--- | ---\nUse `a | b` and `one\n[docs](u) | two`.",
       "A B Use a | b and one [docs](u) | two.",
@@ -394,6 +439,11 @@ describe("flattenMarkdownToPlainText", () => {
 
 describe("stripInlineLinks", () => {
   it.each([
+    [
+      "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. ![real](r)",
+      "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. real",
+      "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. ",
+    ],
     [
       "- > Use `one\n  > ![pic](p)` with [docs](u).",
       "- > Use `one\n  > ![pic](p)` with docs.",
