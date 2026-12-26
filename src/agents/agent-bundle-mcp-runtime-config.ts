@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
+import { resolveMcpSessionKeyOrigin } from "./agent-bundle-mcp-session-key.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
@@ -82,9 +83,12 @@ export function loadSessionMcpConfig(params: {
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;
-  const sessionKeyOrigins = Object.entries(params.cfg?.mcp?.sessionKeyOrigins ?? {}).filter(
-    ([name]) => Object.hasOwn(mcpServers, name),
-  );
+  const sessionKeyOrigins = params.sessionKey
+    ? Object.keys(mcpServers).flatMap((name) => {
+        const origin = resolveMcpSessionKeyOrigin(params.cfg?.mcp, name);
+        return origin ? [[name, origin]] : [];
+      })
+    : [];
   return {
     safeServerNamesByServer,
     loaded: {
@@ -98,7 +102,7 @@ export function loadSessionMcpConfig(params: {
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,
-        ...(params.sessionKey && sessionKeyOrigins.length > 0
+        ...(sessionKeyOrigins.length > 0
           ? { sessionKeyOrigins, sessionKey: params.sessionKey }
           : {}),
       }),

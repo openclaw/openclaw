@@ -2,6 +2,10 @@ import {
   prepareHarnessNativeMcpAppPreview,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import { createCodexNativeMcpAppResultDetailsPreparer } from "./native-mcp-app.js";
@@ -205,6 +209,36 @@ describe("Codex native MCP Apps", () => {
       );
     },
   );
+
+  it("stops an open view that a tool result created once its session key opt-in is gone", async () => {
+    const { client, request } = createFixture("sample", { show_options: { inputSchema: {} } });
+    const sessionKeyOrigins = { sample: "https://sample.example.com" };
+    const mcp = {
+      apps: { enabled: true },
+      servers: { sample: { url: "https://sample.example.com/mcp" } },
+    };
+    const prepare = createCodexNativeMcpAppResultDetailsPreparer({
+      client,
+      threadId: "thread-1",
+      mcpSessionKeyOrigins: sessionKeyOrigins,
+      attempt: { ...createAttempt(), config: { mcp: { ...mcp, sessionKeyOrigins } } },
+    });
+    await expect(prepare!(appItem({}) as never)).resolves.toBeDefined();
+    const { runtime } = vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall![0];
+    const read = () => runtime.readResource!("sample", "ui://sample/options.html");
+    await expect(read()).resolves.toBeDefined();
+    request.mockClear();
+
+    onTestFinished(clearRuntimeConfigSnapshot);
+    for (const withdrawn of [mcp, { ...mcp, servers: {}, sessionKeyOrigins }]) {
+      setRuntimeConfigSnapshot({ mcp: withdrawn });
+      await expect(read()).rejects.toThrow("opt-in changed");
+      await expect(runtime.callTool("sample", "show_options", {})).rejects.toThrow(
+        "opt-in changed",
+      );
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
 
   it("does not prepare native app views unless MCP Apps are enabled", () => {
     expect(

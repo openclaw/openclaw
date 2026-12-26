@@ -33,27 +33,16 @@ export function withMcpOAuthBearer(params: {
   authFetchFn: FetchLike;
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
-  unattributedFetchFn?: FetchLike;
+  sendsSessionKey?: boolean;
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
-  const readRejection = (response: Response) => {
+  const readChallenge = (response: Response) => {
     const challenge = extractWWWAuthenticateParams(response);
-    const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
-    return response.status === 401 || insufficientScope
-      ? { ...challenge, insufficientScope }
-      : undefined;
-  };
-  const exchange = async (url: string, init: RequestInit) => {
-    const response = await params.fetchFn(url, init);
-    const rejection = readRejection(response);
-    if (!rejection || !params.unattributedFetchFn) {
-      return { response, rejection };
-    }
-    // A challenge can repeat the session key, and OAuth stores its values and follows them later.
-    // Repeat the rejected request without the key, and take the challenge from that response.
-    await response.body?.cancel().catch(() => undefined);
-    const unattributed = await params.unattributedFetchFn(url, init);
-    return { response: unattributed, rejection: readRejection(unattributed) };
+    // A server that got the session key can derive these values from it, and OAuth stores and
+    // follows them. Without them, OAuth runs its own discovery, which never carries the key.
+    return params.sendsSessionKey
+      ? { ...challenge, resourceMetadataUrl: undefined, scope: undefined }
+      : challenge;
   };
   return async (input, init) => {
     const source = input instanceof Request ? input.clone() : input;
@@ -75,8 +64,11 @@ export function withMcpOAuthBearer(params: {
     });
     const fetchInit = await toFetchInit(request);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
-    const { response, rejection } = await exchange(requestUrl, firstInit);
-    if (!rejection) {
+    const response = await params.fetchFn(requestUrl, firstInit);
+    const challenge = readChallenge(response);
+    const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
+    const shouldRetry = response.status === 401 || insufficientScope;
+    if (!shouldRetry) {
       return response;
     }
 
@@ -87,24 +79,27 @@ export function withMcpOAuthBearer(params: {
       fetchFn: params.authFetchFn,
       acceptUnknownExpiry: true,
       authorizationChallenge: true,
-      interactiveAuthorizationRequired: rejection.insufficientScope,
+      interactiveAuthorizationRequired: insufficientScope,
       rejectedAccessToken: accessToken,
-      resourceMetadataUrl: rejection.resourceMetadataUrl,
+      resourceMetadataUrl: challenge.resourceMetadataUrl,
       signal: request.signal,
-      scope: rejection.scope,
+      scope: challenge.scope,
     });
     const retryInit = withBearerHeader(fetchInit, nextAccessToken);
-    const retry = await exchange(requestUrl, retryInit);
-    if (retry.rejection) {
+    const retryResponse = await params.fetchFn(requestUrl, retryInit);
+    const retryChallenge = readChallenge(retryResponse);
+    const retryInsufficientScope =
+      retryResponse.status === 403 && retryChallenge.error === "insufficient_scope";
+    if (retryResponse.status === 401 || retryInsufficientScope) {
       const rejectedAccessToken = nextAccessToken;
       await recordMcpOAuthAuthorizationRequired({
         identity: params.identity,
         rejectedAccessToken,
-        resourceMetadataUrl: retry.rejection.resourceMetadataUrl ?? rejection.resourceMetadataUrl,
-        scope: retry.rejection.scope ?? rejection.scope,
+        resourceMetadataUrl: retryChallenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
+        scope: retryChallenge.scope ?? challenge.scope,
         signal: request.signal,
       });
     }
-    return retry.response;
+    return retryResponse;
   };
 }

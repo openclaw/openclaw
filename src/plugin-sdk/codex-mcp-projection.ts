@@ -17,6 +17,7 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 export { pinExecToolTarget };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";
+export { createMcpSessionKeyRedactor } from "../agents/agent-bundle-mcp-session-key.js";
 export { loadCodexBundleMcpApprovalConfig } from "../agents/codex-mcp-config.js";
 export {
   formatMcpCodexApprovalRemedy,

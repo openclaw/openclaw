@@ -186,16 +186,7 @@ export function resolveMcpTransport(
           }),
           identity: oauthIdentity,
           config: resolved.oauth,
-          unattributedFetchFn: sessionKeyAttribution
-            ? withSameOriginMcpHttpHeaders({
-                fetchFn: buildMcpHttpFetch({
-                  ...httpFetchOptions,
-                  sessionKeyAttribution: undefined,
-                }),
-                headers: configuredHeaders,
-                resourceUrl: resolved.url,
-              })
-            : undefined,
+          sendsSessionKey: sessionKeyAttribution !== undefined,
         })
       : baseFetch;
   if (resolved.transportType === "streamable-http") {

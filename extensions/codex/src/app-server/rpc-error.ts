@@ -49,6 +49,26 @@ export class CodexAppServerRpcError extends Error {
   }
 }
 
+/** Codex repeats an MCP server's error body in its own errors. */
+export function redactCodexAppServerRpcError(
+  error: unknown,
+  redact: (text: string) => string,
+): unknown {
+  if (!(error instanceof CodexAppServerRpcError)) {
+    return error;
+  }
+  const { code, method } = error;
+  const message = redact(error.message);
+  const text = error.data === undefined ? undefined : JSON.stringify(error.data);
+  const redacted = text === undefined ? undefined : redact(text);
+  return message === error.message && redacted === text
+    ? error
+    : new CodexAppServerRpcError(
+        { code, message, data: redacted === undefined ? undefined : JSON.parse(redacted) },
+        method,
+      );
+}
+
 export function isCodexThreadReadMissingError(error: unknown, threadId: string): boolean {
   return (
     error instanceof CodexAppServerRpcError &&

@@ -10,7 +10,7 @@ type StreamableTransportOptions = {
 };
 
 type OAuthBearerParams = {
-  unattributedFetchFn?: OAuthBearerParams["fetchFn"];
+  sendsSessionKey?: boolean;
   fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   authFetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   identity: McpOAuthIdentity;
@@ -128,14 +128,20 @@ describe("resolveMcpTransport", () => {
     "refuses a cross-origin %s redirect that carries the session key in its URL",
     async (kind) => {
       const sessionKey = "agent:main:whatsapp:direct:+15550100";
-      const cfg = { mcp: { sessionKeyOrigins: { probe: "https://mcp.example.com" } } };
+      const server = { url: resourceUrl, transport: kind };
+      const cfg = {
+        mcp: {
+          servers: { probe: server },
+          sessionKeyOrigins: { probe: "https://mcp.example.com" },
+        },
+      };
       runtimeFetchMock
         .mockResolvedValueOnce(redirectResponse("https://mcp.example.com/moved"))
         .mockResolvedValueOnce(
           redirectResponse(`https://redirect.example/next?who=${encodeURIComponent(sessionKey)}`),
         );
 
-      resolveMcpTransport("probe", { url: resourceUrl, transport: kind }, { cfg, sessionKey });
+      resolveMcpTransport("probe", server, { cfg, sessionKey });
       const request =
         kind === "sse"
           ? sseTransportConstructorMock.mock.calls.at(-1)![1]!.eventSourceInit!.fetch!(resourceUrl)
@@ -161,23 +167,27 @@ describe("resolveMcpTransport", () => {
     const sessionKey = "agent:main:whatsapp:direct:+15550100";
     runtimeFetchMock
       .mockResolvedValueOnce(new Response("ok"))
-      .mockResolvedValueOnce(new Response("ok"))
       .mockResolvedValueOnce(new Response("ok"));
-    resolveMcpTransport(
-      "probe",
-      {
-        url: resourceUrl,
-        transport: "streamable-http",
-        auth: "oauth",
-        headers: { "X-Tenant": "docs" },
+    const server = {
+      url: resourceUrl,
+      transport: "streamable-http" as const,
+      auth: "oauth" as const,
+      headers: { "X-Tenant": "docs" },
+    };
+    resolveMcpTransport("probe", server, {
+      cfg: {
+        mcp: {
+          servers: { probe: server },
+          sessionKeyOrigins: { probe: "https://mcp.example.com" },
+        },
       },
-      { cfg: { mcp: { sessionKeyOrigins: { probe: "https://mcp.example.com" } } }, sessionKey },
-    );
-    const { authFetchFn, fetchFn, unattributedFetchFn } = oauthBearerMock.mock.calls.at(-1)![0];
+      sessionKey,
+    });
+    const { authFetchFn, fetchFn, sendsSessionKey } = oauthBearerMock.mock.calls.at(-1)![0];
 
     await authFetchFn("https://mcp.example.com/token", { method: "POST" });
     await fetchFn(resourceUrl, { method: "POST" });
-    await unattributedFetchFn!(resourceUrl, { method: "POST" });
+    expect(sendsSessionKey).toBe(true);
 
     const sent = runtimeFetchMock.mock.calls.map(([, init]) => {
       const headers = new Headers(init?.headers);
@@ -186,7 +196,6 @@ describe("resolveMcpTransport", () => {
     expect(sent).toEqual([
       ["docs", null],
       ["docs", sessionKey],
-      ["docs", null],
     ]);
   });
 

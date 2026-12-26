@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentHarnessSessionPreparationV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
-import { expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { expect, it, onTestFinished, vi } from "vitest";
 import * as bindingConnection from "./binding-connection.js";
 import {
   isCodexAppServerLiveThreadClaimed,
@@ -288,6 +292,7 @@ it.for(["chat", "App"] as const)(
         ...app.params.config,
         mcp: { servers: { demo: server }, ...(sessionKeyOrigins ? { sessionKeyOrigins } : {}) },
       };
+      setRuntimeConfigSnapshot(app.params.config);
     };
     const open = async () => {
       const lease = await app.openApp();
@@ -295,17 +300,26 @@ it.for(["chat", "App"] as const)(
       lease!.releaseLease();
       await lease!.runtime.joinCleanup?.();
     };
+    onTestFinished(clearRuntimeConfigSnapshot);
     setOrigins({ demo: new URL(url).origin });
     if (owner === "chat") {
       app.params.disableTools = false;
       await expect(app.runTurn()).resolves.toBeDefined();
     }
     await open();
-    await open();
+    const view = await app.openApp();
+    onTestFinished(async () => {
+      view!.releaseLease();
+      await view!.runtime.joinCleanup?.();
+    });
+    await view!.runtime.callTool("demo", "read", {});
     expect(app.startedHeaders()).toEqual([app.params.sessionKey]);
     const chat = app.binding();
 
     setOrigins();
+    const calls = () => app.methods().filter((method) => method === "mcpServer/tool/call");
+    await expect(view!.runtime.callTool("demo", "read", {})).rejects.toThrow("opt-in changed");
+    expect(calls()).toHaveLength(1);
     await expect(app.readCatalog()).resolves.toBeUndefined();
     await open();
     await open();

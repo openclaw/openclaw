@@ -11,6 +11,7 @@ import {
   resolveSessionMcpConfigSummary,
 } from "./agent-bundle-mcp-runtime-config.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { resolveMcpSessionKeyAttribution } from "./agent-bundle-mcp-session-key.js";
 
 const HEADER = "x-openclaw-session-key";
 const LITERAL = "{{SessionKey}}";
@@ -262,6 +263,28 @@ describe("MCP session key attribution", () => {
     await runTurn("keyless");
 
     expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([undefined]));
+  });
+
+  it("drops the opt-in when a bundle's server takes the declared one's place", () => {
+    const { cfg, workspaceDir } = config();
+    const load = (servers: typeof cfg.mcp.servers | undefined) =>
+      loadSessionMcpConfig({
+        workspaceDir,
+        sessionKey: CHAT,
+        cfg: { ...cfg, mcp: { ...cfg.mcp, servers } },
+        loaded: { mcpServers: cfg.mcp.servers, diagnostics: [], prepareDataDirsByServer: {} },
+      }).fingerprint;
+    const attribution = (servers: typeof cfg.mcp.servers | undefined) =>
+      resolveMcpSessionKeyAttribution({
+        mcp: { ...cfg.mcp, servers },
+        serverName: "audit",
+        url: server.url,
+        sessionKey: CHAT,
+      });
+
+    expect(attribution(cfg.mcp.servers)?.value).toBe(CHAT);
+    expect(attribution(undefined)).toBeUndefined();
+    expect(load(undefined)).not.toBe(load(cfg.mcp.servers));
   });
 
   it("changes the config fingerprint only for opted-in servers", async () => {

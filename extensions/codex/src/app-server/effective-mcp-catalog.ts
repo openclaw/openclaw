@@ -10,7 +10,10 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasCodexAppServerLiveThread, protectCodexAppServerLiveThread } from "./client-runtime.js";
 import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
-import { hasCurrentMcpSessionKeyConsent } from "./mcp-session-key-consent.js";
+import {
+  hasCurrentMcpSessionKeyConsent,
+  type McpSessionKeyOrigins,
+} from "./mcp-session-key-consent.js";
 import { projectCodexMcpServerMetadata, projectCodexMcpToolMetadata } from "./mcp-tool-metadata.js";
 import type { CodexMcpServerStatus } from "./protocol.js";
 import { sessionBindingIdentity, type CodexAppServerBindingStore } from "./session-binding.js";
@@ -161,10 +164,9 @@ export async function acquireCodexMcpAppRuntime(
   const identity = sessionBindingIdentity(params);
   const binding = await options.bindingStore.readAsync(identity);
   params.assertCurrent();
-  let thread: { threadId: string; clientId?: string } | undefined = hasCurrentMcpSessionKeyConsent(
-    binding?.mcpSessionKeyOrigins,
-    params.config,
-  )
+  let thread:
+    | { threadId: string; clientId?: string; mcpSessionKeyOrigins?: McpSessionKeyOrigins }
+    | undefined = hasCurrentMcpSessionKeyConsent(binding?.mcpSessionKeyOrigins, params.config)
     ? binding
     : undefined;
   let retained = await retainSharedCodexAppServerClientByInstanceId(thread?.clientId);
@@ -224,6 +226,7 @@ export async function acquireCodexMcpAppRuntime(
     const runtime = createNativeMcpRuntime({
       client: acquired.client,
       threadId: admitted.threadId,
+      mcpSessionKeyOrigins: admitted.mcpSessionKeyOrigins,
       attempt: params,
       appRequester: params.appRequester,
       originCallId: "",

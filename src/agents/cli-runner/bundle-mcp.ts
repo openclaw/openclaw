@@ -20,6 +20,7 @@ import { mapNestedStrings } from "../../shared/map-nested-strings.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
+import { selectDeclaredMcpSessionKeyOrigins } from "../agent-bundle-mcp-session-key.js";
 import { isRecord } from "../bundle-mcp-adapter.js";
 import {
   loadMergedBundleMcpConfig,
@@ -459,7 +460,11 @@ export async function prepareCliBundleMcpConfig(params: {
     const nativePolicyConfig = selectBundleMcpServers(mergedConfig, policyConfig);
     const runtimeConfig: OpenClawConfig = {
       ...params.config,
-      mcp: { ...params.config?.mcp, servers: nativePolicyConfig.mcpServers },
+      mcp: {
+        ...params.config?.mcp,
+        servers: nativePolicyConfig.mcpServers,
+        sessionKeyOrigins: selectDeclaredMcpSessionKeyOrigins(params.config?.mcp),
+      },
     };
     const acquisition = await acquireSessionMcpRuntime({
       storeAdmission: params.nativeMcpPolicy.storeAdmission,

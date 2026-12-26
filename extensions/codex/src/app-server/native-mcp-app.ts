@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createHarnessMcpFormResourceContext,
+  createMcpSessionKeyRedactor,
   captureMcpClientElicitation,
   normalizeMcpCodexToolAnnotations,
   requiresMcpCodexToolApproval,
@@ -23,6 +24,10 @@ import type { CodexAppServerClient } from "./client.js";
 import { jsonObjectSchema, jsonValueSchema } from "./json-schema.js";
 import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
 import {
+  assertLiveMcpSessionKeyConsent,
+  type McpSessionKeyOrigins,
+} from "./mcp-session-key-consent.js";
+import {
   projectCodexMcpServerMetadata,
   projectCodexMcpToolMetadata,
   readCodexMcpToolConnectorId,
@@ -31,6 +36,7 @@ import {
 import { requestPluginApprovalOutcome } from "./plugin-approval-roundtrip.js";
 import type { ToolCallResult } from "./protocol-mcp.js";
 import type { CodexMcpServerStatus, CodexThreadItem, JsonObject, JsonValue } from "./protocol.js";
+import { redactCodexAppServerRpcError } from "./rpc-error.js";
 import {
   captureCodexAppServerClientLifetime,
   retainSharedCodexAppServerClientIfCurrent,
@@ -71,8 +77,25 @@ export function createNativeMcpRuntime(params: {
   originCallId: string;
   appRequester?: SessionMcpRuntime["appRequester"];
   connectorId?: string;
+  mcpSessionKeyOrigins?: McpSessionKeyOrigins;
   assertCurrent?: () => void;
 }): SessionMcpRuntime {
+  const { mcpSessionKeyOrigins } = params;
+  const assertRuntimeCurrent = () => {
+    params.assertCurrent?.();
+    assertLiveMcpSessionKeyConsent(mcpSessionKeyOrigins, params.attempt.config);
+  };
+  const redact =
+    mcpSessionKeyOrigins && params.attempt.sessionKey
+      ? createMcpSessionKeyRedactor(params.attempt.sessionKey)
+      : undefined;
+  const withRedactedErrors = async <T>(request: Promise<T>): Promise<T> => {
+    try {
+      return await request;
+    } catch (error) {
+      throw redact ? redactCodexAppServerRpcError(error, redact) : error;
+    }
+  };
   let catalog: McpToolCatalog | null = null;
   let statuses: CodexMcpServerStatus[] | undefined;
   const createdAt = Date.now();
@@ -82,22 +105,24 @@ export function createNativeMcpRuntime(params: {
   } catch {}
   let localServerNames: Set<string> | undefined;
   const loadStatuses = async () => {
-    params.assertCurrent?.();
+    assertRuntimeCurrent();
     if (statuses) {
       return statuses;
     }
     statuses = await listCodexMcpServerStatuses(
       async (cursor) => {
-        const response = await params.client.request(
-          "mcpServerStatus/list",
-          {
-            threadId: params.threadId,
-            detail: "full",
-            ...(cursor ? { cursor } : {}),
-          },
-          { assertCurrent: params.assertCurrent },
+        const response = await withRedactedErrors(
+          params.client.request(
+            "mcpServerStatus/list",
+            {
+              threadId: params.threadId,
+              detail: "full",
+              ...(cursor ? { cursor } : {}),
+            },
+            { assertCurrent: assertRuntimeCurrent },
+          ),
         );
-        params.assertCurrent?.();
+        assertRuntimeCurrent();
         return response;
       },
       {
@@ -121,7 +146,7 @@ export function createNativeMcpRuntime(params: {
         cfg: params.attempt.config,
         toolOverrides: params.attempt.toolOverrides,
       });
-      params.assertCurrent?.();
+      assertRuntimeCurrent();
       localFileOwner();
       localServerNames = new Set(
         Object.entries(configured.config.mcpServers)
@@ -183,9 +208,9 @@ export function createNativeMcpRuntime(params: {
     configFingerprint: `${params.client.getInstanceId()}:${params.threadId}`,
     mcpAppsEnabled: true,
     ...(params.appRequester ? { appRequester: params.appRequester } : {}),
-    assertOwnerCurrent: params.assertCurrent,
+    assertOwnerCurrent: assertRuntimeCurrent,
     canReadLocalFiles: (serverName) => {
-      params.assertCurrent?.();
+      assertRuntimeCurrent();
       if (!localFileOwner || !localServerNames?.has(serverName)) {
         return false;
       }
@@ -195,7 +220,7 @@ export function createNativeMcpRuntime(params: {
     createdAt,
     lastUsedAt: createdAt,
     acquireLease: () => {
-      params.assertCurrent?.();
+      assertRuntimeCurrent();
       const releaseClient = retainSharedCodexAppServerClientIfCurrent(params.client);
       if (!releaseClient) {
         throw new Error("Native MCP App client is no longer current");
@@ -213,22 +238,24 @@ export function createNativeMcpRuntime(params: {
     },
     callTool: async (serverName, toolName, input, options) => {
       const assertCurrent = () => {
-        params.assertCurrent?.();
+        assertRuntimeCurrent();
         options?.assertCurrent?.();
       };
       assertCurrent();
       const elicitation = captureMcpClientElicitation();
       const call = async () =>
-        (await params.client.request(
-          "mcpServer/tool/call",
-          {
-            threadId: params.threadId,
-            server: serverName,
-            tool: toolName,
-            arguments: (asOptionalRecord(input) ?? {}) as JsonObject,
-            ...(options?._meta ? { _meta: jsonObjectSchema.parse(options._meta) } : {}),
-          },
-          { signal: elicitation?.signal, assertCurrent },
+        (await withRedactedErrors(
+          params.client.request(
+            "mcpServer/tool/call",
+            {
+              threadId: params.threadId,
+              server: serverName,
+              tool: toolName,
+              arguments: (asOptionalRecord(input) ?? {}) as JsonObject,
+              ...(options?._meta ? { _meta: jsonObjectSchema.parse(options._meta) } : {}),
+            },
+            { signal: elicitation?.signal, assertCurrent },
+          ),
         )) as never;
       if (!elicitation) {
         return await call();
@@ -264,23 +291,25 @@ export function createNativeMcpRuntime(params: {
       return { tools: status ? statusTools(status) : [] } as never;
     },
     readResource: async (serverName, uri, options) => {
-      params.assertCurrent?.();
+      assertRuntimeCurrent();
       if (options?._meta && Object.keys(options._meta).length > 0) {
         throw new Error(
           "This Codex connection does not support metadata-selected remote resource representations",
         );
       }
       const isCodexAppsServer = serverName === CODEX_APPS_MCP_SERVER;
-      const response = await params.client.request(
-        "mcpServer/resource/read",
-        {
-          threadId: params.threadId,
-          ...(isCodexAppsServer ? { originCallId: params.originCallId } : {}),
-          server: serverName,
-          uri,
-          ...(params.connectorId ? { connectorId: params.connectorId } : {}),
-        },
-        { assertCurrent: params.assertCurrent },
+      const response = await withRedactedErrors(
+        params.client.request(
+          "mcpServer/resource/read",
+          {
+            threadId: params.threadId,
+            ...(isCodexAppsServer ? { originCallId: params.originCallId } : {}),
+            server: serverName,
+            uri,
+            ...(params.connectorId ? { connectorId: params.connectorId } : {}),
+          },
+          { assertCurrent: assertRuntimeCurrent },
+        ),
       );
       if (isCodexAppsServer && response.originCallId !== params.originCallId) {
         throw new Error(
@@ -306,6 +335,7 @@ export function createNativeMcpRuntime(params: {
 export function createCodexNativeMcpAppResultDetailsPreparer(params: {
   client: CodexAppServerClient;
   threadId: string;
+  mcpSessionKeyOrigins?: McpSessionKeyOrigins;
   attempt: CodexRunAttemptParams;
 }): ((item: CodexThreadItem) => Promise<unknown>) | undefined {
   if (params.attempt.config?.mcp?.apps?.enabled !== true) {
@@ -367,6 +397,7 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
 export async function prepareCodexNativeMcpFormResourceContext(params: {
   client: CodexAppServerClient;
   threadId: string;
+  mcpSessionKeyOrigins?: McpSessionKeyOrigins;
   attempt: CodexRunAttemptParams;
   request: { requestId: string | number; snapshot: Record<string, unknown>; signal: AbortSignal };
   readOrigin: (serverName: string) => { id: string; server: string; tool: string } | undefined;
@@ -391,6 +422,7 @@ export async function prepareCodexNativeMcpFormResourceContext(params: {
   const initial = createNativeMcpRuntime({
     client: params.client,
     threadId: params.threadId,
+    mcpSessionKeyOrigins: params.mcpSessionKeyOrigins,
     attempt: params.attempt,
     originCallId: origin.id,
     assertCurrent,
@@ -408,6 +440,7 @@ export async function prepareCodexNativeMcpFormResourceContext(params: {
   const runtime = createNativeMcpRuntime({
     client: params.client,
     threadId: params.threadId,
+    mcpSessionKeyOrigins: params.mcpSessionKeyOrigins,
     attempt: params.attempt,
     originCallId: origin.id,
     connectorId,

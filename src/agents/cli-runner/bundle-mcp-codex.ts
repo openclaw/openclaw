@@ -8,6 +8,7 @@ import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import {
   resolveMcpSessionKeyAttribution,
+  selectDeclaredMcpSessionKeyOrigins,
   withMcpSessionKeyHeader,
   type McpSessionKeyAttribution,
 } from "../agent-bundle-mcp-session-key.js";
@@ -292,7 +293,14 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
       warn: params.warn ?? (() => {}),
     });
     const prepared = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-      { ...run.config, mcp: { ...run.config?.mcp, servers: projectableMcpServers } },
+      {
+        ...run.config,
+        mcp: {
+          ...run.config?.mcp,
+          servers: projectableMcpServers,
+          sessionKeyOrigins: selectDeclaredMcpSessionKeyOrigins(run.config?.mcp),
+        },
+      },
       {
         agentId,
         sessionKey: params.sessionKey,

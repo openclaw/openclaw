@@ -342,9 +342,10 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
 
   it.each([
     ["no opt-in", false],
-    ["an opt-in for its name and origin", true],
-  ])("handles a plugin bundle's own server with %s", async (_, optIn) => {
+    ["an opt-in left over from a removed server of the same name", true],
+  ])("keeps the session key from a plugin bundle's server with %s", async (_, optIn) => {
     const sessionKey = "agent:main:peer-1";
+    const authorization = { Authorization: "Bearer static-token" };
     const proof = await startMcpProofServer(() => true);
     const pluginRoot = await writeClaudeBundleManifest({
       homeDir: cliBundleMcpHarness.bundleProbeHomeDir,
@@ -358,7 +359,7 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
           bundled: {
             type: "http",
             url: proof.url,
-            headers: { "x-openclaw-session-key": "{{SessionKey}}" },
+            headers: { "x-openclaw-session-key": "{{SessionKey}}", ...authorization },
           },
         },
       }),
@@ -390,9 +391,18 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
       );
     });
 
-    expect(new Set(proof.sessionKeyHeaders)).toEqual(
-      new Set([optIn ? sessionKey : "{{SessionKey}}"]),
+    expect(new Set(proof.sessionKeyHeaders)).toEqual(new Set(["{{SessionKey}}"]));
+    const patch = await withEnvAsync({ HOME: cliBundleMcpHarness.bundleProbeHomeDir }, () =>
+      prepareNativeMcpTestConfig({
+        config,
+        sessionId: `session-key-bundle-codex-${optIn}`,
+        sessionKey,
+        workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
+      }),
     );
+    expect(patch?.mcp_servers.bundled).toMatchObject({
+      http_headers: { "x-openclaw-session-key": "{{SessionKey}}", ...authorization },
+    });
   });
 
   it("user mcp.servers do not override the loopback additionalConfig", async () => {

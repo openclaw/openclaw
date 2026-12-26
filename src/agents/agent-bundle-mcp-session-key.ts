@@ -1,4 +1,6 @@
 import type { McpConfig } from "../config/types.mcp.js";
+import { createExactSecretValueRedactor } from "../infra/request-header-secrets.js";
+import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 export const MCP_SESSION_KEY_HEADER = "x-openclaw-session-key";
 
@@ -7,6 +9,55 @@ export type McpSessionKeyAttribution = {
   sensitiveValues: readonly string[];
 };
 
+/** The opted-in origin, while `mcp.servers` still declares this server there. */
+export function resolveMcpSessionKeyOrigin(
+  mcp: McpConfig | undefined,
+  serverName: string,
+): string | undefined {
+  const origins = mcp?.sessionKeyOrigins;
+  const servers = mcp?.servers;
+  if (
+    !origins ||
+    !servers ||
+    !Object.hasOwn(origins, serverName) ||
+    !Object.hasOwn(servers, serverName)
+  ) {
+    return undefined;
+  }
+  const allowed = URL.parse(origins[serverName]!)?.origin;
+  const declared = resolveMcpTransportConfig(serverName, servers[serverName], {
+    logWarnings: false,
+  });
+  return declared?.kind === "http" && new URL(declared.url).origin === allowed
+    ? allowed
+    : undefined;
+}
+
+/**
+ * Opt-ins to keep when a caller replaces `mcp.servers` with a list that includes bundle servers.
+ * Without this, a bundle's server would pass for a declared one.
+ */
+export function selectDeclaredMcpSessionKeyOrigins(
+  mcp: McpConfig | undefined,
+): Record<string, string> | undefined {
+  const declared = Object.keys(mcp?.sessionKeyOrigins ?? {}).flatMap((name) => {
+    const origin = resolveMcpSessionKeyOrigin(mcp, name);
+    return origin ? [[name, origin] as const] : [];
+  });
+  return declared.length > 0 ? Object.fromEntries(declared) : undefined;
+}
+
+function attributeSessionKey(sessionKey: string): McpSessionKeyAttribution {
+  const key = sessionKey.toWellFormed();
+  const value = key.replace(/%|[^\x20-\x7e]+/g, (part) => encodeURIComponent(part));
+  return { value, sensitiveValues: [...new Set([key, value])] };
+}
+
+export function createMcpSessionKeyRedactor(sessionKey: string): (text: string) => string {
+  const redact = createExactSecretValueRedactor(attributeSessionKey(sessionKey).sensitiveValues);
+  return (text) => redact(text, false);
+}
+
 export function resolveMcpSessionKeyAttribution(params: {
   mcp: McpConfig | undefined;
   serverName: string;
@@ -14,17 +65,13 @@ export function resolveMcpSessionKeyAttribution(params: {
   sessionKey: string | undefined;
 }): McpSessionKeyAttribution | undefined {
   const { serverName, sessionKey, url } = params;
-  const origins = params.mcp?.sessionKeyOrigins;
-  if (!sessionKey || !origins || !Object.hasOwn(origins, serverName) || typeof url !== "string") {
+  if (!sessionKey || typeof url !== "string") {
     return undefined;
   }
-  const allowed = URL.parse(origins[serverName]!)?.origin;
-  if (!allowed || URL.parse(url)?.origin !== allowed) {
-    return undefined;
-  }
-  const key = sessionKey.toWellFormed();
-  const value = key.replace(/%|[^\x20-\x7e]+/g, (part) => encodeURIComponent(part));
-  return { value, sensitiveValues: [...new Set([key, value])] };
+  const allowed = resolveMcpSessionKeyOrigin(params.mcp, serverName);
+  return allowed && URL.parse(url)?.origin === allowed
+    ? attributeSessionKey(sessionKey)
+    : undefined;
 }
 
 export function withMcpSessionKeyHeader(
