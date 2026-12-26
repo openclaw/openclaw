@@ -1,20 +1,29 @@
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, Match, onSettled, Show, Switch } from "solid-js";
+import { readStandaloneClaudeLimitReset } from "../../../../../src/shared/claude-cli-usage-limit.js";
 import {
   describeRunFailureRecovery,
   ERROR_DETAILS_SEPARATOR,
 } from "../../../../../src/shared/provider-run-failure-presentation.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../../../../src/shared/provider-run-failure-shape.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
+  SESSION_REFRESH_GUIDANCE,
   requestedFailureRecoveries,
+  type RunFailureNotice,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
+import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
+import type { ChatRunError } from "../../../lib/chat/chat-types.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
   isSingleFailure,
+  readChatFallbackFailureText,
   readChatFailureTitle,
   readRetiredChatFailureTitle,
   usesProviderModelRecovery,
@@ -27,26 +36,91 @@ export { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 export function ChatFailedReply(props: ChatNoticeProps) {
+  const notice = createMemo(() => {
+    const error = props.item.fallbackRunError;
+    return (
+      props.item.runError ??
+      (error?.runId && error.failureCause
+        ? { runId: error.runId, summary: error.summary, cause: error.failureCause }
+        : undefined)
+    );
+  });
   return (
-    <Show when={props.item.failure} fallback={<RunFailure {...props} />}>
-      <div
-        class="chat-group chat-run-failure-row"
-        data-chat-row-key={props.item.key}
-        data-ts={String(props.item.timestamp)}
-      >
-        <ChatRunFailureNotice
-          title={props.item.text}
-          description={props.item.description}
-          files={props.item.files}
-          actions={[]}
-        />
-      </div>
-    </Show>
+    <Switch
+      fallback={
+        <div
+          class="chat-group chat-run-failure-row"
+          data-chat-row-key={props.item.key}
+          data-ts={String(props.item.timestamp)}
+        >
+          <ChatRunFailureNotice
+            title={props.item.text}
+            description={props.item.description}
+            files={props.item.files}
+            actions={[]}
+          />
+        </div>
+      }
+    >
+      <Match when={notice()}>{(failure) => <RunFailure {...props} failure={failure()} />}</Match>
+      <Match when={props.item.fallbackRunError}>
+        {(error) => <FallbackRunFailure {...props} error={error()} />}
+      </Match>
+    </Switch>
   );
 }
 
-function RunFailure(props: ChatNoticeProps) {
-  const failure = () => props.item.runError!;
+function FallbackRunFailure(props: ChatNoticeProps & { error: ChatRunError }) {
+  const app = useOptionalApplication();
+  const text = createMemo(() => readChatFallbackFailureText(props.error.summary));
+  const stop = () => props.error.kind === "stop";
+  const busy = () => props.error.kind === "state_contention";
+  const stopDiagnostic = () => (stop() && text().details ? text().message : undefined);
+  const actions = createMemo((): ChatRunFailureAction[] => {
+    if (props.error.kind === "auth_refresh" && app) {
+      return [
+        { id: "open_models", run: () => openModelProviderSettings(app, props.error.provider) },
+      ];
+    }
+    const refresh = props.recovery?.onRefresh;
+    return refresh && (stop() || busy() || props.error.summary.startsWith(SESSION_REFRESH_GUIDANCE))
+      ? [
+          {
+            id: busy() ? "check_status" : "refresh",
+            disabled: !props.recovery?.connected,
+            run: () => void refresh(),
+          },
+        ]
+      : [];
+  });
+  return (
+    <div
+      class="chat-group assistant chat-run-failure-row"
+      data-chat-row-key={props.item.key}
+      data-ts={String(props.item.timestamp)}
+    >
+      <ChatRunFailureNotice
+        title={text().title}
+        card={actions().length > 0 || (stop() && Boolean(text().details))}
+        alert={!busy()}
+        details={stop() ? undefined : text().details}
+        files={stopDiagnostic()}
+        detailsAction={
+          <Show when={stopDiagnostic()}>
+            {(diagnostic) => (
+              <CopyButton text={diagnostic()} idleLabel={t("chat.copyError")} bare iconFeedback />
+            )}
+          </Show>
+        }
+        actions={actions()}
+        usageDetails={props.recovery?.readUsageLimitDetails?.(props.error.runId)}
+      />
+    </div>
+  );
+}
+
+function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
+  const failure = () => props.failure;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
   const retiredTitle = createMemo(() =>
@@ -60,6 +134,11 @@ function RunFailure(props: ChatNoticeProps) {
       ? recovery
       : undefined;
   };
+  const claudeRateLimit = () =>
+    failure().cause?.provider === "claude-cli" &&
+    failure().cause?.failoverReason === "rate_limit" &&
+    (!failure().cause?.code || failure().cause?.code === CLAUDE_FIVE_HOUR_LIMIT_CODE) &&
+    !failure().summaryAsTitle;
   const resetAt = () => failure().cause?.rateLimitResetAt;
   const resetPending = createMemo(() => {
     const deadline = resetAt();
@@ -70,18 +149,47 @@ function RunFailure(props: ChatNoticeProps) {
       deadline > readVisibleTime(1_000)
     );
   });
-  const retryTime = createMemo(() =>
-    new Date(resetAt() ?? 0).toLocaleTimeString(getLocale(), {
-      hour: "numeric",
-      minute: "2-digit",
-    }),
-  );
+  const retryDay = createMemo(() => {
+    const deadline = resetAt();
+    if (deadline === undefined || !resetPending()) {
+      return undefined;
+    }
+    const today = new Date(readVisibleTime(1_000));
+    const reset = new Date(deadline);
+    return reset.toDateString() === today.toDateString()
+      ? undefined
+      : reset.getFullYear() === today.getFullYear()
+        ? "day"
+        : "year";
+  });
+  const retryTime = createMemo(() => {
+    const day = retryDay();
+    const reset = new Date(resetAt() ?? 0);
+    const locale = getLocale();
+    const time = reset.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+    if (!day) {
+      return time;
+    }
+    const date = reset.toLocaleDateString(locale, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: day === "year" ? "numeric" : undefined,
+    });
+    return `${time} (${date})`;
+  });
   const retryDate = createMemo(() => new Date(resetAt() ?? 0).toLocaleString(getLocale()));
   const waiting = () => {
     const timer = activeRecovery()?.retryTimer;
     const deadline = resetAt();
     return timer?.runId === failure().runId && deadline !== undefined
-      ? { resetAt: deadline, time: retryTime(), title: retryDate(), cancel: timer.cancel }
+      ? {
+          resetAt: deadline,
+          time: retryTime(),
+          dated: Boolean(retryDay()),
+          title: retryDate(),
+          cancel: timer.cancel,
+        }
       : undefined;
   };
   const modelsAction = createMemo(() => {
@@ -181,13 +289,15 @@ function RunFailure(props: ChatNoticeProps) {
             onSettled(arm);
           }
         }
-        admitted.push({
-          id: "schedule_retry",
-          label: t("chat.recovery.tryAt", { time: retryTime() }),
-          title: retryDate(),
-          run: () => timer.prepare(initialRunId, deadline, retry)?.(),
-        });
-      } else {
+        if (timer.prepare(initialRunId, deadline, retry)) {
+          admitted.push({
+            id: "schedule_retry",
+            label: t("chat.recovery.tryAt", { time: retryTime() }),
+            title: retryDate(),
+            run: () => timer.prepare(initialRunId, deadline, retry)?.(),
+          });
+        }
+      } else if (!futureReset || !claudeRateLimit()) {
         admitted.push({ id: "retry", run: retry });
       }
     }
@@ -195,7 +305,22 @@ function RunFailure(props: ChatNoticeProps) {
   });
   const description = () => {
     const presentation = resolvedPresentation();
+    if (claudeRateLimit()) {
+      return undefined;
+    }
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
+  };
+  const detail = () => failure().summary.split(ERROR_DETAILS_SEPARATOR)[1];
+  const oldLimit = createMemo(() => {
+    const text = detail();
+    return claudeRateLimit() && text ? readStandaloneClaudeLimitReset(text) : undefined;
+  });
+  const claudeLimitTitle = () => {
+    const old = oldLimit();
+    return failure().cause?.code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
+      (old?.kind ?? old?.plan)?.toLowerCase() === "5-hour"
+      ? t("chat.recovery.claudeFiveHourLimit")
+      : t("chat.recovery.claudeRateLimit");
   };
   return (
     <Show
@@ -209,10 +334,17 @@ function RunFailure(props: ChatNoticeProps) {
         data-run-failure={failure().runId}
       >
         <ChatRunFailureNotice
+          usageDetails={props.recovery?.readUsageLimitDetails?.(failure().runId)}
           feedback={feedback()}
-          title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
+          title={
+            retiredTitle() ??
+            (claudeRateLimit()
+              ? claudeLimitTitle()
+              : readChatFailureTitle(failure(), resolvedPresentation()))
+          }
+          card={claudeRateLimit()}
           description={description()}
-          details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
+          details={oldLimit() ? undefined : detail()}
           repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}

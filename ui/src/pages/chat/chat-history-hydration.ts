@@ -1,9 +1,16 @@
+import {
+  GatewayProtocolRequestTimeoutError,
+  readSessionMessageIdentity,
+} from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   claimControlUiAppOpen,
   claimControlUiSessionSwitch,
   classifyControlUiErrorOutcome,
 } from "../../app/interaction-timing.ts";
+import { t } from "../../i18n/index.ts";
 import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
@@ -11,16 +18,23 @@ import {
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
-import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
+import { isCompletedAssistantReply, hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
+  type ChatHistoryRecovery,
   captureChatHistoryRun,
   chatHistoryRequestParams,
   requestSharedHistory,
 } from "./chat-history-request.ts";
-import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
+  formatChatHistoryLoadError,
+  isChatHistoryDenied,
+  isRetryableChatReadError,
+} from "./chat-history-retry.ts";
+import {
+  type ChatHistoryDeltaResult,
+  type ChatHistoryResult,
+  type ObservedChatHistoryResponse,
   type ObservedChatHistoryResult,
   isHistoryCursor,
   resolveChatHistoryPagination,
@@ -30,6 +44,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
+  getAcceptedChatHistorySession,
   ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
@@ -39,53 +54,226 @@ import {
   setChatHistoryRetrying,
   shouldRequestCompactOpening,
 } from "./chat-history-state.ts";
-import {
-  materializeVisibleAssistantStreamMessages,
-  historyStreamVisibility,
-  readRunProjections,
-  applyHistoryRun,
-} from "./chat-history-stream.ts";
+import { readRunProjections, applyHistoryRun } from "./chat-history-stream.ts";
 import {
   applyChatPendingInputs,
+  confirmedInputReceipts,
+  getChatPendingInputs,
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
+  loadPendingInputRuntime,
+  observeOwnCancellationRuns,
   readChatInputRunIds,
+  reconcilePendingInputPage,
 } from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
-import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
+import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   getChatSessionProjection,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
   publishChatSessionProjection,
-  publishChatSessionProjectionMessages,
 } from "./history-merge.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
-import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
 import {
-  historyReplacedVisibleStream,
-  visibleAssistantStreamParts,
-  visibleCurrentAssistantStreamTail,
-} from "./stream-reconciliation.ts";
-import {
-  prunePersistedAssistantStreamSegments,
-  prunePersistedToolStreamMessages,
-  reconcileNativeToolPreambles,
-} from "./stream-segment-pruning.ts";
-import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identity.ts";
-import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
+  isLiveTerminalForRun,
+  reconcileAuthoritativeTerminalHistory,
+} from "./terminal-message-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
-const rejectedCursors = new WeakMap<
-  NonNullable<ChatState["chatHistoryCursor"]>,
-  {
-    client: NonNullable<ChatState["client"]>;
-    connectionEpoch: number;
-    projection: ReturnType<typeof getChatSessionProjection>;
+type ResetOwner =
+  | ChatState["chatHistoryCursor"]
+  | ReturnType<typeof chatHistoryRequests>["windowReset"];
+type ResetRead = {
+  client: NonNullable<ChatState["client"]>;
+  connectionEpoch: number;
+  projection: ReturnType<typeof getChatSessionProjection>;
+  reset: boolean;
+  runId?: string;
+  failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
+};
+const resetReads = new WeakMap<NonNullable<ResetOwner | ResetRead["failure"]>, ResetRead>();
+
+function loadHeldHistoryGap() {
+  return import("./chat-history-held-gap.ts");
+}
+
+function lastHistoryMessage(messages: readonly unknown[] | undefined, delta = false) {
+  const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
+  return unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
+}
+
+function completedReply(messages: unknown[] | undefined, runId?: string, delta = false) {
+  const message = lastHistoryMessage(messages, delta);
+  const identity = readSessionMessageIdentity(message);
+  if (identity?.role !== "assistant" || identity.isImported) {
+    return undefined;
   }
->();
+  if (runId === undefined) {
+    return (identity.id || identity.sequence !== null) && isCompletedAssistantReply(message)
+      ? message
+      : undefined;
+  }
+  return (identity.runId === runId || isLiveTerminalForRun(message, runId)) &&
+    isCompletedAssistantReply(message, runId)
+    ? message
+    : undefined;
+}
+
+function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta = false): boolean {
+  return completedReply(messages, runId, delta) !== undefined;
+}
+
+function confirmsCompletedTurn(
+  result: ChatHistoryResult | ChatHistoryDeltaResult,
+  sessionId: string,
+  runId: string,
+  displayed: boolean,
+): boolean {
+  if (
+    historySessionId(result) !== sessionId ||
+    result.inFlightRun ||
+    result.sessionInfo?.hasActiveRun ||
+    result.sessionInfo?.activeRunIds?.length ||
+    result.sessionInfo?.status !== "done"
+  ) {
+    return false;
+  }
+  const last = result.sessionInfo.lastRunId;
+  if (last && last !== runId) {
+    return false;
+  }
+  const delta = isHistoryCursor(result);
+  return (
+    (last === runId && (displayed || (!delta && result.sessionInfo.silentReplyRunId === runId))) ||
+    hasCompletedReply(result.messages, runId, delta)
+  );
+}
+
+function restoreMissingOwnInputs(
+  state: ChatHistoryHost,
+  ownsFailure: () => boolean,
+  commit: CommitOwnInputs,
+  invited: boolean,
+) {
+  const view = getChatPendingInputs(state);
+  const candidates = view?.ownCancellationRuns;
+  const preservePage =
+    view &&
+    (view.request ||
+      view.error ||
+      view.before !== undefined ||
+      view.page.total ||
+      view.page.items.length ||
+      view.queuedCount);
+  const queued =
+    view &&
+    (view.queuedInputs.length ||
+      (candidates?.size &&
+        ((preservePage && view.before === undefined) ||
+          Array.from(candidates.values()).some((input) => input.confirmed))))
+      ? view.queuedInputs
+      : undefined;
+  if (!mayRestoreOwnCancelledInputs(state) || (queued ? !invited : preservePage)) {
+    return undefined;
+  }
+  const requests = chatHistoryRequests(state);
+  if (requests.ownInputLookup?.current()) {
+    return requests.ownInputLookup.resume(ownsFailure, commit);
+  }
+  const sessionId = state.currentSessionId;
+  const revision = view?.revision;
+  const runId = state.chatRunId;
+  const generation = state.chatRunLifecycleGeneration ?? 0;
+  const sameTurn = () =>
+    state.chatRunId
+      ? state.chatRunId === runId && (state.chatRunLifecycleGeneration ?? 0) === generation
+      : (state.chatRunLifecycleGeneration ?? 0) === generation + (runId ? 1 : 0);
+  const owner = { isCurrent: ownsFailure, commit };
+  const current = (): boolean =>
+    requests.ownInputLookup?.current === current &&
+    owner.isCurrent() &&
+    sameTurn() &&
+    state.currentSessionId === sessionId &&
+    getChatPendingInputs(state) === view &&
+    (queued !== undefined || view?.revision === revision);
+  const lookup = loadOwnCancelledInputs(
+    state,
+    current,
+    (apply) => owner.commit(apply),
+    queued,
+  ).finally(() => {
+    if (requests.ownInputLookup?.current === current) {
+      delete requests.ownInputLookup;
+    }
+  });
+  requests.ownInputLookup = {
+    current,
+    resume(isCurrent, nextCommit) {
+      owner.isCurrent = isCurrent;
+      owner.commit = nextCommit;
+      return lookup;
+    },
+  };
+  return lookup;
+}
+
+function captureInputs(state: ChatHistoryHost) {
+  const view = getChatPendingInputs(state);
+  const fallbackRevision = view?.ownOnly ? view.revision : undefined;
+  const request = view?.request;
+  const snapshot = (partial = false) => {
+    const queued = view?.queuedInputs;
+    const page = view?.page;
+    return (input?: NonNullable<typeof queued>[number]) =>
+      view === getChatPendingInputs(state) &&
+      (partial || !view?.request || view.request === request) &&
+      ((view?.page === page &&
+        (view?.queuedInputs === queued ||
+          Boolean(
+            partial &&
+            input &&
+            (input.queued ? queued?.includes(input) : page?.items.includes(input)),
+          ))) ||
+        (request?.accepted !== undefined &&
+          view?.page === request.accepted.page &&
+          view.queuedInputs === request.accepted.queuedInputs));
+  };
+  const matches = snapshot();
+  const current = () =>
+    matches() &&
+    (fallbackRevision === undefined ||
+      (view?.ownOnly === true &&
+        view.revision === fallbackRevision &&
+        view.before === undefined &&
+        !view.request &&
+        !view.dismissing?.size));
+  let issued: ReturnType<typeof snapshot> = () => false;
+  return {
+    view,
+    request,
+    current,
+    canReplaceFallback: (page: ChatHistoryResult["pendingInputs"]) =>
+      page !== undefined && fallbackRevision !== undefined && current(),
+    issue: () => {
+      issued = snapshot(true);
+    },
+    issued: (input?: NonNullable<typeof view>["queuedInputs"][number]) => issued(input),
+  };
+}
+
+export type RecoveredChatHistory = {
+  response: ObservedChatHistoryResponse;
+  inputRunIds: string[];
+  inputSnapshot?: ReturnType<typeof captureInputs>;
+  turn?: ReturnType<typeof captureChatHistoryRun>;
+  beforeReset?: ReturnType<typeof getChatSessionProjection>;
+  beforeCursorRead?: ReturnType<typeof getChatSessionProjection>;
+};
 
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
@@ -101,9 +289,15 @@ export async function hydrateChatHistory(
     history: ReturnType<typeof readChatHistoryState>,
     runIds: string[],
   ) => string,
-  fresh = false,
+  fresh: boolean,
+  recover: (history: RecoveredChatHistory) => void,
+  recovered?: RecoveredChatHistory,
+  completedRunId?: string,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
+  const startup = method === "chat.startup";
+  const retry = requests.historyLoad.phase === "failed" ? requests.historyLoad : undefined;
+  const pendingOwn = requests.ownInputLookup?.current() ? requests.ownInputLookup : undefined;
   requests.historyRead?.abort();
   const read = new AbortController();
   requests.historyRead = read;
@@ -111,16 +305,94 @@ export async function hydrateChatHistory(
   const switchTiming = claimControlUiSessionSwitch() ?? claimControlUiAppOpen();
   const recoveryScope = client.recoveryScope;
   let inputRunIds = requestedRunIds;
-  const isCurrent = () =>
-    !read.signal.aborted &&
-    state.sessions === sessions &&
+  let inputSnapshot = recovered?.inputSnapshot ?? captureInputs(state);
+  const role = getAcceptedChatHistorySession(state)?.sharingRole;
+  const invited = role === "member" || role === "viewer";
+  const watching =
+    !startup && invited && mayRestoreOwnCancelledInputs(state) ? inputSnapshot.view : undefined;
+  if (watching) {
+    observeOwnCancellationRuns(watching);
+  }
+  const ownsTarget = () =>
     (!recoveryScope ||
       (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
     acceptsHistoryResult(state, ownership);
-  const captureRun = () => captureChatHistoryRun(state, isCurrent);
+  const isCurrent = () => !read.signal.aborted && ownsTarget();
+  const commitOwnInputs: CommitOwnInputs = (apply) => {
+    const current = inputSnapshot.current();
+    const issued = current && inputSnapshot.issued();
+    apply();
+    if (current || getChatPendingInputs(state)?.ownOnly) {
+      inputSnapshot = captureInputs(state);
+      if (issued) {
+        inputSnapshot.issue();
+      }
+    }
+  };
+  const resumedLookup = pendingOwn?.resume(ownsTarget, commitOwnInputs);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
-  const previousRunProjections = readRuns();
+  const atRead = getChatSessionProjection(
+    state,
+    readChatSessionProjectionScope(state, { sessionKey, agentId: requestAgentId }),
+  );
   const previousRunId = state.chatRunId;
+  const currentTurn = !startup
+    ? captureChatHistoryRun(state, isCurrent, completedRunId)
+    : undefined;
+  const turn =
+    currentTurn?.runId === recovered?.turn?.runId &&
+    currentTurn?.sessionId === recovered?.turn?.sessionId
+      ? currentTurn
+      : (recovered?.turn ?? currentTurn);
+  const terminalGeneration = (state.chatRunLifecycleGeneration ?? 0) + (previousRunId ? 1 : 0);
+  const endedHere = () =>
+    !state.chatRunId &&
+    state.currentSessionId === turn?.sessionId &&
+    (state.chatRunLifecycleGeneration ?? 0) === terminalGeneration;
+  const settled = () =>
+    turn &&
+    endedHere() &&
+    readRuns()[turn.runId]?.status === "completed" &&
+    completedReply(state.chatMessages, turn.runId);
+  const originalLeaf = state.chatDisplayedLeafEntryId;
+  const originalCursor = state.chatHistoryCursor;
+  const ownsTurn = () =>
+    turn &&
+    state.chatDisplayedLeafEntryId === originalLeaf &&
+    state.chatHistoryCursor === originalCursor &&
+    (turn.isCurrent() || (isCurrent() && endedHere()));
+  let retainedHistory: ChatHistoryRecovery | undefined;
+  let resetOwner: ResetOwner;
+  let beforeReset = recovered?.beforeReset;
+  let resetRunId = turn?.runId;
+  let beforeCursorRead = recovered?.beforeCursorRead;
+  const rememberRead = (failure?: ResetRead["failure"]) => {
+    const owner = resetOwner ?? failure;
+    if (owner) {
+      resetReads.set(owner, {
+        client,
+        connectionEpoch,
+        projection: beforeReset ?? beforeCursorRead ?? atRead,
+        runId: resetRunId,
+        reset: Boolean(beforeReset),
+        failure,
+      });
+    }
+  };
+  let continuation: Promise<void> | undefined;
+  let waiting: typeof requests.historyLoad;
+  const release = () => {
+    if (requests.historyRead === read) {
+      delete requests.historyRead;
+      const refresh = requests.historyLoad.phase === "in-flight" && requests.historyLoad.refresh;
+      if (
+        watching &&
+        !(refresh && acceptsHistoryResult(state, { ...ownership, version: refresh.version }))
+      ) {
+        delete watching.ownCancellationRuns;
+      }
+    }
+  };
   if (
     (requests.acceptedHistory && !ownsChatInputHistory(state)) ||
     requests.windowReset?.isCurrent()
@@ -131,7 +403,7 @@ export async function hydrateChatHistory(
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
     return (
-      method === "chat.startup" &&
+      startup &&
       receipt?.isCurrent() &&
       receipt.paramsKey ===
         JSON.stringify(
@@ -147,7 +419,7 @@ export async function hydrateChatHistory(
         )
     );
   };
-  const request = (cursor?: string, compactOpening = false) => {
+  const request = async (cursor?: string, compactOpening = false) => {
     const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
@@ -157,7 +429,7 @@ export async function hydrateChatHistory(
     if (load.phase === "in-flight") {
       load.key = key;
     }
-    return requestSharedHistory(
+    const response = await requestSharedHistory(
       sessions,
       client,
       key,
@@ -168,7 +440,13 @@ export async function hydrateChatHistory(
       {
         isCurrent,
         signal: read.signal,
-        captureRun,
+        onDispatch: inputSnapshot.issue,
+        canReusePendingInputs: () =>
+          !getChatPendingInputs(state)?.ownOnly && !requests.ownInputLookup?.current(),
+        captureRun: (pending) => {
+          retainedHistory = pending && ownsTurn() ? pending : undefined;
+          return pending ? retainedHistory && turn : captureChatHistoryRun(state, isCurrent);
+        },
         onRetry: () => {
           if (isCurrent()) {
             setChatHistoryRetrying(state, "history", true);
@@ -182,15 +460,17 @@ export async function hydrateChatHistory(
       compactOpening,
       fresh,
     );
+    retainedHistory = undefined;
+    return response;
   };
   try {
     const openingStartedAt = performance.now();
     let admission = requests.subscriptionReady;
     while (admission) {
-      const ready = await subscribeToSharedRequest(
-        { promise: admission, subscribers: new Set<AbortController>() },
-        read,
+      const ready = await racePromiseWithAbortSignal(
+        admission,
         read.signal,
+        (signal) => signal.reason,
       );
       if (!isCurrent()) {
         return undefined;
@@ -203,16 +483,19 @@ export async function hydrateChatHistory(
           if (!isCurrent()) {
             return undefined;
           }
-          if (requests.subscriptionError) {
+          const failure = requests.subscriptionError;
+          if (failure) {
             setChatHistoryLoad(state, {
               phase: "failed",
               sessionKey,
               requestAgentId,
-              startup: method === "chat.startup",
-              message: requests.subscriptionError,
+              startup,
+              ...failure,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
             });
-            switchTiming?.finish("error");
+            if (failure.outcome) {
+              switchTiming?.finish(failure.outcome);
+            }
           }
           return undefined;
         }
@@ -223,16 +506,44 @@ export async function hydrateChatHistory(
     if (!isCurrent()) {
       return undefined;
     }
-    if (method === "chat.startup" && !inputRunIds.length && requests.initialHistory?.isCurrent()) {
+    if (startup && !inputRunIds.length && requests.initialHistory?.isCurrent()) {
       inputRunIds = readChatInputRunIds(state);
     }
-    const cursor = readChatHistoryCursor(state);
-    const receipt = state.chatHistoryCursor;
-    let beforeCursorRead = cursor === undefined ? undefined : getChatSessionProjection(state);
+    let cursor = readChatHistoryCursor(state);
+    const localReset = requests.windowReset?.isCurrent() ? requests.windowReset : undefined;
+    resetOwner = state.chatHistoryCursor ?? localReset;
+    const receipt = resetOwner ?? retry;
+    const saved = receipt && resetReads.get(receipt);
+    const prior =
+      saved?.client === client &&
+      saved.connectionEpoch === connectionEpoch &&
+      saved.projection.scope.sessionId === atRead.scope.sessionId
+        ? saved
+        : undefined;
+    const retryRead = retry && prior?.failure === retry ? retry : undefined;
+    if (prior && (prior.reset || retryRead)) {
+      resetRunId ??= prior.runId;
+      beforeCursorRead ??= prior.projection;
+      if (prior.reset && retryRead) {
+        beforeReset ??= prior.projection;
+        cursor = undefined;
+      }
+    }
+    if (cursor !== undefined) {
+      beforeCursorRead ??= getChatSessionProjection(state);
+    } else if (localReset) {
+      beforeReset ??= beforeCursorRead ?? atRead;
+      rememberRead();
+    }
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
-    let response = await request(cursor, compactOpening);
+    let response = await (recovered
+      ? Promise.resolve({
+          ...recovered.response,
+          observation: { ...recovered.response.observation, run: currentTurn },
+        })
+      : request(cursor, compactOpening));
     const openingMs = performance.now() - openingStartedAt;
     if (!isCurrent()) {
       return undefined;
@@ -243,28 +554,25 @@ export async function hydrateChatHistory(
       state.chatMessages.length &&
       !isHistoryCursor(response)
     ) {
-      const { compactOpeningOverlapsSavedHistory } = await import("./chat-history-held-gap.ts");
+      const { compactOpeningOverlapsSavedHistory } = await loadHeldHistoryGap();
       if (!isCurrent()) {
         return undefined;
       }
       if (!compactOpeningOverlapsSavedHistory(state, response)) {
         compactPageRequested = false;
+        inputSnapshot = captureInputs(state);
         response = await request(cursor);
         if (!isCurrent()) {
           return undefined;
         }
       }
     }
-    const cursorReset = isHistoryCursor(response) && response.kind === "reset";
-    if (cursorReset) {
+    if (isHistoryCursor(response) && response.kind === "reset") {
       delete requests.sendTarget;
-      if (receipt && beforeCursorRead) {
-        const prior = rejectedCursors.get(receipt);
-        if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
-          beforeCursorRead = prior.projection;
-        } else {
-          rejectedCursors.set(receipt, { client, connectionEpoch, projection: beforeCursorRead });
-        }
+      beforeReset ??= beforeCursorRead ?? atRead;
+      rememberRead();
+      if (!resumedLookup && !inputSnapshot.view?.ownOnly) {
+        inputSnapshot = captureInputs(state);
       }
       response = await request();
       if (!isCurrent()) {
@@ -298,21 +606,33 @@ export async function hydrateChatHistory(
           : await import("./chat-history-progress.ts");
       applyStream = await prepareHistoryStream(run, runResponse.messages);
     }
+    const heldSession = state.currentSessionId;
     const {
       fillHeldHistoryGap,
-      reconcileHistoryTail,
-      resetHistoryVisibility,
-    }: Partial<typeof import("./chat-history-held-gap.ts")> =
-      !isHistoryCursor(response) && state.currentSessionId
-        ? await import("./chat-history-held-gap.ts")
-        : {};
+      historyReplacement,
+      prepareHeldHistory,
+      pruneReplacedHistoryTools,
+    }: Partial<typeof import("./chat-history-held-gap.ts")> = (
+      isHistoryCursor(response)
+        ? heldSession &&
+          physical &&
+          heldSession !== physical &&
+          state.toolStreamOrder.some((id) => state.toolStreamById.get(id)?.retainedAfterSend)
+        : heldSession ||
+          state.chatStream ||
+          state.chatStreamSegments.length ||
+          state.toolStreamOrder.length
+    )
+      ? await loadHeldHistoryGap()
+      : {};
     if (!isCurrent()) {
       return undefined;
     }
     if (
-      cursorReset &&
+      beforeReset &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
+      heldSession &&
       fillHeldHistoryGap
     ) {
       response = await fillHeldHistoryGap(
@@ -329,6 +649,43 @@ export async function hydrateChatHistory(
       }
     }
     const nextSessionId = historySessionId(response);
+    if (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())) {
+      beforeReset ??= beforeCursorRead ?? atRead;
+    }
+    if (
+      beforeReset &&
+      !resetRunId &&
+      !isHistoryCursor(response) &&
+      resolveChatHistoryPagination(response).hasMore
+    ) {
+      const shown = transcriptRunId(lastHistoryMessage(atRead.messages));
+      if (shown && atRead.runs[shown]?.status === "completed") {
+        resetRunId = shown;
+      }
+    }
+    const displayed = resetRunId && beforeReset && completedReply(state.chatMessages, resetRunId);
+    const decision =
+      displayed && resetRunId && heldSession && !isHistoryCursor(response)
+        ? historyReplacement?.(
+            state,
+            response,
+            resetRunId,
+            displayed,
+            atRead.messages.includes(displayed),
+            hasCompletedReply(response.messages, resetRunId),
+          )
+        : undefined;
+    if (decision === "incomplete") {
+      if (retryRead) {
+        rememberRead(retryRead);
+        setChatHistoryLoad(state, retryRead);
+        return undefined;
+      }
+      throw new GatewayRequestError({
+        message: t("chat.historyUnavailableTitle"),
+        retryable: true,
+      });
+    }
     if (
       !nextSessionId ||
       nextSessionId !== state.chatInputRecall?.sessionId ||
@@ -337,9 +694,33 @@ export async function hydrateChatHistory(
       state.resetChatInputHistoryNavigation?.();
     }
     retireInitialChatSnapshot(state);
-    const previousMessages = state.chatMessages;
-    const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
+    let applyPartial:
+      | ReturnType<typeof import("./chat-pending-inputs.runtime.ts").preparePartialInputs>["apply"]
+      | undefined;
+    const dispatchedAt = response.observation.pendingInputRevision;
+    const newerInputs =
+      dispatchedAt !== undefined &&
+      inputSnapshot.view &&
+      inputSnapshot.view.revision > dispatchedAt &&
+      !inputSnapshot.canReplaceFallback(response.pendingInputs) &&
+      !inputSnapshot.issued();
+    if (
+      previousSessionId === nextSessionId &&
+      (!inputSnapshot.current() ||
+        newerInputs ||
+        (!response.pendingInputs && (resumedLookup || inputSnapshot.view?.ownOnly)))
+    ) {
+      const { preparePartialInputs } =
+        loadPendingInputRuntime.peek() ?? (await loadPendingInputRuntime());
+      if (!isCurrent() || (state.currentSessionId ?? null) !== previousSessionId) {
+        return undefined;
+      }
+      const partial = preparePartialInputs(state, inputSnapshot, response, inputRunIds);
+      response = partial.response;
+      applyPartial = partial.apply;
+    }
+    const previousMessages = state.chatMessages;
     const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
     const historyState = response.stateRevision
@@ -364,7 +745,7 @@ export async function hydrateChatHistory(
       applyHistoryRun(
         state,
         runResponse,
-        [previousRunProjections, runProjectionsBeforeApply, currentRunProjections],
+        [atRead.runs, runProjectionsBeforeApply, currentRunProjections],
         resetStream,
         applyStream,
         observedRunActivity,
@@ -407,6 +788,11 @@ export async function hydrateChatHistory(
       state.currentSessionId = sessionId;
     };
     const applyInputs = () => {
+      state.chatQueueModeOverride = response.sessionInfo?.queueMode;
+      state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
+      if (applyPartial) {
+        return applyPartial(recovered ? "recovered" : "foreground");
+      }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
         receipts:
@@ -414,14 +800,9 @@ export async function hydrateChatHistory(
             ? response.inputReceipts
             : undefined,
       });
-      state.chatQueueModeOverride = response.sessionInfo?.queueMode;
-      state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
     };
     if (previousSessionId && nextSessionId && previousSessionId !== nextSessionId) {
-      const retained = state.toolStreamOrder.filter(
-        (id) => state.toolStreamById.get(id)?.retainedAfterSend,
-      );
-      prunePersistedToolStreamMessages(state, new Set(retained));
+      pruneReplacedHistoryTools?.(state);
     }
     if (isHistoryCursor(response)) {
       if (!response.sessionInfo) {
@@ -477,24 +858,16 @@ export async function hydrateChatHistory(
     const nextDisplayedLeafEntryId = hasActiveLeafEntryId
       ? res.sessionInfo?.activeLeafEntryId?.trim() || null
       : (previousDisplayedLeafEntryId ?? null);
-    const retainsTranscriptIdentity =
-      !requests.windowReset?.isCurrent() &&
-      res.windowReset !== true &&
-      (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
-    const reconciledHistory =
-      retainsTranscriptIdentity && reconcileHistoryTail
-        ? reconcileHistoryTail({
-            sameLeaf:
-              previousDisplayedLeafEntryId === undefined ||
-              previousDisplayedLeafEntryId === nextDisplayedLeafEntryId,
-            nextMessages: visibleMessages,
-            nextPagination,
-            nextSessionId,
-            previousMessages: previousTerminalMessages,
-            previousPagination,
-            previousSessionId,
-          })
-        : null;
+    const held = prepareHeldHistory?.(state, res, {
+      heldSession,
+      beforeReset,
+      nextSessionId,
+      nextDisplayedLeafEntryId,
+      previousMessages: previousTerminalMessages,
+      visibleMessages,
+      nextPagination,
+    });
+    const reconciledHistory = held?.tail;
     const authoritativeMessages = reconciledHistory?.messages ?? visibleMessages;
     const scope = readChatSessionProjectionScope(state, {
       sessionKey,
@@ -503,6 +876,11 @@ export async function hydrateChatHistory(
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
+    const adoptsFinal =
+      displayed &&
+      !authoritativeMessages.includes(displayed) &&
+      (decision === "replace" ||
+        (decision === "keep" && held?.replacesPrompt() && completedReply(visibleMessages)));
     const historyProjection = reduceChatSessionProjection(
       state,
       {
@@ -510,9 +888,8 @@ export async function hydrateChatHistory(
         messages: authoritativeMessages,
         options: {
           shouldIncludeMessage:
-            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
-              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
-              : isVisibleChatHistoryMessage,
+            held?.prepareSnapshot(resetRunId, displayed, Boolean(adoptsFinal)) ??
+            isVisibleChatHistoryMessage,
         },
       },
       {
@@ -548,67 +925,10 @@ export async function hydrateChatHistory(
     );
     const resetStream = !state.chatRunId || state.chatRunId === previousRunId;
     if (resetStream) {
-      const streamReconciliation = historyStreamVisibility(
-        state,
-        state.chatRunId ? true : undefined,
-      );
-      const pruneKeyed = () => {
-        for (const message of state.chatMessages) {
-          prunePersistedAssistantStreamSegments(state, message);
-        }
-      };
-      const publishStream = (
-        opts?: Parameters<typeof materializeVisibleAssistantStreamMessages>[2],
-      ) =>
-        publishChatSessionProjectionMessages(
-          state,
-          materializeVisibleAssistantStreamMessages(state.chatMessages, state, opts),
-        );
-      pruneKeyed();
-      if (retainsTranscriptIdentity && state.chatRunId) {
-        reconcileNativeToolPreambles(state, state.chatRunId);
-      }
-      const parts = visibleAssistantStreamParts(state, streamReconciliation);
-      const historyReplacedStream =
-        !res.inFlightRun &&
-        historyReplacedVisibleStream(state.chatMessages, parts, streamReconciliation);
-      const liveToolIds = state.toolStreamOrder ?? [];
-      if (
-        state.chatRunId &&
-        (parts.length > 0 ||
-          liveToolIds.some((id) => state.toolStreamById.get(id)?.runId === state.chatRunId)) &&
-        !isChatRunRecoveryStatus(state.chatRunStartup)
-      ) {
-        reconcileChatRunStartup(state, { state: "activity", runId: state.chatRunId });
-      }
-      const persistedToolStreamIds = persistedCurrentToolStreamIds(state.chatMessages, state);
-      const allToolsPersisted = liveToolIds.every((id) => persistedToolStreamIds.has(id));
-      const reconcileToolStream = () => {
-        if (allToolsPersisted) {
-          resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
-        } else {
-          prunePersistedToolStreamMessages(state, persistedToolStreamIds);
-        }
-      };
-      if (!parts.length || historyReplacedStream) {
-        if (state.chatRunId && historyReplacedStream) {
-          retainPersistedStreamPrefix(state);
-        }
-        reconcileToolStream();
-      } else if (!state.chatRunId) {
-        publishStream();
-        resetToolStream(state);
-      } else if (persistedToolStreamIds.size) {
-        publishStream({
-          includeCurrent: false,
-          requirePersistedTool: !allToolsPersisted,
-          persistCommentary: true,
-        });
-        if (!visibleCurrentAssistantStreamTail(state, streamReconciliation.isHiddenStreamText)) {
-          state.chatStreamStartedAt = null;
-        }
-        pruneKeyed();
-        reconcileToolStream();
+      if (held) {
+        held.reconcileStream();
+      } else {
+        resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
       }
       if (!state.chatRunId) {
         state.chatStream = null;
@@ -621,55 +941,192 @@ export async function hydrateChatHistory(
 
     return res;
   } catch (err) {
-    if (!isCurrent()) {
-      switchTiming?.cancel();
-      return undefined;
+    await fail(err);
+    if (!retainedHistory || !continuation) {
+      read.abort();
     }
-    const missingReadScope = isMissingOperatorReadScopeError(err);
-    if (missingReadScope) {
-      resetChatHistoryProjection(state, requestAgentId);
-      state.chatVerboseLevel = null;
-    }
-    const failedRead = requests.historyRead;
-    const ownsFailure = () =>
-      requests.historyRead === failedRead &&
-      state.sessionKey === sessionKey &&
-      state.client === client &&
-      state.connectionEpoch === connectionEpoch;
-    if (mayRestoreOwnCancelledInputs(state)) {
-      await loadOwnCancelledInputs(state, ownsFailure);
-    }
-    if (!ownsFailure()) {
-      switchTiming?.cancel();
-      return undefined;
-    }
-    setChatHistoryLoad(state, {
-      phase: "failed",
-      sessionKey,
-      requestAgentId,
-      startup: method === "chat.startup",
-      message: missingReadScope
-        ? formatMissingOperatorReadScopeMessage("session history")
-        : formatChatHistoryLoadError(err),
-      retryable:
-        isRetryableChatReadError(err, method) ||
-        (err instanceof GatewayRequestError && err.retryable),
-    });
-    const outcome = classifyControlUiErrorOutcome(err);
-    if (outcome) {
-      switchTiming?.finish(outcome);
-    } else {
-      switchTiming?.cancel();
-    }
+    return undefined;
   } finally {
     switchTiming?.cancel();
-    if (requests.historyRead === read) {
-      delete requests.historyRead;
+    const remaining = continuation ?? resumedLookup;
+    if (remaining) {
+      void remaining.finally(release);
+    } else {
+      release();
     }
     if (ownsHistoryRequest(state, ownership)) {
       setChatHistoryRetrying(state, "history", false);
       state.chatLoading = false;
     }
   }
-  return undefined;
+
+  async function fail(err: unknown): Promise<void> {
+    if (!isCurrent() || (retainedHistory && isChatHistoryDenied(err) && !ownsTurn())) {
+      return;
+    }
+    const missingReadScope = isMissingOperatorReadScopeError(err);
+    if (missingReadScope) {
+      resetChatHistoryProjection(state, requestAgentId);
+      state.chatVerboseLevel = null;
+    }
+    const timedOut =
+      !startup && err instanceof GatewayProtocolRequestTimeoutError && err.method === method;
+    const retainedFailure = retainedHistory !== undefined && !missingReadScope;
+    const outcome = classifyControlUiErrorOutcome(err);
+    if (outcome) {
+      switchTiming?.finish(outcome);
+    }
+    const timedOutTurn = timedOut ? turn : undefined;
+    if (
+      timedOutTurn &&
+      (!isCurrent() ||
+        requests.historyLoad.phase !== "in-flight" ||
+        state.currentSessionId !== timedOutTurn.sessionId)
+    ) {
+      return;
+    }
+    const requiredReset = Boolean(beforeReset || requests.windowReset?.isCurrent());
+    const settledAtDeadline = Boolean(timedOutTurn && settled());
+    const suppressed = settledAtDeadline && !requiredReset;
+    const failure = {
+      phase: "failed",
+      sessionKey,
+      requestAgentId,
+      startup,
+      message: missingReadScope
+        ? formatMissingOperatorReadScopeMessage("session history")
+        : formatChatHistoryLoadError(err),
+      retryable:
+        isRetryableChatReadError(err, method) ||
+        (err instanceof GatewayRequestError && err.retryable),
+      outcome,
+    } as const;
+    waiting = suppressed ? { phase: "idle" } : failure;
+    if (beforeReset || (resetRunId && !suppressed)) {
+      rememberRead(failure);
+    }
+    setChatHistoryLoad(state, waiting);
+    if (!timedOut && !retainedFailure) {
+      if ((!resumedLookup || missingReadScope) && mayRestoreOwnCancelledInputs(state)) {
+        const failed = { ...ownership, version: requests.historyVersion };
+        await loadOwnCancelledInputs(
+          state,
+          () => requests.historyLoad === waiting && acceptsHistoryResult(state, failed),
+        );
+      }
+      return;
+    }
+    if (continuation) {
+      return;
+    }
+    const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
+    const restore = (owns: () => boolean) =>
+      restoreMissingOwnInputs(state, owns, commitOwnInputs, invited);
+    if (timedOutTurn && retainedHistory) {
+      if (!ownsResult()) {
+        return;
+      }
+      const lookup = invited ? restore(ownsResult) : undefined;
+      const settledHistory = retainedHistory.then(
+        async (result) => {
+          if (!ownsResult() || !result.observation) {
+            return;
+          }
+          const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
+          const replacement = page && !isHistoryCursor(page) && (page.windowReset || requiredReset);
+          const assessment = replacement
+            ? await loadHeldHistoryGap().catch(() => undefined)
+            : undefined;
+          if (replacement && (!assessment || !ownsResult())) {
+            return;
+          }
+          const { sessionId, runId } = timedOutTurn;
+          const current = timedOutTurn.isCurrent();
+          const displayed = !current && settled();
+          if (!current && !displayed) {
+            return;
+          }
+          if (page) {
+            if (beforeReset && isHistoryCursor(page)) {
+              return;
+            }
+            if (!current && replacement) {
+              const decision = assessment?.historyReplacement(
+                state,
+                page,
+                runId,
+                displayed,
+                settledAtDeadline,
+                hasCompletedReply(page.messages, runId),
+              );
+              if (decision !== "replace" && decision !== "keep") {
+                return;
+              }
+            } else if (!confirmsCompletedTurn(page, sessionId, runId, !current)) {
+              return;
+            }
+          } else if (!beforeCursorRead || beforeReset) {
+            return;
+          }
+          if (!current) {
+            if (replacement) {
+              beforeReset ??= atRead;
+            } else if (page && !requiredReset) {
+              const { view } = inputSnapshot;
+              const hasRows = page.pendingInputs?.items.length;
+              if (inputSnapshot.canReplaceFallback(page.pendingInputs)) {
+                applyChatPendingInputs(state, page.pendingInputs, {
+                  receipts: page.inputReceipts,
+                  queriedRunIds: inputRunIds,
+                });
+              } else if (hasRows || page.inputReceipts?.length) {
+                if (
+                  hasRows ||
+                  view?.request ||
+                  view?.page.items.length ||
+                  view?.queuedInputs.length
+                ) {
+                  const pending =
+                    loadPendingInputRuntime.peek() ??
+                    (await loadPendingInputRuntime().catch((error: unknown) =>
+                      ownsResult() ? fail(error) : undefined,
+                    ));
+                  if (!pending || !ownsResult() || !settled()) {
+                    return;
+                  }
+                  pending.preparePartialInputs(state, inputSnapshot, page, inputRunIds).apply();
+                } else if (view === getChatPendingInputs(state) && !view?.ownOnly) {
+                  const confirmed = confirmedInputReceipts(page.inputReceipts, inputRunIds);
+                  if (confirmed?.length) {
+                    reconcilePendingInputPage(state, undefined, confirmed);
+                  }
+                }
+              }
+              if (!suppressed) {
+                waiting = { phase: "idle" };
+                setChatHistoryLoad(state, waiting);
+              }
+              return;
+            }
+          }
+          recover({
+            response: { ...result, observation: result.observation },
+            inputRunIds,
+            inputSnapshot,
+            turn,
+            beforeReset,
+            beforeCursorRead,
+          });
+        },
+        (error: unknown) => (isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined),
+      );
+      continuation = settledHistory.then(
+        () => lookup ?? (ownsResult() ? restore(ownsResult) : undefined),
+      );
+    } else {
+      continuation = restore(
+        retainedFailure ? ownsResult : () => requests.historyLoad === waiting && ownsTarget(),
+      );
+    }
+  }
 }

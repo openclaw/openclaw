@@ -10,6 +10,7 @@ import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
+  FailoverError,
   describeFailoverError,
   findCliTerminalStopError,
   recordModelFallbackStop,
@@ -494,12 +495,17 @@ export async function recoverEmbeddedRunAttempt(input: {
       log.warn("Retry status callback failed. Continuing recovery.");
     }
   };
+  const emitNetworkWaitStatus = async () => {
+    const event = {
+      stream: "run_status",
+      data: { phase: "retrying", message: "Waiting for network", reason: "offline" },
+    };
+    emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
+    await params.onAgentEvent?.(event);
+  };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     if (attempt.engineCompactionRequested) {
       await compactForEngineRequest(commonRecoveryInput);
-      if (params.onContextEngineTurnCandidate) {
-        sessionPromptState.activePrompt.resumeAfterEngineCompaction = true;
-      }
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({ transcript: attempt.messagesSnapshot });
@@ -553,8 +559,8 @@ export async function recoverEmbeddedRunAttempt(input: {
   const runContext = getAgentRunContext(params.runId);
   const canFallback =
     runInput.fallbackConfigured &&
-    params.isFinalFallbackAttempt === false &&
-    runContext !== undefined;
+    runContext !== undefined &&
+    (params.isFinalFallbackAttempt === false || (await params.modelWorkState?.offline) === true);
   const failoverRefusal =
     canFallback &&
     !promptError &&
@@ -578,6 +584,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     attemptAssistant?.stopReason === "error" &&
     attemptAssistant.content.length === 0;
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
+  const providerAnswered =
+    inferSignalStatus(
+      promptError ? describeFailoverError(promptError) : (assistantSignal ?? {}),
+    ) !== undefined;
   if (
     !boundaryCompacted &&
     !externalAbort &&
@@ -605,16 +615,23 @@ export async function recoverEmbeddedRunAttempt(input: {
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       idleTimedOut,
+      providerAnswered,
       failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
+      fallbackAfterRetry:
+        canFallback &&
+        failureReason === "timeout" &&
+        !commandStillRunning &&
+        settledRunTools &&
+        canContinueTranscript &&
+        canContinueToolResults,
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
         (Boolean(promptError) || providerTransportFailed === true) &&
-        inferSignalStatus(
-          promptError ? describeFailoverError(promptError) : (assistantSignal ?? {}),
-        ) === undefined &&
+        !providerAnswered &&
         isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt),
       onRetry: emitRetryStatus,
+      onNetworkWait: emitNetworkWaitStatus,
     }))
   ) {
     runInput.laneController.throwIfAborted();
@@ -709,6 +726,13 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   if (overflowRecovery.action === "surface") {
     recordRecoveryDecision("rejected", "overflow_unrecoverable");
+    if (runContext?.transcriptContinuation && (await params.modelWorkState?.offline)) {
+      throw new FailoverError(overflowRecovery.errorText, {
+        reason: "context_overflow",
+        provider: preparedRuntime.provider,
+        model: preparedRuntime.modelId,
+      });
+    }
     return completeBlocked(
       overflowRecovery.kind,
       overflowRecovery.errorText,

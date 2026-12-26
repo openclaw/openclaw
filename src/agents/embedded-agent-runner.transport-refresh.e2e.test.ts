@@ -327,6 +327,175 @@ it.each(["rejecting release", "hung release", "rejecting discard"] as const)(
   },
 );
 
+it.each([
+  "clamped",
+  "changed",
+  "cycle",
+  "summary",
+  "proxy-offer",
+  "proxy-summary",
+  "proxy-transient",
+  "proxy-unrelated-status",
+  "proxy-note",
+  "structured",
+] as const)("only resends a changed request after an effort rejection (%s)", async (scenario) => {
+  const cycle = scenario === "cycle";
+  const note = scenario === "proxy-note";
+  const clamped = scenario === "clamped" || note;
+  const summary = scenario === "summary" || scenario === "proxy-summary";
+  const noRetry = summary || scenario === "proxy-transient" || note;
+  const levels = cycle ? ["low", "medium", "high"] : ["low", "high"];
+  const { getProviderPromptState, wrapStreamFnWithProviderPromptState } =
+    await import("./embedded-agent-runner/provider-prompt-state.js");
+  const initial = config();
+  Object.assign(initial.models.providers["local-fixture"].models[0]!, {
+    reasoning: true,
+    compat: {
+      supportsReasoningEffort: true,
+      thinkingLevels: levels,
+      supportedReasoningEfforts: levels,
+    },
+  });
+  const lowOffer = "Unsupported reasoning_effort. Supported values are: low.";
+  const valueOffer = "Unsupported value. Supported values are: low.";
+  const proxyOffer = {
+    message: valueOffer,
+    param: "reasoning.effort",
+    description: "x".repeat(570),
+  };
+  const rejectedSummary = { message: "Reasoning is required.", param: "reasoning.summary" };
+  const message = {
+    clamped: lowOffer,
+    changed: lowOffer,
+    cycle: "Unsupported reasoning_effort. Supported values are: medium, low.",
+    summary: rejectedSummary.message,
+    "proxy-offer": "Proxy rejected request.",
+    "proxy-summary": lowOffer,
+    "proxy-transient": lowOffer,
+    "proxy-unrelated-status": JSON.stringify({
+      attempts: [{ status: 422, details: { error: proxyOffer } }],
+    }),
+    "proxy-note": lowOffer,
+    structured: valueOffer,
+  }[scenario];
+  const error = {
+    message,
+    type: "invalid_request_error",
+    param: scenario === "summary" ? rejectedSummary.param : "reasoning_effort",
+    ...(scenario === "proxy-offer"
+      ? { attempts: [{ status: 400, details: { error: proxyOffer } }] }
+      : {}),
+    ...(scenario === "proxy-summary"
+      ? { attempts: [{ details: { error: rejectedSummary } }] }
+      : {}),
+    ...(scenario === "proxy-unrelated-status"
+      ? {
+          attempts: [{ status: 503, details: { error: { ...proxyOffer, param: "service_tier" } } }],
+        }
+      : {}),
+    ...(note ? { metadata: { raw: "Routing note" } } : {}),
+    ...(scenario === "proxy-transient" || note
+      ? { attempts: [{ status: 503, details: { error: { message: "Invalid reasoning_effort" } } }] }
+      : {}),
+  };
+  const failures: { errorBody?: string; errorCode?: string; errorType?: string }[] = [];
+  const send = vi
+    .fn<typeof fetch>(async () =>
+      sseResponse([
+        {
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: "recovered" },
+              finish_reason: "stop",
+            },
+          ],
+        },
+      ]),
+    )
+    .mockResolvedValueOnce(Response.json({ error }, { status: 400 }));
+  if (cycle) {
+    send.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: { message: lowOffer, type: "invalid_request_error", param: "reasoning_effort" },
+        },
+        { status: 400 },
+      ),
+    );
+  }
+  const runtime = createNodeLlmRuntime(createApiRegistry(), { buildModelFetch: () => send });
+  registerBuiltInApiProviders(runtime.registry);
+  await publish(initial);
+  attempt.mockImplementation(async (params) => {
+    const { model, runId, sessionId, thinkLevel } = params;
+    if (thinkLevel !== "high" && thinkLevel !== "low" && thinkLevel !== "medium") {
+      throw new Error("Unexpected attempt level");
+    }
+    const stream = await wrapStreamFnWithProviderPromptState({
+      state: getProviderPromptState(runId),
+      effectiveContextTokenBudget: 16_000,
+      streamFn: (...args) => runtime.streamSimple(...args),
+      transformPayload: async (body) =>
+        (clamped || cycle) && thinkLevel === "low"
+          ? Object.assign({}, body, { reasoning_effort: "high" })
+          : body,
+    })(
+      model,
+      { messages: [{ role: "user", content: params.prompt, timestamp: 1 }] },
+      {
+        apiKey: params.resolvedApiKey,
+        reasoning: thinkLevel,
+      },
+    );
+    const lastAssistant = await stream.result();
+    if (lastAssistant.stopReason === "error") {
+      const { errorBody, errorCode, errorType } = lastAssistant;
+      failures.push({ errorBody, errorCode, errorType });
+    }
+    return makeEmbeddedRunnerAttempt({
+      sessionIdUsed: sessionId,
+      lastAssistant,
+      assistantTexts: lastAssistant.content.flatMap((block) =>
+        block.type === "text" ? [block.text] : [],
+      ),
+    });
+  });
+  const result = run(initial, "effort-guard-" + scenario, true, "high");
+  if (clamped || cycle || noRetry) {
+    await expect(result).rejects.toMatchObject({
+      name: "FailoverError",
+      reason: "format",
+      status: 400,
+      code: "400",
+      rawError: "400 " + message + (note ? "\nRouting note" : ""),
+    });
+    expect(failures).toHaveLength(noRetry ? 1 : cycle ? 3 : 2);
+    expect(failures[0]?.errorBody).toContain(
+      JSON.stringify(summary ? rejectedSummary.param : error.param),
+    );
+    if (!noRetry) {
+      expect(failures.at(-1)).toEqual(failures[0]);
+    }
+    if (cycle) {
+      expect(failures[1]?.errorBody).toContain(lowOffer);
+    }
+  } else {
+    expect((await result).payloads?.[0]?.text).toBe("recovered");
+  }
+  expect(attempt.mock.calls.map(([p]) => p.thinkLevel)).toEqual(
+    noRetry ? ["high"] : cycle ? ["high", "medium", "low"] : ["high", "low"],
+  );
+  const sent = await Promise.all(
+    send.mock.calls.map(([input, init]) => new Request(input, init).json()),
+  );
+  expect(sent).toMatchObject(
+    clamped || noRetry
+      ? [{ reasoning_effort: "high" }]
+      : [{ reasoning_effort: "high" }, { reasoning_effort: cycle ? "medium" : "low" }],
+  );
+});
+
 it("retries a rejected Persistent request at the offered off level", async () => {
   const initial = config(false, { api: "openai-responses" });
   Object.assign(initial.models.providers["local-fixture"].models[0]!, {

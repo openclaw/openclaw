@@ -71,6 +71,19 @@ it.each([
   }
 });
 
+it("shows the network wait again after a reload until the model starts", async () => {
+  const history = activeHistory("run-live");
+  const offline = { phase: "retrying", message: "Waiting for network", reason: "offline" };
+  history.inFlightRun!.events = [event(2, "run_status", offline)];
+  const state = createState(history);
+  const label = () =>
+    chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null);
+  await loadChatHistory(state);
+  expect(label()).toBe("Waiting for network");
+  handleAgentEvent(state, event(3, "run_status", { phase: "starting_model" }));
+  expect(label()).not.toBe("Waiting for network");
+});
+
 it("keeps the current model wait when compact history omits its replay events", async () => {
   const state = createState(activeHistory("run-live"));
   await loadChatHistory(state);

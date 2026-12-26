@@ -51,10 +51,8 @@ import {
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
-import {
-  resolveTelegramCommandIngressAuthorization,
-  resolveTelegramCommandText,
-} from "./ingress.js";
+import { resolveTelegramCommandText } from "./ingress.js";
+import { isTelegramLinkStart } from "./link-code.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 
@@ -79,7 +77,7 @@ export function createTelegramInboundPipeline({
     resolvePromptContextAmbientWatermark,
     recordMessageForReplyChain,
   } = messageRuntime;
-  const { authorizeInboundMessage } = authorizationRuntime;
+  const { authorizeInboundMessage, isTelegramAbortAuthorized } = authorizationRuntime;
   const { cancelPending, inboundDebouncer, resolveTelegramDebounceLane } =
     createTelegramInboundBuffers({ params: handlerParams, message: messageRuntime });
 
@@ -166,12 +164,11 @@ export function createTelegramInboundPipeline({
         requireConfiguredGroup: isChannelPost,
         dmAccess: "challenge",
       });
-      if (!gate.allowed) {
+      if (!gate.allowed || (!isGroup && isTelegramLinkStart(normalizedMsg.text))) {
         return { kind: "ignored" };
       }
       const { effectiveDmAllow } = gate;
       const {
-        dmPolicy,
         resolvedThreadId,
         storeAllowFrom,
         groupConfig,
@@ -234,11 +231,6 @@ export function createTelegramInboundPipeline({
         dispatchDedupeClaims,
         ...promptContextBoundaryOptions(promptContextMinTimestampMs, promptContextAmbientWatermark),
       };
-      const processingThreadId =
-        threadSpec.scope === "forum" || threadSpec.scope === "direct-messages"
-          ? threadSpec.id
-          : undefined;
-
       const botUsername = syntheticContext.me?.username;
       // Forwarded text is someone else's: it never stops, steers or jumps the sender's queue.
       const messageText = normalizedMsg.forward_origin
@@ -257,26 +249,16 @@ export function createTelegramInboundPipeline({
         isBtwRequestText(rawText, { botUsername });
       const abortControlAuthorized =
         isAbortControlMessage && senderId
-          ? resolveTelegramCommandIngressAuthorization({
-              accountId,
-              cfg: gate.context.cfg,
-              dmPolicy,
-              isGroup,
-              chatId,
-              resolvedThreadId: processingThreadId,
-              senderId,
-              effectiveDmAllow,
-              effectiveGroupAllow,
-              eventKind: "message",
-              allowTextCommands: true,
-              hasControlCommand: true,
-              modeWhenAccessGroupsOff: "allow",
-              includeDmAllowForGroupCommands: false,
-            }).then((authorization) => authorization.authorized)
+          ? isTelegramAbortAuthorized({ chatId, isGroup, senderId, gate })
           : Promise.resolve(false);
 
       const cancelledQueuedCount = (await abortControlAuthorized)
-        ? cancelPending({ chatId, threadSpec, senderId })
+        ? cancelPending({
+            chatId,
+            threadSpec,
+            senderId,
+            stopUpdateId: syntheticContext.update?.update_id,
+          })
         : 0;
 
       if (
@@ -428,7 +410,8 @@ export function createTelegramInboundPipeline({
       ) {
         debounceEntry.hydrateMedia = hydrateMedia;
       } else {
-        const hydration = await hydrateMedia(resolveMediaRuntime());
+        using mediaRuntime = resolveMediaRuntime();
+        const hydration = await hydrateMedia(mediaRuntime);
         if (hydration.kind === "retry") {
           recordTelegramMessageProcessingResult({
             kind: "failed-retryable",
@@ -521,6 +504,7 @@ export function createTelegramInboundPipeline({
   };
 
   return {
+    cancelPending,
     handle: async (ctx) => {
       if (ctx.message) {
         return await handleMessage(ctx, "message");

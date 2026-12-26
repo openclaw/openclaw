@@ -1,5 +1,6 @@
 /** @vitest-environment node */
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -23,6 +24,7 @@ async function connect(
   client: GatewayBrowserClient,
   tickIntervalMs = 30_000,
   capabilities?: string[],
+  methods = ["health"],
 ) {
   const { ws, connectFrame } = await startConnect(client, "heartbeat-challenge");
   ws.emitMessage(
@@ -30,7 +32,7 @@ async function connect(
       type: "hello-ok",
       protocol: 4,
       auth: { role: "operator", scopes: [] },
-      features: { methods: ["health"], capabilities },
+      features: { methods, capabilities },
       policy: { tickIntervalMs },
     }),
   );
@@ -39,10 +41,89 @@ async function connect(
 }
 
 function probes(ws: MockWebSocket): { id: string; method: string; params: unknown }[] {
-  return ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health");
+  return ws.sent
+    .map((frame) => JSON.parse(frame))
+    .filter((frame) => frame.method === "health" || frame.method === "health.ping");
 }
 
 describe("GatewayBrowserClient heartbeat recovery", () => {
+  it("pings immediately, confirms silence, and keeps pinging without an advertisement after reconnect", async () => {
+    const client = createClient();
+    const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
+    client.checkInboundSilence(true);
+    expect(probes(ws)).toEqual([{ type: "req", id: expect.any(String), method: "health.ping" }]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probes(ws).map((p) => p.method)).toEqual(["health.ping", "health.ping"]);
+    expect(probes(ws)[1]!.id).not.toBe(probes(ws)[0]!.id);
+    ws.emitMessage({ type: "res", id: probes(ws)[1]!.id, ok: true });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(ws.lastClose).toBeNull();
+    client.stop();
+    const replacement = await connect(client);
+    client.checkInboundSilence(true);
+    expect(probes(replacement)).toEqual([
+      { type: "req", id: expect.any(String), method: "health.ping" },
+    ]);
+  });
+
+  const unknownPing = { code: "INVALID_REQUEST", message: "unknown method: health.ping" };
+  const missingAdmin = missingScopeErrorShape({
+    missingScope: "operator.admin",
+    requiredScopes: ["operator.admin"],
+  });
+  it.each([
+    { methods: ["health"], error: unknownPing },
+    { methods: ["health", "health.ping"], error: unknownPing },
+    { methods: ["health"], error: missingAdmin },
+  ])(
+    "reports incompatible versions for $error.code when the Gateway lacks the ping method (methods: $methods)",
+    async ({ methods, error }) => {
+      const onClose = vi.fn();
+      const client = createClient({ onClose });
+      const ws = await connect(client, 30_000, [], methods);
+      client.checkInboundSilence(true);
+      expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
+      ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, error));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          error: expect.objectContaining({
+            details: expect.objectContaining({ code: "PROTOCOL_MISMATCH" }),
+          }),
+          willRetry: false,
+        }),
+      );
+      expect(client.connected).toBe(false);
+      client.checkInboundSilence(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
+      expect(wsInstances).toHaveLength(1);
+      const replacement = await connect(client, 30_000, [], ["health", "health.ping"]);
+      client.checkInboundSilence(true);
+      expect(probes(replacement).map((p) => p.method)).toEqual(["health.ping"]);
+    },
+  );
+
+  it.each([
+    { code: "INVALID_REQUEST", message: "unknown method: health" },
+    { code: "FORBIDDEN", message: "unknown method: health.ping" },
+    { code: "UNAVAILABLE", message: "busy" },
+    missingScopeErrorShape({ missingScope: "operator.read", requiredScopes: ["operator.read"] }),
+    { ...missingAdmin, details: undefined },
+    { ...missingAdmin, code: "UNAVAILABLE" },
+    { ...missingAdmin, details: { code: "ACCESS_DENIED", missingScope: "operator.admin" } },
+  ])("keeps the connection and the next ping after $code: $message", async (error) => {
+    const client = createClient();
+    const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
+    client.checkInboundSilence(true);
+    ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, error));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(probes(ws)).toHaveLength(1);
+    expect(ws.lastClose).toBeNull();
+    client.checkInboundSilence(true);
+    expect(probes(ws).map((p) => p.method)).toEqual(["health.ping", "health.ping"]);
+  });
+
   it.each([true, false])(
     "keeps an idle socket open when its silence probe answers (ok=%s)",
     async (ok) => {
@@ -54,7 +135,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(probes(ws)).toHaveLength(1);
       const probe = probes(ws)[0];
       assert(probe);
-      expect(probe.params).toEqual({ probe: false });
+      expect(probe).toEqual({ type: "req", id: expect.any(String), method: "health.ping" });
       ws.emitMessage({ type: "res", id: probe.id, ok, payload: {} });
       await vi.advanceTimersByTimeAsync(59_999);
       expect(ws.lastClose).toBeNull();
@@ -172,7 +253,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ws.emitMessage({ type: "res", id: probes(ws)[2]!.id, ok: true, payload: {} });
     await vi.advanceTimersByTimeAsync(15_000);
     expect(ws.lastClose).toBeNull();
-    expect(wsInstances).toHaveLength(1);
+    expect(client.connected).toBe(true);
   });
 
   it("starts probing after an unanswered send and confirms silence after its request times out", async () => {
@@ -503,6 +584,20 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
     await pending;
+  });
+
+  it("keeps the connection when only a background request goes unanswered", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    const pending = client
+      .request("openclawId.status", {}, { background: true, timeoutMs: 30_000 })
+      .catch((error: unknown) => error);
+    for (let seq = 1; seq <= 30; seq++) {
+      await vi.advanceTimersByTimeAsync(3_000);
+      ws.emitMessage({ type: "event", event: "tick", seq });
+    }
+    expect(await pending).toMatchObject({ code: "CLIENT_TIMEOUT" });
+    expect(ws.lastClose).toBeNull();
   });
 
   it("does not give an unanswered health probe a first-reply deadline", async () => {

@@ -94,7 +94,10 @@ import {
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import { ChatWelcome } from "./components/chat-welcome.tsx";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
+
+await loadNoticeContent.preload();
 
 const registeredAttachmentPayloads = new Map<
   string,

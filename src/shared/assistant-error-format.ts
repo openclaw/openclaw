@@ -1,25 +1,29 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  apiErrorInfo,
+  extractLeadingHttpStatus,
+  extractSingleLineHttpStatus,
+  extractErrorHttpStatus,
+  readDiagnostic,
+  isErrorPayloadObject,
+  parseApiErrorInfo,
+  stripRetryTiming,
+  type ErrorPayload,
+} from "../../packages/ai/src/utils/provider-failure.js";
 import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
 import { extractHttpResponseBody } from "./http-error-response.js";
-const ERROR_PAYLOAD_PREFIX_RE =
-  /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
-const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;
-const HTTP_STATUS_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})${HTTP_STATUS_DELIMITER_RE.source}(.+)$`,
-  "i",
-);
-const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
-  "i",
-);
-const PROVIDER_WRAPPED_HTTP_STATUS_RE =
-  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*\((\d{3})\)(?:\s*:\s*([\s\S]*))?$/i;
-const LABELED_HTTP_STATUS_RE =
-  /^(?:status code|unexpected status|http status)\s*[:=]?\s*(\d{3})\b(?:\s*[:,]?\s*(?:message\s*:\s*)?([\s\S]*))?$/i;
-const ERROR_STATUS_ENVELOPE_RE = /^error\s*[:,]\s*/i;
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
+export {
+  captureApiRejection,
+  type ApiRejection,
+  isNonValidationStatus,
+  extractProviderWrappedHttpStatus,
+  parseApiErrorPayload,
+} from "../../packages/ai/src/utils/provider-failure.js";
+export { extractLeadingHttpStatus, extractErrorHttpStatus, parseApiErrorInfo, stripRetryTiming };
+
 const HTML_ERROR_PREFIX_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 const HTML_CLOSE_RE = /<\/html>/i;
 const CLOUDFLARE_HTML_ERROR_CODES = new Set([521, 522, 523, 524, 525, 526, 530]);
@@ -61,16 +65,14 @@ export const GATEWAY_CREDENTIAL_COPY = {
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 
-type ErrorPayload = Record<string, unknown>;
-
 const PROVIDER_PRECAUTION_NOTICE =
   "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
 const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
 export const PROVIDER_CYBER_POLICY_NOTICE =
   "The provider stopped this reply under its cybersecurity policy. Check any tool results first.";
-const PROVIDER_REFUSAL_NOTICE_RE =
-  /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
+const PROVIDER_REFUSAL_NOTICE =
+  "The AI model declined to answer. This can happen with ordinary requests, so please try again.";
 
 export function withToolSideEffectsNotice(text: string): string {
   const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
@@ -84,7 +86,7 @@ export function isProviderRefusalNoticeText(text: string): boolean {
     notice === PROVIDER_CYBER_POLICY_NOTICE ||
     notice === PROVIDER_PRECAUTION_NOTICE ||
     notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
-    PROVIDER_REFUSAL_NOTICE_RE.test(notice)
+    notice === PROVIDER_REFUSAL_NOTICE
   );
 }
 
@@ -104,6 +106,7 @@ export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
 export function isPublicProviderFailureCode(code: unknown) {
   return (
     code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
+    code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
     code === "item_conflict" ||
     code === "persistent_chain_lost"
   );
@@ -155,75 +158,9 @@ export function formatProviderRefusalText(message: {
       ? PROVIDER_LEGACY_MISALIGNMENT_NOTICE
       : undefined;
   }
-  const category = asOptionalRecord(asOptionalRecord(refusal)?.details)?.category;
-  const safeCategory =
-    typeof category === "string" && /^[a-z0-9_-]{1,64}$/i.test(category) ? category : undefined;
-  if (safeCategory === "misalignment") {
-    return PROVIDER_PRECAUTION_NOTICE;
-  }
-  return `The provider refused this request${safeCategory ? ` (category: ${safeCategory})` : ""}. Revise the request and try again.`;
-}
-
-function isErrorPayloadObject(payload: unknown): payload is ErrorPayload {
-  const record = asOptionalRecord(payload);
-  if (!record) {
-    return false;
-  }
-  if (record.type === "error" || typeof record.error === "string") {
-    return true;
-  }
-  if (typeof record.request_id === "string" || typeof record.requestId === "string") {
-    return true;
-  }
-  const error = asOptionalRecord(record.error);
-  return [error?.message, error?.type, error?.code].some((value) => typeof value === "string");
-}
-
-function readDiagnostic(raw?: string) {
-  const value = raw?.trim();
-  if (!value?.endsWith("}")) {
-    return undefined;
-  }
-  return safeParseJsonRecord(
-    value.startsWith("{") ? value : value.replace(ERROR_PAYLOAD_PREFIX_RE, ""),
-  );
-}
-
-export function parseApiErrorPayload(raw?: string): ErrorPayload | null {
-  const payload = readDiagnostic(raw);
-  return isErrorPayloadObject(payload) ? payload : null;
-}
-
-function extractHttpStatusMatch(
-  match: RegExpMatchArray | null,
-): { code: number; rest: string } | null {
-  if (!match) {
-    return null;
-  }
-  const code = Number(match[1]);
-  if (!Number.isInteger(code) || code < 100 || code > 599) {
-    return null;
-  }
-  return { code, rest: (match[2] ?? "").trim() };
-}
-
-export function extractLeadingHttpStatus(raw: string): { code: number; rest: string } | null {
-  return extractHttpStatusMatch(raw.match(HTTP_STATUS_CODE_PREFIX_RE));
-}
-
-export function extractProviderWrappedHttpStatus(
-  raw: string,
-): { code: number; rest: string } | null {
-  return extractHttpStatusMatch(raw.match(PROVIDER_WRAPPED_HTTP_STATUS_RE));
-}
-
-export function extractErrorHttpStatus(raw: string): { code: number; rest: string } | null {
-  const candidate = raw.trim().replace(ERROR_STATUS_ENVELOPE_RE, "");
-  return (
-    extractLeadingHttpStatus(candidate) ??
-    extractProviderWrappedHttpStatus(candidate) ??
-    extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE))
-  );
+  return asOptionalRecord(asOptionalRecord(refusal)?.details)?.category === "misalignment"
+    ? PROVIDER_PRECAUTION_NOTICE
+    : PROVIDER_REFUSAL_NOTICE;
 }
 
 export function isCloudflareOrHtmlErrorPage(raw: string): boolean {
@@ -258,12 +195,6 @@ export function isGenericProviderInternalError(raw: string): boolean {
   );
 }
 
-// The transport appends timing after a complete body. Leave the original
-// diagnostic intact for retry scheduling and parse just the JSON here.
-function stripRetryTiming(candidate: string): string {
-  return candidate.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
-}
-
 export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (!raw) {
     return undefined;
@@ -282,55 +213,6 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
     : typeof code === "string"
       ? code
       : undefined;
-}
-
-export function parseApiErrorInfo(raw?: string) {
-  const trimmed = normalizeOptionalString(raw);
-  if (!trimmed) {
-    return null;
-  }
-
-  const httpPrefix = extractLeadingHttpStatus(trimmed);
-  const payload = parseApiErrorPayload(stripRetryTiming(httpPrefix?.rest ?? trimmed));
-  return payload ? apiErrorInfo(payload, httpPrefix?.code) : null;
-}
-
-function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
-  let payload = initialPayload;
-  const httpCode = status === undefined ? undefined : String(status);
-  for (let depth = 0; depth < 4; depth++) {
-    const attempts: unknown = asOptionalRecord(payload.error)?.attempts;
-    const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
-    const details = finalAttempt?.details;
-    if (!isErrorPayloadObject(details)) {
-      break;
-    }
-    payload = details;
-  }
-
-  const error = asOptionalRecord(payload.error);
-  const errorCode = readStringField(error, "code");
-  const errorType = readStringField(error, "type");
-  const type = error
-    ? errorCode !== undefined && !errorType
-      ? errorCode
-      : errorType
-    : typeof payload.message === "string"
-      ? readStringField(payload, "error")
-      : undefined;
-  const code = errorCode ?? readStringField(payload, "code");
-  // A proxy can reject different parameters on successive attempts. Keep
-  // the parameter on the same object as the selected message.
-  const message = readStringField(error, "message");
-  const param = readStringField(message === undefined ? payload : error, "param");
-  return {
-    httpCode,
-    type: type ?? readStringField(payload, "type"),
-    ...(code === undefined ? {} : { code }),
-    ...(param === undefined ? {} : { param }),
-    message: message ?? readStringField(payload, "message") ?? readStringField(payload, "error"),
-    requestId: readStringField(payload, "request_id") ?? readStringField(payload, "requestId"),
-  };
 }
 
 function isSpecificProviderCode(value: unknown): boolean {
@@ -444,7 +326,7 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
   }
 
   if (!json) {
-    const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
+    const httpMatch = extractSingleLineHttpStatus(trimmed);
     if (httpMatch && !httpMatch.rest.startsWith("{")) {
       return `HTTP ${httpMatch.code}: ${httpMatch.rest}`;
     }

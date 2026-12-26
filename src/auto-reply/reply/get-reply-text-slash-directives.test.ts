@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   loadExactSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { resolveReplyDirectives } from "./get-reply-directives.js";
 import { replyDirectiveParams } from "./get-reply-directives.target-session.test-helpers.js";
 import { markCompleteReplyConfig } from "./get-reply-fast-path.test-support.js";
 import { buildTestCtx } from "./test-ctx.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-text-slash-directive-");
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_TEST_FAST", "1");
@@ -32,7 +32,7 @@ async function resolveTextSlashDirective(
 ) {
   const { native = false, authorized = true, admin = true } = options;
   const surface = native ? "discord" : "webchat";
-  const storePath = path.join(tempDirs.make("openclaw-text-slash-directive-"), "sessions.json");
+  const storePath = path.join(tempDirs.make(), "sessions.json");
   const sessionKey = `agent:main:${surface}:direct:user-1`;
   const ctx = buildTestCtx({
     Body: body,

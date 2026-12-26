@@ -3,6 +3,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramBotInfo } from "./bot-info.js";
 import { runWithTelegramUpdateProcessingFrame } from "./bot-processing-outcome.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import {
   createTelegramIngressMonitor,
   resolveTelegramAdoptionStallTimeoutMs,
@@ -59,7 +60,7 @@ export function createTelegramTransportIngressMonitor(
         return;
       }
       const callbackQuery = isRecord(update) ? update.callback_query : undefined;
-      if (!isRecord(callbackQuery)) {
+      if (!isRecord(callbackQuery) || callbackQuery.data === TELEGRAM_STOP_CALLBACK_DATA) {
         return;
       }
       const callbackQueryId = callbackQuery.id;

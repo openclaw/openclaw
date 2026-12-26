@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   MessageInjectionClosedError,
   MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
 } from "../../../auto-reply/reply/message-injection-authority.js";
 import { captureAgentRunLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
@@ -29,6 +30,7 @@ import type { QuestionInputAuthority as InputAuthority } from "../../harness/hos
 import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-hook-helpers.js";
 import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
 import { recordingMatchesAttempt } from "../../model-input.js";
+import { fitsReadAudioTurn } from "../../read-audio.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
@@ -562,6 +564,15 @@ function prepareStream(
     prepareCurrent?: () => Promise<void>,
     toolAuthorityPreparation?: ReplyToolAuthorityPreparation,
   ) => {
+    if (
+      attempt.thinkLevel === "persistent" &&
+      options?.media &&
+      !fitsReadAudioTurn(input.runAbortController.signal, options.media)
+    ) {
+      throw new MessageInjectionTargetUnavailableError(
+        "This recording does not fit in the current audio allowance. Send it in a new turn.",
+      );
+    }
     const recording = readUnsentRecording(options?.userTurnTranscriptRecorder);
     if (recording && !(await recordingMatchesAttempt(recording, attempt, input.hookAgentId))) {
       throw new MessageInjectionPolicyMismatchError("execution-settings-changed");
