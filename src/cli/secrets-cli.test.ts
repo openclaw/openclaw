@@ -515,6 +515,27 @@ describe("secrets CLI", () => {
     );
   });
 
+  it("identifies the invalid agent selector without blaming scrub options", async () => {
+    const target = {
+      type: "auth-profiles.api_key.key",
+      path: "profiles.openai:manual.key",
+      agentId: "main",
+      ref: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
+    };
+    const targets = [target, { ...target, agentId: "客服" }];
+    await withPlanFile(
+      async (planPath) => {
+        await expect(runSecrets(["secrets", "apply", "--from", planPath])).rejects.toThrow(
+          "__exit__:1",
+        );
+        expect(runSecretsApply).not.toHaveBeenCalled();
+        expect(runtimeErrors.at(-1)).toContain("targets[1].agentId");
+        expect(runtimeErrors.at(-1)).not.toContain("scrub");
+      },
+      JSON.stringify({ ...createManualSecretsPlan(), targets }),
+    );
+  });
+
   it.each([
     { scrubEnv: false },
     { scrubAuthProfilesForProviderTargets: false },
