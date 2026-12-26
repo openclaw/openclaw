@@ -227,6 +227,11 @@ private fun ChatQuestionSummary(
             fontWeight = FontWeight.SemiBold,
           )
           Text(
+            text = question.question,
+            style = ClawTheme.type.caption,
+            color = ClawTheme.colors.text,
+          )
+          Text(
             text = terminalQuestionAnswer(prompt, question, status),
             style = ClawTheme.type.caption,
             color = ClawTheme.colors.textMuted,
