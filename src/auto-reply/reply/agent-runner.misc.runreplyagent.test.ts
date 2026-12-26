@@ -23,6 +23,7 @@ import { createUsageFixture } from "../../agents/test-helpers/usage-fixtures.js"
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { peekSystemEvents } from "../../infra/system-events.js";
@@ -191,6 +192,35 @@ it("refuses an unbound question without falling through to active-run queueing",
   } finally {
     reservation.dispose();
   }
+});
+
+it.each([
+  { label: "sending is allowed", sendPolicy: undefined, config: {}, shown: true },
+  { label: "/send off denies it", sendPolicy: "deny" as const, config: {}, shown: false },
+  {
+    label: "session.sendPolicy denies it",
+    sendPolicy: undefined,
+    config: { session: { sendPolicy: { default: "deny" as const } } },
+    shown: false,
+  },
+])("records where a run replies only when it may send there: $label", async (test) => {
+  const sessionEntry = { sessionId: "session", updatedAt: 1, sendPolicy: test.sendPolicy };
+  let recorded: unknown;
+  runEmbeddedAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
+    recorded = getAgentRunContext(params.runId)?.replyOrigin;
+    return replyResult("done", {});
+  });
+
+  await channelRun("whatsapp", "+15550001111", {
+    context: { OriginatingChannel: "whatsapp" },
+    run: { config: test.config },
+    reply: { sessionKey: "main", sessionEntry, sessionStore: { main: sessionEntry } },
+  }).run();
+
+  expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  expect(recorded).toEqual(
+    test.shown ? { channel: "whatsapp", accountId: "primary", to: "+15550001111" } : undefined,
+  );
 });
 
 describe("runReplyAgent auto-compaction token update", () => {
