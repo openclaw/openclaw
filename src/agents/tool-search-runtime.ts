@@ -688,13 +688,11 @@ export class ToolSearchRuntime {
     });
     const signal = options?.signal ?? this.ctx.abortSignal;
     const pluginMeta = entry.source === "openclaw" ? getPluginToolMeta(entry.tool) : undefined;
+    const native =
+      entry.source === "openclaw" && !pluginMeta && !getChannelAgentToolMeta(entry.tool as never);
     const replaySafe = pluginMeta
       ? !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true
-      : entry.source === "openclaw" &&
-        !getChannelAgentToolMeta(entry.tool as never) &&
-        (isAgentToolReplaySafe(entry.tool) ||
-          (entry.tool.name === "process" &&
-            isReplaySafeToolCall(entry.tool.name, normalizedInput)));
+      : native && isAgentToolReplaySafe(entry.tool);
     const invocation = Object.freeze({
       tool: executionTool,
       toolId: entry.id,
@@ -704,6 +702,9 @@ export class ToolSearchRuntime {
       toolCallId,
       parentToolCallId: options?.parentToolCallId,
       replaySafe,
+      ...(native && entry.tool.name === "process"
+        ? { isPreparedRead: (args: unknown) => isReplaySafeToolCall("process", args) }
+        : {}),
       input: normalizedInput,
       signal,
       onUpdate: options?.onUpdate,

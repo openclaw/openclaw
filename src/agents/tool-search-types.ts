@@ -37,6 +37,7 @@ export type ToolSearchCatalogToolExecutor = (params: {
   toolCallId: string;
   parentToolCallId?: string;
   replaySafe?: boolean;
+  isPreparedRead?: (args: unknown) => boolean;
   input: unknown;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;

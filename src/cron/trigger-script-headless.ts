@@ -33,12 +33,10 @@ export function createCronScriptToolExecutor(
   return (call) =>
     withGatewayToolCallerIdentity(caller, async () => {
       assertActive();
+      // SAFETY: Headless registration and preparation retain AnyAgentTool instances.
       const source = call.tool as AnyAgentTool;
       const tool = wrapToolWithAbortSignal(
-        rewrapToolWithBeforeToolCallHook(
-          // SAFETY: Headless registration and preparation retain AnyAgentTool instances.
-          bindAgentToolSourceExecutionGuard(source, assertActive),
-        ),
+        rewrapToolWithBeforeToolCallHook(bindAgentToolSourceExecutionGuard(source, assertActive)),
         signal,
       );
       const report =
@@ -62,7 +60,7 @@ export function createCronScriptToolExecutor(
             }
             return prepared.outcome.result;
           }
-          return await prepared.execute(report);
+          return await prepared.execute(call.isPreparedRead?.(prepared.args) ? undefined : report);
         } finally {
           prepared.dispose();
         }
