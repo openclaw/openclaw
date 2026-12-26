@@ -985,6 +985,7 @@ extension OpenClawChatView {
         let spacing = ChatRowSpacing(cells, peers: inputs.peers, forwarded: inputs.forwarded)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
         let queueContinues = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
+        let onDeviceCell = self.viewModel.onDeviceAnsweringMessageID.map(ChatAssistantListCell.ID.row)
         let ungroupedLiveCell = cells.last.flatMap { cell in
             cell.id == .live && cell.group.runID == nil ? cell : nil
         }
@@ -1004,6 +1005,9 @@ extension OpenClawChatView {
                                 run: ChatReadingRowKey(cell).answerRun,
                                 isLatest: cell.id == latestReply,
                                 previous: cell.id == .live ? previousReply : nil))
+                    if cell.id == onDeviceCell, let answers = self.viewModel.onDeviceAnswers {
+                        ChatOnDeviceLiveAnswer(answers: answers, markdownVariant: self.markdownVariant)
+                    }
                     if let answers = questions[cell.position] {
                         OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
                             .padding(.vertical, Layout.messageSpacing / 2)
@@ -1096,6 +1100,18 @@ extension OpenClawChatView {
         #if os(iOS)
         case let .message(message) where message.createdAutomations != nil:
             if let jobs = message.createdAutomations { ChatCreatedAutomationsContent(jobs: jobs) }
+        case let .message(message) where message.presentationOnDeviceTurnID != nil && message.role == "assistant":
+            if let answers = self.viewModel.onDeviceAnswers {
+                ChatOnDeviceAnswerRow(
+                    message: message,
+                    readWholeChat: self.viewModel.onDeviceTurns
+                        .first { $0.id == message.presentationOnDeviceTurnID }?.readWholeChat ?? true,
+                    deviceName: answers.deviceName,
+                    markdownVariant: self.markdownVariant)
+                {
+                    ChatDeferredContent { self.messageMenuActions(for: message) }
+                }
+            }
         #endif
         case let .message(message):
             let row = self.messageRow(
@@ -1571,7 +1587,11 @@ extension OpenClawChatView {
                     self.reactionPickerMessage = actionMessage
                 }
                 return pill.content.map { AnyView($0) }
-            }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel) {
+            }, send: ChatUserSendPresentation(
+                message: msg,
+                viewModel: self.viewModel,
+                agentName: self.assistantName)
+            {
                 self.composerFocusRequest += 1
             })
         return bubble
@@ -1595,6 +1615,25 @@ extension OpenClawChatView {
         for message: OpenClawChatMessage,
         rewindConfirmation: Binding<Bool>? = nil) -> some View
     {
+        #if os(iOS)
+        if let turnID = message.presentationOnDeviceTurnID {
+            let content = ChatMessageActionText(message)
+            ChatCopyMessageMenuButton(text: content.text)
+            self.selectTextButton(for: content)
+            ChatOnDeviceTurnActions(viewModel: self.viewModel, turnID: turnID, agentName: self.assistantName)
+        } else {
+            self.sentMessageMenuActions(for: message, rewindConfirmation: rewindConfirmation)
+        }
+        #else
+        self.sentMessageMenuActions(for: message, rewindConfirmation: rewindConfirmation)
+        #endif
+    }
+
+    @ViewBuilder
+    private func sentMessageMenuActions(
+        for message: OpenClawChatMessage,
+        rewindConfirmation: Binding<Bool>?) -> some View
+    {
         ChatMessageReactionAction(viewModel: self.viewModel, message: message) {
             self.reactionPickerMessage = message
         }
@@ -1607,6 +1646,13 @@ extension OpenClawChatView {
         self.openFullMessageButton(for: message)
         self.messageSessionActions(for: message, rewindConfirmation: rewindConfirmation)
         self.listenMessageButton(for: content)
+        #if os(iOS)
+        if let answer = self.viewModel.answerOnDeviceAction(message.id) {
+            Button(action: answer.start) {
+                chatActionLabel(Text(verbatim: answer.title), systemImage: ChatOnDeviceSymbol.name)
+            }
+        }
+        #endif
         if let outboxState = self.viewModel.outboxState(for: message.id) {
             ChatOutboxMessageActions(viewModel: self.viewModel, messageID: message.id, state: outboxState) {
                 self.composerFocusRequest += 1
@@ -1643,11 +1689,13 @@ extension OpenClawChatView {
         let current = self.viewModel.transcriptMessages
         #if os(iOS)
         if let snapshot = self.scroll.pinnedHistory {
-            return snapshot.presentation(
-                current: current, deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+            return self.viewModel.addingOnDeviceTurns(to: snapshot.presentation(
+                current: current, deletionRevision: self.viewModel.readerHistoryDeletionRevision))
         }
-        #endif
+        return self.viewModel.addingOnDeviceTurns(to: current)
+        #else
         return current
+        #endif
     }
 
     #if os(iOS)

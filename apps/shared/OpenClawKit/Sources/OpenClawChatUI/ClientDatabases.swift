@@ -45,6 +45,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let stateQueue: DatabaseQueue
     let outboxChangeHub = OutboxChangeHub()
     let composerDraftWrites = ComposerDraftWriteChain()
+    let onDeviceHold = OnDeviceOutboxHold()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
     private let unreadLegacyDatabase = OSAllocatedUnfairLock(initialState: false)
@@ -314,6 +315,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             }
             try db.execute(sql: "DELETE FROM outbox_commands WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM composer_drafts WHERE gateway_id = ?", arguments: [gatewayID])
+            try db.execute(sql: "DELETE FROM on_device_turns WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM outbox_branch_scopes WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(
                 sql: "DELETE FROM gateway_routing_identity WHERE gateway_id = ?",
@@ -602,6 +604,7 @@ extension OpenClawClientDatabases {
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
+        self.registerOnDeviceTurnsMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }

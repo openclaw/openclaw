@@ -3134,6 +3134,7 @@
                   "platforms/android",
                   "platforms/chromeos",
                   "platforms/ios",
+                  "platforms/ios-offline",
                   "platforms/ios-healthkit",
                   "platforms/easyrunner"
                 ]

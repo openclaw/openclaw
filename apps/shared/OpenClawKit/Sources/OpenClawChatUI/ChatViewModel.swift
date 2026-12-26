@@ -416,6 +416,8 @@ public final class OpenClawChatViewModel {
     /// transcript rows. Observable so bubbles update when flush progresses.
     public internal(set) var outboxStatesByMessageID: [UUID: OpenClawChatOutboxMessageState] = [:]
     var outboxSendContextByMessageID: [UUID: (mode: OpenClawChatQueueMode?, waitsForReply: Bool)] = [:]
+    var onDeviceEligibleMessageIDs: Set<UUID> = []
+    public internal(set) var onDeviceAnswers: OpenClawOnDeviceAnswers?
     @ObservationIgnored
     var outboxCommandIDsByMessageID: [UUID: String] = [:]
     @ObservationIgnored
@@ -1189,6 +1191,7 @@ extension OpenClawChatViewModel {
             paintFromCacheIfNeeded(session: context.session, transcriptAlreadyRead: transcriptAlreadyRead)
         }
         restoreOutboxMessages(session: context.session)
+        self.loadOnDeviceTurns()
         self.bootstrapTask = Task { [weak self] in
             guard let self else { return }
             await self.bootstrap(context: context)

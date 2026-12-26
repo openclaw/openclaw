@@ -58,6 +58,9 @@ final class IOSChatViewModelOwner {
     }
 
     private(set) var viewModel: OpenClawChatViewModel?
+    /// Outlives each view model, so reconnecting does not cut off an answer.
+    @ObservationIgnored let onDeviceAnswers = OpenClawOnDeviceAnswers(
+        model: AppleOnDeviceModel(), deviceName: UIDevice.current.model)
     private(set) var presentationID = UUID()
     private(set) var ownerID = ""
     private(set) var presentationAgentID = "main"
@@ -190,6 +193,7 @@ final class IOSChatViewModelOwner {
         }
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.attachOnDeviceAnswers(self.onDeviceAnswers)
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

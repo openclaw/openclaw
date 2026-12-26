@@ -541,6 +541,7 @@ extension OpenClawChatViewModel {
         remove: @escaping @MainActor () async -> OpenClawChatOutboxUpdateResult)
     {
         guard let outbox else { return }
+        if self.onDeviceAnswers?.isAnswering(commandID) == true { self.onDeviceAnswers?.stop() }
         self.cancelingOutboxCommandIDs.insert(commandID)
         self.outboxPresentationGeneration &+= 1
         Task { [weak self] in
@@ -601,6 +602,7 @@ extension OpenClawChatViewModel {
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
         replyToId: String? = nil,
+        replacingOnDeviceTurn turnID: String? = nil,
         session: SessionSnapshot) async -> Bool
     {
         guard let outbox else { return false }
@@ -672,7 +674,10 @@ extension OpenClawChatViewModel {
             nil
         }
         let accepted = if let composerDraftStore {
-            await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
+            await composerDraftStore.enqueueCommand(
+                command,
+                consumingComposerDraft: draftConsumption,
+                replacingOnDeviceTurn: turnID)
         } else {
             await outbox.enqueueCommand(command)
         }
@@ -773,6 +778,7 @@ extension OpenClawChatViewModel {
         self.outboxStatesByMessageID.removeAll()
         self.outboxSendContextByMessageID.removeAll()
         self.outboxFailuresByMessageID.removeAll()
+        self.onDeviceEligibleMessageIDs.removeAll()
     }
 
     /// Re-adopts or re-appends queued bubbles for the visible session after
@@ -959,6 +965,13 @@ extension OpenClawChatViewModel {
         self.outboxCommandIDsByMessageID[messageID] = command.id
         self.outboxMessageIDsByCommandID[command.id] = messageID
         self.outboxStatesByMessageID[messageID] = Self.outboxDisplayState(for: command)
+        if command.status == .queued, command.attemptVersion == 1, command.retryCount == 0,
+           command.lastError == nil, command.attachments.isEmpty, !command.text.hasPrefix("/")
+        {
+            self.onDeviceEligibleMessageIDs.insert(messageID)
+        } else {
+            self.onDeviceEligibleMessageIDs.remove(messageID)
+        }
         // An ACK and the previous reply ending can both precede canonical history. Keep the
         // reason for dimming on this row instead of consulting the current run at render time.
         let context = self.outboxSendContextByMessageID[messageID]
@@ -1609,7 +1622,7 @@ extension OpenClawChatViewModel {
 
     /// Resolve once, before persistence. Re-resolving a presentation alias
     /// after reconnect could deliver to a newly selected/default agent.
-    private func outboxDeliverySessionKey(
+    func outboxDeliverySessionKey(
         for session: SessionSnapshot,
         agentID: String?) -> String?
     {
@@ -1618,6 +1631,10 @@ extension OpenClawChatViewModel {
         guard self.transport.outboxRequiresSessionRoutingContract else { return raw }
         if raw.lowercased() == "unknown" { return raw }
         guard let agentID else { return nil }
+        return Self.outboxDeliverySessionKey(raw, agentID: agentID)
+    }
+
+    nonisolated static func outboxDeliverySessionKey(_ raw: String, agentID: String) -> String? {
         let normalized = raw.lowercased()
         if normalized == "global" { return "global" }
         if OpenClawChatSessionKey.agentID(from: raw) != nil { return raw }
@@ -1722,7 +1739,7 @@ extension OpenClawChatViewModel {
 
     /// Matches the optimistic-send convention (`"<runId>:user"`), which is
     /// also the key the gateway persists on the durable user row.
-    static func outboxUserIdempotencyKey(_ commandID: String) -> String {
+    nonisolated static func outboxUserIdempotencyKey(_ commandID: String) -> String {
         "\(commandID):user"
     }
 }
