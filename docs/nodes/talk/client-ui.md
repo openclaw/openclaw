@@ -56,9 +56,12 @@ To keep talking when the watch screen turns off, open **Controls** and turn on
 **Background Live** before starting a call. It’s off by default. The watch remembers
 your choice for future calls. Turning it on doesn’t start the microphone.
 
-The call needs an ongoing microphone notification. Tap **End Live** in the
-notification to stop the call. Dismissing the notification also ends a background
-call.
+To end the call from the watch face, tap OpenClaw’s ongoing activity to return
+to the app. Tap **Live** again, or tap the active microphone in **Thread**.
+
+Background Live requires an ongoing microphone notification. If your watch shows
+**End Live** in the notification, you can also end the call there. Dismissing the
+notification ends a background call.
 
 ## Android UI
 
