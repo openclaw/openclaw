@@ -354,6 +354,10 @@ export function resolveMemoryIndexSearchDiagnostic(
           : `this OpenClaw version changed the memory index format (${diagnostic.reason}); no configuration change is needed`;
   const guidance = formatMemoryIndexRebuildGuidance(status, agentId);
   const priorFailure = repairFailure ? ` Previous memory sync failed: ${repairFailure}.` : "";
+  const pendingRebuild =
+    diagnostic.owner === "configuration" && diagnostic.scopeOnly
+      ? " A rebuild is pending. After a Gateway restart, the next memory search triggers it."
+      : "";
   return {
     error: diagnostic.reason,
     warning: `Tell the user: memory search is paused because ${cause}.${priorFailure}`,
@@ -362,7 +366,7 @@ export function resolveMemoryIndexSearchDiagnostic(
       : `Tell the user to run: ${guidance}`,
     staleness: {
       stale: true as const,
-      warning: `Memory index is stale: ${diagnostic.reason} (owner: ${diagnostic.owner}, code: ${diagnostic.code}). Search results may be incomplete.${priorFailure}`,
+      warning: `Memory index is stale: ${diagnostic.reason} (owner: ${diagnostic.owner}, code: ${diagnostic.code}). Search results may be incomplete.${priorFailure}${pendingRebuild}`,
       action: newerIndex
         ? `Upgrade OpenClaw or reindex explicitly: ${guidance}`
         : `Run: ${guidance}`,
