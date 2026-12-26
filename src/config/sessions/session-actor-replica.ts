@@ -47,6 +47,7 @@ import {
   projectSessionRowEntry,
 } from "./session-entry-snapshot-values.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
+import type { SessionTranscriptAccountingSeed } from "./session-transcript-accounting.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
@@ -457,6 +458,33 @@ export function readSessionActorTranscriptStateFromReplica(params: {
   return snapshot?.entry?.sessionId === params.sessionId ? snapshot : undefined;
 }
 
+export function retainSessionActorAccounting(
+  target: { path: string; sessionKey: string; sessionId: string },
+  seed: SessionTranscriptAccountingSeed,
+) {
+  const cell = readCurrentEntryCellForPath(target)?.cell;
+  const snapshot = cell?.snapshot;
+  if (
+    !cell ||
+    !snapshot ||
+    snapshot.transcript.contextStats ||
+    snapshot.entry?.sessionId !== target.sessionId ||
+    seed.sessionId !== target.sessionId ||
+    !sameSessionTranscriptContextVersion(snapshot.transcript.version, seed.version)
+  ) {
+    return;
+  }
+  retainSnapshot(
+    cell,
+    {
+      ...snapshot,
+      transcript: { ...snapshot.transcript, contextStats: seed.stats },
+    },
+    cell.generation,
+  );
+  cell.accountingSeed = seed;
+}
+
 export function readSessionActorCompleteTranscriptFromReplica(params: {
   path: string;
   sessionKey: string;
@@ -649,6 +677,8 @@ export function createSessionActorReplica(params: {
       const expectedGeneration = begin();
       return {
         preimage: previousGeneration === expectedGeneration ? reference : undefined,
+        accountingSeed:
+          previousGeneration === expectedGeneration ? owned.accountingSeed : undefined,
         settle<Value>(outcome: SessionActorOutcome<Value>): boolean {
           if (outcome.kind === "rolled-back") {
             const restored = previous !== undefined && install(previous, previousGeneration);

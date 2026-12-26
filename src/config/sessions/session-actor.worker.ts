@@ -72,6 +72,7 @@ import type { SessionEntryWritePostimages } from "./session-entry-write-postimag
 import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
 import type { SessionParticipantRecord } from "./session-membership-facts.types.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import { prepareSessionTurn, prepareVoiceTranscriptCommit } from "./session-turn.worker.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -495,6 +496,16 @@ export function createSessionActorWorker(
             throw error;
           }
           const working = forkSessionActorStoredState(before);
+          const seed = command.input.accountingSeed;
+          if (
+            seed &&
+            preimageSnapshot === true &&
+            !working.transcript.contextStats &&
+            seed.sessionId === entry?.sessionId &&
+            sameSessionTranscriptContextVersion(seed.version, preimage.transcript.version)
+          ) {
+            working.transcript.contextStats = seed.stats;
+          }
           let commitFacts: unknown;
           const borrowed: AgentWorkerOperationContext = {
             ...context,
