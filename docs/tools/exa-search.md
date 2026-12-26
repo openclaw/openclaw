@@ -19,6 +19,23 @@ openclaw plugins install @openclaw/exa-plugin
 Installation applies to a running Gateway automatically; otherwise it takes effect
 on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
+## Use Exa without an API key
+
+If you have an older Exa plugin, [update it](/plugins/manage-plugins#update-plugins)
+before selecting `exa-free`. Otherwise, `openclaw configure --section web` may
+only offer the version that requires an API key.
+
+To use Exa without a key, select `exa-free` as your search provider.
+
+```bash
+openclaw config set tools.web.search.provider exa-free
+```
+
+`exa-free` supports `query` and `count` for general web search. It uses Exa's
+hosted free tier, which has rate limits and requires direct IPv4 access from
+the gateway. Select `exa` with an API key to use the Search API.
+See [Exa MCP troubleshooting](https://exa.ai/docs/get-started/exa-mcp#troubleshooting).
+
 ## Get an API key
 
 <Steps>

@@ -1983,6 +1983,33 @@ describe("capability cli", () => {
       }
     },
   );
+  it.each([false, true])(
+    "keeps web search recovery guidance and the error code (json=%s)",
+    async (json) => {
+      const { runWebSearch } = await import("../web-search/runtime.js");
+      const result = {
+        error: "rate_limited",
+        message: "\u001b[33mTry again or select a keyed provider.\u001b[0m",
+        statusCode: 429,
+      };
+      vi.mocked(runWebSearch).mockResolvedValueOnce({ provider: "test", result });
+      await expect(
+        runCap("infer", "web", "search", "--query", "rate limit", ...(json ? ["--json"] : [])),
+      ).rejects.toThrow("exit 1");
+      if (json) {
+        expect(firstJsonOutput()).toMatchObject({
+          ok: false,
+          error: result.error,
+          outputs: [{ result }],
+        });
+      } else {
+        expect(mocks.runtime.log).toHaveBeenCalledWith(
+          "web.search failed: rate_limited: Try again or select a keyed provider.",
+        );
+      }
+    },
+  );
+
   it("reports structured web search failures and exits nonzero", async () => {
     const provider = "kitchen-sink-search";
     const message = "Kitchen Sink rate limit.";

@@ -48,6 +48,9 @@ const BUNDLED_SDK_EXPORTS: Record<string, Record<string, string[]>> = {
       "isProtectedPluginRoutePathFromContext",
     ],
   },
+  "openclaw/plugin-sdk/provider-web-search": {
+    "src/plugin-sdk/provider-web-search-mcp.ts": ["iterateMcpResponses"],
+  },
   "openclaw/plugin-sdk/provider-http": {
     "packages/ai/src/providers/google-vertex-endpoint.ts": ["resolveGoogleVertexOrigin"],
   },

@@ -28,7 +28,7 @@
     }
   },
   "contracts": {
-    "webSearchProviders": ["exa"]
+    "webSearchProviders": ["exa", "exa-free"]
   },
   "configGroups": [
     {

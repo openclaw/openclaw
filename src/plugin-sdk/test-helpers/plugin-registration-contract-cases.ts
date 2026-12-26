@@ -41,7 +41,7 @@ export const pluginRegistrationContractCases = {
   },
   exa: {
     pluginId: "exa",
-    webSearchProviderIds: ["exa"],
+    webSearchProviderIds: ["exa", "exa-free"],
   },
   fal: {
     pluginId: "fal",
