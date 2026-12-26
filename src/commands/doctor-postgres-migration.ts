@@ -250,6 +250,22 @@ export async function backupDoctorPostgresMigration(
   const prune = async (selected?: ReadonlyMap<string, string>) => {
     const protectedCopies = retention?.protectedCopies.get(anchor.storeId);
     try {
+      if (!input.serverRecoveryCaptures) {
+        const { withDatabasePortConnection } =
+          await import("../infra/database-engine/port-provider.js");
+        const { listDoctorPostgresCaptures } =
+          await import("../snapshot/database-backup-core.worker.js");
+        const hasCaptures = await withDatabasePortConnection(
+          config,
+          async (client) => (await listDoctorPostgresCaptures(client, [prefix])).length > 0,
+          env,
+          { signal, deferControl: true },
+        );
+        if (!hasCaptures) {
+          await assertCurrent();
+          return;
+        }
+      }
       await prunePostgresSchemaCaptures(config, {
         liveSchemas: await readLiveSchemas(),
         ...anchor,
