@@ -2,7 +2,6 @@ import { USER_PREFS_ENTRY_LIMIT } from "../../../../packages/gateway-protocol/sr
 import type { ApplicationContext } from "../../app/context.ts";
 import { saveUserPreferences } from "../../app/user-prefs-cache.ts";
 import { t } from "../../i18n/index.ts";
-import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -18,8 +17,6 @@ import {
   resolveNewSessionFolderPreference,
   type NewSessionPreference,
 } from "./preferences.ts";
-
-registerNewSessionRuntimeEnglish();
 
 export type SubmittedWorktreePreference = NewSessionPreference & {
   selectedBaseRef?: string;

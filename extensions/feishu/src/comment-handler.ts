@@ -200,7 +200,13 @@ export async function handleFeishuCommentEvent(
     agentId: route.agentId,
     channel: "feishu",
     accountId: route.accountId,
-    peer: { kind: "direct", id: `comment-doc:${turn.fileType}:${turn.fileToken}` },
+    peer: {
+      kind: "direct",
+      id:
+        turn.fileType === "bitable"
+          ? commentTarget
+          : `comment-doc:${turn.fileType}:${turn.fileToken}`,
+    },
     dmScope: "per-account-channel-peer",
   });
   const bodyForAgent = `[message_id: ${turn.messageId}]\n${turn.prompt}`;

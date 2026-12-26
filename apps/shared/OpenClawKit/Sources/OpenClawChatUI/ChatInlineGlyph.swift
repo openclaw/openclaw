@@ -51,18 +51,18 @@ enum ChatInlineGlyph {
         return ink.map { glyph.foregroundColor($0) } ?? glyph.foregroundStyle(.tint)
     }
 
-    /// A person's initials on their identity color, a little taller than a capital and centered on the
-    /// capitals of the name beside it. SwiftUI sets a `Text(Image)` with its bottom on the baseline and
-    /// ignores the image's own baseline offset, so the text run lowers it instead.
-    static func initials(_ name: String, hue: Int, font: Font, environment: EnvironmentValues) -> Text {
-        let cap: CGFloat = if #available(iOS 26, *) {
-            CTFontGetCapHeight(font.resolve(in: environment.fontResolutionContext).ctFont)
+    static func personText(_ name: String, profileID: String, font: Font, environment: EnvironmentValues) -> Text {
+        let labelFont: UIFont = if #available(iOS 26, *) {
+            font.weight(.semibold).resolve(in: environment.fontResolutionContext).ctFont as UIFont
         } else {
-            OpenClawChatTypography.bodyUIFont.capHeight
+            OpenClawChatTypography.mentionUIFont
         }
-        let side = (cap * 1.45).rounded()
-        let image = self.initialsImage(name, hue: hue, side: side)
-        return Text(Image(uiImage: image)).baselineOffset(self.initialsBaselineOffset(side: side, cap: cap))
+        let image = person(name, profileID: profileID, font: labelFont, dark: environment.colorScheme == .dark)
+        guard let cgImage = image.cgImage else { return Text(verbatim: "@" + name) }
+        let glyph = Image(cgImage, scale: image.scale, label: Text(verbatim: "@" + name))
+        return Text(glyph).baselineOffset(self.initialsBaselineOffset(
+            side: image.size.height,
+            cap: labelFont.capHeight))
     }
 
     static func initialsImage(_ name: String, hue: Int, side: CGFloat) -> UIImage {

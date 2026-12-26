@@ -6,6 +6,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
+import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import {
   createPaneHeaderWorkspaceFixture,
   createTestChatPane,
@@ -19,6 +20,7 @@ import {
   promoteSidebarPanel,
   sidebarMainPanel,
 } from "./sidebar-layout.ts";
+import { insertPane, singlePaneLayout } from "./split-layout.ts";
 
 const panelCases = [
   { key: "b", slot: "workspace", altKey: false },
@@ -116,21 +118,40 @@ describe("chat pane sidebar toggles", () => {
     expect(visible("companion")).toBe(false);
     expect(menuActions()).not.toContain("session-companion");
   });
-  it("forks into a new pane rather than toggling a companion panel", async () => {
+  it("opens a draft Side chat pane and leaves the fork for the first message", async () => {
     const { pane, state, dispatch, visible } = shortcutPane();
-    const createResult = vi
-      .fn()
-      .mockResolvedValue({ key: "agent:main:dashboard:fork", initialRun: { status: "idle" } });
+    const createResult = vi.fn();
     state.sessions.createResult = createResult;
-    pane.onPaneSessionChange = vi.fn();
-    expect(dispatch(panelCases[1])).toBe(true);
-    expect(createResult).toHaveBeenCalledWith(
-      expect.objectContaining({
-        parentSessionKey: state.sessionKey,
-        fork: true,
-        surface: "side-chat",
-      }),
+    const onPaneSessionChange = vi.fn(
+      (_paneId: string, key: string, options?: PaneSessionChangeOptions) => {
+        const next = insertPane(singlePaneLayout("c1", "p1", state.sessionKey), "p1", key, "right");
+        let layout = next;
+        return options?.splitRight?.({
+          context: () => pane.context,
+          paneId: "p1",
+          sourceSessionKey: state.sessionKey,
+          sessionKey: key,
+          next,
+          sources: new Map(),
+          layout: () => layout,
+          narrow: () => false,
+          navigable: () => true,
+          routeSessionKey: () => state.sessionKey,
+          persist: (saved) => {
+            layout = saved;
+          },
+          navigate: vi.fn(),
+          close: vi.fn(),
+        });
+      },
     );
+    pane.onPaneSessionChange = onPaneSessionChange;
+    expect(dispatch(panelCases[1])).toBe(true);
+    await vi.waitFor(() => expect(onPaneSessionChange).toHaveBeenCalledTimes(1));
+    const key = onPaneSessionChange.mock.calls[0]![1];
+    expect(key).toMatch(/^agent:main:dashboard:/u);
+    expect(pane.context.chatSubmissions.readCreateFor(key)?.draft).toBeDefined();
+    expect(createResult).not.toHaveBeenCalled();
     expect(visible("companion")).toBe(false);
   });
   it("activates a stored Workspace tab from the rail", () => {

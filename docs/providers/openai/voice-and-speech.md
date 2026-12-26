@@ -111,6 +111,10 @@ sidebarTitle: "Voice and speech"
     OpenAI recommends `marin` and `cedar`. TTS-only voices such as `fable`, `nova`, and
     `onyx` do not work here. For lower cost, use `gpt-realtime-2.1-mini`.
 
+    If a GA Realtime voice is unsupported, the Gateway logs the requested voice and the
+    voice it will use. An unsupported browser override falls back to the configured
+    voice if supported, or the Realtime profile default otherwise. An unset voice uses
+    that default without a warning.
     You cannot change the voice after a session starts.
 
     #### Custom Realtime endpoints

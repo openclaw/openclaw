@@ -239,6 +239,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
         agentAccountId: run.agentAccountId,
       });
       assertAdmissionCurrent();
+      // Use the normal session mode for this turn, not a sender tool filter or a saved preference.
+      const automation = run.scheduledAutomation;
+      if (automation?.readOwnerReadOnly) {
+        const ownerReadOnly = await automation.readOwnerReadOnly();
+        assertAdmissionCurrent();
+        if (ownerReadOnly) {
+          run.scheduledAutomation = { ...automation, ownerReadOnly: true };
+          run.permissionMode = "read-only";
+        }
+      }
       run = { ...run, config };
       if (claimQueuedFirst && run.thinkingCatalog?.length) {
         const { getPublishedPreparedModelCatalogOwnerSnapshot } =

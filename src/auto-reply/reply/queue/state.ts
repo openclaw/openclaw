@@ -7,10 +7,7 @@ import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../../agents/model-fallback.types.js";
 import { captureQueuedRecordingRevision } from "../../../agents/model-input.js";
 import { resolveModelSizeClass } from "../../../agents/model-profile-size.js";
-import {
-  resolveConfiguredThinkingDefault,
-  resolveThinkingSelection,
-} from "../../../agents/model-thinking-default.js";
+import { resolveConfiguredThinkingDefault } from "../../../agents/model-thinking-default.js";
 import type { ChatAbortDiagnosticReason } from "../../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isRecordedAudioFact } from "../../../media/media-facts.js";
@@ -27,7 +24,7 @@ import {
   type SessionTarget,
 } from "../../../sessions/session-controller.target.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
-import { normalizeThinkLevel } from "../../thinking.js";
+import { resolveThinkingPreference } from "../../thinking.shared.js";
 import { completeFollowupRunLifecycle } from "./lifecycle.js";
 import type { FollowupRun, InternalFollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
 
@@ -256,29 +253,19 @@ export function refreshQueuedFollowupSession(params: {
       }
       if (params.nextThinking) {
         run.thinkingCatalog = params.nextThinking.catalog;
-        const explicitLevel =
-          run.thinkLevelOverride === "default"
-            ? undefined
-            : (run.thinkLevelOverride ?? normalizeThinkLevel(params.nextThinking.level));
-        run.thinkingExplicit =
-          explicitLevel !== undefined ||
+        const preference = resolveThinkingPreference(
+          run.thinkLevelOverride,
+          params.nextThinking.level,
+        );
+        run.thinkLevel =
+          preference.level ??
           resolveConfiguredThinkingDefault({
             cfg: run.config,
             agentId: run.agentId,
             provider: run.provider,
             model: run.model,
-          }) !== undefined;
-        run.thinkLevel = run.thinkingExplicit
-          ? resolveThinkingSelection({
-              cfg: run.config,
-              agentId: run.agentId,
-              provider: run.provider,
-              model: run.model,
-              catalog: params.nextThinking.catalog,
-              agentRuntime: params.nextThinking.agentRuntime,
-              level: explicitLevel,
-            }).requestedLevel
-          : undefined;
+          });
+        run.thinkingExplicit = run.thinkLevel !== undefined;
       }
     }
   };

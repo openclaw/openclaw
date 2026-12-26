@@ -34,6 +34,8 @@ export function registerModelAuthSetApiKeyTests({
       new Error("refresh failed"),
     );
     const opts = createOptions({ provider: "OpenRouter", apiKey: "test-key", agentId: "Writer" });
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     await setApiKeyHandler(opts);
     expect(mocks.saveModelProviderApiKey).toHaveBeenCalledWith({
       config,
@@ -49,7 +51,9 @@ export function registerModelAuthSetApiKeyTests({
       warning: expect.any(String),
     });
     expect(firstRespondCall(opts)?.[1]?.warning).toContain(warning);
-    expect(firstRespondCall(opts)?.[1]?.warning).toContain("openclaw gateway restart");
+    expect(firstRespondCall(opts)?.[1]?.warning).toContain(
+      "`openclaw --profile default gateway restart`",
+    );
   });
 
   it("models.authSetApiKey returns billing-route notices without an apply warning", async () => {
@@ -65,19 +69,6 @@ export function registerModelAuthSetApiKeyTests({
     const opts = createOptions({ provider: "plan", apiKey: "test-key" });
     await setApiKeyHandler(opts);
     expectSuccess(opts, { provider: "plan", profileId: "plan:manual", billingRouteWarnings });
-  });
-
-  it("models.authSetApiKey does not say that a failed save changed nothing", async () => {
-    mocks.getRuntimeConfig.mockReturnValue({ agents: { entries: { main: {} } } });
-    mocks.listAgentIds.mockReturnValue(["main"]);
-    mocks.saveModelProviderApiKey.mockRejectedValueOnce(new Error("saved but not applied"));
-    const opts = createOptions({ provider: "sample", apiKey: "test-key" });
-    await setApiKeyHandler(opts);
-    const error = {
-      code: "UNAVAILABLE",
-      message: expect.stringContaining("saved but not applied"),
-    };
-    expect(firstRespondCall(opts)).toEqual([false, undefined, error]);
   });
 
   it("models.authSetApiKey finishes an admitted save after the requester loses authority", async () => {

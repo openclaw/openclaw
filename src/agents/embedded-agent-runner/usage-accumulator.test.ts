@@ -193,6 +193,27 @@ describe("usage-accumulator", () => {
     expect(toNormalizedUsage(run)?.cost).toBeUndefined();
   });
 
+  it.each([
+    { known: { total: 0.5 }, expected: { cost: { total: 0.5 }, costStatus: "partial" } },
+    { known: { total: 0 }, expected: { costStatus: "unavailable" } },
+  ])("keeps a known $known.total beside a call without a price", ({ known, expected }) => {
+    const priced: UsageInput = { input: 10, cost: known, costStatus: "complete" };
+    const unpriced: UsageInput = { input: 5, costStatus: "unavailable" };
+    for (const calls of [
+      [priced, unpriced],
+      [unpriced, priced],
+    ]) {
+      const run = normalizedAttempt(...calls.map((call) => normalizedAttempt(call)));
+      expect(run).toMatchObject({ input: 15, ...expected });
+      expect(run?.cost).toEqual("cost" in expected ? expected.cost : undefined);
+    }
+    // A call that reports nothing about its price still makes the subtotal unusable.
+    expect(normalizedAttempt(priced, unpriced, { input: 1 })).toMatchObject({
+      input: 16,
+      costStatus: "unavailable",
+    });
+  });
+
   it("preserves billed-zero provenance only while every contribution is billed", () => {
     const attempt = normalizedAttempt({
       input: 100,

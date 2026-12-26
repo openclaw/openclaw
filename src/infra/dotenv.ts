@@ -11,7 +11,7 @@ import {
 } from "./dotenv-global.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
 import {
-  isDangerousHostEnvOverrideVarName,
+  isBlockedHostRequestOverride,
   isDangerousHostEnvVarName,
   normalizeEnvVarKey,
 } from "./host-env-security.js";
@@ -244,7 +244,7 @@ function shouldBlockWorkspaceStaticDotEnvKey(key: string): boolean {
   const upper = key.toUpperCase();
   return (
     isDangerousHostEnvVarName(upper) ||
-    isDangerousHostEnvOverrideVarName(upper) ||
+    isBlockedHostRequestOverride(upper) ||
     BLOCKED_WORKSPACE_DOTENV_KEYS.has(upper) ||
     BLOCKED_WORKSPACE_DOTENV_PREFIXES.some((prefix) => upper.startsWith(prefix)) ||
     BLOCKED_WORKSPACE_DOTENV_SUFFIXES.some((suffix) => upper.endsWith(suffix)) ||
