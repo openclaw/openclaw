@@ -21,6 +21,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import type { LegacyOpenClawIdMemberRoleImport } from "../openclaw-id/member-source-role-import.js";
+import type { GuestWorkerJob } from "./guest-ticket.js";
 import { stagePlacementTurnClaimWorkerPublication } from "./placement-turn-authority.js";
 import {
   isPreparedReservationWithinCapacity,
@@ -70,8 +71,6 @@ function isCommitAdmission(value: unknown): value is WorkerEnvironmentCommitAdmi
 }
 
 registerOpenClawStateDatabaseLifecycleListener((event) => {
-  // A refused native open does not retire an admitted worker inventory.
-  // Explicit closure and terminal failures still revoke its owner.
   if (event.kind !== "opened" && event.kind !== "open-error") {
     workerEnvironmentProjections.invalidate(event.identity, event.path);
   }
@@ -83,7 +82,6 @@ export function createWorkerEnvironmentStore(
   return createWorkerEnvironmentStoreOwner(options);
 }
 
-/** Import only affected sources, publishing through the same live inventory owner. */
 export async function migrateWorkerEnvironmentMemberSources(
   context: OpenClawStateWorkerContext,
   input: LegacyOpenClawIdMemberRoleImport,
@@ -261,9 +259,7 @@ async function createWorkerEnvironmentStoreOwner(options: {
         if (!installed && committed) {
           try {
             install(committed);
-          } catch {
-            // Malformed coverage cannot turn omitted keys into deletion facts.
-          }
+          } catch {}
         }
         if (
           !installed &&
@@ -290,7 +286,6 @@ async function createWorkerEnvironmentStoreOwner(options: {
               notify: () => sessionChanges.emit({ all: true, scope: "worker-environments" }),
             });
           } catch {
-            // SQLite retains the write; a new inventory reloads after this readback fails.
             owner.close();
           }
         }
@@ -330,7 +325,6 @@ async function createWorkerEnvironmentStoreOwner(options: {
       if (!identity) {
         await close();
       } else if (identity.key === context.admission.identity.key) {
-        // Database drainage retires this generation, not the live store facade.
         await retire();
       }
     },
@@ -338,9 +332,7 @@ async function createWorkerEnvironmentStoreOwner(options: {
   try {
     if (!options.context) {
       await mutate("workerEnvironments.initialize", {});
-      // First creation publishes its physical identity through the captured admission.
       workerEnvironmentProjections.get(context.admission.identity);
-      // Hydration joins the inventory writer queue.
       await owner.enqueue(async () => {
         const facts = await snapshot();
         owner.install(facts, owner.nextSequence(), false);
@@ -571,6 +563,31 @@ async function createWorkerEnvironmentStoreOwner(options: {
     requestPreparedDestroy({ assertCurrent, ...input }: Input<"requestPreparedDestroy">) {
       return mutate("workerEnvironments.requestPreparedDestroy", { input }, assertCurrent);
     },
+    async readGuestTicket(job: GuestWorkerJob) {
+      assertActive();
+      const reply = await executeExistingOpenClawStateRead(
+        { path: pathname },
+        { type: "workerEnvironments.guestTicketStatus", input: job },
+      );
+      assertActive();
+      if (!reply) {
+        throw new Error("Guest worker ticket inventory could not be read");
+      }
+      return reply.ticket;
+    },
+    sweepGuestTickets(beforeSequence: number | undefined, assertCurrent: () => void) {
+      return mutate(
+        "workerEnvironments.sweepGuestTickets",
+        { input: { beforeSequence } },
+        assertCurrent,
+      );
+    },
+    guestTicket(
+      input: Operations["workerEnvironments.guestTicket"]["input"]["input"],
+      assertCurrent: () => void,
+    ) {
+      return mutate("workerEnvironments.guestTicket", { input }, assertCurrent);
+    },
     createSessionAttachmentIntent(
       input: Input<"createSessionAttachmentIntent">,
       assertCurrent: () => void,
@@ -634,7 +651,6 @@ async function createWorkerEnvironmentStoreOwner(options: {
             () => {
               for (const record of approved) {
                 const current = owner.get(record.environmentId);
-                // Missing is idempotent, including this operation's published deletion receipt.
                 if (
                   current &&
                   (current !== record || !(canPruneDemand?.(current, nowMs) ?? true))

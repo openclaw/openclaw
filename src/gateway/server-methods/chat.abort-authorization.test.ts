@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { onSessionRunStopped } from "../../sessions/session-run-stopped.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createGatewaySubagentRuntime } from "../server-plugin-subagent-runtime.js";
@@ -52,8 +53,8 @@ function expectResult(
 
 function invokeLifecycle(
   context: Parameters<typeof invokeChatAbortHandler>[0]["context"],
-  request: Parameters<typeof invokeChatAbortHandler>[0]["request"] = { sessionKey: "main" },
-  options: Partial<Parameters<typeof invokeChatAbortHandler>[0]> = {},
+  request: Parameters<typeof invokeChatAbortHandler>[0]["request"],
+  options: Partial<Parameters<typeof invokeChatAbortHandler>[0]>,
 ) {
   return invokeChatAbortHandler({
     handler: handleChatAbortRequestWithLifecycle,
@@ -247,6 +248,29 @@ describe("chat.abort queued-turn contract", () => {
     expect(order).toEqual(["queued-abort", "active-abort"]);
   });
 
+  it("tells Stop listeners when a session Stop leaves another client's run", async () => {
+    const own = createActiveRun("main", { owner: { connId: "conn-owner", deviceId: "dev-owner" } });
+    const other = createActiveRun("main", {
+      owner: { connId: "conn-other", deviceId: "dev-other" },
+    });
+    const context = createChatAbortContext({
+      sources: [
+        ["own-1", own],
+        ["other-1", other],
+      ],
+    });
+    const stops: unknown[] = [];
+    const unsubscribe = onSessionRunStopped((event) => stops.push(event));
+    try {
+      expectResult(await abortAsOwner({ context }), ["own-1"]);
+    } finally {
+      unsubscribe();
+    }
+    expect(own.input.abortSignal.aborted).toBe(true);
+    expect(other.input.abortSignal.aborted).toBe(false);
+    expect(stops).toMatchObject([{ runIds: ["own-1"], wholeChat: false }]);
+  });
+
   it("cancels a waiting channel input outside the RPC registry", async () => {
     const waiting = createActiveRun("main", { queued: true });
     expectResult(await abortAsAdmin({ context: createChatAbortContext() }), []);
@@ -321,7 +345,6 @@ describe("chat.abort queued-turn contract", () => {
         handler: handleChatAbortRequestWithLifecycle,
         context,
         request: { sessionKey: "global", runId },
-        // Agent routing is under test; the run records no owner, which only an admin may stop.
         client: { connect: { scopes: ["operator.admin"] } },
       });
       if (error) {
@@ -455,9 +478,6 @@ describe("chat.abort original authority and registration", () => {
     if (!createFacade) {
       throw new Error("expected the Gateway agent turn facade");
     }
-    // The facade's own pre-dispatch authorization decides admission; once admitted, the run
-    // records the dispatching client's connection and device as its owner, as the agent turn
-    // service does. Only model execution is left out.
     gateway.createAgentTurnFacade = async (principal) => ({
       ...(await createFacade(principal)),
       dispatch: async <T>(request: AgentRunRequest) => {
@@ -511,7 +531,6 @@ describe("chat.abort original authority and registration", () => {
       throw new Error("expected the agent handler to start the run");
     }
     const context = createChatAbortContext({ sources: [["webhook-run", started]] });
-    // A member who neither created the session nor holds admin is refused; the run keeps going.
     const member = {
       connId: "conn-member",
       connect: { device: { id: "dev-member" }, scopes: ["operator.write"] },

@@ -33,7 +33,6 @@ export function readNewSessionTerminalStartAccess(
       });
 }
 
-/** Native startup shares draft custody, but never falls through to chat creation. */
 export async function submitDraftInTerminal(options: {
   snapshot: DraftSubmissionSnapshot;
   place: DraftPlaceState;
@@ -62,7 +61,6 @@ export async function submitDraftInTerminal(options: {
     return;
   }
   const submission = options.capture(client);
-  // Terminals accept no files; the submit gate admits only pasted-text cards, which are message text.
   const initialMessage = foldPastedTextAttachments(
     flow.message,
     flow.attachmentDraft.attachments,
@@ -131,9 +129,4 @@ export async function submitDraftInTerminal(options: {
   }
 }
 
-export type NewSessionTerminalHostOptions = {
-  hosts: Array<{ hostId: string; label: string }> | undefined;
-  hostId: string;
-  submitting: boolean;
-  onSelect: (hostId: string) => void;
-};
+export type NewSessionTerminalHost = { hostId: string; label: string };

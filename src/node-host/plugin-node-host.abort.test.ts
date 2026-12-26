@@ -1,9 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import type { PluginNodeHostCommandRegistration } from "../plugins/registry-types.js";
@@ -34,7 +31,7 @@ function startInvocation(
 
 it("passes the actual invocation signal into the non-duplex plugin context", async ({ signal }) => {
   const controller = new AbortController();
-  const handlerReady = createDeferred();
+  const handlerReady = createTestCheckpoint();
   const handle: PluginNodeHostCommandRegistration["command"]["handle"] = async (
     _params,
     _io,
@@ -54,12 +51,9 @@ it("passes the actual invocation signal into the non-duplex plugin context", asy
     { signal: controller.signal, pluginCommandContext: { sendNodeEvent: vi.fn(async () => {}) } },
   );
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        handlerReady.promise,
-        invocation,
-        "invocation settled before its abort listener",
-      ),
+    await handlerReady.waitBefore(
+      invocation,
+      "invocation settled before its abort listener",
       signal,
     );
   } finally {

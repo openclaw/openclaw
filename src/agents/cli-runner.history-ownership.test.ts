@@ -55,6 +55,55 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
   return { target, context };
 }
 
+it.each(["private", "scheduled", "public"])(
+  "keeps native transcript ownership for a %s reply",
+  async (mode) => {
+    const { target, context } = await prepareHistoryRun("native-visibility", "visibility-run");
+    if (mode === "private") {
+      context.params.privateCompletion = true;
+    } else if (mode === "scheduled") {
+      context.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
+    }
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      const parser = createClaudeParser({ onNativeReply: options.onNativeReply });
+      const block = (uuid: string, text: string) => ({
+        type: "assistant",
+        session_id: "native",
+        uuid,
+        message: {
+          role: "assistant",
+          id: "response",
+          content: [{ type: "text", text }],
+          stop_reason: null,
+        },
+      });
+      parser.push(
+        joinJsonlFrames(block("prefix", "Status: "), block("answer", "Ready."), {
+          type: "result",
+          subtype: "success",
+          result: "Status: Ready.",
+          session_id: "native",
+        }),
+      );
+      parser.finish();
+      return parser.getOutput();
+    });
+    await runPreparedCliAgent(context);
+    const messages = (await loadTranscriptEvents(target)).flatMap((event) =>
+      typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+    );
+    if (mode === "public") {
+      expect(messages).toMatchObject([{ __openclaw: { externalId: "answer" } }]);
+      expect(messages[0]).not.toHaveProperty("display", false);
+    } else {
+      expect(messages).toMatchObject([
+        { display: false, __openclaw: { externalId: "prefix" } },
+        { display: false, __openclaw: { externalId: "answer" } },
+      ]);
+    }
+  },
+);
+
 it("anchors a silent Claude final without delivering its text", async () => {
   const { target, context } = await prepareHistoryRun("silent", "silent-run");
   context.params.messageChannel = "webchat";
@@ -203,7 +252,6 @@ it.each(["current", "missing", "other run"] as const)(
   },
 );
 
-// Completed held answers are not narration: canonical consumers need both results.
 it.each([
   { transformed: false, finalInterim: false },
   { transformed: true, finalInterim: false },
@@ -245,7 +293,6 @@ it.each([
     if (!output) {
       throw new Error("Expected completed CLI output");
     }
-    // The process layer applies output replacements before the runner sees replies or output.
     execute.mockImplementation(async (_context, _session, options) => {
       for (const reply of replies) {
         options?.onNativeReply?.(
@@ -311,7 +358,6 @@ it.each([
     ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
     ...(yielded ? { yielded: true } : {}),
   };
-  // The process layer applies output replacements before the runner sees the result.
   execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
   if (transformed) {
     context.backendResolved.textTransforms = { output: replacements };
@@ -328,7 +374,6 @@ it.each([
     expect(local[0]).not.toHaveProperty("__openclaw.externalId");
     return;
   }
-  // Narration stays in Claude's native rows; the canonical row is the final message.
   expect(local[0]).toMatchObject({
     content: [{ type: "text", text: transformed ? "Finished" : "Done" }],
     __openclaw: {
@@ -339,7 +384,6 @@ it.each([
   });
   const index = new MemoryCliSessionHistoryIndex();
   index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
-  // Claude wrote these native rows while the turn ran, before the canonical final committed.
   const startedAt = Date.now() - 10_000;
   for (const [offset, uuid, text] of [
     [0, "progress-uuid", "Checking now"],
@@ -358,7 +402,6 @@ it.each([
     });
   }
   index.finish();
-  // Each narration and the final answer appear once; the final is the canonical row.
   expect(index.count).toBe(3);
   expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
   index.close();

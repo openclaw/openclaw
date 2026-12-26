@@ -1,10 +1,15 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
-import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
+import {
+  jsonArrayElements,
+  jsonObjectFieldsForScan,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   readRecentSessionTranscriptMessageEventsFromProjection,
   readSessionTranscriptBoundedMessageTailPageFromProjection,
@@ -12,15 +17,16 @@ import {
 } from "./session-accessor.sqlite-active-events-read.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import type {
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
   SessionTranscriptReadScope,
   TranscriptEvent,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import {
   getActiveTranscriptKysely,
   getMessageRangeReaders,
   parseActiveTranscriptMessageRow,
+  readProjectionTranscriptPayload,
   selectMessageMetadata,
   selectMessagePayload,
   selectMessageRows,
@@ -46,6 +52,7 @@ import {
   withVisibleResetBoundary,
   type VisibleMessageCursor,
 } from "./session-accessor.sqlite-visible-cursor.js";
+import { mayContainTouchedFileTool } from "./session-touched-file-tools.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
@@ -57,7 +64,6 @@ export {
 } from "./session-transcript-projection-error.js";
 export type { SessionTranscriptMessageEvent } from "./session-accessor.sqlite-projection-read.js";
 
-/** Reads every message event on the active path. Full callers remain intentionally O(output). */
 export function readSessionTranscriptMessageEvents(
   scope: SessionTranscriptReadScope,
 ): SessionTranscriptMessageEvent[] {
@@ -67,7 +73,6 @@ export function readSessionTranscriptMessageEvents(
   });
 }
 
-/** Reads the last active-path message without hydrating its historical ancestors. */
 export function readLatestSessionTranscriptMessageEvent(
   scope: SessionTranscriptReadScope,
   options?: Parameters<typeof withCurrentProjectionSnapshot>[2],
@@ -90,7 +95,6 @@ export function readLatestSessionTranscriptMessageEvent(
   );
 }
 
-/** Reads a bounded context tail, preserving control facts but excluding display-only messages. */
 export function readRecentSessionTranscriptActiveEvents(
   scope: SessionTranscriptReadScope,
   maxEvents: number,
@@ -118,13 +122,11 @@ type VisibleDeltaPage = Extract<SessionTranscriptVisibleMessageDeltaResult, { ki
 
 type LatestResetBoundary = NonNullable<ReturnType<typeof readLatestActiveResetBoundary>>;
 
-/** Unread positions after a validated cursor: a retained reset tail, then a contiguous range. */
 type VisibleDeltaRange = { kept: number[]; start: number };
 
-/** Reads one append-stable forward page from the materialized active-message projection. */
 export function readSessionTranscriptVisibleMessageDeltaCore(
   scope: SessionTranscriptReadScope,
-  limits: SessionTranscriptVisibleMessageDeltaLimits = {},
+  limits: VisibleMessageDeltaReadOptions = {},
   options?: Parameters<typeof withCurrentProjectionSnapshot>[2],
 ): SessionTranscriptVisibleMessageDeltaResult {
   const { maxMessages, maxBytes, start } = normalizeVisibleDeltaLimits(limits);
@@ -140,8 +142,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
         return { kind: "missing" };
       }
 
-      // Read the latest reset row at most once per snapshot, and only for reset-window
-      // cursors. The fence hides resets admitted after the current turn's user entry.
       let latestReset: LatestResetBoundary | null | undefined;
       const readLatestReset = () => {
         if (latestReset === undefined) {
@@ -152,7 +152,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
       };
       const cursor =
         limits.cursor !== undefined ? parseVisibleMessageCursor(limits.cursor) : undefined;
-      // Fresh cursors keep the caller's start mode; a reset-window cursor implies it.
       const freshCursor = (): VisibleMessageCursor => {
         const initial = createVisibleMessageCursor({
           agentId: projection.resolved.agentId,
@@ -178,8 +177,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
       ) {
         return reset("scope_mismatch");
       }
-      // A newer same-session reset outranks generation and anchor discontinuities: the
-      // engine must retire the old window, not reconcile it into the new one.
       const sameGeneration = current.generation === generation;
       const resetChanged =
         current.resetBoundarySeq !== undefined &&
@@ -187,8 +184,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
       if (!sameGeneration) {
         return reset(resetChanged ? "session_reset" : "generation_mismatch");
       }
-      // A cursor that returned the admitted entry, or saw a reset after it, was read
-      // outside this turn's fence.
       if (
         transcriptFence !== undefined &&
         (current.lastMessagePosition >= transcriptFence.beforeActiveMessagePosition ||
@@ -209,6 +204,7 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
         return reset(range.reason);
       }
       return readVisibleDeltaPage(projection, current, range, {
+        projection: limits.projection,
         endExclusive:
           transcriptFence?.beforeActiveMessagePosition ?? projection.state.activeMessageCount,
         maxBytes,
@@ -219,11 +215,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
   );
 }
 
-/**
- * Validates a cursor's anchor, then returns the unread positions. A reset-window
- * cursor (already checked against the latest reset) first drains that reset's
- * retained tail, then every message after the reset row.
- */
 function resolveVisibleDeltaRange(
   projection: CurrentTranscriptProjection,
   cursor: VisibleMessageCursor,
@@ -253,7 +244,6 @@ function resolveVisibleDeltaRange(
     return { kept: [], start: next };
   }
   const latest = resets.readLatestReset();
-  // Steady-state cursors already past the reset row skip retained-tail resolution.
   if (!latest || anchorActivePosition > latest.active_position) {
     return { kept: [], start: next };
   }
@@ -261,21 +251,26 @@ function resolveVisibleDeltaRange(
   if (!window) {
     return { kept: [], start: next };
   }
-  // Retained positions precede the reset row, so a cursor past them reads only the suffix.
   return {
     kept: window.keptMessagePositions.filter((position) => position >= next),
     start: Math.max(next, window.postBoundaryMessagePosition),
   };
 }
 
-/** Selects a byte- and count-bounded page from a validated range and advances the cursor. */
 function readVisibleDeltaPage(
   projection: CurrentTranscriptProjection,
   cursor: VisibleMessageCursor,
   range: VisibleDeltaRange,
-  bounds: { endExclusive: number; maxBytes: number; maxMessages: number },
+  bounds: {
+    endExclusive: number;
+    maxBytes: number;
+    maxMessages: number;
+    projection?: VisibleMessageDeltaReadOptions["projection"];
+  },
 ): VisibleDeltaPage {
-  // Read one row past the count bound so hasMore needs no second query.
+  if (bounds.projection === "touched-files") {
+    return readTouchedFilesVisibleDeltaPage(projection, cursor, range, bounds);
+  }
   const metadata = readVisibleDeltaMetadata(projection, range, bounds);
   let serializedBytes = 0;
   let selectedCount = 0;
@@ -294,7 +289,6 @@ function readVisibleDeltaPage(
   const lastEventSeq = lastSelected?.event_seq ?? cursor.lastEventSeq;
   const lastMessagePosition = lastSelected?.message_position ?? cursor.lastMessagePosition;
   const keptSelected = selected.filter((row) => row.message_position < range.start);
-  // Contiguous suffixes keep the range scan; a retained tail selects exact positions.
   const events =
     selectedCount === 0
       ? []
@@ -316,21 +310,24 @@ function readVisibleDeltaPage(
   };
 }
 
-/** Reads ordered size metadata for at most maxMessages + 1 unread positions. */
-function readVisibleDeltaMetadata(
+const SKIPPED_TOUCHED_FILES_NAVIGATION_ROLES = [
+  JSON.stringify({ navigation: { message: { role: "toolResult" } } }),
+  JSON.stringify({ navigation: { message: { role: "user" } } }),
+  JSON.stringify({ navigation: { message: { role: "custom" } } }),
+];
+
+function selectVisibleDeltaRangeRows(
   projection: CurrentTranscriptProjection,
   range: VisibleDeltaRange,
   bounds: { endExclusive: number; maxMessages: number },
 ) {
   const limit = bounds.maxMessages + 1;
   const keptHead = range.kept.slice(0, limit);
-  // One ordered scan from the first retained position: retained positions precede the
-  // reset row, so excluding unretained pre-reset rows leaves the tail, then the suffix.
   const rows = selectMessageRows(projection.database, projection.resolved.sessionId, {
     start: keptHead[0] ?? range.start,
     endExclusive: bounds.endExclusive,
   });
-  const selection =
+  return (
     keptHead.length === 0
       ? rows
       : rows.where((eb) =>
@@ -343,23 +340,187 @@ function readVisibleDeltaMetadata(
               sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(projection.database.db, sql.val(JSON.stringify(keptHead)))})`,
             ),
           ]),
-        );
+        )
+  ).limit(limit);
+}
+
+function readTouchedFilesVisibleDeltaPage(
+  projection: CurrentTranscriptProjection,
+  cursor: VisibleMessageCursor,
+  range: VisibleDeltaRange,
+  bounds: { endExclusive: number; maxBytes: number; maxMessages: number },
+): VisibleDeltaPage {
+  const selection = selectVisibleDeltaRangeRows(projection, range, bounds);
+  const isSqlite = !isPostgresSqlConnection(projection.database.db);
+  const metadata = executeSqliteQuerySync(
+    projection.database.db,
+    selectMessageMetadata(selection).select((eb) => {
+      const skipPayload = isSqlite
+        ? eb.and([
+            eb("event.event_json", "is", null),
+            eb("event.event_zstd", "is not", null),
+            eb("event.navigation_type", "=", "message"),
+            eb("event.navigation_valid", "=", 1),
+            eb.or([
+              eb("event.message_role", "in", ["toolResult", "user", "custom"]),
+              eb("event.message_role", "is", null),
+            ]),
+            eb(
+              jsonObjectFieldsForScan(
+                projection.database.db,
+                eb.fn.coalesce("event.navigation_json", eb.val("{}")),
+                { navigation: { message: { role: true } } },
+              ),
+              "in",
+              SKIPPED_TOUCHED_FILES_NAVIGATION_ROLES,
+            ),
+          ])
+        : eb.val(false);
+      return [eb.case().when(skipPayload).then(1).else(0).end().as("skip_payload")];
+    }),
+  ).rows;
+  const scanned = metadata.slice(0, bounds.maxMessages);
+  const maxInspectedBytes = Math.max(bounds.maxBytes * 4, bounds.maxBytes);
+  let hasMore = metadata.length > bounds.maxMessages;
+  let serializedBytes = 0;
+  let inspectedBytes = 0;
+  let lastEventSeq = cursor.lastEventSeq;
+  let lastMessagePosition = cursor.lastMessagePosition;
+  let requiredBytes: number | undefined;
+  const events: VisibleDeltaPage["events"] = [];
+  let index = 0;
+  while (index < scanned.length) {
+    const entry = scanned[index]!;
+    if (entry.skip_payload === 1) {
+      lastEventSeq = entry.event_seq;
+      lastMessagePosition = entry.message_position;
+      index += 1;
+      continue;
+    }
+    if (events.length === 0 && entry.serialized_bytes > bounds.maxBytes) {
+      hasMore = true;
+      requiredBytes = entry.serialized_bytes;
+      break;
+    }
+    const remainingReturn = bounds.maxBytes - serializedBytes;
+    if (
+      serializedBytes >= bounds.maxBytes ||
+      (events.length > 0 &&
+        (entry.serialized_bytes > remainingReturn || remainingReturn < bounds.maxBytes / 2)) ||
+      (inspectedBytes > 0 && inspectedBytes + entry.serialized_bytes > maxInspectedBytes)
+    ) {
+      hasMore = true;
+      break;
+    }
+    const batch: typeof scanned = [];
+    let batchBytes = 0;
+    const batchBudget = Math.min(remainingReturn, Math.max(1, maxInspectedBytes - inspectedBytes));
+    let endIndex = index;
+    while (endIndex < scanned.length) {
+      const candidate = scanned[endIndex]!;
+      if (candidate.skip_payload === 1) {
+        endIndex += 1;
+        continue;
+      }
+      if (candidate.serialized_bytes > remainingReturn) {
+        break;
+      }
+      if (batch.length > 0 && batchBytes + candidate.serialized_bytes > batchBudget) {
+        break;
+      }
+      batch.push(candidate);
+      batchBytes += candidate.serialized_bytes;
+      endIndex += 1;
+      if (batchBytes >= batchBudget) {
+        break;
+      }
+    }
+    const payloadRows = readVisibleDeltaPayloadRows(projection, {
+      positions: batch.map((item) => item.message_position),
+    });
+    const payloadByPosition = new Map(
+      payloadRows.map((row) => [row.message_position, row] as const),
+    );
+    let stopped = false;
+    for (let cursorIndex = index; cursorIndex < endIndex; cursorIndex += 1) {
+      const item = scanned[cursorIndex]!;
+      if (item.skip_payload === 1) {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      const payloadRow = payloadByPosition.get(item.message_position);
+      if (!payloadRow) {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      inspectedBytes += item.serialized_bytes;
+      const rawJson = readProjectionTranscriptPayload(projection, payloadRow, item.event_seq);
+      if (!mayContainTouchedFileTool(rawJson)) {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      const parsed = asOptionalObjectRecord(JSON.parse(rawJson));
+      const parsedMessage = asOptionalObjectRecord(parsed?.message);
+      if (!parsed || parsedMessage?.role !== "assistant") {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      if (serializedBytes + item.serialized_bytes > bounds.maxBytes) {
+        hasMore = true;
+        if (events.length === 0) {
+          requiredBytes = item.serialized_bytes;
+        }
+        stopped = true;
+        break;
+      }
+      serializedBytes += item.serialized_bytes;
+      lastEventSeq = item.event_seq;
+      lastMessagePosition = item.message_position;
+      events.push({
+        event: parsed,
+        eventSeq: item.event_seq,
+        parentId: payloadRow.parent_id,
+        seq: item.message_position + 1,
+      });
+    }
+    if (stopped) {
+      break;
+    }
+    index = endIndex;
+  }
+  return {
+    kind: "page",
+    cursor: encodeVisibleMessageCursor({ ...cursor, lastEventSeq, lastMessagePosition }),
+    events,
+    hasMore,
+    ...(requiredBytes !== undefined ? { requiredBytes } : {}),
+    serializedBytes,
+  };
+}
+
+function readVisibleDeltaMetadata(
+  projection: CurrentTranscriptProjection,
+  range: VisibleDeltaRange,
+  bounds: { endExclusive: number; maxMessages: number },
+) {
   return executeSqliteQuerySync(
     projection.database.db,
-    selectMessageMetadata(selection).limit(limit),
+    selectMessageMetadata(selectVisibleDeltaRangeRows(projection, range, bounds)),
   ).rows;
 }
 
-/** Reads selected message payloads with their active-path predecessor ids. */
-function readVisibleDeltaPayload(
+function readVisibleDeltaPayloadRows(
   projection: CurrentTranscriptProjection,
   selection: MessageRangeSelection,
-): VisibleDeltaPage["events"] {
+) {
+  const rows = selectMessageRows(projection.database, projection.resolved.sessionId, selection);
   return executeSqliteQuerySync(
     projection.database.db,
-    selectMessagePayload(
-      selectMessageRows(projection.database, projection.resolved.sessionId, selection),
-    )
+    selectMessagePayload(rows)
       .leftJoin("session_transcript_active_events as parent_active", (join) =>
         join
           .onRef("parent_active.session_id", "=", "active.session_id")
@@ -373,23 +534,28 @@ function readVisibleDeltaPayload(
           .onRef("parent_identity.seq", "=", "parent_active.event_seq"),
       )
       .select("parent_identity.event_id as parent_id"),
-  ).rows.map((row) => {
+  ).rows;
+}
+
+function readVisibleDeltaPayload(
+  projection: CurrentTranscriptProjection,
+  selection: MessageRangeSelection,
+): VisibleDeltaPage["events"] {
+  return readVisibleDeltaPayloadRows(projection, selection).map((row) => {
     const { event, eventSeq, seq } = parseActiveTranscriptMessageRow(row, projection);
     return { event, eventSeq, parentId: row.parent_id, seq };
   });
 }
 
-/** Reads a bounded active-path tail while preserving transcript line and byte caps. */
 export function readRecentSessionTranscriptMessageEvents(
   scope: SessionTranscriptReadScope,
-  options: { maxBytes: number; maxLines: number; maxMessages: number },
+  options: Parameters<typeof readRecentSessionTranscriptMessageEventsFromProjection>[1],
 ): SessionTranscriptMessageEventPage {
   return withCurrentProjectionSnapshot(scope, (projection) =>
     readRecentSessionTranscriptMessageEventsFromProjection(projection, options),
   );
 }
 
-/** Reads a message page from either end with index range predicates, never OFFSET scanning. */
 export function readSessionTranscriptMessageEventPage(
   scope: SessionTranscriptReadScope,
   options: {
@@ -422,7 +588,6 @@ export function readSessionTranscriptMessageEventPage(
   );
 }
 
-/** Reads a tail page whose materialized event payloads fit a hard byte budget. */
 export function readSessionTranscriptBoundedMessageTailPage(
   scope: SessionTranscriptReadScope,
   options: SessionTranscriptBoundedMessageTailOptions,

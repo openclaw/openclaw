@@ -62,8 +62,9 @@ export type SessionEntryListWorkerInput = {
     keySelection?: SessionEntryKeySelection;
     sessionId?: string;
     spawnedBy?: string;
+    activeSubagentCandidates?: number;
     promptCacheSince?: number;
-    restartRecovery?: true;
+    restartRecovery?: { sessionKeys: readonly string[] };
   };
   expectedIdentity?: DatabasePathIdentity;
   continuation?: CanonicalSessionReaderContinuation;
@@ -76,9 +77,7 @@ export type SessionEntryListWorkerResult = {
   source?: CapturedSessionEntryReadSource & { databaseIdentity: string };
   revision?: string;
   unchanged?: true;
-  /** Returned without row payloads for prompt-cache recovery. */
   promptCacheKeys?: string[];
-  /** Oldest cron run in the requested logical agent; null means no run rows. */
   nextCronRunUpdatedAt?: number | null;
   nextSessionKey?: string;
 };
@@ -102,7 +101,8 @@ export type SessionExactEntriesWorkerSelection =
         | "list"
         | "lifecycle"
         | "exact"
-        | "worktree";
+        | "worktree"
+        | "worktree-terminal";
     }
   | {
       sessionKeys?: never;
@@ -133,25 +133,19 @@ export type SessionExactEntriesWorkerRequest = (
       projection: "list";
     }
 ) & {
-  /** Validate current entry and conversation predicates in one reader snapshot. */
   sourceChecks?: SessionSourcePredicate[];
   manualCompact?: { sessionId: string; sources: SessionSourcePredicate[] };
   expectedIdentity?: SessionEntryListWorkerInput["expectedIdentity"];
-  /** Omitted retains the complete entry; an empty selection reads metadata only. */
   snapshotFields?: readonly SessionEntrySnapshotField[];
   env: NodeJS.ProcessEnv;
   lifecycleSessionKey?: string;
-  /** Reply initialization reads the current row's model parent in this same snapshot. */
   replyInitializationSessionKey?: string;
   includeMembers?: boolean;
   includeParticipantRecords?: boolean;
   includeAuthorization?: boolean;
-  /** Admission class only: the transport uses the reserved lane and never sends this field. */
   pointRead?: true;
-  /** Inspect authority facts without opening the original SQLite family. */
   preserveSourceArtifacts?: true;
   inspectionSourcePath?: string;
-  /** The enclosing inspection retains these private bytes through worker settlement. */
   inspectionSnapshot?: DatabasePathIdentity;
   replacementSelection?: SessionEntryReplacementSelection;
   creationLabel?: string;
@@ -159,12 +153,10 @@ export type SessionExactEntriesWorkerRequest = (
   continuation?: CanonicalSessionReaderContinuation;
   transcript?: Omit<SessionTranscriptAnchorSelection, "afterSeq" | "includeMessagesForRunId"> & {
     sessionKey: string;
-    /** Captured logical owner; the executor still selects the physical database. */
     agentId?: string;
   };
 };
 
-/** Bounded foreground facts read through an already admitted session executor. */
 export type SessionEntryCohortRequest = Pick<
   SessionExactEntriesWorkerRequest,
   | "snapshotFields"
@@ -180,7 +172,6 @@ export type SessionEntryCohortRequest = Pick<
   runtimeTarget?: Pick<SessionTranscriptRuntimeTarget, "agentId" | "sessionId" | "sessionKey">;
   includeColdMetadata?: boolean;
   expected?: {
-    /** Native incarnation returned by this cohort, independent of the host execution claim. */
     incarnation: string;
     sessions: readonly {
       sessionKey: string;
@@ -193,7 +184,6 @@ export type SessionEntryCohortRequest = Pick<
 export type SessionExactEntriesWorkerResult = {
   kind: "session-exact-entries";
   source?: SessionEntryListWorkerResult["source"];
-  /** Original copy source, distinct from the private reader's native databaseIdentity. */
   snapshotSource?: NonNullable<SessionEntryListWorkerResult["source"]>;
   entries: SessionEntrySummary[];
   lifecycleTimestamps: SessionLifecycleTimestamps;

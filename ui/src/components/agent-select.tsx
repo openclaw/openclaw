@@ -60,7 +60,6 @@ defineSolidBridge<AgentSelectProps>(
         return;
       }
       targetsQueued = true;
-      // One settled window requests one batch, even when many rows mount together.
       queueMicrotask(() => {
         targetsQueued = false;
         if (active) {
@@ -80,7 +79,6 @@ defineSolidBridge<AgentSelectProps>(
     const accessibleLabel = () => [label(), selected()?.badge].filter(Boolean).join(", ");
     const gateway = useAvatarGatewayContext();
     function Avatar(avatarProps: { option: AgentSelectOption }) {
-      // Each mounted row owns one lease; windowing never resolves the hidden roster.
       const loader = createIdentityAvatars();
       onSettled(() => loader.connect());
       const source = projectOwner(loader, (owner) => owner);
@@ -121,9 +119,6 @@ defineSolidBridge<AgentSelectProps>(
             .filter(Boolean)
             .join(", ")}
         >
-          <span class="oc-menu-item__check" aria-hidden="true">
-            {isSelected() ? "✓" : ""}
-          </span>
           <span class="oc-menu-item__icon">
             <Avatar option={row.option()} />
           </span>
@@ -159,8 +154,12 @@ defineSolidBridge<AgentSelectProps>(
           <MenuHeading label={props.menuLabel} />
         </Show>
       ),
-      trigger: (attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>) => (
+      trigger: (
+        attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>,
+        triggerRef: (element: HTMLButtonElement) => void,
+      ) => (
         <button
+          ref={triggerRef}
           {...(props.triggerAttrs?.(attributes()) ?? attributes())}
           class="agent-select__trigger"
           aria-label={
@@ -203,7 +202,6 @@ defineSolidBridge<AgentSelectProps>(
             },
             searchable: true,
             phoneSheet: true,
-            // Agent menus have a fixed width; no offscreen sizing rows are needed.
             windowed: () => "",
             showOptionTooltips: false,
             get interactionRef() {

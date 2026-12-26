@@ -11,7 +11,6 @@ vi.mock("../../../pairing/pairing-store.js", () => ({
   readChannelAllowFromStore: readChannelAllowFromStoreMock,
 }));
 
-// Mirror declared capabilities without loading bundled plugins for every repair.
 vi.mock("../channel-capabilities.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../channel-capabilities.js")>();
   return {
@@ -29,6 +28,17 @@ describe("doctor allowlist-policy repair", () => {
   beforeEach(() => {
     readChannelAllowFromStoreMock.mockReset();
   });
+
+  it.each(["@alice:example.org,@eve:example.org", " "])(
+    "does not replace text %j",
+    async (text) => {
+      readChannelAllowFromStoreMock.mockResolvedValue(["@bob:example.org"]);
+      const dm = { policy: "allowlist", allowFrom: text };
+      const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
+
+      expect(await maybeRepairAllowlistPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+    },
+  );
 
   it.each([
     ["inherited policy", [], {}, true],

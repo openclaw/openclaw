@@ -21,6 +21,10 @@ import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry-replace
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { planSessionLifecycleArtifactCleanup } from "./session-accessor.sqlite-lifecycle-artifacts.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  deleteDetachedSessionStateUnitInTransaction,
+  detachDeletedSessionStateInTransaction,
+} from "./session-deleted-state.kernel.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", () => {
   useMixedAgentPair("postgres", "postgres");
@@ -36,7 +40,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", 
       runOpenClawAgentWriteTransaction((writer) => {
         for (const id of ["marked", "fresh", "unrelated"]) {
           const sessionKey = `agent:main:${id}`;
-          // Public rollover retains lineage; seed genuinely unreferenced history.
           writeSessionEntry(writer, sessionKey, { sessionId: id, updatedAt: old });
           appendTranscriptEventsInTransaction(writer, { ...options, sessionKey, sessionId: id }, [
             {
@@ -70,7 +73,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", 
       const markerSql = markerReads.mock.calls
         .map(([, query]) => query.compile().sql)
         .find((sql) => sql.includes('group by "session_id"'));
-      // The PostgreSQL bridge buffers a statement's rows; payloads must stay in SQL.
       expect(markerSql).toMatch(/^select distinct "session_id" from "transcript_events"/);
       expect(markerSql).toContain("and strpos(");
     } finally {
@@ -96,13 +98,62 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", 
       ),
     ).toEqual([{ session_id: "fresh" }, { session_id: "unrelated" }]);
   });
+
+  it("removes a deleted chat's history in steps without touching another chat", () => {
+    const options = { agentId: "main", env: process.env };
+    const eventCounts = () =>
+      admit(() =>
+        openOpenClawAgentDatabase(options)
+          .db.prepare(
+            "SELECT session_id, COUNT(*) AS count FROM transcript_events WHERE session_id IN ('parked', 'kept') GROUP BY session_id ORDER BY session_id",
+          )
+          .all()
+          .map((row) => [row.session_id, Number(row.count)]),
+      );
+    admit(() =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        for (const id of ["parked", "kept"]) {
+          const sessionKey = `agent:main:${id}`;
+          writeSessionEntry(writer, sessionKey, { sessionId: id, updatedAt: 1 });
+          appendTranscriptEventsInTransaction(
+            writer,
+            { ...options, sessionKey, sessionId: id },
+            Array.from({ length: 5 }, (_, index) => ({
+              type: "metadata",
+              timestamp: new Date(index).toISOString(),
+            })),
+          );
+        }
+        detachDeletedSessionStateInTransaction(writer, "parked");
+      }, options),
+    );
+    const step = () =>
+      admit(() =>
+        runOpenClawAgentWriteTransaction(
+          (writer) => deleteDetachedSessionStateUnitInTransaction(writer, { maxRows: 2 }),
+          options,
+        ),
+      );
+
+    expect(step()).toEqual({ rows: 2, hasMore: true });
+    expect(eventCounts()).toEqual([
+      ["kept", 5],
+      ["parked", 3],
+    ]);
+    let steps = 1;
+    while (step().hasMore) {
+      steps += 1;
+      expect(steps).toBeLessThan(10);
+    }
+    expect(eventCounts()).toEqual([["kept", 5]]);
+    expect(step()).toEqual({ rows: 0, hasMore: false });
+  });
 });
 
 for (const engine of ["sqlite", "postgres"] as const) {
   describe.skipIf(engine === "postgres" && !mixedAgentConnection)(
     `${engine} canonical session-key artifact repair`,
     () => {
-      // Doctor owns offline, one-shot SQL admission. Runtime replacements still use their worker.
       beforeAll(() => installDatabaseProcessRole("cli-oneshot"));
       const pair = useMixedAgentPair("sqlite", engine);
 

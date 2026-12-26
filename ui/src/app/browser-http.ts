@@ -7,9 +7,6 @@ import {
 } from "../../../src/gateway/http-authorization-contract.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { t } from "../i18n/index.ts";
-import { registerConnectionRecoveryEnglish } from "../i18n/locales/en-connection-recovery.ts";
-
-registerConnectionRecoveryEnglish();
 
 type HttpAuthorization = {
   root: URL;
@@ -17,7 +14,6 @@ type HttpAuthorization = {
 };
 let httpAuthorization: HttpAuthorization | undefined;
 
-/** The authenticated connection owns transport selection; unknown permits safe read recovery. */
 export function bindBrowserHttpAuthorization(
   root: URL,
   readCapability: () => boolean | null | undefined,
@@ -38,8 +34,6 @@ function dedicatedAuthorization(init: RequestInit): RequestInit {
     headers.delete("Authorization");
     headers.set(GATEWAY_HTTP_AUTHORIZATION_HEADER, credential);
   }
-  // Fetch strips Authorization across origins, but preserves custom headers.
-  // A proxy sign-in redirect must not carry the Gateway credential with it.
   return { ...init, headers, redirect: "error" };
 }
 
@@ -57,7 +51,6 @@ function requiresBasicAuthorization(response: Response): boolean {
   );
 }
 
-/** Only this response can establish that a mutation was refused before dispatch. */
 export function rejectedGatewayHttpAuthorization(response: Response): boolean {
   return (
     response.status === 401 &&
@@ -86,8 +79,6 @@ async function fetchWithGatewayHttpAuthorization(
     return fetch(url, init);
   }
   const readOnly = !init.method || /^(GET|HEAD)$/i.test(init.method);
-  // A read before hello may try the separate header safely. This avoids a
-  // Safari Basic-login loop while the connection's capability is still unknown.
   const dedicated = capability === true || (readOnly && capability === null);
   init.signal?.throwIfAborted();
   const response = await fetch(url, dedicated ? dedicatedAuthorization(init) : init);
@@ -99,7 +90,6 @@ async function fetchWithGatewayHttpAuthorization(
     if (httpAuthorization !== owner) {
       return response;
     }
-    // This is the actual resource read, never a qualification request or cache.
     const alternate = await fetch(url, init);
     void response.body?.cancel().catch(() => undefined);
     return alternate;
@@ -115,7 +105,6 @@ async function fetchWithGatewayHttpAuthorization(
   return response;
 }
 
-// `null` is a refused Gateway reconnect rather than one failed resource.
 let browserAuth:
   | {
       reportFailure: (url: string | null) => void;
@@ -134,7 +123,6 @@ export function bindBrowserHttpFailures(
   };
 }
 
-/** The active classification only; reading this never starts an HTTP request. */
 export function getPendingBrowserAuthCheck(): Promise<void> | undefined {
   return browserAuth?.pendingCheck?.();
 }
@@ -151,11 +139,9 @@ export function subscribeBrowserAuthRestored(listener: () => void): () => void {
 }
 
 export function notifyBrowserAuthRestored(): void {
-  // A retry can replace its resource subscription during notification.
   restoredListeners.publish();
 }
 
-/** Preserve each caller's response, cancellation, and retry policy. */
 export async function fetchControlUiResource(
   url: string,
   init?: RequestInit,
@@ -168,7 +154,6 @@ export async function fetchControlUiResource(
   };
   try {
     const response = await fetchWithGatewayHttpAuthorization(url, init);
-    // The credential-recovery owner reports only its final rejected response.
     if (response.status === 401 && reportAuthFailure) {
       reportFailure();
     }

@@ -1,6 +1,7 @@
 import { isMainThread } from "node:worker_threads";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { removeSpillFiles } from "../../agents/sessions/tools/private-temp-file.js";
+import { getSqliteDatabaseAdmissionSourceForPath } from "../../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -11,6 +12,7 @@ import {
   MODEL_SELECTION_LOCK_REMOVAL_MESSAGE,
   resolveAgentHarnessSessionStoreEntryError,
 } from "../../sessions/agent-harness-session-key.js";
+import { runWithSessionControllerCleanup } from "../../sessions/session-controller.cleanup-context.js";
 import { collectSessionControllerTargets } from "../../sessions/session-controller.lifecycle.js";
 import { emitSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import { retainAgentDatabase } from "../../state/openclaw-agent-db-borrower.js";
@@ -24,12 +26,14 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
+  type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import {
   captureOpenClawAgentDatabaseExecution,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
+import { trajectoryLogQueue } from "../../trajectory/runtime-log.js";
 import type { ResetSessionEntryLifecycleMutation } from "./session-accessor.lifecycle-types.js";
 import {
   deleteMemorySessionEntryLifecycle,
@@ -50,7 +54,10 @@ import {
   runSqliteSessionDeletionTransaction as runOpenClawAgentWriteTransaction,
   withSqliteSessionDeletions,
 } from "./session-accessor.sqlite-deletion.js";
-import { readLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-store.js";
+import {
+  normalizeLifecycleTarget,
+  readLifecycleTargetSnapshot,
+} from "./session-accessor.sqlite-entry-store.js";
 import { emitArchivedTranscriptUpdates } from "./session-accessor.sqlite-events.js";
 import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
@@ -69,12 +76,15 @@ import {
   captureLifecycleDatabaseScope,
   withPreparedSqliteScope,
   resolveSqliteAgentId,
+  resolveSqliteSessionKey,
   resolveSqliteStoreScope,
   resolveSqliteTranscriptArchiveDirectory,
   runExclusiveSqliteSessionWrite,
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
+import { finishDeletedSessionState } from "./session-deleted-state.js";
+import { exceedsInlineSessionStateDeletion } from "./session-deleted-state.kernel.js";
 import { deleteSessionEntryInWorker } from "./session-entry-deletion.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
@@ -83,10 +93,28 @@ import { resetSessionEntryInWorker } from "./session-reset.js";
 import { applySessionResetInDatabase } from "./session-reset.kernel.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-// Single-target lifecycle owner: reset, guarded delete, and trusted rollback.
-
 function collectControllerIdentities(storePath: string): string[] {
   return [...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? [])];
+}
+
+type DetachedSessionStates = {
+  databaseOptions: OpenClawAgentDatabaseOptions;
+  sessionIds: Set<string>;
+  background?: boolean;
+  failed?: true;
+};
+
+async function finishDetachedSessionStates(detached: DetachedSessionStates): Promise<void> {
+  for (const sessionId of detached.sessionIds) {
+    await finishDeletedSessionState(detached.databaseOptions, { sessionId }).catch(
+      (error: unknown) => {
+        detached.failed = true;
+        createSubsystemLogger("session-sqlite").warn(
+          `deleted session cleanup stopped early; it finishes after the next restart: ${String(error)}`,
+        );
+      },
+    );
+  }
 }
 
 async function withCommittedHistoryMaintenance<T>(
@@ -95,7 +123,7 @@ async function withCommittedHistoryMaintenance<T>(
     recordCommit: (database: OpenClawAgentDatabase) => void,
     markCommitted: () => void,
   ) => Promise<T>,
-  options: { scheduleNext?: boolean } = {},
+  options: { scheduleNext?: boolean; detached?: DetachedSessionStates } = {},
 ): Promise<T> {
   let committed = false;
   try {
@@ -110,10 +138,22 @@ async function withCommittedHistoryMaintenance<T>(
       },
     );
   } finally {
-    // A partial commit still needs maintenance, but only after archive publication and
-    // lifecycle-owner cleanup finish. Rejected preparation or rollback creates no pressure.
-    if (committed && options.scheduleNext !== false) {
-      kickSessionHistoryDiskBudgetMaintenance({ agentId, env, storePath, force: true });
+    const finish = async () => {
+      if (options.detached) {
+        await finishDetachedSessionStates(options.detached);
+      }
+      if (committed && options.scheduleNext !== false) {
+        kickSessionHistoryDiskBudgetMaintenance({ agentId, env, storePath, force: true });
+      }
+    };
+    if (options.detached?.background && options.detached.sessionIds.size > 0) {
+      void runWithSessionControllerCleanup(finish).catch((error: unknown) =>
+        createSubsystemLogger("session-sqlite").warn(
+          `background history cleanup failed: ${String(error)}`,
+        ),
+      );
+    } else {
+      await finish();
     }
   }
 }
@@ -128,7 +168,6 @@ export async function resetSessionEntryLifecycle(
     if (!agentId) {
       throw new Error("Local workspace handoff requires its original agent before reset");
     }
-    // Reset must not erase the only durable receipt of an interrupted history cut.
     await prepareMessageCutLocalWorkspace({ ...scope, agentId }, current, () =>
       params.commitGuard?.(),
     );
@@ -206,8 +245,6 @@ async function resetSessionEntryLifecycleForMaintenance(
               });
               mutation.nextEntry = structuredClone(committedEntry);
               recordCommit(transactionDb);
-              // Reset only advances the live entry and route. Historical rows stay searchable;
-              // disk-budget cleanup owns durable extraction before reclaiming them.
               return readOpenClawAgentDatabaseIdentity(transactionDb).identity;
             },
             toDatabaseOptions(resolved),
@@ -268,20 +305,35 @@ async function deleteSqliteSessionEntryLifecycleInternal(
 ): Promise<DeleteSessionEntryLifecycleResult> {
   const agentId = params.agentId ?? parseAgentSessionKey(params.target.canonicalKey)?.agentId;
   const target = { agentId, env: params.env, sessionKey: "", storePath: params.storePath };
-  return withPreparedSqliteScope(target, (prepared) => {
+  return withPreparedSqliteScope(target, async (prepared) => {
     const resolved = captureLifecycleDatabaseScope(prepared);
-    return withCommittedHistoryMaintenance(
+    const detached: DetachedSessionStates = {
+      databaseOptions: toDatabaseOptions(resolved),
+      sessionIds: new Set(),
+      background: params.finishHistoryInBackground,
+    };
+    const result = await withCommittedHistoryMaintenance(
       { ...params, env: resolved.env },
-      async (recordCommit, markCommitted) =>
-        deleteSqliteSessionEntryLifecycleLocked(
-          resolved,
-          params,
-          allowLockedEntryRemoval,
-          expectedPluginOwnerId,
-          recordCommit,
-          markCommitted,
-        ),
+      (recordCommit, markCommitted) => {
+        const remove = () =>
+          deleteSqliteSessionEntryLifecycleLocked(
+            resolved,
+            params,
+            allowLockedEntryRemoval,
+            expectedPluginOwnerId,
+            recordCommit,
+            markCommitted,
+            detached.sessionIds,
+          );
+        if (!params.archiveTranscript) {
+          return remove();
+        }
+        const source = getSqliteDatabaseAdmissionSourceForPath(resolved.path);
+        return trajectoryLogQueue.enqueue(source?.canonicalPath ?? resolved.path, remove);
+      },
+      { detached },
     );
+    return detached.failed ? { ...result, historyPending: true as const } : result;
   });
 }
 
@@ -289,12 +341,21 @@ const DELETE_EXPECTED_ENTRY_MISMATCH = Symbol("delete-expected-entry-mismatch");
 
 async function deleteSqliteSessionEntryLifecycleLocked(
   requestedScope: ReturnType<typeof resolveSqliteStoreScope>,
-  params: DeleteSessionEntryLifecycleParams,
+  input: DeleteSessionEntryLifecycleParams,
   allowLockedEntryRemoval: boolean,
   expectedPluginOwnerId: string | undefined,
   recordCommit: (database: OpenClawAgentDatabase) => void,
   markCommitted: () => void,
+  detachedSessionIds: Set<string>,
 ): Promise<DeleteSessionEntryLifecycleResult> {
+  // Lookup, reference checks and removal must agree on the exact key. Qualify
+  // a lone request only after choosing the store. Explicit aliases stay distinct.
+  const target = normalizeLifecycleTarget(input.target);
+  if (target.storeKeys.length === 1) {
+    target.canonicalKey = resolveSqliteSessionKey(target.canonicalKey, requestedScope.agentId);
+    target.storeKeys[0] = target.canonicalKey;
+  }
+  const params = { ...input, target };
   const requestedDatabaseOptions = toDatabaseOptions(requestedScope);
   const useWorker =
     isMainThread &&
@@ -311,7 +372,6 @@ async function deleteSqliteSessionEntryLifecycleLocked(
           nativeLocation: openedIdentity.filename,
         }
       : undefined;
-  // An opened alias already selected its native owner; later retargeting cannot redirect this deletion.
   const preparedScope = expectedIdentity
     ? { ...requestedScope, path: expectedIdentity.nativeLocation }
     : requestedScope;
@@ -329,19 +389,17 @@ async function deleteSqliteSessionEntryLifecycleLocked(
     execution?.assertCurrent();
     params.commitGuard?.(operation);
   };
-  // Exact metadata removals already carry their expected row. The deletion
-  // transaction compares it once; transcript reclamation still needs planning.
   const metadataTarget =
     execution &&
     !params.archiveTranscript &&
     !params.deleteTranscriptWithoutArchive &&
+    !params.reclaimColdWithoutArchive &&
     !allowLockedEntryRemoval &&
     !expectedPluginOwnerId &&
     params.expectedEntry &&
     params.expectedEntry.modelSelectionLocked !== true &&
-    params.target.storeKeys.length === 1 &&
-    params.target.storeKeys[0] === params.target.canonicalKey
-      ? [{ sessionKey: params.target.canonicalKey, entry: params.expectedEntry }]
+    target.storeKeys.length === 1
+      ? [{ sessionKey: target.canonicalKey, entry: params.expectedEntry }]
       : undefined;
   try {
     const {
@@ -395,7 +453,6 @@ async function deleteSqliteSessionEntryLifecycleLocked(
       if (!native) {
         throw new Error("Session deletion planning lost its admitted database identity");
       }
-      // Planning already admitted this owner; archive requests must share its physical spelling.
       resolved = { ...preparedScope, path: native.nativeLocation };
     }
     const databaseOptions = toDatabaseOptions(resolved);
@@ -496,10 +553,10 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             }
             if (archivedGeneration.deleted) {
               markCommitted();
+              if (exceedsInlineSessionStateDeletion(plan.snapshot)) {
+                detachedSessionIds.add(sessionId);
+              }
             }
-            // Publish each committed generation immediately: a later archive or
-            // transaction failure aborts the deletion, and observers must still see
-            // the removals that already happened (retry completes the remainder).
             const publishedGeneration = await publishSessionStateArchives(
               resolved,
               archivedGeneration.archivedTranscripts,
@@ -508,30 +565,31 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             historicalArchivedTranscripts.push(...publishedGeneration);
           }
 
-          // Archive materialization is the expensive phase. It must run between short
-          // writer-lane sections so unrelated writes to this store can keep progressing.
           let committedDatabaseIdentity: string | symbol | undefined;
           const result = await runExclusiveSqliteSessionReclamation(async () => {
             const materializedPlans = await materializeSessionStateDeletePlans(prepared.entryPlans);
             const diagnostics: SqliteSessionReclamationDiagnostics = {};
-            // The reclamation transaction rereads the exact target immediately before mutation.
             const reclamationPlan: SqliteSessionReclamationPlan = {
               databaseOptions: resolveSessionReclamationDatabaseOptions(databaseOptions),
               deleteParams: prepareReclamationDeleteParams(params),
               kind: "entry",
               materializedPlans,
               preparedTargetSnapshot: prepared.targetSnapshot,
+              ...("purgeOwnedGenerationIds" in prepared && {
+                purgeOwnedGenerationIds: prepared.purgeOwnedGenerationIds,
+              }),
             };
             const onWorkerResult = (_result: unknown, databaseIdentity: string | symbol) => {
               committedDatabaseIdentity = databaseIdentity;
             };
-            // Empty state needs no reclamation connection; the writer still validates its snapshots.
             const reclaimed =
               execution &&
+              !params.reclaimColdWithoutArchive &&
               materializedPlans.every(
                 ({ snapshot }) =>
                   snapshot.lastSeq === null &&
                   snapshot.trajectoryLastSeq === null &&
+                  snapshot.trajectoryLogRevision === undefined &&
                   snapshot.acpParentStreamEventCount === 0,
               )
                 ? await deleteSessionEntryInWorker(
@@ -555,10 +613,14 @@ async function deleteSqliteSessionEntryLifecycleLocked(
           });
           if (result.deleted) {
             markCommitted();
+            for (const plan of prepared.entryPlans) {
+              if (exceedsInlineSessionStateDeletion(plan.snapshot)) {
+                detachedSessionIds.add(plan.sessionId);
+              }
+            }
             if (committedDatabaseIdentity === undefined) {
               throw new Error("Committed session deletion omitted its database identity");
             }
-            // The deletion is committed; observers must invalidate even if receipt cleanup fails.
             publishCommittedSessionEntryRemoval(
               resolved.agentId,
               committedDatabaseIdentity,
@@ -572,31 +634,19 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             result.archivedTranscripts,
           );
           emitArchivedTranscriptUpdates(result.archivedTranscripts);
-          // Historical generations were emitted per commit above; merge them into
-          // the result after the final emit so callers still see every archive.
           result.archivedTranscripts.push(...historicalArchivedTranscripts);
           return result;
         },
         {
           additionalIdentities: prepared.admissionSessionIds,
           receiptsOnCommit: {
-            generations: [
-              ...new Set([
-                params.target.canonicalKey,
-                ...params.target.storeKeys,
-                ...prepared.targetSnapshot.map((row) => row.sessionKey),
-              ]),
-            ].map((sessionKey) => {
-              const entry =
-                prepared.targetSnapshot.find((row) => row.sessionKey === sessionKey)?.entry ??
-                prepared.current.entry;
-              return {
-                agentId: resolved.agentId,
-                sessionKey,
-                sessionId: entry.sessionId,
-                lifecycleRevision: entry.lifecycleRevision ?? null,
-              };
-            }),
+            // Lookup rejects multiple live rows. Every alias names the same generation.
+            generations: target.storeKeys.map((sessionKey) => ({
+              agentId: resolved.agentId,
+              sessionKey,
+              sessionId: prepared.current.entry.sessionId,
+              lifecycleRevision: prepared.current.entry.lifecycleRevision ?? null,
+            })),
           },
         },
       );
@@ -606,7 +656,17 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   }
 }
 
-/** Finish only committed deletion archive exports; this cannot remove a live entry. */
+export async function finishInterruptedSessionPurges(
+  target: { agentId: string; storePath: string },
+  assertCurrent: () => void,
+): Promise<void> {
+  await withPreparedSqliteScope({ ...target, sessionKey: "" }, (prepared) =>
+    finishDeletedSessionState(toDatabaseOptions(captureLifecycleDatabaseScope(prepared)), {
+      assertCurrent,
+    }),
+  );
+}
+
 export async function recoverSessionDeletionArchives(
   target: { agentId: string; storePath: string; canonicalKey: string; storeKeys: string[] },
   assertCurrent: () => void,
@@ -628,13 +688,6 @@ export async function deleteSessionEntryLifecycle(
   );
 }
 
-/**
- * Full tool outputs belong to a transcript: each transcript this deletion archived (removed),
- * current or historical, takes its folder with it. A transcript another row still references
- * (a cron continuation shares its session id with the stable row) is not archived, so its files
- * stay. Deletions that remove a transcript without archiving it leave the files to the OS temp
- * cleanup.
- */
 async function removeDeletedSessionSpillFiles(
   params: DeleteSessionEntryLifecycleParams,
   result: DeleteSessionEntryLifecycleResult,
@@ -655,13 +708,10 @@ async function removeDeletedSessionSpillFiles(
   return result;
 }
 
-/** Disk-budget owner: delete one exact archived row without recursively scheduling another pass. */
 export async function deleteDiskBudgetSessionEntryLifecycle(
   params: DeleteSessionEntryLifecycleParams,
   resolved: ResolvedSqliteScope,
 ): Promise<DeleteSessionEntryLifecycleResult> {
-  // A shared store lends its physical owner, not the victim's logical identity.
-  // Validate against captured ownership so a custom selector cannot retarget cleanup.
   const targetScope = captureLifecycleDatabaseScope({
     ...resolved,
     agentId: resolveSqliteAgentId({
@@ -670,25 +720,30 @@ export async function deleteDiskBudgetSessionEntryLifecycle(
       storeShared: resolved.databaseAgentId !== undefined,
     }),
   });
-  return await removeDeletedSessionSpillFiles(
+  const detached: DetachedSessionStates = {
+    databaseOptions: toDatabaseOptions(targetScope),
+    sessionIds: new Set(),
+  };
+  const result = await removeDeletedSessionSpillFiles(
     params,
     await withCommittedHistoryMaintenance(
       { ...params, env: targetScope.env },
-      async (recordCommit, markCommitted) =>
-        await deleteSqliteSessionEntryLifecycleLocked(
+      (recordCommit, markCommitted) =>
+        deleteSqliteSessionEntryLifecycleLocked(
           targetScope,
           params,
           false,
           undefined,
           recordCommit,
           markCommitted,
+          detached.sessionIds,
         ),
-      { scheduleNext: false },
+      { scheduleNext: false, detached },
     ),
   );
+  return detached.failed ? { ...result, historyPending: true } : result;
 }
 
-/** Rolls back one exact locked row created by failed trusted harness initialization. */
 export async function rollbackAgentHarnessSessionEntryLifecycle(
   params: DeleteSessionEntryLifecycleParams & { expectedEntry: SessionEntry },
 ): Promise<DeleteSessionEntryLifecycleResult> {
@@ -712,7 +767,6 @@ export async function rollbackAgentHarnessSessionEntryLifecycle(
   );
 }
 
-/** Rolls back one exact locked CLI row created by a failed plugin initializer. */
 export async function rollbackPluginOwnedSessionEntryLifecycle(
   params: DeleteSessionEntryLifecycleParams & {
     expectedEntry: SessionEntry;

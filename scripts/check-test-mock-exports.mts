@@ -11,6 +11,8 @@ import {
   loadRatchetSnapshot,
   loadRatchetSources,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   reportRatchetFailures,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -116,7 +118,6 @@ function currentFactories(root: string, staged: boolean, ref?: string) {
   using parser = createNativeTypeScriptParser({ cwd: root });
   const entries = new Set<string>();
   const locations = new Map<string, string>();
-  // Release syntax trees between batches; CI ratchets run with a 2 GiB Node heap.
   const batchSize = 32;
   for (let offset = 0; offset < candidates.length; offset += batchSize) {
     const batch = candidates.slice(offset, offset + batchSize);
@@ -169,8 +170,6 @@ function check(root: string, input: { argv: string[] } | { frozenSha: string }) 
     if (frozenSha && reference === null) {
       throw new Error(`Missing ${BASELINE} in frozen candidate ${frozenSha}`);
     }
-    // Bootstrap and old branch bases derive existing debt from that revision's
-    // sources; a missing ledger never authorizes new factories or allowances.
     const allowed = reference ?? currentFactories(root, false, base).entries;
     const current = currentFactories(root, args.staged, frozenSha);
     const write = (entries: Set<string>) =>
@@ -199,15 +198,22 @@ function check(root: string, input: { argv: string[] } | { frozenSha: string }) 
       : loadRatchetSnapshot(root, BASELINE, args.staged, parseBaseline);
     const delta = compareRatchetSets(current.entries, baseline);
     const expanded = compareRatchetSets(baseline, allowed).added;
+    const findings = [
+      {
+        title: "First-party mock factories must preserve real exports or explain isolation:",
+        entries: delta.added.map((entry) => current.locations.get(entry)!),
+      },
+      { title: "The mock factory baseline may only shrink:", entries: expanded },
+    ];
+    if (!frozenSha && reportsMainRatchets(args)) {
+      reportRatchetWarnings(BASELINE, [
+        ...findings,
+        { title: "Unused mock allowances", entries: delta.removed },
+      ]);
+    }
     if (
       reportRatchetFailures(
-        [
-          {
-            title: "First-party mock factories must preserve real exports or explain isolation:",
-            entries: delta.added.map((entry) => current.locations.get(entry)!),
-          },
-          { title: "The mock factory baseline may only shrink:", entries: expanded },
-        ],
+        findings,
         "Spread the real module via importOriginal/vi.importActual, or place // mock-isolation: reason immediately above the mock call when real state must stay isolated.",
       )
     ) {
@@ -239,7 +245,6 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
   return check(root, { argv });
 }
 
-/** Run the exact-candidate guard from trusted tooling without a candidate checkout. */
 export function checkFrozenMockExports(root: string, frozenSha: string) {
   return check(root, { frozenSha });
 }

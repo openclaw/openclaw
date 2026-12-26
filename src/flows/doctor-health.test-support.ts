@@ -61,7 +61,6 @@ const mocks = vi.hoisted(() => {
     lint: vi.fn<(typeof import("../commands/doctor-lint.js"))["runDoctorLintCli"]>(),
     config: vi.fn<() => OpenClawConfig>(),
     runContributions: vi.fn<(ctx: DoctorHealthFlowContext) => Promise<void>>(),
-    // The contribution list owner has its own tests; this keeps its after-restart order.
     runAfterRestart: vi.fn(async (ctx: DoctorHealthFlowContext) => {
       const deferred = ctx.afterRestartContributions ?? [];
       ctx.afterRestartContributions = undefined;
@@ -83,7 +82,6 @@ const mocks = vi.hoisted(() => {
     taskDefinitelyStopped: vi.fn(() => true),
     startupFallbackRuntime: vi.fn<() => Promise<{ status: string } | null>>(async () => null),
   };
-  // Registration runs before imports, like vi.mock; partials retain every other export.
   const partials = {
     "../commands/doctor-platform-notes.js": {
       noteStartupOptimizationHints: () => undefined,
@@ -130,7 +128,6 @@ const mocks = vi.hoisted(() => {
       noteStalePluginRuntimeSymlinks: async () => undefined,
       removeStalePluginRuntimeSymlinks: async () => ({ changes: [], warnings: [] }),
     },
-    // Keep config preparation outside service-lifecycle fixtures.
     "../commands/doctor-config-flow.js": {
       loadAndMaybeMigrateDoctorConfig: async () => ({
         cfg: handles.config(),
@@ -198,7 +195,6 @@ vi.mock("../infra/restart-stale-pids.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/restart-stale-pids.js")>();
   return {
     ...actual,
-    // Synthetic Gateway PIDs must not collide with the test worker's real ancestors.
     inspectSelfAndAncestorPidsSync: (
       ...args: Parameters<typeof actual.inspectSelfAndAncestorPidsSync>
     ) =>
@@ -212,7 +208,6 @@ vi.mock("../daemon/service-process-membership.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../daemon/service-process-membership.js")>();
   return {
     ...actual,
-    // Doctor is outside the fixture's native service.
     inspectServiceProcessMembershipSync: (
       ...args: Parameters<typeof actual.inspectServiceProcessMembershipSync>
     ) =>
@@ -242,7 +237,6 @@ vi.mock("../config/paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../config/paths.js")>();
   return {
     ...actual,
-    // Runtime-only cases retain the real install-identity policy.
     isDefaultInstallIdentity: (env: NodeJS.ProcessEnv) =>
       mocks.emulateNativeInstall || actual.isDefaultInstallIdentity(env),
   };
@@ -258,7 +252,6 @@ vi.mock("../cli/update-cli/update-command-service-maintenance.js", async (import
     maybeStopManagedServiceBeforeMutableUpdate: async (
       params: Parameters<typeof actual.maybeStopManagedServiceBeforeMutableUpdate>[0],
     ) => {
-      // Keep the host's filesystem case semantics outside native-manager operations.
       const platform = mocks.servicePlatform
         ? vi.spyOn(process, "platform", "get").mockReturnValue(mocks.servicePlatform)
         : undefined;
@@ -376,7 +369,6 @@ export function registerDoctorConfigReceiptTests(
           return;
         }
         const io = createConfigIO({ env: state.env, pluginValidation: "skip" });
-        // Preflight and final repair can both write. Only the last payload belongs in the receipt.
         for (const port of [19101, 19102, 19103]) {
           const written = await io.writeConfigFile({ gateway: { mode: "local", port } });
           expectedHash = written.persistedHash;

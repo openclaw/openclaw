@@ -1,8 +1,23 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
+import {
+  createClaudeMcpCliBackend,
+  testing as cliBackendsTesting,
+} from "../agents/cli-backends.test-support.js";
+import { createCliRunnerPrepareFixture } from "../agents/cli-runner.test-helpers.js";
+import { prepareCliRunContext } from "../agents/cli-runner/prepare.js";
+import {
+  resetCliRunnerPrepareTestDeps,
+  setCliRunnerPrepareTestDeps,
+} from "../agents/cli-runner/prepare.test-support.js";
+import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
+import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as grants from "./mcp-grant-store.js";
 import { closeMcpLoopbackServer } from "./mcp-http.js";
@@ -78,7 +93,6 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
           requests.push(pending);
           return pending;
         };
-        // Compaction grants list the session's tools for prefix parity but run none of them.
         const compaction = grants.mintMcpLoopbackClientGrant({
           context: { sessionKey: "agent:main:main", senderIsOwner: true, toolExecutionAllow: [] },
           runtimeOwnerToken: runtime.ownerToken,
@@ -92,7 +106,6 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
         expect((await request(compactionGrant, "message")).result?.isError).toBe(true);
         expect(mocks.message).not.toHaveBeenCalled();
         expect(mocks.beforeTool).not.toHaveBeenCalled();
-        // A session fork's grant also lists every session tool, and runs only the fork's own.
         const fork = grants.mintMcpLoopbackClientGrant({
           context: {
             sessionKey: "agent:main:main",
@@ -154,3 +167,79 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
     );
   });
 });
+
+it.for([false, true])(
+  "admits web research from prepared native WebSearch only after policy filtering (denied: %s)",
+  async (denied, { signal }) => {
+    const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+      buildAnthropicCliBackend: () => CliBackendPlugin;
+    }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+    const nativeBackend = buildAnthropicCliBackend();
+    cliBackendsTesting.setDepsForTest({
+      resolvePluginSetupCliBackend: () => undefined,
+      resolveRuntimeCliBackends: () => [
+        {
+          ...createClaudeMcpCliBackend(),
+          projectNativeToolAuthority: nativeBackend.projectNativeToolAuthority,
+          resolveManagedNativeTools: nativeBackend.resolveManagedNativeTools,
+        },
+      ],
+    });
+    mcp.setMinimalCliPrepareDeps(setCliRunnerPrepareTestDeps);
+    const fixture = createCliRunnerPrepareFixture((params) => {
+      setRuntimeConfigSnapshot(params.config ?? {});
+      return prepareCliRunContext({ skillsSnapshot: { prompt: "", skills: [] }, ...params });
+    });
+    let context: PreparedCliRunContext | undefined;
+    let caller: ReturnType<typeof getGatewayToolCallerIdentity>;
+    mocks.message.mockImplementationOnce(async () => {
+      caller = getGatewayToolCallerIdentity();
+      return { content: [{ type: "text", text: "caller captured" }] };
+    });
+    try {
+      await mcp.startLoopbackServerForTest();
+      const { sessionTarget } = fixture.session;
+      context = await fixture.prepare({
+        sessionKey: sessionTarget.sessionKey,
+        sessionId: sessionTarget.sessionId,
+        provider: "claude-cli",
+        model: "opus",
+        senderIsOwner: true,
+        abortSignal: signal,
+        config: {
+          session: { store: sessionTarget.storePath },
+          tools: { codeMode: false, toolSearch: false, ...(denied ? { deny: ["group:web"] } : {}) },
+        },
+      });
+      expect(context.params.cliToolAvailability?.native).toEqual(denied ? [] : ["WebSearch"]);
+      expect(context.params.cliToolAvailability?.openClaw).not.toContain("web_search");
+      const { rpc } = await mcp.connectPreparedCliTurn(context, signal);
+      const capture = expectDefined(context.preparedBackend.mcpClientGrantCapture, "CLI capture");
+      expectDefined(capture.captureNativeTools, "native startup observer")(["WebSearch"]);
+      const listed = await rpc("tools/list");
+      expect(listed.status).toBe(200);
+      const toolNames = listed.body.result?.tools?.map(({ name }) => name);
+      expect(toolNames).toContain("message");
+      expect(toolNames).not.toContain("web_search");
+      const captured = await rpc("tools/call", { name: "message", arguments: {} });
+      expect(captured.status).toBe(200);
+      expect(captured.body).toMatchObject({ result: { isError: false } });
+      const assertAllowed = expectDefined(caller?.assertToolAllowed, "prepared MCP caller policy");
+      expect(() => assertAllowed("message")).not.toThrow();
+      const admitWebResearch = () => assertAllowed("web_search");
+      if (denied) {
+        expect(admitWebResearch).toThrow(
+          "web_search is not allowed by this conversation's tool policy",
+        );
+      } else {
+        expect(admitWebResearch).not.toThrow();
+      }
+    } finally {
+      await context?.preparedBackend.cleanup?.();
+      await closeMcpLoopbackServer();
+      resetCliRunnerPrepareTestDeps();
+      cliBackendsTesting.resetDepsForTest();
+      await fixture.cleanup();
+    }
+  },
+);

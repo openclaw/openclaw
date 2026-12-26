@@ -12,7 +12,6 @@ import {
   isSubagentSessionKey,
 } from "../../routing/session-key.js";
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
-import { buildUpdatedSessionGoalStatus } from "./goals-transitions.js";
 import {
   createLiveRestartResumeMarker,
   createRestartResumeMarker,
@@ -34,10 +33,8 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
-  /** Current interrupted input, captured before the lifecycle writer waits. */
   restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
   providerReview?: SessionLifecycleProviderReview;
-  /** When the newest visible assistant row in the transcript arrived; drives unread at run end. */
   visibleActivityAt?: number;
   expectedWriter?: {
     allowUnstartedFailure?: true;
@@ -53,11 +50,11 @@ export type SessionLifecyclePatchEffects = {
     runId: string;
     error: unknown;
     errorKind?: "state_contention";
+    sessionRefreshRequired?: true;
     suppressErrorNotice?: boolean;
     notice?: string;
     summaryAsTitle?: true;
     desktopNotice?: string;
-    /** The run's provider error observation; the failure recorder bounds what it keeps. */
     errorObservation?: unknown;
   };
 };
@@ -77,11 +74,10 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
     stopReason?: unknown;
     error?: unknown;
     errorKind?: unknown;
+    sessionRefreshRequired?: unknown;
     suppressErrorNotice?: unknown;
-    /** Host-authored failure copy the requester already saw; recorded verbatim. */
     errorNotice?: unknown;
     summaryAsTitle?: unknown;
-    /** Desktop-only presentation; shared transcript copy stays unchanged. */
     desktopErrorNotice?: unknown;
     errorObservation?: unknown;
     executionStarted?: unknown;
@@ -229,8 +225,6 @@ export function deriveSessionLifecycleSnapshot(params: {
     params.event.ts,
   );
   if (phase === "start") {
-    // A start event clears terminal fields from the previous run so UI rows do
-    // not show stale runtime/end state while the new run is active.
     const updatedAt = startedAt ?? existing?.updatedAt;
     return {
       updatedAt,
@@ -272,7 +266,6 @@ export function derivePersistedSessionLifecyclePatch(params: {
 }): Partial<PersistedLifecycleSessionShape> {
   const phase = resolveLifecyclePhase(params.event);
   const runId = normalizeLifecycleRunId(params.event.runId);
-  // An admitted input can stop before execution; a queued sibling cannot end its owner.
   if (
     (phase === "end" || phase === "error") &&
     params.event.data?.executionStarted === false &&
@@ -286,7 +279,6 @@ export function derivePersistedSessionLifecyclePatch(params: {
     lastRunError: params.lastRunError,
   });
   const clientRunId = normalizeLifecycleRunId(params.event.clientRunId) ?? runId;
-  // Execution ownership survives yielded outcomes until the continuation settles.
   return {
     ...snapshot,
     ...(phase === "start"
@@ -301,10 +293,6 @@ export function derivePersistedSessionLifecyclePatch(params: {
   };
 }
 
-/**
- * Reject pre-reset runs and explicitly older runs sharing one session so late
- * lifecycle events cannot overwrite a newer run's authoritative state.
- */
 export function isStaleLifecycleEventForSession(params: {
   owningSessionId?: string;
   currentSessionId?: string;
@@ -322,8 +310,6 @@ export function isStaleLifecycleEventForSession(params: {
   }
   const eventRunId = normalizeLifecycleRunId(params.eventRunId);
   const currentRunId = normalizeLifecycleRunId(params.currentRunId);
-  // Matching ownership is stronger than producer timestamps. Missing or
-  // different identities retain the legacy timestamp fence.
   if (eventRunId && currentRunId && eventRunId === currentRunId) {
     return false;
   }
@@ -377,8 +363,6 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   const expected = params.expectedWriter;
-  // Preparation can fail before a writer starts. Only its captured input may
-  // terminalize an otherwise unowned row; session, revision and time fences remain.
   const unstartedFailure =
     expected?.allowUnstartedFailure === true &&
     phase === "error" &&
@@ -406,8 +390,6 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   if (exactCronRun && !acceptsCronRunContinuationLifecycleEvent({ entry, event: params.event })) {
-    // Exact cron rows transfer lifecycle ownership from the initial run to
-    // one claimed continuation. Ready or replaced claims reject late events.
     return { patch: null };
   }
   if (
@@ -435,7 +417,7 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
-    Pick<SessionEntry, "providerReview" | "goal" | "resumeAfterRestart"> =
+    Pick<SessionEntry, "providerReview" | "resumeAfterRestart"> =
     derivePersistedSessionLifecyclePatch({
       entry,
       event: params.event,
@@ -445,9 +427,7 @@ export function projectSessionLifecyclePatch(
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }
-  const endedAt = patch.endedAt ?? params.event.ts;
   if (terminal && (params.visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0)) {
-    // Unread follows the chat: a run that appended no visible reply leaves activity alone.
     patch.lastActivityAt = params.visibleActivityAt;
   }
   if (
@@ -459,20 +439,18 @@ export function projectSessionLifecyclePatch(
     entry.resumeAfterRestart &&
     !restartResumeSkipReason(params.canonicalKey, entry)
   ) {
-    // Shutdown marked the predecessor during preparation. Transfer custody only with
-    // the successor's actual lifecycle start, while its own requester is still live.
     patch.resumeAfterRestart = createRestartResumeMarker({
       sourceRunId: patch.lifecycleRunId,
       operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
     });
   } else if (
-    params.gatewayShutdown &&
-    patch.status === "done" &&
     eventRunId &&
-    entry.lifecycleRunId === eventRunId &&
-    entry.resumeAfterRestart?.sourceRunId === eventRunId
+    entry.resumeAfterRestart?.sourceRunId === eventRunId &&
+    ((params.gatewayShutdown && patch.status === "done" && entry.lifecycleRunId === eventRunId) ||
+      (terminal?.stopReason === "aborted" &&
+        (entry.lifecycleRunId === eventRunId ||
+          (!entry.lifecycleRunId && entry.activeWriterRunId === eventRunId))))
   ) {
-    // The marked run finished before cancellation. Startup has nothing to continue.
     patch.resumeAfterRestart = undefined;
   }
   if (
@@ -482,8 +460,6 @@ export function projectSessionLifecyclePatch(
     terminal.stopReason === "restart" &&
     !restartResumeSkipReason(params.canonicalKey, entry)
   ) {
-    // A timed-out shutdown marker must not turn cancellation into a lost continuation.
-    // A matching execution can supersede the earlier marker before shutdown captures its replacement.
     const sourceRunId =
       entry.lifecycleRunId === eventRunId &&
       (params.event.data?.executionStarted === true ||
@@ -496,29 +472,6 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource,
     });
   }
-  const stopped =
-    patch.status === "killed" &&
-    (terminal?.reason === "aborted" ||
-      (terminal?.reason === "cancelled" && terminal.stopReason !== "restart"));
-  if (
-    (patch.status === "failed" || patch.status === "timeout" || stopped) &&
-    entry.goal?.status === "active" &&
-    entry.goal.updatedAt <= endedAt
-  ) {
-    // Commit a definitive failure or interruption with its goal pause and frozen timer.
-    // Restart, supersession, and yielded work retain their continuation custody.
-    // A delayed terminal must not undo a newer resume or replacement goal.
-    patch.goal = buildUpdatedSessionGoalStatus(
-      entry,
-      {
-        status: "paused",
-        note: stopped
-          ? "Paused after an interruption. Resume to continue."
-          : `Paused after an error. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
-      },
-      endedAt,
-    );
-  }
   if (
     (phase === "error" || phase === "end") &&
     eventRunId &&
@@ -527,6 +480,9 @@ export function projectSessionLifecyclePatch(
     effects.failedRun = {
       runId: eventRunId,
       errorObservation: params.event.data?.errorObservation,
+      ...(params.event.data?.sessionRefreshRequired === true
+        ? { sessionRefreshRequired: true }
+        : {}),
       suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
       errorKind:
         params.event.data?.errorKind === "state_contention" ? "state_contention" : undefined,

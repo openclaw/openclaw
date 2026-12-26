@@ -5,6 +5,12 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
+import {
+  resetCodeModeTestState,
+  resultDetails,
+  resultText,
+} from "../agents/code-mode.test-support.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
 import { readInstalledSkill } from "../agents/installed-skill-catalog.js";
 import { prepareCoreToolPolicy } from "../agents/prepared-tool-surface.js";
 import { getToolContractFailure } from "../agents/tool-contract-error.js";
@@ -55,6 +61,55 @@ function fixture() {
   };
   return { surface, result, client };
 }
+
+it.each(["subagents", "sessions_spawn"])(
+  "keeps Gateway %s notices across worker Code Mode exec and wait",
+  async (name) => {
+    const { surface, client } = fixture();
+    surface.tools[0]!.definition.name = name;
+    const runtime = createPreparedAgentHarnessToolSurfaceRuntime({
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      modelToolsEnabled: true,
+      subagentResultSource: "gateway",
+      presentation: createToolSurfacePresentationForTest({ tools: { codeMode: true } }),
+    });
+    const details = {
+      ...(name === "subagents"
+        ? { status: "ok", action: "list", active: [], recent: [] }
+        : { status: "accepted" }),
+      pendingResultCount: 3,
+      queuedResultCount: 2,
+      earlierResultCount: 1,
+    };
+    client.invokeGatewayTool.mockResolvedValueOnce(response({ content: [], details }));
+    client.invokeGatewayTool.mockResolvedValueOnce(
+      response({ content: [], details: { status: "error", error: "denied" } }),
+    );
+    try {
+      const { tools } = runtime.compactTools(createWorkerGatewayToolProxies(surface, client), {
+        prepared: { preserveToolNames: [] },
+      });
+      const exec = tools.find((tool) => tool.name === "exec")!;
+      const wait = tools.find((tool) => tool.name === "wait")!;
+      const first = await exec.execute("cell", {
+        code: `const result = await ${name}({}); await ${name}({}); await yield_control(); text(result.status);`,
+      });
+      expect(first.details).toMatchObject({ status: "waiting" });
+      const last = await wait.execute("resume", { runId: resultDetails(first).runId });
+      expect(resultText(last)).toContain(details.status);
+      for (const output of [first, last]) {
+        expect(resultText(output)).toMatch(/2 queued, 1 from earlier runs.*sessions_yield/);
+      }
+      expect(resultText(await exec.execute("fresh", { code: 'text("fresh");' }))).not.toContain(
+        "queued",
+      );
+    } finally {
+      runtime.cleanup();
+      await resetCodeModeTestState();
+    }
+  },
+);
 
 it("installs canonical definitions unchanged and forwards invocation and updates", async () => {
   const { surface, client, result } = fixture();
@@ -231,7 +286,6 @@ it("preserves remote failures through Tool Search while validating successful re
   });
   await expect(runtime.callValue("sessions_send", {})).resolves.toEqual(result.details);
 
-  // An error-shaped success is still a contract violation, not an explicit failure.
   client.invokeGatewayTool.mockResolvedValueOnce(
     response({ content: [], details: { status: "error", error: message } }, "malformed-success"),
   );

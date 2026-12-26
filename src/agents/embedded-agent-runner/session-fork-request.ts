@@ -1,16 +1,27 @@
+import { isStringObject } from "node:util/types";
+import { isMessagesWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
+import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
-import { sameToolParameters } from "./session-tool-definition.js";
+import { isRawJson, replayData } from "./session-fork-data.js";
+import {
+  indexSessionTools,
+  isLegacyNodeTool,
+  isUnverifiedMcpName,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+  type SessionToolDefinition,
+} from "./session-tool-definition.js";
 
 const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id"]);
-// A tool-free fork sets tool_choice none, which also stops provider-hosted tools (for example
-// web search) that run before any client-side gate sees them.
 const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
   ["anthropic-messages", "object"],
   ["openai-responses", "string"],
@@ -19,11 +30,12 @@ const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
 ]);
 const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
 
-/**
- * Cache checkpoints place a request rather than content; only the parent's survive replay,
- * as nothing reads one the fork writes past the parent's input. `id` maps tool-call IDs.
- */
-const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks = false) =>
+const serializeItem = (
+  item: unknown,
+  id: (value: string) => unknown,
+  textBlocks = false,
+  compareValue?: (value: unknown) => unknown,
+) =>
   JSON.stringify(item, (key, value: unknown) => {
     if (key === "cache_control") {
       return undefined;
@@ -31,74 +43,26 @@ const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks
     if (typeof value === "string" && TOOL_CALL_ID_KEYS.has(key)) {
       return id(value);
     }
-    return textBlocks && key === "content" && typeof value === "string"
-      ? [{ type: "text", text: value }]
-      : value;
+    if (textBlocks && key === "content" && typeof value === "string") {
+      return [{ type: "text", text: value }];
+    }
+    return compareValue ? compareValue(value) : value;
   });
 
-/**
- * The parent's stream may rewrite tool-call IDs and collapse one text block to a string
- * after the history the fork rebuilds, so items compare with IDs by order of first use.
- */
-function compareItems(items: unknown[]) {
-  const ids: string[] = [];
-  const keys = items.map((item) =>
-    serializeItem(
-      item,
-      (value) => (ids.includes(value) ? ids.indexOf(value) : ids.push(value) - 1),
-      true,
-    ),
-  );
-  return { ids, keys };
+function compareItems(items: unknown[], compareValue: (value: unknown) => unknown) {
+  const ids = new Map<string, number>();
+  const id = (value: string) => {
+    const index = ids.get(value);
+    if (index !== undefined) {
+      return index;
+    }
+    ids.set(value, ids.size);
+    return ids.size - 1;
+  };
+  const keys = items.map((item) => serializeItem(item, id, true, compareValue));
+  return { ids: [...ids.keys()], keys };
 }
 
-const isPlainContainer = (value: unknown): value is Record<string, unknown> | unknown[] =>
-  Array.isArray(value) ||
-  (typeof value === "object" &&
-    value !== null &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value)));
-
-/** Signals, fetch overrides and class instances; JSON null and primitives are data. */
-const isTransportHandle = (value: unknown) =>
-  typeof value === "function" ||
-  (typeof value === "object" && value !== null && !isPlainContainer(value));
-
-/**
- * Copies the parent's request data. Transport handles that ride in request configs (the
- * Google SDK's abort signal, fetch overrides) belong to each request, so the fork's own
- * value at the same path replaces them.
- */
-function replayData(sent: unknown, own: unknown): unknown {
-  if (isTransportHandle(sent)) {
-    return own;
-  }
-  if (!isPlainContainer(sent)) {
-    return sent;
-  }
-  const ownRecord: Record<string, unknown> = isPlainContainer(own) ? Object(own) : {};
-  if (Array.isArray(sent)) {
-    return sent.map((item, index) => replayData(item, ownRecord[index]));
-  }
-  const copy: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(sent)) {
-    const replayed = replayData(value, ownRecord[name]);
-    if (replayed !== undefined) {
-      copy[name] = replayed;
-    }
-  }
-  for (const [name, value] of Object.entries(ownRecord)) {
-    if (!(name in copy) && isTransportHandle(value)) {
-      copy[name] = value;
-    }
-  }
-  return copy;
-}
-
-/**
- * Replays the parent's last prepared request, then the fork's own items. Its own request is
- * rebuilt from history, whose bytes and order may differ from what the parent sent. Keeps
- * the rebuilt request when the parent sent items the fork lacks or only a continuation delta.
- */
 function replayPreparedRequest(
   payload: Record<string, unknown>,
   prepared: Record<string, unknown>,
@@ -116,8 +80,37 @@ function replayPreparedRequest(
   ) {
     return;
   }
-  const parent = compareItems(sentItems);
-  const own = compareItems(ownItems);
+  const largeStrings = new Map<string, string>();
+  const compareText = (value: string) => {
+    if (value.length < 256) {
+      return value.startsWith("\0") ? "\0" + value : value;
+    }
+    let token = largeStrings.get(value);
+    if (token === undefined) {
+      token = "\0" + largeStrings.size;
+      largeStrings.set(value, token);
+    }
+    return token;
+  };
+  const compareValue = (value: unknown) => {
+    if (typeof value === "string" || isStringObject(value)) {
+      return compareText(String(value));
+    }
+    if (
+      isRawJson?.(value) &&
+      isRecord(value) &&
+      typeof value.rawJSON === "string" &&
+      value.rawJSON.startsWith('"')
+    ) {
+      const decoded: unknown = JSON.parse(value.rawJSON);
+      return typeof decoded === "string" && JSON.stringify(decoded) === value.rawJSON
+        ? compareText(decoded)
+        : "\0raw" + value.rawJSON;
+    }
+    return value;
+  };
+  const parent = compareItems(sentItems, compareValue);
+  const own = compareItems(ownItems, compareValue);
   const unmatched = new Map<string, number>();
   for (const item of parent.keys) {
     unmatched.set(item, (unmatched.get(item) ?? 0) + 1);
@@ -132,7 +125,6 @@ function replayPreparedRequest(
   if ([...unmatched.values()].some(Boolean)) {
     return;
   }
-  // Matched items share ID order, so the suffix spells the parent's IDs as the parent did.
   const spelling = new Map(parent.ids.map((id, index) => [own.ids[index], id]));
   sendPreparedItems(
     payload,
@@ -141,7 +133,6 @@ function replayPreparedRequest(
   );
 }
 
-/** Sends the prepared request's fields and items unchanged, then the serialized suffix. */
 function sendPreparedItems(
   payload: Record<string, unknown>,
   sent: { prepared: Record<string, unknown>; key: string; sentItems: unknown[] },
@@ -160,13 +151,11 @@ function sendPreparedItems(
   });
 }
 
-/** Function declarations the run can gate; anything else may run at the provider. */
 function isClientTool(tool: unknown): boolean {
   if (!isRecord(tool)) {
     return false;
   }
   if (tool.type === undefined) {
-    // Anthropic client tools, or a Gemini functionDeclarations group.
     return (
       "input_schema" in tool || Object.keys(tool).every((key) => key === "functionDeclarations")
     );
@@ -174,13 +163,11 @@ function isClientTool(tool: unknown): boolean {
   return tool.type === "function" || tool.type === "custom";
 }
 
-// Gemini SDK requests carry tools in config.
 const requestTools = (payload: Record<string, unknown>) =>
   [payload.tools, isRecord(payload.config) && payload.config.tools].flatMap((list) =>
     Array.isArray(list) ? list : [],
   );
 
-/** Declared function names: top-level, Chat Completions `function`, or Gemini groups. */
 function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   return new Set(
     requestTools(payload).flatMap((tool) =>
@@ -193,82 +180,196 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   );
 }
 
-/** The source session's last checkpointed system prompt, tool definitions, and cache identity. */
+type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
+
 export type SessionForkPin = {
+  target?: ForkModelTarget;
+  modelToolsEnabled?: boolean;
   prefix: string;
-  tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
-  /** Source session ID whose OpenAI prompt_cache_key this pin belongs to. */
+  tools: SessionToolDefinition[];
+  unresolvedToolNames?: string[];
+  reservedNodeNames?: string[];
+  personalProfile?: string;
   sessionId?: string;
-  /** Authoritative compaction/reset boundary count recorded when this pin was written. */
-  boundaryCount?: number;
 };
 
 export type SessionForkRequest = {
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
-  /** The source session's last prepared provider request, while its run is live on this route. */
   preparedRequest?: Record<string, unknown>;
-  /** The source's pin: the fork's own requests send this prompt and tool list unchanged. */
+  preparedModelToolsEnabled?: boolean;
+  liveTarget?: ForkModelTarget;
+  livePromptCacheKey?: string;
   pin?: SessionForkPin;
-  /** The caller set its own output limit; keep it over the parent's. */
   ownOutputLimit: boolean;
-  /** Read the session's cached prefix without output (`StreamOptions.cachePrewarm`). */
+  onContextLimit?: (recentContextWindow?: number) => void;
+  recentHistory?: true;
   cachePrewarm?: true;
-  /** One reply on the session's cached prefix; its prompt takes no cache checkpoint. */
+  sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
+  toolRefusalNote?: string;
+  /** Allowed tools the fork may run but the parent request need not list for replay. */
+  optionalTools?: readonly string[];
 };
 
-/**
- * A cache prewarm only replays the pinned declarations. Other forks keep their rebuilt
- * executors and can append a granted tool the source never listed.
- */
+/** Invalidate saved instructions and wire replay together before the fork builds its tools. */
+export function selectCompatibleSessionFork(
+  fork: SessionForkRequest,
+  model: Partial<ForkModelTarget> & { wireModelId?: string; compat?: unknown },
+): SessionForkRequest {
+  const enabled = supportsModelTools(model);
+  // Both a settled checkpoint and a live request may predate retargeting
+  // of the same alias. Neither can supply instructions for a different model.
+  const changed = (target?: ForkModelTarget) =>
+    target !== undefined &&
+    (target.id !== (model.wireModelId ?? model.id) ||
+      (target.api !== undefined && target.api !== model.api) ||
+      (target.baseUrl !== undefined && target.baseUrl !== (model.baseUrl ?? null)));
+  const modelChanged = changed(fork.pin?.target) || changed(fork.liveTarget);
+  const incompatible =
+    modelChanged ||
+    (fork.pin?.modelToolsEnabled !== undefined && fork.pin.modelToolsEnabled !== enabled) ||
+    (fork.preparedModelToolsEnabled !== undefined && fork.preparedModelToolsEnabled !== enabled) ||
+    (!enabled &&
+      (fork.pin?.tools.length ||
+        (fork.preparedRequest && requestTools(fork.preparedRequest).length)));
+  if (!incompatible) {
+    return fork;
+  }
+  if (fork.cachePrewarm) {
+    // This stops locally. The keep-warm loop must not back off other sessions on the provider.
+    throw promptCachePrewarmRefusal(
+      modelChanged ? "a changed model route" : "changed tool support",
+    );
+  }
+  if (fork.cachedReply) {
+    throw new Error(
+      `${modelChanged ? "Session model changed" : "Model tool support changed"}. Start a regular turn before reusing this session's cached prompt.`,
+    );
+  }
+  const {
+    pin: _pin,
+    preparedRequest: _prepared,
+    preparedModelToolsEnabled: _enabled,
+    liveTarget: _target,
+    livePromptCacheKey: _cacheKey,
+    ...current
+  } = fork;
+  return current;
+}
+
 export function listSessionForkTools(
   pin: SessionForkPin,
   builtTools: AnyAgentTool[],
-  { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
+  {
+    cachePrewarm,
+    toolRefusalNote,
+  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
-  const built = new Map(tools.map((tool) => [tool.name, tool]));
+  const built = indexSessionTools(tools);
+  const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
+  const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
+  const pinned = new Set(
+    pin.tools.flatMap(({ name, mcpIdentity }) => [
+      name.toLowerCase(),
+      mcpIdentity ?? name.toLowerCase(),
+    ]),
+  );
   return [
     ...pin.tools.map((definition) => {
-      const tool = built.get(definition.name);
-      if (!tool) {
+      const { name, description, parameters, mcpIdentity } = definition;
+      const tool = built.get(mcpIdentity ?? name);
+      if (
+        !tool ||
+        isLegacyNodeTool(definition) ||
+        isUnverifiedMcpName(name, mcpIdentity) ||
+        (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)
+      ) {
         return gateAgentToolExecution(
           {
-            ...definition,
-            label: definition.name,
+            name,
+            description,
+            parameters,
+            label: name,
             execute: async () => ({ content: [], details: {} }),
           },
-          `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
+          [
+            `${name} is not available in this background run. Do not retry ${name}.`,
+            ...(toolRefusalNote ? [toolRefusalNote] : []),
+          ].join(" "),
         );
       }
-      return sameToolParameters(definition.parameters, tool.parameters)
+      return !unresolved?.has(name.toLowerCase()) && sameToolParameters(parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
-            description: definition.description,
-            parameters: definition.parameters,
+            name,
+            description,
+            parameters,
           })
-        : tool;
+        : tool.name === name
+          ? tool
+          : copyAgentToolMetadata(tool, { ...tool, name });
     }),
-    ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),
+    ...tools.filter((tool) => {
+      const name = tool.name.toLowerCase();
+      if (pinned.has(name)) {
+        return false;
+      }
+      const identity = sessionToolMcpIdentity(tool);
+      return identity === null
+        ? !unresolved?.has(name) || (!isUnverifiedMcpName(tool.name) && !nodeNames?.has(name))
+        : !pinned.has(identity) && !unresolved?.has(name);
+    }),
   ];
 }
 
-/**
- * Makes one fork request the parent's request plus the fork's own suffix. The parent's tools,
- * including provider-hosted ones, stay listed and the run gates which client tools may execute
- * (`allowedTools`); with none allowed, tool_choice none also stops provider-hosted tools. The
- * rebuilt request is sent instead when the parent never listed a tool the fork may run.
- */
 export function applySessionForkRequest(
   payload: Record<string, unknown>,
   fork: SessionForkRequest,
-  run: { api: Model["api"]; allowedTools: readonly string[] },
+  run: {
+    api: Model["api"];
+    allowedTools: readonly string[];
+    nativeWebSearchAllowedByToolPolicy?: boolean;
+  },
 ): void {
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
+  const changedTarget =
+    prepared !== undefined && payload.model !== undefined && prepared.model !== payload.model;
+  if (changedTarget && fork.cachePrewarm) {
+    throw promptCachePrewarmRefusal("a changed model route");
+  }
+  if (changedTarget && fork.cachedReply) {
+    throw new Error(
+      "Session model changed. Start a regular turn before reusing this session's cached prompt.",
+    );
+  }
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
-  if (prepared && (toolFree || allowedTools.every((name) => listed?.has(name)))) {
+  const optional = new Set(fork.optionalTools);
+  const required = allowedTools.filter((name) => !optional.has(name));
+  const freshTools = Array.isArray(payload.tools) ? payload.tools : [];
+  const freshSearch = freshTools.filter(isMessagesWebSearchTool);
+  const admittedSearch = run.nativeWebSearchAllowedByToolPolicy === true ? freshSearch : [];
+  if (freshSearch.length && !admittedSearch.length) {
+    const allowed = freshTools.filter((tool) => !isMessagesWebSearchTool(tool));
+    if (allowed.length) {
+      payload.tools = allowed;
+    } else {
+      delete payload.tools;
+      delete payload.tool_choice;
+    }
+    if (isRecord(payload.tool_choice) && payload.tool_choice.name === "web_search") {
+      delete payload.tool_choice;
+    }
+  }
+  if (
+    prepared &&
+    !changedTarget &&
+    sameToolParameters(requestTools(prepared).filter(isMessagesWebSearchTool), admittedSearch) &&
+    (toolFree || required.every((name) => listed?.has(name)))
+  ) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
     if (fork.ownOutputLimit) {
@@ -281,8 +382,6 @@ export function applySessionForkRequest(
       }
     }
   }
-  // A prewarm generates nothing, so no tool can run; changing tool_choice would change
-  // the cached prefix it exists to read.
   if (!toolFree || fork.cachePrewarm) {
     return;
   }
@@ -300,15 +399,6 @@ export function applySessionForkRequest(
   }
 }
 
-/**
- * Makes the NO_REPLY recovery request the settled turn's last request plus the recovery's own
- * items after that request's last item, so it reads the turn's cached prefix and its reply is
- * generated under the turn's system prompt, tools and history. The recovery renders earlier
- * history without the turn's envelopes, so the last sent item (after a tool loop, a tool result
- * with its call id) anchors the suffix; without an anchor the recovery's own request is sent.
- * Callers reach this only where `tool_choice` is outside the cache key, so tool_choice none
- * stops every tool call, provider-hosted ones included.
- */
 export function applySettledTurnRequest(
   payload: Record<string, unknown>,
   prepared: Record<string, unknown>,
@@ -344,31 +434,43 @@ export function applySettledTurnRequest(
   }
 }
 
-/**
- * The live parent run's last prepared request and prompt-cache key, when the source session's
- * run is current on this model. A settled parent has none: the fork's own request then restores
- * the session's pinned system prompt and tool definitions from its transcript.
- */
 export function readLiveSessionForkRequest(params: {
   sessionKey: string;
   model: { provider: string; model: string };
-}): { promptCacheKey?: string; preparedRequest?: Record<string, unknown> } | undefined {
-  // SQLite-backed runs register under the canonical key, not the legacy transcript path. A
-  // request from a later generation of the key cannot match the fork's history, so the
-  // replay falls back to the fork's rebuilt request.
+}):
+  | Pick<
+      SessionForkRequest,
+      "liveTarget" | "livePromptCacheKey" | "preparedRequest" | "preparedModelToolsEnabled"
+    >
+  | undefined {
   const attachment = resolveActiveEmbeddedRunBySessionFile(params.sessionKey);
   const live =
     attachment && isCurrentEmbeddedRunAttachment(attachment)
       ? attachment.handle.readSessionForkContext?.()
       : undefined;
-  const sameRoute = (model: Model | undefined) =>
-    model?.provider === params.model.provider && model.id === params.model.model;
-  if (!live || !sameRoute(live.model)) {
+  if (
+    !live ||
+    live.model.provider !== params.model.provider ||
+    live.modelId !== params.model.model
+  ) {
     return undefined;
   }
   const prepared = live.preparedRequest;
   return {
-    ...(live.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
-    ...(prepared && sameRoute(prepared.model) ? { preparedRequest: prepared.body } : {}),
+    // The key can already exist before the first request body. Admit both against the wire ID.
+    liveTarget: {
+      id: live.model.wireModelId ?? live.model.id,
+      api: live.model.api,
+      baseUrl: live.model.baseUrl ?? null,
+    },
+    livePromptCacheKey: live.promptCacheKey,
+    ...(prepared &&
+    prepared.model.provider === live.model.provider &&
+    (prepared.model.wireModelId ?? prepared.model.id) === (live.model.wireModelId ?? live.model.id)
+      ? {
+          preparedRequest: prepared.body,
+          preparedModelToolsEnabled: supportsModelTools(prepared.model),
+        }
+      : {}),
   };
 }

@@ -1,0 +1,24 @@
+title: Matrix CLI send preserves a live room session
+
+scenario:
+  id: matrix-cli-room-lifecycle-proof
+  surface: channels
+  coverage:
+    primary:
+      - channels.resumed-final-reply
+  execution:
+    kind: flow
+    channel: matrix
+    suiteIsolation: isolated
+    timeoutMs: 180000
+    retryCount: 0
+    config:
+      matrixConfigOverrides:
+        encryption: false
+        startupVerification: off
+
+flow:
+  module: ./live-transports/matrix/scenarios/scenario-runtime-cli-room-lifecycle-proof.js
+  call: runMatrixQaCliRoomLifecycleProof
+  args:
+    - expr: "scenarioContext"

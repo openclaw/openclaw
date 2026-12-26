@@ -16,6 +16,8 @@ import {
 } from "../../infra/embedded-question-broker.js";
 import type { AcpRuntimeEvent } from "../../plugin-sdk/acp-runtime.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
+import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
+import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createInternalHookEventPayload } from "../../test-utils/internal-hook-event-payload.js";
@@ -42,7 +44,6 @@ let dispatchReplyFromConfig: typeof import("./dispatch-from-config.js").dispatch
 let tryDispatchAcpReplyHook: typeof import("../../plugin-sdk/acpx.js").tryDispatchAcpReplyHook;
 let resetInboundDedupe: typeof import("./inbound-dedupe.js").resetInboundDedupe;
 let controllerTesting: typeof import("../../sessions/session-controller.test-support.js").testing;
-// Loaded after the harness mocks so the real manager reads the mocked ACP metadata.
 let AcpSessionManager: typeof import("../../acp/control-plane/manager.core.js").AcpSessionManager;
 let acpManagerDeps: typeof import("../../acp/control-plane/manager.types.js").DEFAULT_DEPS;
 
@@ -98,6 +99,7 @@ async function dispatchTo(
   sessionKey: string,
   body: string,
   onSourceReserved?: (input: SessionControllerInput) => void,
+  dispatcher = createDispatcher(),
 ) {
   const ctx = buildTestCtx({
     Provider: "discord",
@@ -115,10 +117,14 @@ async function dispatchTo(
   return dispatchReplyFromConfig({
     ctx,
     cfg,
-    dispatcher: createDispatcher(),
+    dispatcher,
     replyOptions: source.options,
   });
 }
+
+type ToolStep = Omit<Extract<AcpRuntimeEvent, { type: "tool_call" }>, "type" | "text"> & {
+  atMs?: number;
+};
 
 describe("dispatchReplyFromConfig ACP controller turns", () => {
   beforeAll(async () => {
@@ -301,7 +307,6 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       setEmbeddedMode(true);
       setEmbeddedQuestionBroker(broker);
       const first = send("ask");
-      // Vitest runs these hooks in reverse order, each under its own cleanup deadline.
       onTestFinished(() => {
         broker.stop();
         setEmbeddedQuestionBroker(previousBroker);
@@ -349,8 +354,6 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         expect(started).toEqual(["ask", "next"]);
         return;
       }
-      // Both conversations route to acpKey. The other conversation's valid option
-      // must take the ordinary ACP route, not answer this question.
       const otherChannel = send("2", undefined, "C2");
       await vi.waitFor(() => expect(replyDispatchEntries).toEqual([acpKey, acpKey]));
       const answer = send("1");
@@ -362,7 +365,6 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       expect(answerSettled).toHaveBeenCalledOnce();
       release.resolve();
       await withinTest(Promise.all([first, otherChannel]), signal);
-      // A later ordinary turn crosses the same FIFO after any queued duplicate.
       await withinTest(send("next"), signal);
       expect(started).toEqual(["ask", "2", "next"]);
     },
@@ -391,7 +393,8 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
           yield { type: "text_delta", text: "Working in ACP", stream: "thought" };
         } else {
           yield completed;
-          yield { ...completed, toolCallId: "tool-2", status: "in_progress" };
+          yield { ...completed, status: "in_progress" };
+          yield { type: "tool_call", status: "in_progress", text: "unidentified tool" };
           yield { type: "text_delta", text: " " };
           yield { type: "status", text: "usage update", tag: "usage_update" };
         }
@@ -421,6 +424,298 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       }
     },
   );
+
+  it("keeps a quiet background ACP command alive past the quiet-tool allowance and delivers the final reply", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const toolStarted = createDispatchGate();
+    const toolCompleted = createDispatchGate();
+    const runtime = createAcpRuntime([]);
+    runtime.runTurn.mockImplementation(async function* () {
+      vi.setSystemTime(start + 10_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call",
+        toolCallId: "long-tool",
+        status: "in_progress",
+        kind: "execute",
+        title: "cargo build",
+        text: "Running cargo build",
+        rawInput: { CommandLine: "cargo build" },
+      };
+      vi.setSystemTime(start + 30_000);
+      yield { type: "text_delta", text: "Waiting for the build. " };
+      await toolStarted.wait();
+      vi.setSystemTime(start + 20 * 60_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call_update",
+        toolCallId: "long-tool",
+        status: "completed",
+        kind: "execute",
+        text: "Build finished",
+      };
+      await toolCompleted.wait();
+      yield { type: "text_delta", text: "Build succeeded." };
+      yield { type: "done" };
+    });
+    mockAcpSession(acpKey);
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+    const dispatcher = createDispatcher();
+    let source: SessionControllerInput | undefined;
+    const turn = dispatchTo(
+      acpKey,
+      "run long build",
+      (input) => {
+        source = input;
+      },
+      dispatcher,
+    );
+    try {
+      await awaitGateBeforeSettlement(toolStarted.started, turn, "ACP tool start was not consumed");
+      const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      const watchdog = operation.watchdog;
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start + 30_000);
+      expect(watchdog.snapshot().tools).toEqual([
+        expect.objectContaining({
+          toolCallId: "long-tool",
+          toolName: "acp:execute",
+          startedAtMs: start + 10_000,
+          deadlineAtMs: start + 10_000 + SESSION_WATCHDOG_QUIET_TOOL_MS,
+        }),
+      ]);
+      for (const elapsedMs of [435_000, 16 * 60_000]) {
+        vi.setSystemTime(start + elapsedMs);
+        expect(await watchdog.tick()).toMatchObject({ action: "observe" });
+      }
+      expect(operation.abortSignal.aborted).toBe(false);
+
+      toolStarted.resolve();
+      await awaitGateBeforeSettlement(
+        toolCompleted.started,
+        turn,
+        "ACP tool completion was not consumed",
+      );
+      expect(watchdog.snapshot().tools).toEqual([]);
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start + 20 * 60_000);
+      expect(watchdog.snapshot().lastProgressReason).toBe("acp:tool_completed");
+
+      toolCompleted.resolve();
+      await turn;
+      expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+        expect.objectContaining({ text: expect.stringContaining("Build succeeded.") }),
+      );
+      expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith(
+        expect.objectContaining({ isError: true }),
+      );
+    } finally {
+      toolStarted.resolve();
+      toolCompleted.resolve();
+      await Promise.allSettled([turn]);
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a hung non-command ACP tool call once the quiet-tool allowance from its first running update expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const updatesConsumed = createDispatchGate();
+    let runtimeSignalAborted = false;
+    const runtime = createAcpRuntime([]);
+    runtime.runTurn.mockImplementation(async function* (input) {
+      vi.setSystemTime(start + 60_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call",
+        toolCallId: "hung-tool",
+        status: "pending",
+        kind: "fetch",
+        text: "Starting hung tool",
+      };
+      vi.setSystemTime(start + 300_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call_update",
+        toolCallId: "hung-tool",
+        status: "in_progress",
+        kind: "fetch",
+        text: "Still running",
+      };
+      vi.setSystemTime(start + 600_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call_update",
+        toolCallId: "hung-tool",
+        status: "in_progress",
+        kind: "fetch",
+        text: "Still running",
+      };
+      await updatesConsumed.wait();
+      await new Promise<void>((resolve) => {
+        if (input.signal?.aborted) {
+          runtimeSignalAborted = true;
+          resolve();
+          return;
+        }
+        input.signal?.addEventListener(
+          "abort",
+          () => {
+            runtimeSignalAborted = true;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      yield { type: "done", status: "cancelled", stopReason: "cancel" };
+    });
+    mockAcpSession(acpKey);
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+    let source: SessionControllerInput | undefined;
+    const turn = dispatchTo(acpKey, "run hung tool", (input) => {
+      source = input;
+    });
+    try {
+      await awaitGateBeforeSettlement(
+        updatesConsumed.started,
+        turn,
+        "ACP tool updates were not consumed",
+      );
+      const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      const watchdog = operation.watchdog;
+      const expectedDeadline = start + 300_000 + SESSION_WATCHDOG_QUIET_TOOL_MS;
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start);
+      expect(watchdog.snapshot().tools).toEqual([
+        expect.objectContaining({
+          toolCallId: "hung-tool",
+          toolName: "acp:fetch",
+          startedAtMs: start + 300_000,
+          deadlineAtMs: expectedDeadline,
+        }),
+      ]);
+      updatesConsumed.resolve();
+
+      vi.setSystemTime(expectedDeadline - 1);
+      expect((await watchdog.tick()).action).toBe("observe");
+      expect(operation.abortSignal.aborted).toBe(false);
+
+      vi.setSystemTime(expectedDeadline);
+      expect(watchdog.decide()).toMatchObject({
+        action: "stop",
+        reason: "semantic_stall",
+        deadlineAtMs: expectedDeadline,
+      });
+      await watchdog.tick();
+      expect(operation.abortSignal.aborted).toBe(true);
+      expect(operation.recoveryClassification).toBe("semantic_stall");
+      expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+      expect(readSessionWatchdogFailure(operation.abortSignal.reason)).toMatchObject({
+        staleReason: "no_activity",
+        pendingTools: [
+          expect.objectContaining({
+            toolCallId: "hung-tool",
+            toolName: "acp:fetch",
+            explicitDeadline: false,
+          }),
+        ],
+      });
+
+      await turn;
+      await operation.ownerSettlement;
+      expect(runtimeSignalAborted).toBe(true);
+      expect(watchdog.snapshot().tools).toEqual([]);
+    } finally {
+      updatesConsumed.resolve();
+      await Promise.allSettled([turn]);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      name: "stops six minutes after a command ends in silence",
+      events: [
+        { toolCallId: "cmd", status: "pending", kind: "execute", rawInput: { command: "build" } },
+        { toolCallId: "cmd", status: "in_progress" },
+        { atMs: 20 * 60_000, toolCallId: "cmd", status: "failed" },
+      ],
+      observedAtMs: 26 * 60_000 - 1,
+      stoppedAtMs: 26 * 60_000,
+    },
+    {
+      name: "keeps a hung tool's turn while a command runs beside it",
+      events: [
+        { toolCallId: "hung", status: "in_progress", kind: "fetch" },
+        { toolCallId: "cmd", status: "pending", kind: "execute" },
+        { toolCallId: "cmd", status: "in_progress", rawInput: { command: "build" } },
+      ],
+      observedAtMs: 60 * 60_000,
+    },
+    {
+      name: "limits an approved MCP call that reports itself as execute",
+      events: [
+        {
+          toolCallId: "mcp",
+          status: "in_progress",
+          kind: "execute",
+          rawInput: { server: "probe", tool: "note", arguments: { command: "build" } },
+        },
+        { toolCallId: "mcp", status: "pending", kind: "execute" },
+        { toolCallId: "mcp", status: "in_progress" },
+      ],
+      observedAtMs: 15 * 60_000 - 1,
+      stoppedAtMs: 15 * 60_000,
+    },
+  ] as const)("$name", async ({ events, observedAtMs, ...expected }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const consumed = createDispatchGate();
+    const runtime = createAcpRuntime([]);
+    runtime.runTurn.mockImplementation(async function* (input) {
+      for (const { atMs = 0, ...event } of events as readonly ToolStep[]) {
+        vi.setSystemTime(start + atMs);
+        yield { type: "tool_call", text: "tool", ...event };
+      }
+      await consumed.wait();
+      if (!input.signal?.aborted) {
+        await new Promise((resolve) => {
+          input.signal?.addEventListener("abort", resolve, { once: true });
+        });
+      }
+      yield { type: "done", status: "cancelled", stopReason: "cancel" };
+    });
+    mockAcpSession(acpKey);
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+    let source: SessionControllerInput | undefined;
+    const turn = dispatchTo(acpKey, "run tools", (input) => {
+      source = input;
+    });
+    let operation: NonNullable<SessionControllerInput["claim"]>["operation"] | undefined;
+    try {
+      await awaitGateBeforeSettlement(consumed.started, turn, "ACP tools were not consumed");
+      operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      vi.setSystemTime(start + observedAtMs);
+      expect(await operation.watchdog.tick()).toMatchObject({ action: "observe" });
+      const { stoppedAtMs } = expected;
+      if (stoppedAtMs !== undefined) {
+        vi.setSystemTime(start + stoppedAtMs);
+        expect(operation.watchdog.decide()).toMatchObject({
+          action: "stop",
+          reason: "semantic_stall",
+        });
+        await operation.watchdog.tick();
+      } else {
+        operation.abortByUser();
+      }
+      expect(operation.abortSignal.aborted).toBe(true);
+      consumed.resolve();
+      await turn;
+    } finally {
+      operation?.abortByUser();
+      consumed.resolve();
+      await Promise.allSettled([turn]);
+      vi.useRealTimers();
+    }
+  });
 
   it.each(["agent", "bound"] as const)(
     "serializes channel dispatch behind a %s ACP turn",

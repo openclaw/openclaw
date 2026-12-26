@@ -59,7 +59,6 @@ export function createPluginCaptureResourceClient(
   port.on("messageerror", fail);
   const release = (id: number) => {
     pending.delete(id);
-    // A lost reply does not settle native work; retain custody on transport failure.
     if (!pending.size && !unavailable) {
       reference?.unref();
     }
@@ -80,7 +79,6 @@ export function createPluginCaptureResourceClient(
     try {
       port.postMessage({ id, command });
     } catch (error) {
-      // Synchronous refusal admits no native operation.
       release(id);
       throw error;
     }
@@ -125,7 +123,6 @@ export function createPluginCaptureResourceClient(
   };
 }
 
-/** Independent custody and execution relay share one physical plugin capture owner. */
 export async function createPluginCaptureOwner(
   source: RetainedNativeWorkerSource,
   callbacks?: {
@@ -148,8 +145,6 @@ export async function createPluginCaptureOwner(
       loaded();
       closePromise ??= (async () => {
         await independent.close();
-        // A transferred native root may outlive the preparation pool. Retire only
-        // after the actual independent claim has joined.
         source.scheduleIdleBrokerRetirement();
       })();
       return closePromise;
@@ -218,7 +213,6 @@ export async function createPluginCaptureOwner(
       port1.postMessage(reply);
     };
     port1.on("message", receive);
-    // Execution and independent requests retain their existing reference owners.
     port1.unref();
     return {
       port: port2,
@@ -252,11 +246,20 @@ export async function createPluginCaptureOwner(
       return root;
     },
     async copyRecovery(captureId: number, input: PluginRecoveryCaptureInput) {
-      const { root, copiedBytes } = await client.request({ type: "recovery", captureId, input });
-      if (!root || copiedBytes === undefined) {
+      const { root, copiedBytes, hashReadBytes, capturedIdentities } = await client.request({
+        type: "recovery",
+        captureId,
+        input,
+      });
+      if (
+        !root ||
+        copiedBytes === undefined ||
+        hashReadBytes === undefined ||
+        !capturedIdentities
+      ) {
         throw new Error("Plugin capture owner returned no recovery source");
       }
-      return { root, copiedBytes };
+      return { root, copiedBytes, hashReadBytes, capturedIdentities };
     },
     releaseSource: (captureId: number) =>
       client.request({ type: "release-source", captureId }).then(() => {}),

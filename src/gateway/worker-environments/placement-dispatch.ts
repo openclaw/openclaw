@@ -24,6 +24,7 @@ import { createPlacementRecoveryActions } from "./placement-dispatch-recovery.js
 import {
   createWorkerPlacementDispatchStartup,
   type WorkerDevicePlacementRequirementResolver,
+  type WorkerDeviceReconnectWait,
 } from "./placement-dispatch-startup.js";
 import { createWorkerPlacementMoveAbandonment } from "./placement-move-abandon.js";
 import {
@@ -100,8 +101,6 @@ function resolvePairedDeviceDispatch(request: WorkerPlacementDispatchRequest) {
   ) {
     return request;
   }
-  // Internal callers also select named profiles. Keep their configured identity and
-  // inference settings while admitting the same paired-device route as explicit selection.
   return { ...request, deviceId: settings.device.trim(), inheritedProfile };
 }
 
@@ -131,6 +130,7 @@ type WorkerPlacementDispatchOptions = WorkerPlacementReclaimBarriers &
     resolveGitAuthor?: (agentId: string) => { name?: string; email?: string } | undefined;
     resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
     isCurrentNodePlacement?: WorkerNodePlacementAuthority;
+    waitForDevice?: WorkerDeviceReconnectWait;
   };
 
 export function createWorkerPlacementDispatchService(options: WorkerPlacementDispatchOptions) {
@@ -139,8 +139,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
 
   const startup = createWorkerPlacementDispatchStartup(options);
 
-  // Background recovery observes previously requested cleanup; explicit Stop and
-  // Move retain their retry contract. Pending-result recovery must inherit this too.
   const recoveryEnvironments = { ...environments, destroy: environments.requestDestroy };
   const recovery = createPlacementRecoveryActions(
     {
@@ -159,6 +157,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     authorize?: WorkerPlacementAuthorization,
     signal?: AbortSignal,
     awaitRequestedHandoff?: (signal?: AbortSignal) => Promise<void>,
+    waitForLostDevice = true,
   ): Promise<WorkerActiveDispatchPlacement> => {
     const request = resolvePairedDeviceDispatch(selection);
     using diagnostics = startSlowRequestDiagnostics<string>(
@@ -192,10 +191,12 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     const retainCredentialCleanup = (revoke: () => Promise<void>) => {
       credentialCleanups.add(revoke);
     };
-    // Source owners compose dispatch liveness with the original reader's admission and policy guard.
     const readNativeCredential = request.readNativeCredential;
     try {
       signal?.throwIfAborted();
+      if (request.expectedPlacement) {
+        await startup.validateDevicePlacement(request);
+      }
       placement = await options.runLocalBarrier({
         sessionId: request.sessionId,
         sessionKey: request.sessionKey,
@@ -222,8 +223,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         },
       });
       await awaitRequestedHandoff?.(signal);
-      // The requested transition can acknowledge a detached caller while setup continues.
-      // Revalidate that retained caller before any node or provider-side preparation.
       assertCurrent();
       if (
         !request.deviceId &&
@@ -252,10 +251,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
           "Repository disk is already authoritative; resume the original resource instead of allocating a replacement",
         );
       }
-      if (
-        workspace.kind === "device-folder" &&
-        (request.deviceId !== workspace.deviceId || request.executionMode !== "worker-turn")
-      ) {
+      if (workspace.kind === "device-folder" && request.deviceId !== workspace.deviceId) {
         throw new Error(
           "Device folders require an explicit dispatch to their original paired device using the OpenClaw harness.",
         );
@@ -295,7 +291,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       const imageReserve =
         durability?.mode !== "retained-disk" && repositoryIntegration?.preparedCapacity === "image";
       const projectPath = workspace.kind === "local" ? workspace.path : undefined;
-      // Workspace preparation yields; fence the current paired node again before durable provision.
       await startup.validateDevicePlacement(request);
       assertCurrent();
       const preparedProjectIntent = diagnostics?.observeSpan("projectIntentPreparation");
@@ -364,7 +359,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       }
       const idempotencyKey =
         request.idempotencyKey ?? `session-dispatch:${request.sessionId}:${placement.generation}`;
-      // Select the reserve before assigning a cold environment identity.
       const expectedEnvironmentId =
         prepared?.environment.environmentId ??
         deriveEnvironmentIntent(idempotencyKey).environmentId;
@@ -413,6 +407,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         onTransition,
         authorize: assertCurrent,
         signal,
+        waitForLostDevice,
         ...(prepared ? { admittedNode: prepared.admittedNode } : {}),
       });
     } catch (error) {
@@ -483,7 +478,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       ) {
         throw new Error("Abandoned cloud worker move changed before Stop cleanup");
       }
-      // Stop owns live authority after the canceled Move settles; its committed disposition stays.
       return await options.runFailedReclaimBarrier({
         ...request,
         authorize,
@@ -497,13 +491,9 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     if (current?.state === "reclaimed") {
       return current;
     }
-    // Only a captured operation's successful result makes local an idempotent Stop.
-    // Its real cleanup has settled, and the lifecycle and exact tuple still match.
     if (current?.state === "local" && matchesWorkerPlacementTarget(current, completedOperation)) {
       return current;
     }
-    // The preparation/placement wait can span another completed failed cleanup.
-    // Its old generation classifies an idempotent result, never authorizes new teardown.
     const owned = current?.state === "local" && initial?.state === "failed" ? initial : current;
     if (owned?.state === "failed" || owned?.state === "provisioning") {
       return await options.runFailedReclaimBarrier({
@@ -523,7 +513,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             );
             reportPlacementTransition(onTransition, failedPlacement);
           }
-          // A preceding cleanup can finish while this request waits for the lifecycle fence.
           if (
             failedPlacement?.state === "local" &&
             owned.state === "failed" &&
@@ -561,7 +550,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             } else if ((await options.resolveWorkspace(request)).kind === "repository") {
               throw new Error("Repository workspace Gateway materialization is unavailable");
             }
-            // Keep local admission closed until the accepted checkpoint is bound locally.
             assertCurrent();
           }
           const local = await placements.transition(
@@ -689,7 +677,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     placements,
     environments,
     runMoveBarrier: options.runMoveBarrier,
-    dispatch,
+    dispatch: (request, onTransition, authorize, signal) =>
+      dispatch(request, onTransition, authorize, signal, undefined, false),
     reclaimSource: (request, intent, authorize, onTransition) =>
       reclaimOnce(
         request,

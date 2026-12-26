@@ -8,33 +8,65 @@ import {
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import type { WorkerPlacementDispatchService } from "./placement-dispatch.js";
 import type { WorkerPlacementRecoveryAdmission } from "./placement-recovery-contract.js";
-import type { WorkerPlacementCancellationTarget } from "./placement-target.js";
-import type { WorkerPlacementDispatchAdmission } from "./service-contract.js";
+import type {
+  WorkerPlacementDispatchAdmission,
+  WorkerPlacementReclaimSource,
+} from "./service-contract.js";
 import { ensureWorkerSessionPlacement } from "./session-placement-lifecycle.js";
 
 function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
-  run: (report: (placement: WorkerDispatchPlacement) => void) => Promise<T>,
+  run: (
+    report: (placement: WorkerDispatchPlacement) => void,
+    setupSignal: AbortSignal,
+  ) => Promise<T>,
   onTransition?: (placement: WorkerDispatchPlacement) => void,
 ) {
-  let current: WorkerPlacementCancellationTarget | undefined;
-  let completed: WorkerPlacementCancellationTarget | undefined;
+  let current: WorkerPlacementReclaimSource | undefined;
+  let completed: WorkerPlacementReclaimSource | undefined;
+  const setup = new AbortController();
+  const queuedRemovals: { environmentId: string; reason: Error; authorize?: () => void }[] = [];
+  const cancelQueuedSetup = () => {
+    if (current?.state !== "syncing") {
+      return;
+    }
+    for (const { environmentId, reason, authorize } of queuedRemovals) {
+      if (environmentId !== current.environmentId) {
+        continue;
+      }
+      try {
+        authorize?.();
+      } catch {
+        continue;
+      }
+      setup.abort(reason);
+      return;
+    }
+  };
   const record = (placement: WorkerDispatchPlacement) => {
-    // Retain the producer's authority by value before an observer can mutate its snapshot.
     current = {
       state: placement.state,
       generation: placement.generation,
       environmentId: placement.environmentId,
       activeOwnerEpoch: placement.activeOwnerEpoch,
+      executionMode: placement.executionMode,
     };
   };
   return {
     currentPlacement: () => current,
     completedPlacement: () => completed,
+    cancelSetup: (environmentId: string, reason: Error, authorize?: () => void) => {
+      if (current?.state === "syncing") {
+        authorize?.();
+        setup.abort(reason);
+      } else {
+        queuedRemovals.push({ environmentId, reason, authorize });
+      }
+    },
     operation: run((placement) => {
       record(placement);
+      cancelQueuedSetup();
       onTransition?.({ ...placement });
-    }).then((placement) => {
-      // Completion can outlive the map entry while Stop is loading cancellation support.
+    }, setup.signal).then((placement) => {
       if (placement) {
         record(placement);
         completed = current;
@@ -44,7 +76,6 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   };
 }
 
-/** Orders placement work per session and deduplicates exact lifecycle requests. */
 export function coordinateWorkerPlacementDispatch(
   service: WorkerPlacementDispatchService,
   admitDispatch: WorkerPlacementDispatchAdmission,
@@ -66,6 +97,7 @@ export function coordinateWorkerPlacementDispatch(
     >,
   ): ReturnType<typeof ensureWorkerSessionPlacement>;
   isPlacementOperationInFlight(sessionId: string): boolean;
+  cancelEnvironmentSetup(environmentId: string, authorize?: () => void): void;
   getPendingDeviceDispatchCount(deviceId: string, excludeSessionId?: string): number;
   waitForInitialPlacement(
     this: void,
@@ -80,8 +112,6 @@ export function coordinateWorkerPlacementDispatch(
       () => undefined,
     );
     const settled = createDeferredCore();
-    // Register every key before yielding. Captured predecessors make multi-key admission
-    // acyclic, and cancellation cannot release a predecessor's still-running work.
     const tail = ready.then(() => settled.promise);
     for (const key of keys) {
       sessionTails.set(key, tail);
@@ -112,16 +142,11 @@ export function coordinateWorkerPlacementDispatch(
           return false;
         }
         if (operationsInFlight.has(sessionIds[0]!)) {
-          // Result recovery may release the claim a lifecycle operation is awaiting.
-          // Its durable result owner already serializes writes; it needs no queue handoff.
           await run("results-only");
           return true;
         }
-        // A preceding recovery owns completion; targeted callers must await its receipt.
       }
       const admission = reserveSessions(sessionIds);
-      // Only recovery units enter here. Environment reconciliation stays outside admission
-      // because its recovery guard can re-enter this session.
       await admission.hold(
         (async () => {
           await admission.ready;
@@ -170,11 +195,10 @@ export function coordinateWorkerPlacementDispatch(
     };
     void record.operation.then(release, release);
   };
-  const joinOperation = async <T>(operation: Promise<T>, authorize?: () => void): Promise<T> => {
-    // Shared placement work must never inherit another caller's authority across an await.
-    authorize?.();
+  const joinOperation = async <T>(operation: Promise<T>, assertCaller?: () => void): Promise<T> => {
+    assertCaller?.();
     const result = await operation;
-    authorize?.();
+    assertCaller?.();
     return result;
   };
   const runSessionOperation = <T>(
@@ -198,7 +222,6 @@ export function coordinateWorkerPlacementDispatch(
     authorize?: WorkerPlacementAuthorization,
     callerSignal?: AbortSignal,
   ): Promise<T> => {
-    // Capture only earlier Stops. A later Stop must drain this work, not precede it.
     const predecessors = pendingOperations(request.sessionId).filter(
       (pending) => pending.kind === "reclaim",
     );
@@ -244,16 +267,13 @@ export function coordinateWorkerPlacementDispatch(
             (dispatchSignal) =>
               racePromiseWithAbortSignal(requestedHandoff.promise, dispatchSignal),
           );
-          // The requested acknowledgment can precede the final provider effect.
           if (releaseAuthority) {
             void operation.then(releaseAuthority, releaseAuthority);
           }
           void operation.catch((error: unknown) => {
             try {
               sessionPreparation.warn("Worker setup failed: " + String(error));
-            } catch {
-              /* Reporting cannot replace durable setup failure. */
-            }
+            } catch {}
           });
           try {
             await Promise.race([started.promise, operation]);
@@ -266,6 +286,19 @@ export function coordinateWorkerPlacementDispatch(
       });
     },
     isPlacementOperationInFlight: (sessionId) => operationsInFlight.has(sessionId),
+    cancelEnvironmentSetup(environmentId, authorize) {
+      for (const operations of operationsInFlight.values()) {
+        for (const operation of operations) {
+          if (operation.currentPlacement()?.environmentId === environmentId) {
+            operation.cancelSetup(
+              environmentId,
+              new Error("Worker setup ended because its environment was removed. Start it again."),
+              authorize,
+            );
+          }
+        }
+      }
+    },
     getPendingDeviceDispatchCount(deviceId, excludeSessionId) {
       let count = 0;
       for (const [sessionId, operations] of operationsInFlight) {
@@ -275,7 +308,7 @@ export function coordinateWorkerPlacementDispatch(
         for (const operation of operations) {
           if (
             operation.kind === "dispatch" &&
-            operation.request.executionMode === "worker-turn" &&
+            operation.request.devicePlacement?.consumesWorkerSlot === true &&
             operation.request.deviceId === deviceId
           ) {
             count += 1;
@@ -286,9 +319,6 @@ export function coordinateWorkerPlacementDispatch(
     },
     async waitForInitialPlacement(placement, signal) {
       signal?.throwIfAborted();
-      // One dispatch owns setup for this session. Its durable claim can advance
-      // before onTransition reports it (for example, while a prepared reserve refreshes).
-      // Join that operation; execution admission validates its completed placement.
       const owner = pendingOperations(placement.sessionId).find(
         (operation): operation is Extract<PlacementOperation, { kind: "dispatch" }> =>
           operation.kind === "dispatch" &&
@@ -320,13 +350,13 @@ export function coordinateWorkerPlacementDispatch(
         );
       }
       const tracked = trackPlacementOperation(
-        (report) =>
+        (report, setupSignal) =>
           runAfterStops(
             request,
             (current, signal) =>
               service.dispatch(request, report, current, signal, awaitRequestedHandoff),
             authorize,
-            callerSignal,
+            callerSignal ? AbortSignal.any([callerSignal, setupSignal]) : setupSignal,
           ),
         onTransition,
       );
@@ -345,10 +375,20 @@ export function coordinateWorkerPlacementDispatch(
           sessionIds.add(sessionId);
         }
       }
+      const refused = createDeferredCore<never>();
+      void refused.promise.catch(() => undefined);
+      coordinator.cancelEnvironmentSetup(environmentId, () => {
+        try {
+          authorize?.();
+        } catch (error) {
+          refused.reject(error);
+          throw error;
+        }
+      });
       const admission = reserveSessions([...sessionIds]);
       return await admission.hold(
         (async () => {
-          await admission.ready;
+          await Promise.race([admission.ready, refused.promise]);
           return await service.forceDestroyEnvironment(environmentId, onCleanupError, authorize);
         })(),
       );
@@ -364,11 +404,12 @@ export function coordinateWorkerPlacementDispatch(
         return await joinOperation(inFlight.operation, authorize);
       }
       const tracked = trackPlacementOperation(
-        (report) =>
+        (report, setupSignal) =>
           runAfterStops(
             request,
             (current, signal) => service.move(request, report, current, signal),
             authorize,
+            setupSignal,
           ),
         onTransition,
       );
@@ -376,8 +417,6 @@ export function coordinateWorkerPlacementDispatch(
       return await tracked.operation;
     },
     reclaim: async (request, authorize, beforeDrain) => {
-      // Preparation can need targeted recovery to release a turn claim. Enqueue only
-      // entered cleanup; lifecycle tracking keeps later dispatches and Moves behind Stop.
       const operations = pendingOperations(request.sessionId).filter(
         (operation) =>
           operation.request.sessionKey === request.sessionKey &&
@@ -391,10 +430,8 @@ export function coordinateWorkerPlacementDispatch(
         );
       const isPending = () =>
         operations.some((operation) => operationsInFlight.get(request.sessionId)?.has(operation));
-      // Generation increases within the lifecycle revalidated by the reclaim owner.
-      // Dispatch, Move and predecessor Stop publish through the same transition owner.
       const latestPlacement = (read: "currentPlacement" | "completedPlacement") =>
-        operations.reduce<WorkerPlacementCancellationTarget | undefined>((latest, pending) => {
+        operations.reduce<WorkerPlacementReclaimSource | undefined>((latest, pending) => {
           const current = pending[read]();
           return current && (!latest || current.generation > latest.generation) ? current : latest;
         }, undefined);

@@ -85,7 +85,6 @@ it("applies admitted plugin settings before project settings", () => {
 
 it.each([undefined, 0, 7])("preserves stored settings (%s)", async (maxRetries) => {
   await using params = await createSettingsWorkspace();
-  // Preserve both v2026.10.4 scopes (383c124cc32ffee3f8e56f549b88da94d269a4af).
   const globalSettings = {
     theme: "dark",
     defaultProvider: "openai",
@@ -106,7 +105,6 @@ it.each([undefined, 0, 7])("preserves stored settings (%s)", async (maxRetries) 
   const projectBytes = `${JSON.stringify(projectSettings, null, 2)}\n`;
   await fs.writeFile(globalPath, globalBytes);
   await fs.writeFile(projectPath, projectBytes);
-  // Native preparation runs first; embedded preparation must reuse its frozen inputs.
   expect(prepareAgentProviderRetryCount(params)).toBe(maxRetries);
   const prepared = prepare(params);
   const expectedProvider = { maxRetries, timeoutMs: 9_000, maxRetryDelayMs: 2_500 };
@@ -135,7 +133,6 @@ it.each([undefined, 0, 4])("projects only the explicit count %s", async (maxRetr
   await using params = await createSettingsWorkspace();
   await writeJson(params.globalPath, { retry: { provider: { maxRetries } } });
   expect(prepareAgentProviderRetryCount(params)).toBe(maxRetries);
-  // Sharing the snapshot must not remove the embedded manager's existing delay default.
   expect(prepare(params).getProviderRetrySettings()).toEqual({
     maxRetries,
     timeoutMs: undefined,

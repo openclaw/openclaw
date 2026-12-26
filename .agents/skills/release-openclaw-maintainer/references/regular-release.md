@@ -88,7 +88,7 @@ merged `main` PRs cherry-picked before dispatch (pure-data model/catalog
 additions and bundled-runtime bumps require the approved selection scope);
 after dispatch admit only a fix for a required-lane defect unless the operator
 explicitly reopens intake through the
-[owner lifecycle](release-owner.md#prepare-and-admit-hotfixes).
+[owner lifecycle](release-owner.md#prepare-and-admit-backports).
 A second cut (re-basing the candidate on newer
 `main`) requires the approval specified in the parent skill's
 [release authority rules](../SKILL.md#shared-release-boundaries); otherwise cherry-pick
@@ -152,13 +152,13 @@ without changing C. P performs lightweight admission before this same helper
 creates the exact Q transport and dispatches FRV. Missing Q contracts need a
 deliberate Q repair or candidate backport; never borrow moving-main requirements.
 Changing Q requires a new request/admission and successful parent; follow
-[qualification-tooling recovery](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate).
+[qualification-tooling recovery](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate).
 Beta-publish uses
 `release_profile=beta`, `run_release_soak=false` (`npm-beta-v1` for a qualifying
 canonical beta target). Stable-publish requires `release_profile=stable` or
 `full`, soak, and blocking performance. Beta-profile evidence cannot qualify
 stable. FRV must conclude success under its pinned
-[release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers).
+[release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers).
 See [shared release boundaries](../SKILL.md#shared-release-boundaries),
 [validation](validation.md), and
 [publication recovery](publication-recovery.md). Diagnose
@@ -237,8 +237,10 @@ With publication/tag-push authority, pass `--workflow-sha <tooling-sha>` to
 mint the protected lightweight `release-publish/<tooling-sha12>-<epoch>` tag
 through the git refs API, verify it, and print the dispatch with `--ref <tag>`.
 The checklist requires `--workflow-sha` or `--publish-workflow-ref`. Without
-either, it fails right after any FRV dispatch, before waiting, and names every
-missing flag (including a required SDK acknowledgement) in one exact rerun command.
+either, it stops before a fresh FRV dispatch and names every missing flag in one
+exact rerun command. Review the SDK diff before supplying the digest; fresh
+launches check it against the selected predecessor even when supplied. Retained
+requests reconcile first. The immutable hosted evidence remains authoritative.
 Manual tag creation remains the fallback. The push may print a
 `Cannot create ref due to creations being restricted` ruleset warning while the
 tag still exists: verify with `gh api repos/openclaw/openclaw/git/ref/tags/<tag>`
@@ -425,7 +427,7 @@ explicit publisher inputs override them. The candidate helper retains its
 explicit SDK acknowledgement when needed. Optional Windows source tag and
 candidate-approved digests are supplied together or both omitted.
 
-Wait for the parent's `npm-release` environment approval, successful selected
+Approve the parent's `npm-release` gate as soon as it is pending, then wait for successful selected
 plugin npm publication, then core npm, npm postpublish
 verification, Docker publication, dependency/release evidence, and GitHub
 finalization. ClawHub starts at its existing dispatch point in a separate lane;
@@ -509,10 +511,11 @@ Campaign generation belongs to `$openclaw-release-validation` and is not a
 publish blocker. Requested Discord announcements use
 `$release-openclaw-announcement`; requested X posts use `$release-tweets`.
 Existing explicit posting authorization is required. Beta-only requests end
-after verification and any requested announcement.
+after verification, any requested announcement, and the
+[retrospective](retrospective.md) PR.
 
 For a prerelease-to-final version change, use
-[stable-qualified beta to final](../../../../docs/reference/full-release-validation/evidence.md#stable-qualified-beta-to-final):
+[stable-qualified beta to final](../../../../contributing/reference/full-release-validation/evidence.md#stable-qualified-beta-to-final):
 a successful stable-profile beta FRV may supply product checks for its version-only
 final descendant. Admit a new final FRV with matching inputs and evidence reuse;
 prepare and qualify final publication artifacts afresh. Do not publish a final

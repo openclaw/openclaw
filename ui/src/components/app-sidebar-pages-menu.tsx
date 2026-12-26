@@ -28,7 +28,6 @@ function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
       disabled={Boolean(props.host.sidebarSnapshot)}
       aria-label={t(pinned() ? "nav.unpin" : "nav.pin")}
       onClick={(event) => {
-        // Pinning keeps the surrounding menu open.
         event.stopPropagation();
         if (pinned()) {
           props.host.sessionOrganizer.removeSidebarEntry(props.entry);
@@ -42,10 +41,6 @@ function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
   );
 }
 
-/**
- * A plugin page whose navigation item has children, such as Workboard and its boards: the
- * item itself, then each child, each with its pin toggle so a child can sit on the rail.
- */
 export function SidebarPluginSection(props: { host: AppSidebarRenderHost }): JSX.Element {
   const section = createMemo(() =>
     navigationSectionForPage(props.host.pluginNavigation(), props.host.activePluginTabId),
@@ -58,7 +53,7 @@ export function SidebarPluginSection(props: { host: AppSidebarRenderHost }): JSX
         )
       : [];
   });
-  const zone = createMemo(() => props.host.reconciledSidebarZone());
+  const zone = () => props.host.sidebarZone();
   return (
     <nav class="sidebar-pages sidebar-plugin-section" aria-label={section()?.value.label}>
       <For each={keys()}>
@@ -119,10 +114,6 @@ function renderAppSidebarPageEntry(
   );
 }
 
-/**
- * The rail's "more" menu: every native page, a separator, then every plugin page, then every
- * open portal, each with its pin toggle. Sessions, people and agents have their own sections.
- */
 export function SidebarPagesMenu(props: {
   host: AppSidebarRenderHost;
   destinations: readonly NavigationDestination[];
@@ -130,9 +121,8 @@ export function SidebarPagesMenu(props: {
   current: (key: string, section: boolean) => boolean;
   onNavigate: (entry: SidebarZoneEntry | null) => void;
 }): JSX.Element {
-  const zone = createMemo(() => props.host.reconciledSidebarZone());
+  const zone = () => props.host.sidebarZone();
   const routes = createMemo(() =>
-    // Sessions opens from the agent avatar and its groups, so the menu leaves it out.
     SIDEBAR_NAV_ROUTES.filter(
       (route) => route !== "sessions" && props.host.sidebarMenus.isRouteEnabled(route),
     )
@@ -153,7 +143,6 @@ export function SidebarPagesMenu(props: {
       .filter((key) => !hidden.has(key))
       .map((key) => serializeSidebarEntry({ type: "plugin", key }));
   });
-  // The list owns each keyed row; its link reads the current section reactively.
   const renderEntry = (key: string) =>
     renderAppSidebarPageEntry(
       props.host,
@@ -166,7 +155,6 @@ export function SidebarPagesMenu(props: {
     <nav
       class="sidebar-pages sidebar-pages-menu"
       aria-label={t("nav.pages")}
-      // Plugin links render in their own root, which delegated handlers do not see.
       ref={sidebarNavigationClick("a[href]", props.onNavigate)}
     >
       <For each={routes()}>{renderEntry}</For>

@@ -4,7 +4,7 @@ import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAgentIdStrict, parseAgentSessionKey } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { invalidSessionRequest } from "../session-request-error.js";
 import {
@@ -14,7 +14,7 @@ import {
 
 export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsSearchParams) {
   const normalizedRequest =
-    params.agentId === undefined ? null : normalizeAgentIdStrict(params.agentId);
+    params.agentId === undefined ? null : normalizeAgentIdSelectorStrict(params.agentId);
   if (normalizedRequest && !normalizedRequest.ok) {
     return invalidSessionRequest(`Unknown agent id "${params.agentId}"`);
   }
@@ -23,7 +23,6 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
   const agentIds = new Set<string>();
   const rosterAgentIds = new Set(listAgentIds(cfg));
   for (const sessionKey of params.sessionKeys ?? []) {
-    // Store ownership, not an ACP-shaped suffix, admits an existing qualified transcript.
     const configuredStoreKey =
       requestedAgentId &&
       !rosterAgentIds.has(requestedAgentId) &&

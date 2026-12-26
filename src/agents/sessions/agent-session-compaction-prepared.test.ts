@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
@@ -103,8 +103,7 @@ describe("public SDK compaction adapter", () => {
     "does not publish after %s while the prepared summary awaits",
     async (mode) => {
       const f = await fixture();
-      const entered = createDeferred();
-      const released = createDeferred();
+      const gate = createEnteredGate();
       let active = true;
       f.session[agentSessionSetContextReplacementHook](undefined, () => {
         if (!active) {
@@ -112,8 +111,7 @@ describe("public SDK compaction adapter", () => {
         }
       });
       f.execute.mockImplementation(async () => {
-        entered.resolve();
-        await released.promise;
+        await gate.hold();
         return { compaction: f.result };
       });
       const before = f.manager.getPersistedEntries();
@@ -122,17 +120,13 @@ describe("public SDK compaction adapter", () => {
       const rejected = expect(attempt).rejects.toThrow(
         mode === "abort" ? "cancelled" : "retired fixture owner",
       );
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        attempt,
-        "Prepared summary settled before its held effect",
-      );
+      await gate.waitForEntry(attempt, "Prepared summary settled before its held effect");
       if (mode === "abort") {
         f.session.abortCompaction();
       } else {
         active = false;
       }
-      released.resolve();
+      gate.release();
       await rejected;
       expect(append).not.toHaveBeenCalled();
       expect(f.manager.getPersistedEntries()).toEqual(before);

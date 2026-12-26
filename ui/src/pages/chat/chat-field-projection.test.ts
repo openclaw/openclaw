@@ -1,6 +1,8 @@
 import { createEffect, createRoot, flush } from "solid-js";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
+import { displayedChatSessionBranches, loadChatBranches } from "./chat-history-branches.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 
@@ -20,6 +22,26 @@ function published<T>(actual: T, expected: T) {
   flush();
   expect(actual).toEqual(expected);
 }
+
+it("publishes equal branch rows after client replacement from the initial page projection", async () => {
+  const state = root(() =>
+    createTestPageState(makeChatHost({ client: createTestGatewayClient(vi.fn()) })),
+  );
+  const rows = [{ leafEntryId: "current", headline: "Current", messageCount: 1, active: true }];
+  vi.spyOn(state.sessions, "listBranches").mockResolvedValue(rows);
+  const values = root(() => observe(() => displayedChatSessionBranches(state)));
+  published(values, [[]]);
+
+  await loadChatBranches(state);
+  expect(state.chatBranches).toEqual(rows);
+  published(values, [[], rows]);
+  const retained = state.chatBranches;
+  state.client = createTestGatewayClient(vi.fn());
+  published(values, [[], rows, []]);
+  await loadChatBranches(state);
+  expect(state.chatBranches).toBe(retained);
+  published(values, [[], rows, [], rows]);
+});
 
 it("publishes fields independently while owner reads and array identity stay synchronous", () => {
   const owner = { loading: false, messages: ["first"], unrelated: 0 };

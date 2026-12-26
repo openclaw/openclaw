@@ -1,4 +1,3 @@
-// Root-owned integration combines the real Gateway with public telemetry plugin surfaces.
 import { once } from "node:events";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createGatewayMethodDescriptorsFromHandlers } from "../src/gateway/methods/registry.js";
 import { createLazyCoreHandlers } from "../src/gateway/server-methods/lazy-core-handlers.js";
+import { GatewayRpcDiagnostics } from "../src/gateway/server/ws-connection/request-diagnostics.js";
 import {
   connectOk,
   getGatewayTestPort,
@@ -18,11 +18,18 @@ import {
   trackConnectChallengeNonce,
 } from "../src/gateway/test-helpers.js";
 import {
+  createQueuedDiagnosticPhaseEmitter,
+  emitWorkerRequestDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../src/infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../src/infra/diagnostic-trace-context.js";
+import { capturePostgresTrace } from "../src/infra/diagnostic-trace-propagation.js";
 import type {
   OpenClawPluginApi,
   OpenClawPluginServiceContextV2,
@@ -32,6 +39,7 @@ import {
   createTestPluginServiceScheduler,
 } from "../src/plugin-sdk/plugin-test-api.js";
 import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
+import { createExporterDiagnosticsForTest } from "../src/plugins/service-diagnostics.test-support.js";
 import { createDeferredCore } from "../src/shared/deferred.js";
 import { withEnvAsync } from "../src/test-utils/env.js";
 import { startLocalOtlpReceiver } from "./e2e/qa-lab/runtime/otel-test-support.js";
@@ -94,7 +102,6 @@ async function assertGatewayExporters() {
         };
       },
     });
-    // Registry descriptors are normalized inputs; plugin-owned methods default to a required profile.
     registry.gatewayMethodDescriptors = createGatewayMethodDescriptorsFromHandlers({
       handlers: registry.gatewayHandlers,
       owner: { kind: "plugin", pluginId: "synthetic-rpc-proof" },
@@ -144,7 +151,6 @@ async function assertGatewayExporters() {
       config: { diagnostics: { otel: { enabled: true, endpoint, flushIntervalMs: 1000 } } },
       stateDir,
       logger: { info() {}, warn() {}, error() {}, debug() {} },
-      // Source-harness capability: package installation and official provenance are separate proof.
       internalDiagnostics: {
         emit: emitTrustedDiagnosticEventWithPrivateData,
         onEvent: onTrustedInternalDiagnosticEvent,
@@ -219,8 +225,6 @@ async function assertGatewayExporters() {
       expect(rpcSpans(firstTraceId).map((span) => span.name)).toEqual([`${rpcSpanPrefix}response`]),
     );
 
-    // The real readiness reader completes the existing monitor's window while
-    // the acknowledged RPC remains held; no synthetic diagnostic event is injected.
     await delay(1_100);
     const readiness = await fetchGateway("/readyz");
     expect(readiness.status).toBe(200);
@@ -287,8 +291,6 @@ async function assertGatewayExporters() {
       expect(handler.admissionMs + handler.durationMs).toBeGreaterThanOrEqual(response.durationMs);
     }
 
-    // Arbitrary method names share one bucket; this exercises retention through real ingress.
-    // The exporter unit test separately saturates the hard 2048-series cap and verifies drops.
     expect(await rpcReq(ws, "private-rpc-proof-0", {})).toMatchObject({ ok: false });
     await waitFor(() => expect(unknownDispatches()).toHaveLength(1));
     await waitForDiagnosticEventsDrained();
@@ -326,9 +328,18 @@ async function assertGatewayExporters() {
         ["dispatch", "handler", "response"].map((phase) => `${rpcSpanPrefix}${phase}`),
       );
       expect(spans.every((span) => span.parentSpanId === parentSpanId)).toBe(true);
+      const received = tracePhase(traceId, "received");
+      if (!received) {
+        throw new Error("missing real request receipt");
+      }
       for (const span of spans) {
         const event = tracePhase(traceId, span.name.slice(rpcSpanPrefix.length));
-        expect(span.endTimeMs).toBe(event?.ts);
+        if (!event) {
+          throw new Error("missing real request span event");
+        }
+        const endTimeMs =
+          event.phase === "dispatch" ? Math.floor(received.ts + event.durationMs) : event.ts;
+        expect(span.endTimeMs).toBe(endTimeMs);
       }
     }
     expect(receiver.capturedMetrics.map((metric) => metric.name)).toEqual(
@@ -350,8 +361,6 @@ async function assertGatewayExporters() {
   } finally {
     releaseFamily.resolve();
     releaseHandler.resolve();
-    // Drain real requests before flushing exporters, and leave the receiver alive for that flush.
-    // Attempt every owner cleanup even if an earlier close fails during a failed assertion.
     for (const cleanup of [
       () => ws?.terminate(),
       () => server?.close(),
@@ -371,34 +380,148 @@ async function assertGatewayExporters() {
       }
     }
   }
-  // An assertion failure propagates unchanged after every cleanup has been attempted.
   if (cleanupFailures.length > 0) {
     throw new AggregateError(cleanupFailures, "RPC exporter proof cleanup failed");
   }
 }
 
+function withLocalExporters(run: () => Promise<void>) {
+  return withEnvAsync(
+    {
+      ...Object.fromEntries(
+        Object.keys(process.env)
+          .filter(
+            (key) =>
+              key.startsWith("OTEL_") ||
+              key.startsWith("OPENCLAW_PROXY_") ||
+              /^(?:https?|all|no)_proxy$/i.test(key) ||
+              key === "NODE_USE_ENV_PROXY",
+          )
+          .map((key) => [key, undefined]),
+      ),
+      OPENCLAW_OTEL_PRELOADED: "0",
+      OTEL_SDK_DISABLED: "false",
+      OTEL_NODE_RESOURCE_DETECTORS: "none",
+    },
+    run,
+  );
+}
+
 it(
   "exports RPC phases and completed event-loop windows through the same Gateway exporters",
-  () =>
-    withEnvAsync(
-      {
-        // Restore inherited SDK/proxy options only after all owned resources close.
-        ...Object.fromEntries(
-          Object.keys(process.env)
-            .filter(
-              (key) =>
-                key.startsWith("OTEL_") ||
-                key.startsWith("OPENCLAW_PROXY_") ||
-                /^(?:https?|all|no)_proxy$/i.test(key) ||
-                key === "NODE_USE_ENV_PROXY",
-            )
-            .map((key) => [key, undefined]),
-        ),
-        OPENCLAW_OTEL_PRELOADED: "0",
-        OTEL_SDK_DISABLED: "false",
-        OTEL_NODE_RESOURCE_DETECTORS: "none",
-      },
-      assertGatewayExporters,
-    ),
+  () => withLocalExporters(assertGatewayExporters),
   120_000,
 );
+
+it("shares PostgreSQL queue capacity through RPC settlement and accounts for omitted batches", () =>
+  withLocalExporters(async () => {
+    const { createDiagnosticsOtelService } =
+      await import("../extensions/diagnostics-otel/runtime-api.js");
+    const receiver = startLocalOtlpReceiver();
+    const { diagnostics, lease } = createExporterDiagnosticsForTest("diagnostics-otel");
+    const service = createDiagnosticsOtelService();
+    const port = await receiver.listen();
+    const ctx = {
+      config: {
+        diagnostics: {
+          otel: {
+            enabled: true,
+            traces: true,
+            metrics: false,
+            logs: false,
+            endpoint: "http://127.0.0.1:" + port,
+          },
+        },
+      },
+      stateDir: process.env.OPENCLAW_STATE_DIR!,
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      internalDiagnostics: diagnostics,
+    };
+    const statement = {
+      operation: "SELECT",
+      store: "agent",
+      outcome: "ok",
+      startedAt: Date.now(),
+      durationMs: 1,
+    } as const;
+    const full = Array.from({ length: 1024 }, () => statement);
+    const begin = (request = createDiagnosticTraceContext()) =>
+      runWithDiagnosticTraceContext(request, () => {
+        const rpc = new GatewayRpcDiagnostics("chat.history", "control-ui");
+        const traceparent = capturePostgresTrace(request)!.traceparent;
+        const phase = createQueuedDiagnosticPhaseEmitter()!;
+        return {
+          rpc,
+          read: (statements: typeof full, dropped = 0) =>
+            phase(
+              {
+                name: "session.history.read",
+                startedAt: statement.startedAt,
+                endedAt: statement.startedAt + 1,
+                durationMs: 1,
+                details: { interval: true },
+              },
+              { traceparent, statements, dropped },
+            ),
+          write: (statements: typeof full, dropped = 0, failed?: true) =>
+            runWithDiagnosticTraceContext(request, () =>
+              emitWorkerRequestDiagnosticEvent(
+                {
+                  type: "worker.request",
+                  kind: "sqlite_writer",
+                  requestClass: "session.transcript.append",
+                  phase: "completed",
+                  queueDepth: 0,
+                  durationMs: 1,
+                },
+                { traceparent, statements, dropped, failed },
+              ),
+            ),
+        };
+      });
+    try {
+      await withEnvAsync({ OTEL_BSP_MAX_QUEUE_SIZE: "16384" }, () =>
+        Promise.resolve(service.start(ctx)),
+      );
+      const first = begin();
+      for (let i = 0; i < 4; i++) {
+        first.read(full);
+        first.write(full);
+      }
+      const second = begin();
+      second.write(full, 3, true);
+      await waitForDiagnosticEventsDrained();
+      second.write([], 0, true);
+      second.read([statement], 2);
+      second.write([statement], 2);
+      second.rpc.finish("returned");
+      await waitForDiagnosticEventsDrained();
+      first.rpc.finish("returned");
+      await waitForDiagnosticEventsDrained();
+      const reused = begin();
+      reused.write([statement]);
+      reused.rpc.finish("returned");
+      await waitForDiagnosticEventsDrained();
+      await service.stop?.(ctx);
+      const spans = receiver.capturedSpans;
+      const dispatches = spans.filter((span) => span.name === "openclaw.gateway.rpc.dispatch");
+      expect(dispatches).toHaveLength(3);
+      const [overflow, accepted, recovered] = dispatches;
+      expect(overflow?.attributes).toMatchObject({
+        "openclaw.postgresql.statements_dropped": 1027 + 6,
+        "openclaw.postgresql.requests_dropped": 4,
+        "openclaw.postgresql.failed_requests_dropped": 2,
+      });
+      const requests = spans.filter((span) => span.name === "openclaw.postgresql.request");
+      expect(requests.map((span) => span.parentSpanId)).toEqual([
+        ...Array<string | undefined>(8).fill(accepted?.spanId),
+        recovered?.spanId,
+      ]);
+      expect(spans.indexOf(accepted!)).toBeLessThan(spans.indexOf(requests[0]!));
+      expect(spans.filter((span) => span.name === "SELECT agent")).toHaveLength(8193);
+    } finally {
+      await service.stop?.(ctx);
+      lease.revoke();
+      await receiver.close();
+    }
+  }));

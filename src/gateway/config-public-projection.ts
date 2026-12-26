@@ -3,7 +3,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig, ToolsConfig } from "../config/types.tools.js";
 import { isTemplatesEnabled } from "../templates/availability.js";
 
-// Paths, queries and userinfo can carry credentials; read-scope clients only link to the host.
 function publicUrlOrigin(value: string | undefined): string | undefined {
   if (!value) {
     return undefined;
@@ -37,11 +36,6 @@ function publicToolPolicy(tools: AgentToolsConfig | ToolsConfig | undefined) {
     : undefined;
 }
 
-/**
- * The config values a client without operator.admin may read: an explicit table of display
- * and policy facts that shipped clients consume. Unlisted values, including plugin config,
- * env, credentials and source text, are never part of it.
- */
 export function projectPublicConfig(config: OpenClawConfig): Record<string, unknown> {
   const defaults = config.agents?.defaults;
   return {
@@ -55,6 +49,7 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
         experimental: {
           templates: isTemplatesEnabled(config),
           chatBubbles: config.gateway?.controlUi?.experimental?.chatBubbles,
+          audioRecordings: config.gateway?.controlUi?.experimental?.audioRecordings,
           composerPredictions: {
             enabled: config.gateway?.controlUi?.experimental?.composerPredictions?.enabled,
           },
@@ -71,7 +66,6 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
       },
     },
     messages: { queue: config.messages?.queue },
-    // Labs and Systems show these switches; booleans cannot carry credentials.
     desktop: { host: { enabled: config.desktop?.host?.enabled } },
     cloudWorkers: { desktop: config.cloudWorkers?.desktop },
     tts: config.tts ? { maxTextLength: config.tts.maxTextLength } : null,
@@ -127,7 +121,6 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
       ),
     },
     models: {
-      // The models page shows whether a key is configured, never the key or the endpoint.
       providers: Object.fromEntries(
         Object.entries(config.models?.providers ?? {}).map(([id, provider]) => [
           id,

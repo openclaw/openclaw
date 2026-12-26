@@ -9,12 +9,12 @@ import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import type { SessionTranscriptAnchorFacts } from "./session-transcript-anchor-read.types.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Like the SQLite projection: the leaf or an active ancestor; `null` only when empty. */
 function readActivePathFacts(
   window: SessionActorMemoryWindow,
   entryId: string | null,
@@ -28,7 +28,6 @@ function readActivePathFacts(
   };
 }
 
-/** Current logical authority is separate from the selected, possibly historical transcript. */
 export function readSessionActorMemoryAnchors(
   window: SessionActorMemoryWindow,
   scope: { agentId: string; path: string; currentEntry: InternalSessionEntry | undefined },
@@ -64,12 +63,8 @@ export function readSessionActorMemoryAnchors(
     if (!current && replay.allowInitial && window.events.length === 0) {
       replayValidated = "initial";
     } else if (
-      !current ||
-      current.sessionId !== window.hot.entry?.sessionId ||
-      (replay.expectedLifecycleRevision !== undefined &&
-        current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-      (replay.expectedWriterRunId !== undefined &&
-        current.activeWriterRunId !== replay.expectedWriterRunId)
+      !window.hot.entry ||
+      !transcriptWriteScopeIsCurrent(current, window.hot.entry.sessionId, replay)
     ) {
       throw new SessionTranscriptWriterClaimReboundError();
     } else {
@@ -92,7 +87,6 @@ export function readSessionActorMemoryAnchors(
     }
     assertSessionActorMemoryAnchor(window, scope, context.through);
   }
-  // Exact replay buys a new model turn; ordinary snapshots consume their selected prefix.
   if (replay && context && !context.admission && !context.through) {
     const version = window.hot.transcript.version;
     if (

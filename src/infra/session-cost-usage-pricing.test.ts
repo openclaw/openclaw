@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
 import {
   applyUsageCostEstimate,
   needsUsageCostEstimate,
@@ -101,6 +102,30 @@ it("counts a Code Mode inner call as its own tool, not the exec wrapper", () => 
     expect(parsed?.toolNames).toEqual(expected);
     expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toEqual(parsed);
   }
+});
+
+it("bills a compaction summary receipt at its charge time without counting a message", () => {
+  const receipt = (cost: Record<string, unknown>) =>
+    parseUsageCostTranscriptRecord({
+      type: "custom",
+      customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+      timestamp: "2026-12-12T00:00:00.000Z",
+      data: {
+        usage: { input: 600, output: 20, totalTokens: 620, cost },
+        provider: "openai",
+        model: "summary-model",
+        timestamp: Date.UTC(2026, 11, 10),
+      },
+    });
+  expect(receipt({ input: 0.0006, output: 0.00004, total: 0.00064 })).toMatchObject({
+    role: undefined,
+    timestamp: new Date(Date.UTC(2026, 11, 10)),
+    provider: "openai",
+    model: "summary-model",
+    costTotal: 0.00064,
+    usage: { input: 600, output: 20, total: 620 },
+  });
+  expect(needsUsageCostEstimate(receipt({ total: 0, status: "unavailable" }))).toBe(false);
 });
 
 function estimate(usage: Record<string, unknown>, cost: typeof flatPricing) {

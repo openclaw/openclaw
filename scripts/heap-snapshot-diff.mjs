@@ -3,7 +3,6 @@ import { createHmac, randomBytes } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
-// Keep JSON text out of the heap: only the graph's numeric columns and used names survive parsing.
 class Reader {
   constructor(file) {
     this.fd = openSync(file, "r");
@@ -198,7 +197,6 @@ export function readGraph(file, safeLabels = null, stringLimit = 1024, scriptAll
         edgeTarget = value / fields.length;
       }
       if (field === edgeFields.length - 1) {
-        // Shortcut edges are synthetic debugger conveniences, not additional retainers.
         targets[Math.floor(index / edgeFields.length)] =
           edgeType === weak || edgeType === shortcut ? count : edgeTarget;
       }
@@ -222,7 +220,6 @@ export function readGraph(file, safeLabels = null, stringLimit = 1024, scriptAll
           identities: new Map(),
           edgeTags: new Map(),
           builtins: new Set(),
-          // Per-run key: identities group within one report but cannot confirm guessed paths.
           identityKey: randomBytes(32),
         }
       : null;
@@ -257,7 +254,6 @@ export function readGraph(file, safeLabels = null, stringLimit = 1024, scriptAll
             codeData.edgeTags.set(index, value);
           }
           if (codeNameIds.has(index)) {
-            // Node 26.12 labels Scripts by bare name; newer V8 prefixes "system / Script".
             const label = value.startsWith("system / Script")
               ? value.slice("system / Script".length).replace(/^ \/ /u, "")
               : value;
@@ -304,7 +300,6 @@ export function readGraph(file, safeLabels = null, stringLimit = 1024, scriptAll
           sessionNodes[node] = sessionStrings[name];
         }
       }
-      // Keep the first largest copy; charge each other physical node exactly once.
       const kept = new Uint8Array(maxName + 1);
       for (let node = 0; node < count; node++) {
         const name = names[node];
@@ -440,7 +435,6 @@ function summarize(
       }
     }
   }
-  // Lengauer–Tarjan: DFS numbers make all dominators precede the nodes they retain.
   const semi = Uint32Array.from({ length: visited + 1 }, (_, i) => i);
   const label = semi.slice();
   const ancestor = new Uint32Array(visited + 1);
@@ -493,7 +487,6 @@ function summarize(
       retained[vertices[dominator[w]]] += retained[original];
     }
   }
-  // Aggregate the union of each class's subtrees; nested instances must not double count.
   bucket.fill(0);
   for (let w = 2; w <= visited; w++) {
     next[w] = bucket[dominator[w]];
@@ -705,7 +698,6 @@ function retainingPaths(file, snapshot, selection, options) {
     }
   }
 
-  // Keep one shortest strong path per node, not all incoming edges or all edge labels.
   const parents = new Uint32Array(count).fill(count);
   const parentEdges = new Uint32Array(count);
   const queue = new Uint32Array(count);
@@ -763,7 +755,6 @@ function retainingPaths(file, snapshot, selection, options) {
         dominatorPath: pathTo(node, immediateDominators, false),
       }),
     );
-  // A second streaming pass resolves only displayed edge names, avoiding strings from payloads.
   const edges = readPathEdges(file, meta, wantedEdges, options.safeLabels);
   for (const row of result) {
     for (const node of row.rootPath?.nodes ?? []) {
@@ -800,7 +791,6 @@ function summarizeIndependent(file, options) {
       .slice(0, options.top)
       .map((row) => row.label),
   };
-  // Finish path evidence before releasing this graph; IDs never cross the snapshot boundary.
   return {
     labels,
     totals,
@@ -864,7 +854,6 @@ function duplicateRetainers(snapshot, top) {
       continue;
     }
     let owner = from;
-    // A context or named constructor is an ownership clue; generic containers are not.
     while (owner && owner < count) {
       const label = labels[names[owner]];
       if (
@@ -964,7 +953,6 @@ function summarizeCode(snapshot, top) {
   const fixed = new Uint8Array(count);
   for (const node of scripts) {
     const identity = identities.get(rawNames[node]);
-    // Anonymous/truncated names cannot establish duplicate compilation identity.
     const key = identity.identityHash ?? node;
     let group = groups.get(key);
     if (group === undefined) {
@@ -993,7 +981,6 @@ function summarizeCode(snapshot, top) {
       }
     }
   }
-  // Each node transitions at most twice: unassigned -> one script -> shared.
   const queue = new Uint32Array(count * 2);
   let end = 0;
   for (let node = 0; node < count; node++) {
@@ -1041,7 +1028,6 @@ function summarizeCode(snapshot, top) {
       }
     }
   }
-  // Reuse the dominator relation to union same-group subtrees, including non-code data.
   const children = new Uint32Array(count);
   const next = new Uint32Array(count);
   for (let node = 1; node < count; node++) {
@@ -1110,7 +1096,6 @@ function summarizeCode(snapshot, top) {
         pending.push(targets[edge]);
       }
     }
-    // Source ropes can share backing strings within and across script identities.
     while (pending.length) {
       const source = pending.pop();
       if (!reachable(source) || group.nodes.has(source)) {
@@ -1210,7 +1195,6 @@ function summarizeNodeGroups(snapshot, file) {
             break;
           }
         }
-        // Existing dominator subtrees are nested or disjoint; count only uncovered roots.
         if (!covered) {
           retainedUnionBytes += retained[node];
           subtreeRoots++;

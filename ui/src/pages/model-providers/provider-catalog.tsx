@@ -1,4 +1,3 @@
-// Every provider this agent can connect, as rows on the page: no picker dialog in between.
 import { createMemo, createSignal, Show } from "solid-js";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
@@ -16,15 +15,16 @@ import "../../styles/plugins.css";
 
 const POPULAR_FALLBACK_SIZE = 8;
 
-/** The ways in, in words; a provider already in use says so first. */
 function waysIn(provider: LoginProvider, connected: boolean): string {
   const ways = new Set(connected ? [t("modelProviders.catalog.connected")] : []);
   for (const choice of provider.choices) {
     ways.add(
       t(
-        choice.kind === "secret"
-          ? "modelProviders.catalog.token"
-          : "modelProviders.catalog.browserSignIn",
+        choice.kind !== "secret"
+          ? "modelProviders.catalog.browserSignIn"
+          : choice.requiresSetup
+            ? "modelProviders.status.apiKey"
+            : "modelProviders.catalog.token",
       ),
     );
   }
@@ -36,23 +36,17 @@ function waysIn(provider: LoginProvider, connected: boolean): string {
 
 export function ProviderCatalog(props: {
   providers: LoginProvider[];
-  /** Providers the agent already uses; their rows offer another account. */
   connected: ReadonlySet<string>;
-  /** Nothing is connected yet: this is the page's first action. */
   first: boolean;
   agentLabel: string;
-  /** The provider list is still loading; hold its space instead of calling it empty. */
   loading: boolean;
   disabled: boolean;
-  /** A provider link from another page starts the search on it. */
   providerQuery?: string;
-  /** The page focuses the search when a link asks to connect a provider. */
   searchRef: (element: HTMLInputElement) => void;
   onConnect: (providerId: string) => void;
   onDiscover: () => void;
   discoverDisabled: boolean;
 }) {
-  // Only a different provider link clears what the user typed.
   const routeQuery = createMemo(() => props.providerQuery ?? "");
   const [draft, setDraft] = createSignal<string | undefined>(() => {
     routeQuery();
@@ -71,7 +65,6 @@ export function ProviderCatalog(props: {
           [
             provider.id,
             provider.label,
-            // A combined card still answers to each member provider.
             ...provider.authProviders.flatMap((id) => [id, providerDisplayLabel(id)]),
             ...provider.choices.map((choice) => choice.label),
           ].some((text) => text.toLocaleLowerCase().normalize("NFC").includes(needle())),
@@ -136,7 +129,7 @@ export function ProviderCatalog(props: {
               const summary = createMemo(() =>
                 waysIn(
                   provider(),
-                  [provider().id, ...provider().authProviders].some((id) =>
+                  provider().authProviders.some((id) =>
                     props.connected.has(canonicalModelAuthProviderId(id)),
                   ),
                 ),
@@ -157,8 +150,7 @@ export function ProviderCatalog(props: {
                         </div>
                         <p class="installed-plugins-card__summary">{summary()}</p>
                       </div>
-                      {/* One verb on every row keeps the actions in one column; the next step
-                          picks the method. */}
+                      {}
                       <div class="plugin-catalog-card__action">
                         <button
                           type="button"

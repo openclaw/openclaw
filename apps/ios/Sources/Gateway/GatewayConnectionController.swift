@@ -684,8 +684,14 @@ extension GatewayConnectionController {
     }
 
     private func performForgetGateway(stableID: String) async -> Bool {
-        cancelOperatorFleetReconcile()
-        do { try await self.ingress.forget(stableID: stableID) } catch { return false }
+        guard let appModel, await appModel.stageChatOfflineDataRemoval(gatewayID: stableID) else { return false }
+        self.cancelOperatorFleetReconcile()
+        do {
+            try await self.ingress.forget(stableID: stableID)
+        } catch {
+            appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)
+            return false
+        }
         self.operatorFleet.stop(stableID: stableID)
         if GatewayStableIdentifier.matches(self.pendingConnectionStableID, stableID) ||
             GatewayStableIdentifier.matches(self.preconnectRetryContext?.stableID, stableID)
@@ -704,15 +710,8 @@ extension GatewayConnectionController {
                 preservingPendingConnectAttempt: hasDifferentPendingTarget)
             self.appModel?.focusChatSession(nil)
         }
-        if shouldDisconnect, let appModel = self.appModel {
+        if shouldDisconnect {
             await appModel.waitForGatewaySessionResetIfNeeded()
-        }
-        // Stage before touching pairing metadata. A crash is reconciled from
-        // the registry: still registered cancels, absent commits the erasure.
-        guard let appModel,
-              await appModel.stageChatOfflineDataRemoval(gatewayID: stableID)
-        else {
-            return false
         }
         guard GatewaySettingsStore.removeGatewayRegistryEntry(stableID: stableID) else {
             appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)
@@ -1290,13 +1289,6 @@ extension GatewayConnectionController {
                 let nodeOptions = await self.makeConnectOptions(
                     deviceAuthGatewayID: GatewaySettingsStore.authenticationOwnerID(routeStableID: gatewayStableID),
                     allowStoredDeviceAuth: allowStoredDeviceAuth)
-                // Permission reads above can suspend long enough for a model-owned reconnect reset
-                // to start, so close the reset barrier again immediately before the synchronous apply.
-                await appModel.waitForGatewaySessionResetIfNeeded()
-                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
-                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
-                else { return }
-                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 let cfg = GatewayConnectConfig(
                     url: url,
                     stableID: gatewayStableID,
@@ -1308,6 +1300,14 @@ extension GatewayConnectionController {
                     ingressAuthorization: ingressAuthorization,
                     personalTailscaleAuthentication: GatewaySettingsStore.usesPersonalTailscaleAuthentication(
                         stableID: gatewayStableID))
+                let sidebar = await appModel.loadConfirmedSidebar(switchingTo: cfg)
+                // Permission reads above can suspend long enough for a model-owned reconnect reset
+                // to start, so close the reset barrier again immediately before the synchronous apply.
+                await appModel.waitForGatewaySessionResetIfNeeded()
+                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
+                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
+                else { return }
+                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 // Only the actual Gateway handoff consumes this receipt. Browser and TLS
                 // waits must retain it so retries cannot outlive the original setup code.
                 authOverride?.markHandedOff()
@@ -1317,6 +1317,7 @@ extension GatewayConnectionController {
                     cfg,
                     forceReconnect: forceReconnect,
                     expectedGeneration: generation)
+                appModel.confirmedSidebarDrawer?.restoreConfirmedSidebar(sidebar, appModel: appModel)
                 self.scheduleOperatorFleetReconcile()
             } catch {
                 guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }

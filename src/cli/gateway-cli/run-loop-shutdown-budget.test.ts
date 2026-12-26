@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
 import { expectCallCount } from "./run-loop-cleanup.test-support.js";
 import { resolveGatewayShutdownBudget } from "./run-loop-shutdown-budget.js";
 
@@ -41,10 +42,7 @@ beforeEach(() => {
   });
   execLaunchctl.mockReset();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 describe("Gateway stop deadline independent of restart ownership", () => {
   it("clamps an external system unit running as a service user", async () => {
@@ -84,7 +82,6 @@ describe("Gateway stop deadline independent of restart ownership", () => {
 });
 
 describe("Gateway stop deadline follows the launchd stop that is actually running", () => {
-  // A future acceptance stamp pins elapsed time to zero except in the debit cases.
   const stoppingNow = {
     previous: { timeoutMs: 325_000, nativeStopBudget: false },
     acceptedAtMs: Number.MAX_SAFE_INTEGER,

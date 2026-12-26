@@ -84,7 +84,6 @@ export function registerSkillsLibraryCli(skills: Command): void {
         expectFinal: value("expectFinal"),
         json: value("json"),
       };
-      // Reads stop with the command; nothing they settle to is printed after Ctrl+C.
       const signal = readOnly ? getAsyncWorkSignal() : undefined;
       let result: T;
       try {
@@ -227,12 +226,12 @@ export function registerSkillsLibraryCli(skills: Command): void {
       execute(
         command,
         async (rpc) => {
+          const bundle = await readLibraryInput(input);
           const current = await callGatewayFromCliWithTransport<SkillsLibraryReadResult>(
             "skills.library.read",
             rpc,
             { skillId },
           );
-          const bundle = await readLibraryInput(input);
           const files = bundle.files ?? current.files;
           for (const deleted of opts.deleteFile ?? []) {
             if (!files.some((file) => file.path === deleted)) {
@@ -411,6 +410,9 @@ async function readLibraryInput(input: string): Promise<{
   content: string;
   files?: SkillLibraryFile[];
 }> {
+  if (input === "") {
+    throw new Error("Skill source path must not be empty.");
+  }
   const root = path.resolve(input);
   const info = await fs.lstat(root);
   let total = 0;
@@ -431,7 +433,6 @@ async function readLibraryInput(input: string): Promise<{
       content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
       return;
     }
-    // Base64 round-trips every supporting file, including binary assets and CRLF text.
     files.push({
       path: relative,
       content: bytes.toString("base64"),

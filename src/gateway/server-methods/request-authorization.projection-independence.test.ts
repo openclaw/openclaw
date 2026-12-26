@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
@@ -12,9 +13,9 @@ import {
 import * as history from "../../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
@@ -29,10 +30,8 @@ import type { GatewayClient, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-/** Hold every membership-projection worker read until the test ends. */
 function holdMembershipProjection() {
-  const held = createDeferredCore();
-  const release = createDeferredCore();
+  const heldGate = createEnteredGate();
   const read = history.withSessionHistoryWorkerDatabases;
   vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
     (targets, consume, lane) =>
@@ -43,8 +42,7 @@ function holdMembershipProjection() {
             owners.map((owner) => ({
               ...owner,
               async readMembershipFacts(input) {
-                held.resolve();
-                await release.promise;
+                await heldGate.hold();
                 return owner.readMembershipFacts(input);
               },
             })),
@@ -52,7 +50,7 @@ function holdMembershipProjection() {
         lane,
       ),
   );
-  return { held: held.promise, release: () => release.resolve() };
+  return { held: heldGate.entered, release: () => heldGate.release() };
 }
 
 it("serves a member's single-session access while the membership projection never publishes", () =>
@@ -61,12 +59,7 @@ it("serves a member's single-session access while the membership projection neve
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} }, defaults: { model: "openai/gpt-5.6-sol" } },
       plugins: { enabled: false },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: { guest: { agents: "*", scopes, sessions: { others: "invited" } } },
-        },
-      },
+      gateway: gatewayWithRole("guest", { agents: "*", scopes, sessions: { others: "invited" } }),
     };
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
@@ -97,7 +90,6 @@ it("serves a member's single-session access while the membership projection neve
     });
     const projection = getSessionRowProjection(context)!;
     await projection.prepareMembership();
-    // Revocation committed before the request applies to it.
     await removeSessionMember(scope, removed);
     const held = holdMembershipProjection();
     sessionChanges.emit({ all: true, scope: "stores" });

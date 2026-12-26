@@ -50,8 +50,6 @@ async function recordUpdateTraffic(page: Page): Promise<MockGatewayRequest[]> {
     traffic.push(request);
   });
   await page.addInitScript(() => {
-    // Mock request logs belong to one document; keep the proof across both
-    // stale-chunk recovery and the explicit reload that tests non-replay.
     window.addEventListener("DOMContentLoaded", () => {
       const gatewayWindow = window as unknown as {
         openclawControlUiE2eGateway: { requests: MockGatewayRequest[] };
@@ -96,7 +94,6 @@ suite.define(() => {
           page.on("pageerror", (error) => errors.push(String(error)));
           const traffic = await recordUpdateTraffic(page);
           if (source === "missing triage module") {
-            // A replaced installation can retire the current document's lazy chunks.
             await failControlUiModuleForDocuments(
               page,
               controlUiE2eBuiltModuleRequest("ui/src/app/update-triage.runtime.ts"),
@@ -201,7 +198,16 @@ suite.define(() => {
           if (source !== "automatic") {
             const dialog = page.locator("openclaw-modal-dialog");
             await dialog.getByRole("button", { name: "Retry update", exact: true }).waitFor();
-            expect(await dialog.textContent()).toContain("ENOSPC");
+            expect(
+              await dialog.locator("summary").filter({ hasText: "Step details" }).count(),
+            ).toBe(1);
+            expect(await dialog.locator("details pre").textContent()).toContain("ENOSPC");
+            expect(
+              await dialog
+                .locator("details")
+                .first()
+                .evaluate((node) => node.hasAttribute("open")),
+            ).toBe(false);
             await dialog
               .locator("openclaw-modal-actions")
               .getByRole("button", { name: "Close", exact: true })
@@ -225,13 +231,14 @@ suite.define(() => {
             source === "missing triage module" ? page.waitForEvent("domcontentloaded") : null;
           await diagnose.click();
           if (source === "missing triage module") {
-            // The existing reachable-document recovery reloads once. The final
-            // page must retain the cause and host-side guidance if the chunk is still absent.
             await replacementDocument;
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(questions()).toHaveLength(0);
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
           } else {
@@ -258,12 +265,14 @@ suite.define(() => {
           }
           await expect.poll(updateRuns).toHaveLength(source === "automatic" ? 0 : 1);
           if (source !== "missing triage module") {
-            // Loading the same retained failure never repeats the user's action.
             await page.reload();
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
             expect(
               await page.locator("openclaw-assistant-panel .assistant-panel").isVisible(),
@@ -326,7 +335,6 @@ suite.define(() => {
               };
             }
           }, storageFailure);
-          // The server retains the failure independently of denied browser storage.
           const gateway = await installMockGateway(page, {
             featureMethods: [...defaultControlUiFeatureMethods, "openclaw.chat"],
             methodResponses: {
@@ -356,7 +364,10 @@ suite.define(() => {
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             const diagnose = page
               .locator(".updates-timeline")
               .getByRole("button", { name: "Ask OpenClaw", exact: true });

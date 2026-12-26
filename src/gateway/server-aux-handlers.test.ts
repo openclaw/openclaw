@@ -40,6 +40,7 @@ import { createHotTailPlan } from "./server-reload-handlers.config.test-support.
 import * as modelRuntimeReload from "./server-reload-model-runtime-scope.js";
 import {
   registerGatewaySecretCredentialReloadCases,
+  registerSecretAccountIdentityReloadCases,
   type CredentialReloadHarnessOptions,
 } from "./server-secrets-reload.test-support.js";
 import {
@@ -243,14 +244,11 @@ function createCredentialReloadHarness(options: CredentialReloadHarnessOptions =
   };
 }
 
-// Other helpers leak skip flags at import; isolate channel reloads from worker import order.
 beforeEach(async () => {
   if (fixture) {
     throw new Error("Previous auxiliary owner cleanup did not finish");
   }
   fixture = await createOpenClawTestState({ label: "gateway-aux-secrets-reload" });
-  // These channel-only snapshots are not model fixtures; the real publication boundary is
-  // exercised in server-secrets-reload.model-runtime.test.ts.
   vi.spyOn(modelRuntimeReload, "refreshModelRuntimeAfterHotReload").mockResolvedValue(undefined);
   await resetPreparedModelRuntimeSnapshotsForTest();
   delete process.env.OPENCLAW_SKIP_CHANNELS;
@@ -300,6 +298,9 @@ describe("gateway aux handlers", () => {
   );
 
   registerGatewaySecretCredentialReloadCases(createCredentialReloadHarness);
+  registerSecretAccountIdentityReloadCases((before, after) =>
+    createRotationHarness({}, before, after),
+  );
 
   it("does not restart account targets already covered by a whole-channel target", async () => {
     const { reload, startChannel, stopChannel } = createRotationHarness({
@@ -318,11 +319,12 @@ describe("gateway aux handlers", () => {
 
   it("coalesces concurrent secrets.reload calls so channels are not restarted twice", async () => {
     const buildReloadPlan = vi.fn(buildRestartChannelsPlan("slack"));
-    activateSnapshot(slackConfig("old-slack-secret"));
+    const previousConfig = slackConfig("old-slack-secret");
+    const candidateConfig = slackConfig("new-slack-secret");
+    activateSnapshot(previousConfig);
 
-    const preparedFirst = createSnapshot(slackConfig("new-slack-secret"));
+    const preparedFirst = createSnapshot(candidateConfig);
     const prepareRuntimeSecretsSnapshot = vi.fn().mockImplementationOnce(async () => {
-      // Let a concurrent caller enter if the handler is not serialized.
       await Promise.resolve();
       await Promise.resolve();
       return preparedFirst;
@@ -335,7 +337,10 @@ describe("gateway aux handlers", () => {
     await Promise.all([reload(), reload()]);
 
     expect(prepareRuntimeSecretsSnapshot).toHaveBeenCalledTimes(1);
-    expect(buildReloadPlan).toHaveBeenCalledExactlyOnceWith(["channels.slack.signingSecret"]);
+    expect(buildReloadPlan).toHaveBeenCalledExactlyOnceWith(["channels.slack.signingSecret"], {
+      previousConfig,
+      candidateConfig,
+    });
     expect(stopChannel.mock.calls).toEqual([["slack"]]);
     expect(startChannel.mock.calls).toEqual([["slack", undefined, { reason: "secrets-reload" }]]);
     expect(respond).toHaveBeenNthCalledWith(1, true, { ok: true, warningCount: 0 });
@@ -528,7 +533,6 @@ describe("gateway aux handlers", () => {
   );
 
   it("attempts restart on rollback even when stopChannel itself throws mid-reload", async () => {
-    // A rejecting stop hook may already have closed the socket.
     const buildReloadPlan = buildRestartChannelsPlan("slack", "zalo");
     const stopChannel = vi
       .fn()

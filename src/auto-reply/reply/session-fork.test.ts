@@ -1,4 +1,3 @@
-// Tests parent-session fork facade storage-boundary behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -180,7 +179,6 @@ describe("forkSessionEntryFromParent", () => {
         targetId: "active-answer",
       },
     ]);
-    // Maintenance owns archive publication; elapsed worker startup time is not completion.
     await maintained;
     expect(loadSessionEntry({ agentId: "main", sessionKey: staleSessionKey, storePath })).toBe(
       undefined,
@@ -250,6 +248,64 @@ describe("forkSessionEntryFromParent", () => {
         id: "inactive-answer",
       }),
     );
+  });
+
+  it.each([
+    { engine: undefined, copied: ["kept", "cut", "later"] },
+    { engine: "legacy", copied: ["kept", "cut", "later"] },
+    { engine: "example-engine", copied: ["retired", "kept", "cut", "later"] },
+  ])("copies what context engine $engine can read", async ({ engine, copied }) => {
+    const root = sessionDirs.make();
+    const storePath = path.join(root, "sessions.json");
+    const parentSessionKey = "agent:main:main";
+    const sessionKey = "agent:main:subagent:child";
+    const timestamp = "2026-06-27T00:00:01.000Z";
+    const message = (id: string, parentId: string | null) => ({
+      type: "message",
+      id,
+      parentId,
+      timestamp,
+      message: { role: "user", content: id },
+    });
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: parentSessionKey, storePath },
+      { sessionId: "parent-session", updatedAt: 1 },
+    );
+    await replaceParentTranscript(root, storePath, "parent-session", [
+      message("retired", null),
+      message("kept", "retired"),
+      {
+        type: "compaction",
+        id: "cut",
+        parentId: "kept",
+        timestamp,
+        summary: "earlier work",
+        firstKeptEntryId: "kept",
+        tokensBefore: 10,
+      },
+      message("later", "cut"),
+    ]);
+
+    const result = await forkSessionEntryFromParent({
+      agentId: "main",
+      config: engine ? { plugins: { slots: { contextEngine: engine } } } : {},
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      parentSessionKey,
+      sessionKey,
+      storePath,
+    });
+
+    if (result.status !== "forked") {
+      throw new Error("expected fork");
+    }
+    const events = (await loadTranscriptEvents({
+      agentId: "main",
+      sessionId: result.fork.sessionId,
+      sessionKey,
+      storePath,
+    })) as Array<{ id: string }>;
+    const parentIds = new Set(["retired", "kept", "cut", "later"]);
+    expect(events.map((event) => event.id).filter((id) => parentIds.has(id))).toEqual(copied);
   });
 
   it("leaves the child unmaterialized when the SQLite parent is over the fork limit", async () => {
@@ -595,7 +651,6 @@ describe("forkSessionEntryFromParent", () => {
         },
       });
       if (side) {
-        // Imported transcripts can select side-appended context with a leaf control.
         const events = await loadTranscriptEvents(parentScope);
         for (const event of events) {
           if (isRecord(event) && (event.id === "tool-call" || event.id === "tail")) {

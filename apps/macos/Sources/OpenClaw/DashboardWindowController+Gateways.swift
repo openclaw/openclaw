@@ -64,15 +64,20 @@ extension DashboardWindowController {
         }
         if let payload = message.body as? [String: Any],
            let type = payload["type"] as? String,
-           type == "openclaw-id-sign-in" || type == "close-recovery"
+           type == "openclaw-id-sign-in" || type == "openclaw-id-sign-in-again" ||
+           type == "openclaw-id-action" || type == "close-recovery"
         {
             guard self.isShowingFailurePage, self.signedOut == nil,
                   message.frameInfo.request.url?.absoluteString == "about:blank",
                   self.webView.url?.absoluteString == "about:blank" else { return }
-            if type == "openclaw-id-sign-in" {
-                MacOpenClawIDSignInPresenter.shared.present()
-            } else {
-                self.window?.close()
+            switch type {
+            case "openclaw-id-sign-in": MacOpenClawIDSignInPresenter.shared.present()
+            case "openclaw-id-sign-in-again": self.signInToOpenClawIDAgain()
+            case "openclaw-id-action":
+                guard let action = (payload["action"] as? String)
+                    .flatMap(MacOpenClawIDConnectionIssue.Action.init(rawValue:)) else { return }
+                MacOpenClawIDIssueActions.perform(action, over: self.window)
+            default: self.window?.close()
             }
             return
         }
@@ -105,6 +110,22 @@ extension DashboardWindowController {
             ControlUIDocumentHost.isTrustedLinkSource(message.frameInfo.request.url, dashboardURL: self.currentURL)
         else { return }
         DashboardManager.shared.handleGatewayRequest(request, from: self)
+    }
+
+    /// Signs in again for this Mac's claw, then reopens the dashboard in place of the failure page.
+    private func signInToOpenClawIDAgain() {
+        Task { @MainActor [weak self] in
+            do {
+                try await MacOpenClawIDDeviceStore.shared.signInAgain()
+                guard let self, self.isWindowOpen, self.isShowingFailurePage else { return }
+                self.reloadDashboard()
+            } catch {
+                guard let self, self.isWindowOpen, let message = MacOpenClawIDConnectionIssue.signInFailure(error)
+                else { return }
+                DashboardManager.shared.presentGatewayError(
+                    title: String(localized: "Couldn’t Sign In"), message: message, over: self.window)
+            }
+        }
     }
 
     func updateGatewaySnapshot(_ snapshot: DashboardGatewaySnapshot) {

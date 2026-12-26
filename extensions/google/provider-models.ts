@@ -9,6 +9,7 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeGoogleModelId, stripGoogleProviderPrefix } from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_IDS } from "./provider-catalog.js";
 import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
@@ -17,6 +18,7 @@ const GEMINI_3_PRO_RE = /^gemini-3(?:\.\d+)?-pro(?:-|$)/;
 const GEMINI_3_FLASH_LITE_RE = /^gemini-3(?:\.\d+)?-flash-lite(?:-|$)/;
 const GEMINI_3_FLASH_RE = /^gemini-3(?:\.\d+)?-flash(?:-|$)/;
 const GEMINI_4_RE = /^gemini-4(?:[.-]|$)/;
+const GEMINI_HELIUM_RE = /^gemini-helium(?:-|$)/;
 const GEMINI_PRO_LATEST_ID = "gemini-pro-latest";
 const GEMINI_FLASH_LATEST_ID = "gemini-flash-latest";
 const GEMINI_FLASH_LITE_LATEST_ID = "gemini-flash-lite-latest";
@@ -25,7 +27,8 @@ const GEMINI_3_1_PRO_TEMPLATE_IDS = ["gemini-3.1-pro-preview", "gemini-3-pro-pre
 const GEMINI_3_1_FLASH_LITE_TEMPLATE_IDS = ["gemini-3.1-flash-lite"] as const;
 const GEMINI_3_1_FLASH_TEMPLATE_IDS = ["gemini-3-flash-preview", "gemini-2.5-flash"] as const;
 const GEMINI_3_FLASH_ANTIGRAVITY_TEMPLATE_IDS = ["gemini-3-flash"] as const;
-const GEMINI_4_TEMPLATE_IDS = ["gemini-4-argon"] as const;
+const GEMINI_4_TEMPLATE_IDS = ["gemini-4-carbon"] as const;
+const GEMINI_HELIUM_TEMPLATE_IDS = ["gemini-helium", "gemini-4-carbon"] as const;
 const GOOGLE_PROVIDER_PREFIX = "google/";
 const GOOGLE_NON_TEXT_MODEL_ID_MARKERS = [
   "-image",
@@ -63,13 +66,12 @@ export function isGoogleTextGenerationModelId(id: string): boolean {
   if (GOOGLE_NON_TEXT_MODEL_ID_MARKERS.some((marker) => lower.includes(marker))) {
     return false;
   }
-  return GOOGLE_FORWARD_COMPAT_CASES.some((entry) => entry.match(lower));
+  return (
+    GOOGLE_GEMINI_TEXT_MODEL_IDS.has(normalizeGoogleModelId(lower)) ||
+    GOOGLE_FORWARD_COMPAT_CASES.some((entry) => entry.match(lower))
+  );
 }
 
-/**
- * Gemini text models (not Gemma, tuned, image, speech, Live, or embedding models):
- * on AI Studio they default to Interactions and accept native video.
- */
 export function isGoogleGeminiTextModelId(id: string): boolean {
   const lower = normalizeOptionalLowercaseString(googleFamilyModelId(id)) ?? "";
   return lower.startsWith("gemini-") && isGoogleTextGenerationModelId(lower);
@@ -93,8 +95,6 @@ export function resolveGoogleModelApi(params: {
         normalizeGoogleModelId(stripGoogleProviderPrefix(entry.id)) ===
         normalizeGoogleModelId(stripGoogleProviderPrefix(params.modelId)),
     );
-  // Only authored config is an explicit API choice; a catalog donor's API
-  // describes its endpoint, not an operator's replacement endpoint.
   const explicitApi = model?.api ?? params.providerConfig?.api;
   if (explicitApi) {
     return explicitApi;
@@ -186,19 +186,17 @@ const GOOGLE_FORWARD_COMPAT_CASES: readonly GoogleForwardCompatCase[] = [
     family: [GEMINI_4_TEMPLATE_IDS, GEMINI_4_TEMPLATE_IDS],
   },
   {
+    match: (id) => GEMINI_HELIUM_RE.test(id),
+    family: [GEMINI_HELIUM_TEMPLATE_IDS, GEMINI_HELIUM_TEMPLATE_IDS],
+  },
+  {
     match: (id) => id.startsWith(GEMMA_PREFIX),
-    // Gemma has no dedicated catalog template; approximate with the Gemini flash family.
     family: [GEMINI_3_1_FLASH_TEMPLATE_IDS, GEMINI_3_1_FLASH_TEMPLATE_IDS],
     patch: ({ normalizedModelId }) =>
       normalizedModelId.startsWith("gemma-4") ? { reasoning: true } : undefined,
   },
 ];
 
-// Live discovery copies per-model `compat` from the bundled static catalog.
-// Resolve a discovered id to the static entry carrying the same weights:
-// alias normalization, dated preview releases, and the -latest family aliases.
-// Fail closed: an id that does not canonically resolve keeps no compat, so
-// flags like codeMode are never enabled for unevaluated configurations.
 export function resolveGoogleStaticModelId(
   id: string,
   staticIds: ReadonlySet<string>,
@@ -207,7 +205,6 @@ export function resolveGoogleStaticModelId(
   if (staticIds.has(canonical)) {
     return canonical;
   }
-  // Dated releases publish the same weights under `<id>[-preview]-MM-DD`.
   const dateless = canonical.replace(/(?:-preview)?-\d{2}-\d{2}$/, "");
   if (dateless !== canonical) {
     const canonicalDateless = normalizeGoogleModelId(dateless);
@@ -222,18 +219,12 @@ export function resolveGoogleStaticModelId(
   if (!isLatestAlias) {
     return undefined;
   }
-  // -latest aliases track the newest family member; reuse the family template
-  // ordering instead of maintaining a parallel alias map.
   const familyCase = GOOGLE_FORWARD_COMPAT_CASES.find((entry) => entry.match(canonical));
   return familyCase?.family[0].find((templateId) => staticIds.has(templateId));
 }
 
 const GOOGLE_THINKING_LEVEL_SUFFIX_RE = /^(gemini-.+)-(minimal|low|medium|high|xhigh)$/;
 
-/**
- * Thinking level is a session setting, never part of a Google model id: Google publishes no
- * `gemini-4-neon-medium`. Returns the base model and level a suffixed id was meant to select.
- */
 export function splitGoogleThinkingLevelModelId(
   modelId: string,
 ): { baseModelId: string; thinkingLevel: string } | undefined {
@@ -251,8 +242,6 @@ export function resolveGoogleGeminiForwardCompatModel(params: {
 }): ProviderRuntimeModel | undefined {
   const trimmed = normalizeGeminiProRequestId(params.ctx.modelId.trim());
   const lower = normalizeOptionalLowercaseString(googleFamilyModelId(trimmed)) ?? "";
-  // Google rejects a thinking-level suffix as an unknown model; fail locally with the
-  // unknown-model hint instead of sending it (Antigravity's own -low/-high ids are real).
   if (params.providerId === "google" && splitGoogleThinkingLevelModelId(lower)) {
     return undefined;
   }
@@ -294,8 +283,7 @@ export function resolveGoogleGeminiForwardCompatModel(params: {
                   resolveMergedModelProviderConfig(params.ctx.config, params.providerId),
               }),
             }
-          : // A configured google row may carry Interactions; other providers never use it.
-            context.template?.api === "google-interactions"
+          : context.template?.api === "google-interactions"
             ? { api: "google-generative-ai" }
             : {}),
       }),
@@ -306,9 +294,11 @@ export function resolveGoogleGeminiForwardCompatModel(params: {
 export function isModernGoogleModel(modelId: string): boolean {
   const lower = normalizeOptionalLowercaseString(modelId) ?? "";
   return (
+    GOOGLE_GEMINI_TEXT_MODEL_IDS.has(normalizeGoogleModelId(lower)) ||
     lower.startsWith("gemini-2.5") ||
     lower.startsWith("gemini-3") ||
     GEMINI_4_RE.test(lower) ||
+    GEMINI_HELIUM_RE.test(lower) ||
     lower === GEMINI_PRO_LATEST_ID ||
     lower === GEMINI_FLASH_LATEST_ID ||
     lower === GEMINI_FLASH_LITE_LATEST_ID ||

@@ -56,8 +56,6 @@ function verifyPreflightCorePackages(
   files: Map<string, Buffer>,
   sourceSha: string,
 ): CoreTarball[] {
-  // Older frozen candidates legitimately have no core package field. A present
-  // malformed inventory must still fail exactly as the core publisher does.
   const corePackages: CoreTarball[] = validatePreparedCorePackages(
     Object.hasOwn(manifest, "corePackageTarballs") ? manifest.corePackageTarballs : [],
     manifest.packageVersion,
@@ -257,8 +255,6 @@ export function readPublishPreflightRelease(
   try {
     exact = preflightApi(runGh, repo, `releases/tags/${encodeURIComponent(tag)}`);
   } catch (error) {
-    // A missing public tag does not establish draft absence; preserve the
-    // authenticated inventory fallback, but never mask other read failures.
     if (!/\b404\b/u.test(publishPreflightGhError(error))) {
       throw error;
     }
@@ -268,8 +264,6 @@ export function readPublishPreflightRelease(
   }
   for (let page = 1; page <= 20; page++) {
     onProgress(`release lookup page ${page}/20`);
-    // Retain full evidence only for this tag; other bodies/assets can dominate
-    // the response by megabytes while contributing only pagination and tag names.
     const releases: unknown = JSON.parse(
       runGh([
         "api",
@@ -295,7 +289,6 @@ export function readPublishPreflightRelease(
       return found(release);
     }
     if (releases.length < 100) {
-      // GitHub includes drafts only for readers with push access.
       onProgress("release lookup verifying draft visibility");
       const repository = requirePreflightRecord(preflightApi(runGh, repo, ""), "repository");
       if (!isRecord(repository.permissions) || repository.permissions.push !== true) {
@@ -341,8 +334,6 @@ export function inspectPublishPreflightTelegramEvidence(input: {
         );
       }
     }
-    // The postpublish verifier requires a completed, correctly identified run,
-    // but retains an unsuccessful conclusion as advisory evidence.
     const conclusion = trimString(run.conclusion) || "unavailable";
     return {
       id: "npm-telegram.evidence",
@@ -369,8 +360,6 @@ export function createPublishPreflightEvidenceClient(repo: string) {
   const manifests = new Map<string, ReturnType<typeof client.loadManifest>>();
   return {
     ...client,
-    // Authentication and both publication consumers use the same authenticated
-    // artifact bytes. Never download a second current-parent manifest.
     loadManifest(runId: string, runAttempt: number, manifestPath?: string) {
       const key = `${runId}/${runAttempt}`;
       if (!manifests.has(key)) {
@@ -381,20 +370,38 @@ export function createPublishPreflightEvidenceClient(repo: string) {
   };
 }
 
-export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag: string): string {
+export function resolvePreflightTag(
+  runGh: PublishPreflightGh,
+  repo: string,
+  tag: string,
+  release?: { targetSha?: string },
+): string {
   let object = requirePreflightRecord(
     requirePreflightRecord(preflightApi(runGh, repo, `git/ref/tags/${encodeURI(tag)}`), "tag")
       .object,
     "tag object",
   );
+  if (
+    release &&
+    (object.type !== "tag" || typeof object.sha !== "string" || !/^[a-f0-9]{40}$/u.test(object.sha))
+  ) {
+    throw new Error(`Release ${tag} requires a remote annotated, signed tag.`);
+  }
   if (object.type === "tag") {
-    object = requirePreflightRecord(
-      requirePreflightRecord(
-        preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
-        "annotated tag",
-      ).object,
-      "annotated tag target",
+    const annotated = requirePreflightRecord(
+      preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
+      "annotated tag",
     );
+    if (
+      release &&
+      (annotated.sha !== object.sha ||
+        annotated.tag !== tag ||
+        !isRecord(annotated.verification) ||
+        annotated.verification.verified !== true)
+    ) {
+      throw new Error(`Release ${tag} requires a matching signed tag verified by GitHub.`);
+    }
+    object = requirePreflightRecord(annotated.object, "annotated tag target");
   }
   if (
     object.type !== "commit" ||
@@ -402,6 +409,11 @@ export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag
     !/^[a-f0-9]{40}$/u.test(object.sha)
   ) {
     throw new Error(`Tag ${tag} does not resolve to one exact commit.`);
+  }
+  if (release?.targetSha && object.sha !== release.targetSha) {
+    throw new Error(
+      `Release tag ${tag} resolves to ${object.sha}, not candidate ${release.targetSha}.`,
+    );
   }
   return object.sha;
 }
@@ -529,7 +541,6 @@ function readPreflightArchive(repo: string, artifact: PublishPreflightRecord) {
     minEntries: 1,
     maxEntries: 1024,
     allowPath: (name: string) =>
-      // SDK evidence producers also upload this exact human-readable summary.
       name === "plugin-sdk-api-release-diff.md" ||
       /^[A-Za-z0-9_.-]+\.(?:tgz|json|txt)$|^core-packages-SHA256SUMS$|^dependency-evidence\/[A-Za-z0-9_.-]+\.(?:json|md)$/u.test(
         name,
@@ -613,8 +624,6 @@ export async function validatePublishPreflightNpm(
       ? "refs/tags/" + options.workflowRef
       : "refs/heads/" + options.workflowRef,
   });
-  // Full evidence authentication above must succeed before missing validation
-  // evidence can be admitted. A marker or packet alone grants no authority.
   const buildOnly = admittedPreflight.schema === SEALED_NPM_PREFLIGHT_SCHEMA;
   let manifest = context.npmManifest;
   let manifestSha256: string | undefined;

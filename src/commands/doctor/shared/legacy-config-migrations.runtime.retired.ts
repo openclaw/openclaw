@@ -39,8 +39,6 @@ function migrateMessageCrossContext(raw: Record<string, unknown>, changes: strin
       return;
     }
     const crossContext = getRecord(message.crossContext) ?? {};
-    // The shipped legacy flag bypassed both checks. An agent's false masked the
-    // root bypass, so preserve that effective policy before changing the root.
     if ((legacy ?? (agent ? globalBypass : undefined)) === true) {
       message.crossContext = {
         ...crossContext,
@@ -96,7 +94,6 @@ const RETIRED_COMPACTION_KEYS = [
   "midTurnPrecheck",
 ];
 
-/** Request params of the removed provider server compaction; a leftover blocks native runtimes. */
 const RETIRED_COMPACTION_PARAMS = [
   "responsesServerCompaction",
   "responsesCompactThreshold",
@@ -117,7 +114,6 @@ function hasRetiredCompactionParams(scope: unknown): boolean {
 
 const LOSSLESS_CONTEXT_ENGINE_ID = "lossless-claw";
 
-/** `compaction.provider: "lossless-claw"` selected Lossless; it now runs as the context engine. */
 function migrateLosslessCompactionProvider(raw: Record<string, unknown>, changes: string[]): void {
   const models = new Set<string>();
   let found = false;
@@ -170,7 +166,6 @@ function migrateLosslessCompactionProvider(raw: Record<string, unknown>, changes
     return;
   }
   const llm = ensureRecord(entry, "llm");
-  // An explicit denial is the user's policy; the legacy selector does not override it.
   if (llm.allowModelOverride === false) {
     changes.push(
       `Left plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID}.llm.allowModelOverride false; the legacy Lossless compaction model "${summaryModel}" was not applied.`,
@@ -498,10 +493,8 @@ function migrateFinalLayoutKills(raw: Record<string, unknown>, changes: string[]
 }
 
 function removeUiAssistantIdentity(raw: Record<string, unknown>, changes: string[]): void {
-  // The retired override was presentation-only. Translating it into agent identity
-  // would unexpectedly change outbound channel identity.
   if (deleteRetiredPath(raw, ["ui", "assistant"])) {
-    changes.push("Removed retired ui.assistant; configure agents.list[].identity instead.");
+    changes.push("Removed retired ui.assistant; configure agents.entries.<id>.identity instead.");
   }
 }
 
@@ -543,8 +536,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
       const model = defaults?.model;
       const primary = typeof model === "string" ? model : getRecord(model)?.primary;
       const experimental = getRecord(defaults?.experimental);
-      // The shipped marker owned only a matching default model's true flag.
-      // A changed model or explicit false relinquished that ownership.
       if (experimental?.localModelLean === true) {
         if (typeof autoModel === "string" && autoModel === primary) {
           delete experimental.localModelLean;
@@ -693,7 +684,10 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
   {
     id: "runtime.ui-assistant-identity",
     legacyRules: [
-      rule(["ui", "assistant"], "ui.assistant was retired; use agents.list[].identity instead."),
+      rule(
+        ["ui", "assistant"],
+        "ui.assistant was retired; use agents.entries.<id>.identity instead.",
+      ),
     ],
     apply: removeUiAssistantIdentity,
   },
@@ -784,8 +778,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
         changes.push("Removed retired tools.media.asyncCompletion.directSend.");
       }
       migrateMessageCrossContext(raw, changes);
-      // planTool was the only tools.experimental member, so the strict schema now
-      // rejects the whole container; lift the value, then drop the empty parent.
       const tools = getRecord(raw.tools);
       const experimentalTools = getRecord(tools?.experimental);
       if (tools && experimentalTools) {

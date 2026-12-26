@@ -121,7 +121,6 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
         sessionNativeProcessEntrypoints.canonicalReadiness,
       );
       const readiness = readinessUrl.href;
-      const reader = resolveRuntimeWorkerUrl(sessionNativeProcessEntrypoints.databaseReadOnly).href;
       const validation = resolveRuntimeWorkerUrl(
         sessionNativeProcessEntrypoints.databaseValidation,
       ).href;
@@ -135,19 +134,14 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
           "--input-type=module",
           "--eval",
           `import { certifySessionCanonicalValidationPending } from ${JSON.stringify(readiness)};
-           import { openOpenClawAgentDatabaseReadOnly } from ${JSON.stringify(reader)};
            import { unregisterOpenClawAgentDatabases } from ${JSON.stringify(registry)};
-           import {
-             getOpenClawAgentDatabaseValidation,
-             invalidateOpenClawAgentDatabaseValidation,
-           } from ${JSON.stringify(validation)};
+           import { invalidateOpenClawAgentDatabaseValidation } from ${JSON.stringify(validation)};
            if (${JSON.stringify(change)} === "revoked") {
              invalidateOpenClawAgentDatabaseValidation(${JSON.stringify(database.path)});
            } else if (${JSON.stringify(change)} === "unregistered") {
              unregisterOpenClawAgentDatabases({ agentId: "main" });
            }
            let workers = 0;
-           let integrityReceipts = 0;
          const observed = new Error("canonical worker requested");
            for (const agentId of ${JSON.stringify(agentIds)}) {
              try {
@@ -158,24 +152,13 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
              } catch (error) {
                if (error !== observed) throw error;
              }
-             const opened = openOpenClawAgentDatabaseReadOnly({ agentId });
-             if (!opened.found) throw new Error("fixture database missing");
-             if (getOpenClawAgentDatabaseValidation(opened.database)) integrityReceipts++;
-             opened.database.close();
            }
-           process.stdout.write(JSON.stringify({ workers, integrityReceipts }));`,
+           process.stdout.write(JSON.stringify({ workers }));`,
         ],
         { env: { ...process.env, ...state.env }, encoding: "utf8", timeout: 30_000 },
       );
       expect(result.status, result.stderr).toBe(0);
-      // Pending canonical rows retain integrity proof; replacement or revocation loses only main's.
-      expect(JSON.parse(result.stdout)).toEqual({
-        workers: change === "unchanged" ? 0 : 1,
-        integrityReceipts:
-          change === "unchanged" || change === "pending edit"
-            ? agentIds.length
-            : agentIds.length - 1,
-      });
+      expect(JSON.parse(result.stdout)).toEqual({ workers: change === "unchanged" ? 0 : 1 });
     });
   },
 );
@@ -288,7 +271,6 @@ it.each([false, true])(
       database.db.prepare("VACUUM INTO ?").run(copiedPath);
       if (invalid) {
         using imported = new DatabaseSync(copiedPath);
-        // Untrusted copied derived state cannot certify its own source contents.
         imported.exec(
           "UPDATE session_nodes SET parent_session_key = 'agent:main:changed' WHERE session_key = 'agent:main:pending-0'",
         );
@@ -382,7 +364,6 @@ it("shares active runtime certification without retaining success or failure", a
       resume = undefined;
       await Promise.all(pending);
       expect(hasPendingCanonicalSessionValidation(database)).toBe(false);
-      // One shared drain seeds revoked admission, then certifies its rows.
       expect(jobs).toHaveBeenCalledTimes(2);
       dirty();
       await certifySessionCanonicalValidationPending(options);

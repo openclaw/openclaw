@@ -23,7 +23,7 @@ function freshOwner() {
   return { agentId: "spill-test", sessionId: randomUUID() };
 }
 
-async function workspaceTools(spillOwner = freshOwner()) {
+async function workspaceTools(spillOwner = freshOwner(), workspaceOnly = true) {
   const root = await mkdtemp(path.join(tmpdir(), "spill-workspace-"));
   cleanupPaths.push(root);
   return createCoreCodingTools({
@@ -31,7 +31,7 @@ async function workspaceTools(spillOwner = freshOwner()) {
     containmentRoot: root,
     includeBaseCodingTools: true,
     shellTools: "patch-only",
-    workspaceOnly: true,
+    workspaceOnly,
     readOnly: false,
     applyPatchEnabled: true,
     applyPatchWorkspaceOnly: true,
@@ -112,6 +112,28 @@ describe("session-owned spill reads", () => {
     await expect(read.execute("directory", { path: file })).rejects.toThrow(/(root|workspace)/iu);
   });
 
+  it.each([true, false])("says a removed file expired (workspaceOnly: %s)", async (only) => {
+    const owner = freshOwner();
+    const read = (await workspaceTools(owner, only)).find((tool) => tool.name === "read")!;
+    const file = await spill(owner);
+    await rm(path.dirname(file), { recursive: true });
+    await expect(read.execute("expired", { path: file })).rejects.toThrow(
+      `Saved output expired or missing: ${file}.`,
+    );
+    await expect(
+      read.execute("missing", { path: path.join(path.dirname(file), "notes.log") }),
+    ).rejects.not.toThrow(/expired/u);
+    if (only) {
+      const outside = path.join(tmpdir(), "elsewhere", path.basename(path.dirname(file)));
+      await expect(
+        read.execute("outside", { path: path.join(outside, path.basename(file)) }),
+      ).rejects.toThrow(/(root|workspace)/iu);
+    } else {
+      const copy = path.join(tmpdir(), "copies", "openclaw-exec-0123456789abcdef.log");
+      await expect(read.execute("copy", { path: copy })).rejects.toThrow("File not found");
+    }
+  });
+
   it("allows aliases of exactly the issued file, not its neighbour", async () => {
     const owner = freshOwner();
     const read = (await workspaceTools(owner)).find((tool) => tool.name === "read")!;
@@ -182,7 +204,6 @@ describe("session-owned spill reads", () => {
     expect(await resolveOwnSpillFile(owner, file)).toBeUndefined();
   });
 
-  // A footer names the file for later turns; a Gateway restart must not make it unreadable.
   it("still admits a spill after the process forgets everything in memory", async () => {
     const owner = freshOwner();
     const file = await spill(owner);
@@ -198,8 +219,6 @@ describe("session-owned spill reads", () => {
     );
   });
 
-  // Another local user can learn the folder name once it exists; a link swapped in for it must not
-  // admit files elsewhere that the Gateway user can read.
   it("denies files behind a spill folder replaced by a link", async () => {
     const owner = freshOwner();
     const file = await spill(owner);

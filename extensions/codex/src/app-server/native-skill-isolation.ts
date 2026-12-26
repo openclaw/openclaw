@@ -13,6 +13,13 @@ export type CodexNativeSkillIsolation = {
   suppressNativeSkillInstructions: boolean;
 };
 
+export class CodexNativeSkillDiscoveryError extends Error {
+  constructor() {
+    super("Codex native skill discovery returned errors");
+    this.name = "CodexNativeSkillDiscoveryError";
+  }
+}
+
 const MAX_PERSONAL_SKILL_DIRECTORIES = 2_000;
 const MAX_PERSONAL_SKILL_DEPTH = 6;
 const MAX_PERSONAL_SKILL_ENTRIES = 10_000;
@@ -21,7 +28,6 @@ const CODEX_VISUALIZE_LEGACY_PATH = "/plugins/cache/openai-bundled/visualize/";
 const DEFAULT_STATE_SKILL_DISCOVERY_UNAVAILABLE = Symbol(
   "default-state-skill-discovery-unavailable",
 );
-// Keep one bounded workspace/environment snapshot per physical app-server client.
 const nativeSkillIsolationByClient = new WeakMap<
   CodexAppServerClient,
   {
@@ -98,8 +104,6 @@ async function collectPersonalSkillRealPaths(
     const stateOwned = isPathInside(realStateDir, realCodexHome);
     roots.push({
       dir: path.join(configuredCodexHome, "skills"),
-      // Direct descendants of a state-owned Codex home belong to this isolated instance.
-      // Only realpath escapes cross back into operator-home state and must be disabled.
       onlyEscapedStateTargets: stateOwned,
     });
   }
@@ -197,7 +201,6 @@ async function collectPersonalSkillRealPaths(
   return { complete, skillPaths };
 }
 
-/** Resolves native skill rules required by the OpenClaw thread boundary. */
 export async function resolveCodexNativeSkillIsolation(params: {
   client: CodexAppServerClient;
   codexHome?: string;
@@ -243,7 +246,6 @@ export async function resolveCodexNativeSkillIsolation(params: {
       const isolation = await snapshot.result;
       snapshot.settled = true;
       params.signal?.throwIfAborted();
-      // A notification can invalidate even a scan that has not settled yet.
       if (snapshot.revision === cache.revision) {
         if (isolation === DEFAULT_STATE_SKILL_DISCOVERY_UNAVAILABLE) {
           cache.snapshot = undefined;
@@ -275,7 +277,7 @@ async function resolveUncachedCodexNativeSkillIsolation(
       { signal: params.signal },
     );
     if (response.data.some((entry) => entry.errors.length > 0)) {
-      throw new Error("Codex native skill discovery returned errors");
+      throw new CodexNativeSkillDiscoveryError();
     }
     skillPaths = new Set<string>();
     for (const entry of response.data) {
@@ -312,8 +314,6 @@ async function resolveUncachedCodexNativeSkillIsolation(
     for (const skillPath of personalSkills.skillPaths) {
       skillPaths.add(skillPath);
     }
-    // Codex also labels explicit plugin and extra roots as user scope. Preserve those on a
-    // complete provenance scan; fall back to all user paths only when personal-root proof failed.
     if (!personalSkills.complete) {
       for (const entry of response.data) {
         for (const skill of entry.skills) {
@@ -330,7 +330,6 @@ async function resolveUncachedCodexNativeSkillIsolation(
   };
 }
 
-/** Applies path-exact rules and non-default-state catalog isolation after caller config. */
 export function applyCodexNativeSkillIsolation(
   config: JsonObject | undefined,
   isolation: CodexNativeSkillIsolation | undefined,

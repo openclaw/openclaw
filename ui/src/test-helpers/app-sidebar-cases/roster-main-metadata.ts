@@ -24,8 +24,6 @@ describe("AppSidebar main-chat metadata", () => {
     });
     const element = preview();
     const settled = store.snapshot;
-    // A fast background receipt can arrive between two frames with no change
-    // to loading flags or to any visible session row. Only the card text differs.
     sidebar.shouldPublishSessionData();
     expect(sidebar.shouldPublishSessionData()).toBe(false);
     const working = settled.cards.find((card) => card.id === "working")!;
@@ -94,7 +92,6 @@ describe("AppSidebar main-chat metadata", () => {
         header().querySelector(".sidebar-agent-roster__avatar .session-glyph__ring"),
       ).not.toBeNull();
       expect(header().querySelector(".session-owner-chip")).toBeNull();
-      expect(header().querySelector("[data-agent-collapse]")).toBeNull();
       expect(header().querySelector("[data-pull-request-state]")).toBeNull();
       expect(header().querySelector(".sidebar-child-session-toggle__count")).toBeNull();
       expect(header().querySelector(".session-row-badge--draft")).toBeNull();

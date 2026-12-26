@@ -34,6 +34,12 @@ describe("projectSessionDisplayMessage", () => {
   test("keeps visible user and assistant text while excluding non-display rows", () => {
     const cases = [
       [user("Initial request"), visible("Initial request", "user")],
+      [
+        user("Review this\n\nAttached page details", {
+          __openclaw: { workContext: { text: "Review this", snapshot: { page: "sessions" } } },
+        }),
+        visible("Review this", "user"),
+      ],
       [assistant("Visible final answer"), visible("Visible final answer")],
       [managedMediaReply, visible("Artifacts ready")],
       [{ ...managedMediaReply, role: "ASSISTANT" }, visible("Artifacts ready")],
@@ -165,4 +171,22 @@ describe("projectSessionDisplayMessage", () => {
     );
     expect(projectSessionDisplayMessage(message, { maxChars: 800 })?.text).toBe(content);
   });
+});
+
+test("hides the internal notices chat history hides", () => {
+  const notice = (text: string, kind: string, sourceTool: string) =>
+    user(text, { provenance: { kind, sourceTool } });
+  expect(
+    [
+      notice("Exec completed (job, code 0) :: private output", "internal_system", "exec"),
+      notice("Gateway restarted; continue.", "internal_system", "restart"),
+      notice("private child settlement", "inter_session", "subagent_settle"),
+      notice(
+        'Session "agent:main:x" changed (other actor). Reconcile before acting: session_status sessionKey "agent:main:x" changesSince 4.',
+        "internal_system",
+        "session",
+      ),
+      user("Hello"),
+    ].map((message) => projectSessionDisplayMessage(message)),
+  ).toEqual([null, null, null, null, visible("Hello", "user")]);
 });

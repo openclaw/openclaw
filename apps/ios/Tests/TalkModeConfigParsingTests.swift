@@ -2,9 +2,98 @@ import AVFoundation
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
+import os
 import Testing
 import XCTest
 @testable import OpenClaw
+
+private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
+    static let requests = OSAllocatedUnfairLock(initialState: [URL]())
+    static let endpoint = OSAllocatedUnfairLock<URL?>(initialState: nil)
+    private let loadTask = OSAllocatedUnfairLock<URLSessionDataTask?>(initialState: nil)
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.value(forHTTPHeaderField: "xi-api-key") == "talk-endpoint-fixture" &&
+            request.url?.host != "127.0.0.1"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = self.request.url,
+              let endpoint = Self.endpoint.withLock({ $0 }),
+              var local = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.requests.withLock { $0.append(url) }
+        print("TALK_ENDPOINT_REQUEST \(url.absoluteString)")
+        local.scheme = endpoint.scheme
+        local.host = endpoint.host
+        local.port = endpoint.port
+        guard let localURL = local.url else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        var request = self.request
+        request.url = localURL
+        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error {
+                self.client?.urlProtocol(self, didFailWithError: error)
+                return
+            }
+            guard let response else {
+                self.client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if let data { self.client?.urlProtocol(self, didLoad: data) }
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        self.loadTask.withLock { $0 = task }
+        task.resume()
+    }
+
+    override func stopLoading() {
+        let task = self.loadTask.withLock { value in
+            let task = value
+            value = nil
+            return task
+        }
+        task?.cancel()
+    }
+}
+
+@MainActor
+private final class TalkEndpointAudioSink: PCMStreamingAudioPlaying, StreamingAudioPlaying {
+    private(set) var playedAudio: [Data] = []
+    var interrupt: (() -> Void)?
+
+    func play(stream: AsyncThrowingStream<Data, Error>, sampleRate: Double) async -> StreamingPlaybackResult {
+        await self.play(stream: stream)
+    }
+
+    func play(stream: AsyncThrowingStream<Data, Error>) async -> StreamingPlaybackResult {
+        do {
+            var audio = Data()
+            for try await chunk in stream {
+                if let interrupt = self.interrupt {
+                    interrupt()
+                    return StreamingPlaybackResult(finished: false, interruptedAt: 0.01)
+                }
+                audio.append(chunk)
+            }
+            self.playedAudio.append(audio)
+            return StreamingPlaybackResult(finished: !audio.isEmpty, interruptedAt: nil)
+        } catch {
+            return StreamingPlaybackResult(finished: false, interruptedAt: nil)
+        }
+    }
+
+    func stop() -> Double? { nil }
+}
 
 private actor TalkTurnGateway {
     private(set) var runTimeoutMs: Int?
@@ -59,6 +148,111 @@ private actor TalkTurnGateway {
 
 @MainActor
 struct TalkModeManagerTests {
+    @Test(.serialized, arguments: [0, 1, 2])
+    func elevenLabsRequestsUseConfiguredEndpoint(mode: Int) async throws {
+        TalkEndpointURLProtocol.requests.withLock { $0.removeAll() }
+        try #require(URLProtocol.registerClass(TalkEndpointURLProtocol.self))
+        defer { URLProtocol.unregisterClass(TalkEndpointURLProtocol.self) }
+        let prefetchedAudio = Data(repeating: 1, count: 64)
+        let fixture = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        fixture.httpResponse = { request in
+            if request.target.hasSuffix("/voices") {
+                return .init(
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8))
+            }
+            if request.target.contains("/deletedVoice/") {
+                return .init(status: 404)
+            }
+            let mp3 = request.target.contains("output_format=mp3_")
+            return .init(
+                headers: ["Content-Type": mp3 ? "audio/mpeg" : "application/octet-stream"],
+                body: mp3 ? prefetchedAudio : Data(repeating: 0, count: 4800))
+        }
+        defer { fixture.stop() }
+        let root = try #require(URL(string: "http://127.0.0.1:\(fixture.port)"))
+        TalkEndpointURLProtocol.endpoint.withLock { $0 = root }
+        let baseURL = "https://api.eu.residency.elevenlabs.io/proxy"
+        var config = ["apiKey": "talk-endpoint-fixture", "baseUrl": baseURL, "outputFormat": "pcm_24000"]
+        if mode != 0 { config["voiceId"] = "EXAVITQu4vr4xnSDxMaL" }
+        let manager = TalkModeManager()
+        let sink = TalkEndpointAudioSink()
+        manager.pcmPlayer = sink
+        manager.mp3Player = sink
+        manager._test_applyLoadedTalkConfig(Self.parse([
+            "talk": ["resolved": ["provider": "elevenlabs", "config": config], "interruptOnSpeech": false],
+        ]))
+        defer { manager._test_stopSpeaking(storeInterruption: false) }
+        if mode == 2 {
+            let generation = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: "First sentence. Prefetched remainder without final punctuation", speechGeneration: generation)
+        } else {
+            await manager._test_playAssistant(text: "Endpoint check.")
+        }
+        if mode == 1 {
+            sink.interrupt = { manager._test_stopSpeaking() }
+            await manager._test_playAssistant(text: #"{"voice":"acceptedVoice"}"# + "\nSwitch.")
+            sink.interrupt = nil
+            await manager._test_playAssistant(text: #"{"voice":"temporaryVoice","once":true}"# + "\nOnce.")
+            await manager._test_playAssistant(text: "Resume.")
+            let generation = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"deletedVoice"}"# + "\nTry.", speechGeneration: generation)
+            await manager._test_playAssistant(text: "Continue.")
+            await manager._test_playAssistant(text: #"{"voice":"deletedVoice"}"# + "\nRetry.")
+            await manager._test_playAssistant(text: "Continue.")
+            let persistent = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"streamVoice"}"# + "\nSwitch.", speechGeneration: persistent)
+            let revised = manager._test_beginIncrementalSpeechOwnership()
+            await manager._test_playIncrementalDelta(#"{"voice":"revisedVoice"}"# + "\nFirst sentence.")
+            await manager._test_playIncrementalDelta("First sentence.")
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"revisedVoice","once":true}"# + "\nFirst sentence.", speechGeneration: revised)
+            await manager._test_playAssistant(text: "Continue.")
+        }
+        if mode == 0 {
+            config["baseUrl"] = "https://api.eu.residency.elevenlabs.io/changed"
+            manager._test_applyLoadedTalkConfig(Self.parse([
+                "talk": ["resolved": ["provider": "elevenlabs", "config": config], "interruptOnSpeech": false],
+            ]))
+            await manager._test_playAssistant(text: "Changed endpoint.")
+        }
+        try await TestWait.state("Talk endpoint connections to close") { fixture.activeConnectionCount == 0 }
+        let targets = fixture.requests.map(\.target)
+        let origin = root.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for target in targets { print("TALK_ENDPOINT_HIT \(origin)\(target)") }
+        let requests = TalkEndpointURLProtocol.requests.withLock { $0 }
+        #expect(!requests.isEmpty)
+        #expect(requests.allSatisfy { $0.host == "api.eu.residency.elevenlabs.io" })
+        #expect(targets.contains("/proxy/v1/voices") == (mode == 0))
+        #expect(targets.contains {
+            $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?")
+        })
+        if mode == 1 {
+            let voices = requests.filter { $0.query?.contains("output_format=pcm_") == true }
+                .map { $0.deletingLastPathComponent().lastPathComponent }
+            #expect(voices == [
+                "EXAVITQu4vr4xnSDxMaL", "acceptedVoice", "temporaryVoice",
+                "acceptedVoice", "deletedVoice", "acceptedVoice",
+                "deletedVoice", "acceptedVoice",
+                "streamVoice", "revisedVoice", "streamVoice",
+            ])
+        }
+        if mode == 2 {
+            #expect(targets.contains { $0.contains("output_format=mp3_44100_128") })
+            #expect(targets.filter { $0.contains("/text-to-speech/") }.count == 2)
+            #expect(sink.playedAudio.contains(prefetchedAudio))
+        }
+        if mode == 0 {
+            #expect(targets.contains("/changed/v1/voices"))
+            #expect(targets.contains {
+                $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?")
+            })
+        }
+    }
+
     @Test func `recording sessions preserve system keyboard feedback`() throws {
         let session = AVAudioSession.sharedInstance()
         let previousSetting = session.allowHapticsAndSystemSoundsDuringRecording

@@ -41,6 +41,7 @@ import {
   captureAsyncWorkTracker,
   getAsyncWorkSignal,
 } from "../../shared/async-work-scope.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { LegacyPluginSdkResourceHost } from "../legacy-sdk-resource-host.js";
 import { resetPluginLoaderTestStateForTest } from "../loader.test-fixtures.js";
@@ -167,7 +168,6 @@ it.each([
       return;
     }
     if (mode === "cancel-drain" && index === 0 && !finishing) {
-      // EOF can close the source before cancellation reaches its accepted work.
       response.flushHeaders();
       return;
     }
@@ -325,7 +325,6 @@ it.each([
                     if (++reads === 2) {
                       bodyReadStarted.resolve();
                       if (anthropicReadCancel) {
-                        // Exercise cancellation ownership without racing fetch's abort error.
                         await finishWork.promise;
                         return;
                       }
@@ -438,7 +437,6 @@ it.each([
         }
         const execution = {
           ...prepared,
-          // Legitimate transport copies must carry the original completion owner.
           model: bindModelLlmRuntime(prepared.model, runtime),
           context: completionContext(`request-${index}`, 0),
           options: { signal },
@@ -484,7 +482,6 @@ it.each([
           let record: SetupRecord | undefined;
           let setupTail: Promise<void> | undefined;
           let calls = 0;
-          // Use the real already-managed read-only producer; RUN activation is separate.
           transportSpies.push(
             vi
               .spyOn(preparedRuntimes, "acquireAgentRunPreparedModelRuntime")
@@ -717,7 +714,6 @@ it.each([
         if (mode === "overlap" || mode === "lru" || drainMode) {
           expect.soft(secondBuilds).toBe(sdk || drainMode ? firstBuilds : buildsBeforeSecond);
         }
-        // Published catalog overlays may fork twice while retaining one completion's auth store.
         expect(firstResolved.authStorage).toBeDefined();
         expect(firstResolved.modelRegistry).toBeDefined();
         expect(secondResolved.authStorage).toBeDefined();
@@ -796,6 +792,7 @@ it.each([
     });
   } finally {
     await server[Symbol.asyncDispose]();
+    await closeAgentAndStateDatabasesForTest();
     roots.cleanup();
   }
 });

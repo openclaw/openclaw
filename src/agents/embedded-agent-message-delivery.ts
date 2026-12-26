@@ -7,8 +7,12 @@ import {
   resolveMessageReceiptPrimaryId,
 } from "../channels/message/receipt.js";
 import type { MessageReceipt } from "../channels/message/types.js";
-import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
+import {
+  isQueuedMessageActionPayload,
+  type MessageActionResult,
+} from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
+import { copySentMediaDigests } from "../media/sent-media-digests.js";
 import {
   readSourceReplyProgress,
   type ReplyOperation,
@@ -111,7 +115,6 @@ export type EmbeddedMessageDeliveryFact = {
   createdThreadIds: string[];
 };
 
-/** Mutate the captured input's history only after the platform operation settles. */
 export function recordSourceReplySettlement({
   result,
   delivery,
@@ -146,7 +149,6 @@ export function recordSourceReplySettlement({
   }
   const createsConversation = isMessageToolConversationCreateActionName(result.action);
   if (!createsConversation && final !== false) {
-    // A later stall cannot erase a final answer that the transport already confirmed.
     delivery.sourceReplyDelivered = true;
     operation?.markSourceReplyDelivered();
   }
@@ -157,7 +159,6 @@ export function recordSourceReplySettlement({
   if (!confirmed) {
     return;
   }
-  // Empty means no whole text was proven; callers must not fall back to the requested text.
   if (!createsConversation) {
     delivery[deliveredMessageTextKey] = confirmed.text;
   }
@@ -365,7 +366,6 @@ function readPluginDeliveryIdentity(records: readonly Record<string, unknown>[])
     for (const target of listMessageReceiptSourceTargets(record)) {
       deliveredTargets.add(target);
     }
-    // Adapter receipts can report the thread a send created or landed in.
     const receipt = asOptionalRecord(record.receipt);
     const parts = Array.isArray(receipt?.parts) ? receipt.parts : [];
     for (const id of [
@@ -511,20 +511,22 @@ export function projectEmbeddedMessageDeliveryFact(
   }
   const entries = result.payload.results.map((entry) => ({
     entry,
-    // The broadcast producer normalizes plugin tool output into payload; toolResult is only a
-    // legacy visible-envelope shape accepted by pluginBroadcastHasDelivery.
-    fact: entry.result
-      ? projectSend(entry.result)
-      : entry.sentBeforeError
-        ? { status: "settled" as const, partialDelivery: true, createdThreadIds: [] }
-        : entry.ok
-          ? projectPluginMessageDeliveryFact(entry.payload)
-          : undefined,
+    fact:
+      entry.ok && isQueuedMessageActionPayload(entry.payload)
+        ? undefined
+        : entry.result
+          ? projectSend(entry.result)
+          : entry.sentBeforeError
+            ? { status: "settled" as const, partialDelivery: true, createdThreadIds: [] }
+            : entry.ok
+              ? projectPluginMessageDeliveryFact(entry.payload)
+              : undefined,
   }));
   const facts = entries.flatMap(({ fact }) => (fact ? [fact] : []));
   const settled = facts.find((fact) => fact.status === "settled");
   if (settled) {
-    return entries.some(({ entry }) => !entry.ok) && !settled.partialDelivery
+    return entries.some(({ entry }) => !entry.ok || isQueuedMessageActionPayload(entry.payload)) &&
+      !settled.partialDelivery
       ? { ...settled, partialDelivery: true }
       : settled;
   }
@@ -617,6 +619,7 @@ export function readEmbeddedMessageDeliveryFact(
   const post = getProgressPost(fact);
   return {
     status: fact.status,
+    ...copySentMediaDigests(fact),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }

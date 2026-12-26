@@ -4,6 +4,7 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { renderPresentationForDelivery } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   buildOutboundMediaLoadOptions,
+  extractOriginalFilename,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
@@ -39,7 +40,6 @@ import type { DiscordCommandArgContext } from "./native-command-ui.types.js";
 
 export const DISCORD_EMPTY_VISIBLE_REPLY_WARNING = "⚠️ Command produced no visible reply.";
 
-/** Retain visible component text, not interaction IDs or option values. */
 export function formatDiscordCommandComponents(
   components: readonly (TopLevelComponents | APIMessageTopLevelComponent)[],
 ): string {
@@ -134,8 +134,6 @@ export async function safeDiscordInteractionCall<T>(
 export async function settleDiscordInteractionWithoutVisibleReply(
   interaction: CommandInteraction | BaseComponentInteraction,
 ): Promise<void> {
-  // Only slash-command defers create Discord's visible loading response. Component
-  // defers own an existing message, so deleting their original response would erase UI.
   if (interaction.responseState !== "deferred") {
     return;
   }
@@ -159,7 +157,6 @@ export async function deliverDiscordInteractionReply(params: {
 }): Promise<boolean> {
   const { interaction, textLimit, maxLinesPerMessage, chunkMode } = params;
   const nativeParts = resolveDiscordInteractionMessageParts(params.payload);
-  // Keep attachments and authored native parts on their existing delivery path.
   const preserveNativeParts =
     resolveSendableOutboundReplyParts(params.payload).hasMedia ||
     Boolean(nativeParts.components || nativeParts.embeds);
@@ -188,8 +185,6 @@ export async function deliverDiscordInteractionReply(params: {
   const firstMessageEmbeds = messageParts.embeds;
   const hasFirstMessageParts = Boolean(firstMessageComponents || firstMessageEmbeds);
 
-  // Interaction acknowledgement/defer state is not delivery for this payload. Only a
-  // successful native send in this invocation can make a later expiry partial.
   let payloadDelivered = false;
   const deliveredText: string[] | undefined = params.onDelivered ? [] : undefined;
   const sendMessage = async (content: string, files?: MessagePayloadFile[]) => {
@@ -206,11 +201,9 @@ export async function deliverDiscordInteractionReply(params: {
     };
     try {
       const result = await safeDiscordInteractionCall("interaction send", async () => {
-        // Command entry points acknowledge interactions before dispatching replies.
         const sent = await interaction.followUp(payloadLocal);
         payloadDelivered = true;
         if (firstMessage && componentBuild) {
-          // Native sends need not return a message; callback input supplies its ID later.
           const messageId =
             sent && typeof sent === "object" && "id" in sent && typeof sent.id === "string"
               ? sent.id
@@ -262,7 +255,6 @@ export async function deliverDiscordInteractionReply(params: {
     reply.mediaUrls.map(async (url, index) => {
       try {
         const attachmentSizeLimit = interaction.rawData.attachment_size_limit;
-        // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
         const loaded = await loadWebMedia(url, {
           maxBytes:
             attachmentSizeLimit === undefined
@@ -277,14 +269,14 @@ export async function deliverDiscordInteractionReply(params: {
           contentType: loaded.contentType,
         };
       } catch (error) {
-        // Nothing of this reply is sent yet; keep its text with a receipt for this file.
         logVerbose(`discord: interaction media not attached: ${String(error)}`);
+        const name = (URL.canParse(url) ? new URL(url).pathname : url)
+          .split(/[\\/]/)
+          .findLast(Boolean);
         mediaFailures[index] = {
           code: "delivery-failed",
           kind: "document",
-          label:
-            (URL.canParse(url) ? new URL(url).pathname : url).split(/[\\/]/).findLast(Boolean) ??
-            `Attachment ${index + 1}`,
+          label: name ? extractOriginalFilename(name) : `Attachment ${index + 1}`,
         };
         return undefined;
       }

@@ -104,6 +104,7 @@ it("registers as the Home dock selection target only while active as Home and wr
   dock.attach({
     openSession: () => {},
     closeSession: () => {},
+    openHomePage: () => {},
     get openSessionKey() {
       return null;
     },
@@ -136,8 +137,11 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(dock.resolveHomeSelection(outsideNode)).toBeTypeOf("function");
   expect(dock.resolveHomeSelection(homeHost)).toBeUndefined();
 
-  view.getByRole("button", { name: "Remove work context" }).click();
-  await waitForSolid(() => expect(view.container.querySelector("pre")).toBeNull());
+  expect(homeHost.querySelector(".assistant-panel-context")).toBeNull();
+  expect(homeHost.querySelector("openclaw-chat-pane")?.workContext).toEqual({
+    page: "chat",
+    title: "Active task",
+  });
   chatInputOwnerForContext(context).claim("page");
   const annotation = {
     text: "Quoted from work chat",
@@ -152,7 +156,6 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(chatInputOwnerForContext(context).current).toBe("dock");
   expect(focusComposerInput).toHaveBeenCalledOnce();
 
-  // Read-only Home disables selection handoff.
   mockComposerDisabled = true;
   expect(dock.resolveHomeSelection()).toBeUndefined();
   expect(dock.resolveHomeSelection()?.(annotation)).toBeUndefined();
@@ -160,7 +163,6 @@ it("registers as the Home dock selection target only while active as Home and wr
   mockComposerDisabled = false;
   expect(dock.resolveHomeSelection()).toBeTypeOf("function");
 
-  // Plugin sessions rendered in the same dock do not claim Home selection handoff.
   setHomeDock(false);
   await waitForSolid(() => {
     expect(dock.resolveHomeSelection()).toBeUndefined();
@@ -177,7 +179,14 @@ it("registers as the Home dock selection target only while active as Home and wr
     expect(pane?.workContext).toBeUndefined();
   });
   setHomeDock(true);
-  await waitForSolid(() => expect(dock.resolveHomeSelection()).toBeTypeOf("function"));
+  await waitForSolid(() => {
+    expect(dock.resolveHomeSelection()).toBeTypeOf("function");
+    expect(view.container.querySelector("openclaw-chat-pane")?.workContext).toEqual({
+      page: "chat",
+      title: "Active task",
+    });
+  });
+  expect(homeHost.querySelector(".assistant-panel-context")).toBeNull();
 
   homeOpen = false;
   expect(dock.resolveHomeSelection()).toBeUndefined();

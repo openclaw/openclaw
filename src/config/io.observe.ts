@@ -15,7 +15,6 @@ import type {
   ConfigHealthEntry,
   ConfigHealthFingerprint,
   ConfigHealthSnapshot,
-  ConfigHealthState,
   ConfigHealthUpdateResult,
 } from "./io.health-state.types.js";
 import {
@@ -26,7 +25,8 @@ import {
 } from "./io.observe-state.js";
 import {
   createInheritedConfigAnomalySignature,
-  resolveConfigObserveSuspiciousReasons,
+  createConfigObservationCheck,
+  resolveConfigShapeAnomalies,
 } from "./io.observe-suspicious.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 import type { ConfigFileSnapshot } from "./types.js";
@@ -64,25 +64,6 @@ function createObservedFingerprint(snapshot: ConfigFileSnapshot, stat: fs.Stats 
   });
 }
 
-function resolveObservation(params: {
-  snapshot: ConfigFileSnapshot;
-  current: ConfigHealthFingerprint;
-  healthState: ConfigHealthState;
-  backupBaseline?: ConfigHealthFingerprint;
-}) {
-  const entry = readConfigHealthEntry(params.healthState, params.snapshot.path);
-  const baseline = entry.lastKnownGood ?? params.backupBaseline;
-  const suspicious = resolveConfigObserveSuspiciousReasons({
-    hash: params.current.hash,
-    lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
-    bytes: params.current.bytes,
-    gatewayMode: params.current.gatewayMode,
-    parsed: params.snapshot.parsed,
-    lastKnownGood: baseline,
-  });
-  return { entry, baseline, suspicious };
-}
-
 function resolveHealthyObservationChanges(params: {
   snapshot: ConfigFileSnapshot;
   current: ConfigHealthFingerprint;
@@ -96,6 +77,17 @@ function resolveHealthyObservationChanges(params: {
     params.entry.lastObservedSuspiciousSignature !== null
     ? changes
     : null;
+}
+
+export async function readConfigComparisonCopy(deps: NormalizedConfigIoDeps, configPath: string) {
+  const path = `${configPath}.last-good`;
+  const lastGood = await readConfigFingerprintForPath(deps, path);
+  return lastGood
+    ? { path, fingerprint: lastGood }
+    : {
+        path: `${configPath}.bak`,
+        fingerprint: await readConfigFingerprintForPath(deps, `${configPath}.bak`),
+      };
 }
 
 export async function observeConfigSnapshot(
@@ -116,18 +108,20 @@ export async function observeConfigSnapshot(
     const healthSnapshot = await health.read();
     const healthState = healthSnapshot.state;
     const backupPath = `${snapshot.path}.bak`;
-    const initialEntry = readConfigHealthEntry(healthState, snapshot.path);
-    const backupBaseline =
-      initialEntry.lastKnownGood ??
-      (await readConfigFingerprintForPath(deps, backupPath)) ??
+    const entry = readConfigHealthEntry(healthState, snapshot.path);
+    const baseline =
+      entry.lastKnownGood ??
+      (await readConfigComparisonCopy(deps, snapshot.path)).fingerprint ??
       undefined;
     health.assertCurrent();
-    const { entry, baseline, suspicious } = resolveObservation({
-      snapshot,
-      current,
-      healthState,
-      backupBaseline,
-    });
+    const suspicious = await createConfigObservationCheck(deps, snapshot.path, {
+      ...current,
+      parsed: snapshot.parsed,
+      valid: snapshot.valid,
+      lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
+      lastKnownGood: baseline,
+    }).async();
+    health.assertCurrent();
     if (suspicious.length === 0) {
       const changes = resolveHealthyObservationChanges({ snapshot, current, entry });
       if (changes) {
@@ -162,10 +156,6 @@ export async function observeConfigSnapshot(
   }
 }
 
-/**
- * Compensation record published by {@link advanceConfigHealthBaselineForAcceptedWrite}
- * so a rolled-back write can restore the health baseline it replaced.
- */
 export type ConfigHealthBaselineCompensation = {
   configPath: string;
   candidate: ConfigHealthFingerprint;
@@ -173,19 +163,13 @@ export type ConfigHealthBaselineCompensation = {
   previousSuspiciousSignature: string | null;
 };
 
-/**
- * Pre-publication last-known-good facts the writer captures before publishing
- * the candidate file, so a rolled-back write can restore the baseline that
- * existed before the write even when an intervening observed read records the
- * published candidate as healthy first.
- */
 export type ConfigHealthBaselineCapture = {
+  preserveBaseline: boolean;
   configPath: string;
   previousLastKnownGood: ConfigHealthFingerprint;
   previousSuspiciousSignature: string | null;
 };
 
-// Retry only lost conditional health updates; a newer unrelated baseline always wins.
 const CONFIG_HEALTH_TRANSITION_ATTEMPTS = 4;
 
 async function settleConfigHealthTransition(
@@ -210,22 +194,38 @@ async function settleConfigHealthTransition(
   return false;
 }
 
-// Capture before file publication: an intervening observer can record the candidate.
 export async function captureConfigHealthBaselineForWrite(
   deps: NormalizedConfigIoDeps,
   configPath: string,
+  source: ConfigFileSnapshot,
 ): Promise<ConfigHealthBaselineCapture | null> {
   try {
     const store = captureConfigHealthStateStore(deps, configPath);
     const snapshot = await store.read();
     const entry = readConfigHealthEntry(snapshot.state, configPath);
-    return entry.lastKnownGood
-      ? {
-          configPath,
-          previousLastKnownGood: entry.lastKnownGood,
-          previousSuspiciousSignature: entry.lastObservedSuspiciousSignature ?? null,
-        }
-      : null;
+    const previousLastKnownGood =
+      entry.lastKnownGood ?? (await readConfigFingerprintForPath(deps, `${configPath}.last-good`));
+    if (!previousLastKnownGood) {
+      return null;
+    }
+    const preserveBaseline =
+      typeof source.raw !== "string" ||
+      (
+        await createConfigObservationCheck(deps, configPath, {
+          ...createObservedFingerprint(source, null),
+          parsed: source.parsed,
+          valid: source.valid,
+          lastKnownGood: previousLastKnownGood,
+          lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
+        }).async()
+      ).length > 0;
+    store.assertCurrent();
+    return {
+      configPath,
+      previousLastKnownGood,
+      previousSuspiciousSignature: entry.lastObservedSuspiciousSignature ?? null,
+      preserveBaseline,
+    };
   } catch (error) {
     deps.logger.warn(
       `Config last-known-good baseline capture failed: ${formatErrorMessage(error)}`,
@@ -234,13 +234,10 @@ export async function captureConfigHealthBaselineForWrite(
   }
 }
 
-// Accepted formatting/size reductions may advance the baseline, but stub shapes may not.
-// Health bookkeeping is worker-backed and best-effort; retain compensation for rollback.
 export async function advanceConfigHealthBaselineForAcceptedWrite(
   deps: NormalizedConfigIoDeps,
   capture: ConfigHealthBaselineCapture | null,
   params: {
-    sourceSnapshot: ConfigFileSnapshot;
     raw: string;
     parsed: unknown;
     resolved?: unknown;
@@ -259,13 +256,12 @@ export async function advanceConfigHealthBaselineForAcceptedWrite(
       resolved: params.resolved,
       stat,
     });
-    const suspicious = resolveConfigObserveSuspiciousReasons({
-      bytes: current.bytes,
-      gatewayMode: current.gatewayMode,
-      parsed: params.parsed,
-      lastKnownGood: baseline.previousLastKnownGood,
-    });
-    if (suspicious.some((reason) => !reason.startsWith("size-drop-vs-last-good:"))) {
+    if (
+      resolveConfigShapeAnomalies(baseline.previousLastKnownGood, {
+        gatewayMode: current.gatewayMode,
+        parsed: params.parsed,
+      }).length
+    ) {
       return null;
     }
     compensation = {
@@ -274,26 +270,7 @@ export async function advanceConfigHealthBaselineForAcceptedWrite(
       previousLastKnownGood: baseline.previousLastKnownGood,
       previousSuspiciousSignature: baseline.previousSuspiciousSignature,
     };
-    // Inspect input even when stamping repaired its shape. Bind inherited loss
-    // to the output hash so rereads/promotion cannot silently bless those bytes.
-    const source = params.sourceSnapshot;
-    const before =
-      typeof source.raw === "string"
-        ? createConfigHealthFingerprint({
-            raw: source.raw,
-            parsed: source.parsed,
-            resolved: source.resolved,
-            stat: null,
-          })
-        : null;
-    const preserveBaseline =
-      !before ||
-      resolveConfigObserveSuspiciousReasons({
-        ...before,
-        parsed: source.parsed,
-        lastKnownGood: baseline.previousLastKnownGood,
-        lastObservedSuspiciousSignature: baseline.previousSuspiciousSignature,
-      }).length > 0;
+    const { preserveBaseline } = baseline;
     const nextBaseline = preserveBaseline ? baseline.previousLastKnownGood : current;
     const nextSignature = preserveBaseline
       ? createInheritedConfigAnomalySignature(current.hash)
@@ -304,8 +281,6 @@ export async function advanceConfigHealthBaselineForAcceptedWrite(
       async (store, healthSnapshot) => {
         const entry = readConfigHealthEntry(healthSnapshot.state, baseline.configPath);
         const persisted = entry.lastKnownGood;
-        // A baseline that is neither the pre-write baseline nor this write's
-        // candidate is a newer, valid decision: preserve it untouched.
         if (
           persisted &&
           persisted.hash !== baseline.previousLastKnownGood.hash &&
@@ -339,7 +314,6 @@ export async function advanceConfigHealthBaselineForAcceptedWrite(
   }
 }
 
-// Only compensate this candidate; preserve a newer observation or anomaly marker.
 export async function restoreConfigHealthBaselineForRolledBackWrite(
   deps: NormalizedConfigIoDeps,
   compensation: ConfigHealthBaselineCompensation | null,
@@ -354,8 +328,6 @@ export async function restoreConfigHealthBaselineForRolledBackWrite(
       record.configPath,
       async (store, healthSnapshot) => {
         const entry = readConfigHealthEntry(healthSnapshot.state, record.configPath);
-        // Newer observations win, and this also covers an already-restored
-        // baseline: only the candidate this writer published is compensable.
         const inheritedMarker =
           entry.lastObservedSuspiciousSignature ===
           createInheritedConfigAnomalySignature(record.candidate.hash);
@@ -369,7 +341,6 @@ export async function restoreConfigHealthBaselineForRolledBackWrite(
         return store.updateAfterFileCommit(
           {
             lastKnownGood: record.previousLastKnownGood,
-            // Only rewind the anomaly marker when nothing newer recorded one.
             ...(restoreMarker
               ? { lastObservedSuspiciousSignature: record.previousSuspiciousSignature }
               : {}),
@@ -401,15 +372,19 @@ export function observeConfigSnapshotSync(
   const current = createObservedFingerprint(snapshot, stat);
   const healthState = readConfigHealthStateFromStore(deps);
   const backupPath = `${snapshot.path}.bak`;
-  const initialEntry = readConfigHealthEntry(healthState, snapshot.path);
-  const backupBaseline =
-    initialEntry.lastKnownGood ?? readConfigFingerprintForPathSync(deps, backupPath) ?? undefined;
-  const { entry, baseline, suspicious } = resolveObservation({
-    snapshot,
-    current,
-    healthState,
-    backupBaseline,
-  });
+  const entry = readConfigHealthEntry(healthState, snapshot.path);
+  const baseline =
+    entry.lastKnownGood ??
+    readConfigFingerprintForPathSync(deps, `${snapshot.path}.last-good`) ??
+    readConfigFingerprintForPathSync(deps, backupPath) ??
+    undefined;
+  const suspicious = createConfigObservationCheck(deps, snapshot.path, {
+    ...current,
+    parsed: snapshot.parsed,
+    valid: snapshot.valid,
+    lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
+    lastKnownGood: baseline,
+  }).sync();
   if (suspicious.length === 0) {
     const changes = resolveHealthyObservationChanges({ snapshot, current, entry });
     if (changes) {

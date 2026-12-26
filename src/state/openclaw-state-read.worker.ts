@@ -1,5 +1,4 @@
 import { serialize } from "node:v8";
-import { zstdCompressSync } from "node:zlib";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
@@ -10,7 +9,13 @@ import {
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
+import {
+  currentSqliteOperationTiming,
+  type PostgresOperationTrace,
+  withSqliteReaderOwner,
+} from "../infra/sqlite-reader-lifecycle.js";
+import { readSourceJournalMode } from "../infra/sqlite-readonly-location.js";
+import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
@@ -46,12 +51,40 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
   message,
   channel,
   control,
+  snapshotChecked = false,
 ): Promise<OpenClawStateReadReply> {
   // SAFETY: Only the typed state-read pool sends requests on this private worker port.
   const input = message as OpenClawStateReadRequest;
+  const postgres: PostgresOperationTrace | undefined = input.postgresTrace
+    ? { trace: input.postgresTrace, batch: { statements: [], dropped: 0 } }
+    : undefined;
+  const startedAt = postgres ? performance.now() : 0;
+  const stampReply = (reply: OpenClawStateReadReply): OpenClawStateReadReply =>
+    postgres?.used
+      ? {
+          ...reply,
+          postgres: {
+            ...postgres.batch,
+            startedAt: performance.timeOrigin + startedAt,
+            durationMs: performance.now() - startedAt,
+          },
+        }
+      : reply;
   let sourceAdmitted: true | undefined;
   let nativeCleanupFailure: OpenClawStateReadReply["nativeCleanupFailure"];
   try {
+    if (
+      !snapshotChecked &&
+      input.checkSnapshotRequirement &&
+      resolvePathJournalPolicy(input.databasePath) === "rollback" &&
+      readSourceJournalMode(
+        input.databasePath,
+        input.expectedIdentity ? { key: input.expectedIdentity } : undefined,
+      ) === "wal"
+    ) {
+      return { ok: true, type: "source.snapshotRequired" };
+    }
+    const snapshotInspected = snapshotChecked || input.checkSnapshotRequirement === true;
     const leaseReader =
       input.command.type === "gatewayOwnerLease.read"
         ? await import("../infra/gateway-owner-lease.worker.js")
@@ -72,7 +105,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "subagents.sessionList"
         ? await import("../agents/subagents/registry/subagent-registry.store.sqlite.js")
         : undefined;
-    // Finish the selected owner's import before fresh admission, not during stream execution.
     const readStream =
       input.command.type === "subagents.restore" ||
       input.command.type === "meetingTranscripts.export"
@@ -80,8 +112,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             sourceAdmitted = true;
           })
         : undefined;
-    // A literal require bundles the initializer with the worker without evaluating the
-    // ledger schema for unrelated reads. Unbundled ESM uses its normal module loader.
     const statusRead: typeof import("../infra/update-run-status-snapshot.js") | undefined =
       input.command.type !== "updateRuns.status"
         ? undefined
@@ -100,7 +130,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "subagents.sessionList";
     const prepared = dedicatedRead ? undefined : stateReadRegistry.prepare(input.command.type);
     if (prepared) {
-      return prepared.then(() => read(input, channel, control));
+      return prepared.then(() => read(input, channel, control, snapshotInspected));
     }
     const handlers =
       dedicatedRead || stateReadRegistry.has(input.command)
@@ -120,8 +150,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
-        // A schema owner can arrive after host dispatch. Wait before entering the read,
-        // never replay a domain operation or borrow an offline maintenance owner.
         withStateDatabaseColdAdmission(
           { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
           () =>
@@ -198,13 +226,11 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           undefined,
           quarantineStorePath,
         );
-        // Release the shared reader before filesystem discovery; forward encoded facts
-        // through the host without expanding the inventory on the Gateway thread.
         return {
           ok: true,
           type: command.type,
           sourceAdmitted: true,
-          snapshot: ownedWorkerBytes(zstdCompressSync(serialize([snapshot, command.input.action]))),
+          snapshot: ownedWorkerBytes(serialize([snapshot, command.input.action])),
         };
       }
       if (command.type === "plugins.metadata.read") {
@@ -340,7 +366,15 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const execute = () =>
       withSqliteReaderOwner(
         { operation: input.command.type, ownerKind: "worker" },
-        () => runWithSqliteWorkerStateContext(input.context, executeRead),
+        () => {
+          if (postgres) {
+            const timing = currentSqliteOperationTiming();
+            if (timing) {
+              timing.transactions.postgres = postgres;
+            }
+          }
+          return runWithSqliteWorkerStateContext(input.context, executeRead);
+        },
         undefined,
         log,
       );
@@ -358,16 +392,16 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     ) {
       nativeCleanupFailure ??= { error: undefined };
     }
-    return nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply;
+    return stampReply(nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply);
   } catch (value) {
     const error = toStringifiedError(value);
-    return {
+    return stampReply({
       ok: false,
       sourceAdmitted,
       message: error.message,
       error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
       ...(nativeCleanupFailure ? { nativeCleanupFailure } : {}),
-    };
+    });
   }
 };
 

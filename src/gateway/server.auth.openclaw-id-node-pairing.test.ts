@@ -1,4 +1,3 @@
-// Exercise the tunnel connect boundary with the real SQLite pairing broker.
 import { EventEmitter, once } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
@@ -21,7 +20,6 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   setOpenClawIdNodeDescriptionLookup,
   setOpenClawIdTunnelPrincipalResolver,
-  type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import { NODE_CLIENT, openWs } from "./server.auth.test-helpers.js";
@@ -41,7 +39,12 @@ vi.mock("./node-pairing-ssh-verify.js", async (importOriginal) => ({
 installGatewayTestHooks({ scope: "suite" });
 const identityPath = useAuthIdentityFixture();
 const header = "x-test-node-peer";
-const peers = new Map<string, OpenClawIdTunnelPrincipal>();
+type ListedNodePrincipal = {
+  kind: "node";
+  peerKey: string;
+  authority: { clawId: string; rootPub: string; listedSeq: number };
+};
+const peers = new Map<string, ListedNodePrincipal>();
 const description = {
   display_name: "Reviewed node",
   platform: "linux",
@@ -59,11 +62,10 @@ function nodePeer() {
   });
   return peerKey;
 }
-// Removal then a new owner approval lists the same W under a later seq.
 function relist(peerKey: string) {
   const principal = peers.get(peerKey)!;
-  const listedSeq = principal.authority!.listedSeq + 1000;
-  peers.set(peerKey, { ...principal, authority: { ...principal.authority!, listedSeq } });
+  const listedSeq = principal.authority.listedSeq + 1000;
+  peers.set(peerKey, { ...principal, authority: { ...principal.authority, listedSeq } });
   return listedSeq;
 }
 beforeAll(async () => {
@@ -97,7 +99,6 @@ beforeAll(async () => {
   setOpenClawIdTunnelPrincipalResolver(async (key) => peers.get(key));
   setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
   setOpenClawIdNodeDescriptionLookup((key) => (peers.has(key) ? description : undefined));
-  // The service publishes its binding writer before the tunnel admits a device.
   const bindings = new Map<string, string>();
   setDeviceTokenBindingOwner({
     lookup: (deviceId, role) => bindings.get(`${deviceId}:${role}`),
@@ -183,7 +184,6 @@ test("approves the reviewed subset, prompts for additions, and never re-pairs af
   await approveDevicePairing(repair.requestId, { callerScopes: ["operator.admin"] });
   expect((await connect(peer, path)).ok).toBe(true);
   expect((await getPairedDevice(deviceId))?.tokens?.node?.approval?.peerKey).toBe(peer);
-  // A second installation using the same admitted W also remains manual, but binds on connect.
   const secondPath = identityPath("ocid-node-manual-second");
   const secondId = loadOrCreateDeviceIdentity({ path: secondPath }).deviceId;
   expect((await connect(peer, secondPath)).ok).toBe(false);
@@ -209,10 +209,8 @@ test("records first-connect OS permissions so the same or a narrower reconnect n
     expect((await connect(peer, path, undefined, undefined, undefined, granted)).ok).toBe(true);
     expect((await getPairedDevice(deviceId))?.nodeSurface?.permissions).toEqual(granted);
     expect(await pendingFor()).toEqual([]);
-    // Dropping a command or revoking a permission only narrows the live surface.
     expect((await connect(peer, path, [], [], undefined, { notifications: false })).ok).toBe(true);
     expect(await pendingFor()).toEqual([]);
-    // A permission that was not granted at approval still needs operator approval.
     expect(
       (
         await connect(peer, path, undefined, undefined, undefined, {
@@ -252,7 +250,6 @@ test("keeps removal manual when the first tunnel connection used an existing pai
     (await listDevicePairing()).pending.find((entry) => entry.deviceId === identity.deviceId)
       ?.silent,
   ).not.toBe(true);
-  // The manual grant consumed only that listing; a newly approved listing pairs once.
   const listedSeq = relist(peer);
   expect((await connect(peer, path)).ok).toBe(true);
   expect(
@@ -273,7 +270,6 @@ test("pairs once per owner-approved listing after removal, never again under tha
     approvedVia: "openclaw-id-node",
     tokens: { node: { approval: { peerKey: peer, authority: { listedSeq } } } },
   });
-  // Under the same listing: another device and a Devices-only removal both stay manual.
   expect((await connect(peer, identityPath("ocid-node-relisted-second"))).ok).toBe(false);
   await removePairedDeviceRole({ deviceId });
   await closeOpenClawStateDatabaseAsync();
@@ -327,7 +323,6 @@ test("does not approve merged operator requests or stale principals", async () =
   const revokedPeer = nodePeer();
   const revokedPath = identityPath("ocid-node-revoked");
   const revokedIdentity = loadOrCreateDeviceIdentity({ path: revokedPath });
-  // Revoke after the connect has prepared its reviewed surface, before worker admission.
   setOpenClawIdNodeDescriptionLookup((key) => {
     if (key === revokedPeer) {
       queueMicrotask(() => peers.delete(key));
@@ -355,7 +350,6 @@ test("refuses an unlisted node before pairing and closes a live session once its
   expect((await connect(peer, identityPath("ocid-node-live"), undefined, undefined, ws)).ok).toBe(
     true,
   );
-  // Discovery may still serve the node's earlier signed listing; the Gateway checks its own.
   peers.delete(peer);
   const closed = once(ws, "close");
   void rpcReq(ws, "node.event", { event: "probe" }).catch(() => {});
@@ -369,10 +363,14 @@ test("reconciles orphaned listing provenance while retaining current nodes", asy
   expect((await connect(peer, path)).ok).toBe(true);
   const deviceId = loadOrCreateDeviceIdentity({ path }).deviceId;
   await expect(
-    reconcileNodePairings((source) => source.authority.rootPub === "test-root"),
+    reconcileNodePairings(
+      (source) => "rootPub" in source.authority && source.authority.rootPub === "test-root",
+    ),
   ).resolves.toEqual([]);
   await expect(
-    reconcileNodePairings((source) => source.authority.rootPub === "reset-root"),
+    reconcileNodePairings(
+      (source) => "rootPub" in source.authority && source.authority.rootPub === "reset-root",
+    ),
   ).resolves.toEqual([deviceId]);
   expect(await getPairedDevice(deviceId)).toBeNull();
   expect((await connect(peer, path)).ok).toBe(false);

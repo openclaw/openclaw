@@ -338,8 +338,6 @@ describe("worker transcript commit application", () => {
       throw new Error("expected the active worker's canonical user input");
     }
 
-    // Admission happens before the next turn can take the session lane. It must
-    // not move the active worker's base while that worker is still producing output.
     const second = await admit("next-worker-run", "Second input");
     expect(onUserTurnMediaPersisted).not.toHaveBeenCalled();
     const completed = await committer.commit({
@@ -476,6 +474,39 @@ describe("worker transcript commit application", () => {
     ]);
     await expect(committer.commit({ ...ADMITTED_OWNER, request })).resolves.toEqual(replay);
     expect(updates).toHaveLength(1);
+  });
+
+  it("publishes a fully recovered reply at its visible history seq after a displayed note", async () => {
+    const manager = await SessionManager.openAsync(sessionTarget);
+    const noteId = await manager.appendCustomMessageEntryAsync("plugin-note", "Visible note", true);
+    const request = createRequest({ baseLeafId: noteId });
+    expectDefined(
+      request.messages.find((message) => message.role === "assistant"),
+      "assistant occurrence",
+    ).itemId = "worker-assistant-after-note";
+    await expect(
+      createInterruptedCommitter(ledgerStore, "simulated commit-result interruption").commit({
+        ...ADMITTED_OWNER,
+        request,
+      }),
+    ).rejects.toThrow("simulated commit-result interruption");
+    const updates: InternalSessionTranscriptUpdate[] = [];
+    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+
+    const replay = await committer.commit({ ...ADMITTED_OWNER, request });
+
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) {
+      throw new Error(`expected recovered commit, received ${replay.reason}`);
+    }
+    expect(updates).toEqual([
+      expect.objectContaining({
+        assistantItemIds: ["worker-assistant-after-note"],
+        messageId: replay.result.entryIds[1],
+        messageSeq: 3,
+        anchor: expect.objectContaining({ entryId: replay.result.entryIds[1], displaySeq: 3 }),
+      }),
+    ]);
   });
 
   it("replays an interrupted terminal write after its branch is abandoned", async () => {
@@ -857,7 +888,6 @@ describe("worker transcript commit application", () => {
     }
     expect(carrier.content).toBe(text);
     expect(carrier.details).toMatchObject({ fragments, runtimeContextCarrier: true });
-    // A fallback written before quote labels had the append marker but no ranges.
     const legacy = buildSystemUpdateMessage(
       "Earlier runtime update",
       "runtime-context",

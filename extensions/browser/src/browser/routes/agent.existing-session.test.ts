@@ -5,6 +5,7 @@ import { saveMediaBuffer } from "openclaw/plugin-sdk/media-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChromeMcpOperationOptions } from "../chrome-mcp.js";
+import { buildChromeMcpRouteSnapshot } from "../chrome-mcp.snapshot-result.js";
 import type { ChromeMcpSnapshotNode } from "../chrome-mcp.snapshot.js";
 import { browserAct } from "../client-actions.js";
 import {
@@ -28,7 +29,6 @@ vi.mock("node:timers/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers/promises")>();
   return {
     ...actual,
-    // Drive both route sleeps and synthetic MCP work with the test's global clock.
     setTimeout: <T = void>(
       delay?: number,
       value?: T,
@@ -147,7 +147,10 @@ vi.mock("../chrome-mcp.js", () => ({
 // mock-isolation: Route screenshots through the synthetic MCP target used by this suite.
 vi.mock("../chrome-mcp-actions.js", () => ({
   takeChromeMcpScreenshotOnTarget: async (params: unknown) => await screenshotMock(params),
-  takeChromeMcpSnapshotOnTarget: async () => await snapshotMock(),
+  captureChromeMcpLabelRefs: async () => {
+    const { refs, truncated } = buildChromeMcpRouteSnapshot({ root: await snapshotMock() });
+    return { refs: Object.keys(refs), truncated };
+  },
 }));
 
 vi.mock("../chrome-mcp-routing.js", async (importOriginal) => ({

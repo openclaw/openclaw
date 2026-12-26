@@ -35,7 +35,7 @@ afterEach(() => {
 
 function terminationOwner(
   child: ChildProcess,
-  overrides: Partial<Parameters<typeof createCommandTerminationController>[0]> = {},
+  overrides: Partial<Parameters<typeof createCommandTerminationController>[0]>,
 ) {
   return createCommandTerminationController({
     child,
@@ -75,7 +75,6 @@ async function withOwnedTree(
   );
   const closed = once(parent, "close");
   const killOwnedGroup = () => {
-    // A startup abort can precede descendant readiness; the still-live root owns its group.
     if (parent.pid && parent.exitCode === null && parent.signalCode === null) {
       try {
         kill(-parent.pid, "SIGKILL");
@@ -105,7 +104,6 @@ async function withOwnedTree(
     killPidIfAlive(descendantPid);
     await closed;
     if (descendantPid) {
-      // The root's close event does not join its orphaned descendant's exit.
       await waitForDead(descendantPid, signal);
       expect(processIdentity.isPidAlive(descendantPid)).toBe(false);
     }
@@ -119,7 +117,6 @@ describe.skipIf(process.platform === "win32")("command process-group settlement"
     let gone = false;
     const census = vi.spyOn(groupOwnership, "isProcessGroupGoneByCensusAsync");
     const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
-      // The denial canary's impossible group gets the kernel's ESRCH, so EPERM stays a kernel EPERM.
       const code = gone || pid === -(4_194_304 + 1) ? "ESRCH" : "EPERM";
       throw Object.assign(new Error(code), { code });
     });
@@ -153,12 +150,10 @@ describe.skipIf(process.platform === "win32")("command process-group settlement"
       await vi.advanceTimersByTimeAsync(1);
       expect(settled).not.toHaveBeenCalled();
       expect(kill).toHaveBeenCalledWith(-4242, "SIGKILL");
-      // Force-send and EPERM are not evidence of extinction.
       await vi.advanceTimersByTimeAsync(COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS - 1);
       expect(settled).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await expect(completion).resolves.toBe("uncertain");
-      // Only the denial canary (a group beyond Linux PID_MAX_LIMIT) may probe another target.
       expect(kill.mock.calls.every(([pid]) => pid === -4242 || pid === -4_194_305)).toBe(true);
       expect(census).not.toHaveBeenCalled();
       expect(killChild).not.toHaveBeenCalled();
@@ -186,7 +181,6 @@ describe.skipIf(process.platform === "win32")("command process-group settlement"
         let observedAbsence = false;
         const signals = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
           if (pid === -parent.pid! && isForceSignal(signal)) {
-            // Sending is not an exit receipt: release the real group explicitly below.
             forceSent = true;
             forced.resolve();
             return true;
@@ -253,7 +247,6 @@ describe.skipIf(process.platform === "win32")("command process-group settlement"
       if (!forceSent) {
         return 123;
       }
-      // Identity preparation can consume the remaining observation budget.
       vi.advanceTimersByTime(COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS);
       finalIdentityRead = true;
       return reused ? 124 : null;

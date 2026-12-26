@@ -31,6 +31,10 @@ export function composerWebSearchBaseEnabled(config: Record<string, unknown> | n
   return asRecord(asRecord(asRecord(config?.tools)?.web)?.search)?.enabled !== false;
 }
 
+export function isComposerSkillUnavailable(skill: ChatComposerMenuSkill) {
+  return !skill.baseEnabled || Boolean(skill.missingDeps || skill.blocked);
+}
+
 export function resolveComposerSkills(
   skills: readonly ChatComposerMenuSkill[] | null,
   toolOverrides: SessionToolOverrides | null | undefined,
@@ -38,10 +42,9 @@ export function resolveComposerSkills(
   return (
     skills?.map((skill) => ({
       ...skill,
-      enabled:
-        skill.missingDeps || skill.blocked
-          ? false
-          : (readOwnEntry(toolOverrides?.skills, skill.key) ?? skill.baseEnabled),
+      enabled: isComposerSkillUnavailable(skill)
+        ? false
+        : skill.learned || (readOwnEntry(toolOverrides?.skills, skill.key) ?? true),
     })) ?? null
   );
 }
@@ -73,14 +76,10 @@ export class ComposerSkillCatalog {
     isCurrentConnection: () => boolean,
   ): void {
     this.synchronize(client, connectionEpoch);
-    if (
-      !client ||
-      !isCurrentConnection() ||
-      this.skills.has(agentId) ||
-      this.loading.has(agentId)
-    ) {
+    if (!client || !isCurrentConnection() || this.loading.has(agentId)) {
       return;
     }
+    const refreshing = this.skills.has(agentId);
     const isCurrent = () =>
       this.client === client && this.connectionEpoch === connectionEpoch && isCurrentConnection();
     this.loading.add(agentId);
@@ -103,6 +102,7 @@ export class ComposerSkillCatalog {
                 baseEnabled,
                 ...(missingDeps ? { missingDeps: true } : {}),
                 ...(blocked ? { blocked: true } : {}),
+                ...(skill.source === "openclaw-workshop" ? { learned: true } : {}),
               };
             })
             .toSorted((left, right) => left.name.localeCompare(right.name)) ?? null;
@@ -112,7 +112,7 @@ export class ComposerSkillCatalog {
         return skills;
       })
       .catch((error: unknown) => {
-        if (isCurrent()) {
+        if (isCurrent() && !refreshing) {
           throw error;
         }
         return null;
@@ -123,8 +123,10 @@ export class ComposerSkillCatalog {
           this.notify();
         }
       });
+    if (refreshing) {
+      return;
+    }
     this.reads.set(agentId, read);
-    // The menu opens before a renderer observes this admitted read.
     void read.catch(() => undefined);
     this.notify();
   }

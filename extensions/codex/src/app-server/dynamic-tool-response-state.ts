@@ -9,21 +9,17 @@ import type {
   CodexDynamicToolDiagnosticTerminalType,
 } from "./protocol.js";
 
-/** OpenClaw-only dynamic-tool facts that never cross into the Codex protocol. */
 export type CodexDynamicToolRuntimeResponse = CodexDynamicToolCallResponse & {
   asyncStarted?: boolean;
   diagnosticTerminalReason?: CodexDynamicToolDiagnosticTerminalReason;
   diagnosticTerminalType?: CodexDynamicToolDiagnosticTerminalType;
   executionStarted?: boolean;
   executedArguments?: Record<string, unknown>;
-  /** The call named no tool available to this turn. */
   unknownTool?: true;
   replaySafe?: boolean;
   sideEffectEvidence?: boolean;
   terminate?: boolean;
-  /** Committed source delivery survives failed result presentation or siblings. */
   finalSourceReplyDelivered?: true;
-  /** Candidate reply, committed only when the entire tool batch can complete. */
   toolAuthoredSourceReply?: ReturnType<typeof captureToolAuthoredSourceReply>;
   transcriptDetails?: unknown;
   terminalResolution?: ReturnType<NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]>>;
@@ -44,7 +40,6 @@ export function createFailedDynamicToolResponse(
     success: false,
     diagnosticTerminalReason: options?.terminalReason ?? "failed",
     diagnosticTerminalType: "error",
-    // A call to a missing tool never starts.
     executionStarted: options?.unknownTool ? false : options?.executionStarted,
     executedArguments: options?.executedArguments,
     ...(options?.unknownTool ? { unknownTool: true as const } : {}),

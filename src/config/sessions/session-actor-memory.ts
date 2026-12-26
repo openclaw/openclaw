@@ -45,6 +45,7 @@ import {
 } from "./session-actor-phase.js";
 import { createSessionActorCommittedOutcome } from "./session-actor-receipt.js";
 import type { SessionActorStorageReads } from "./session-actor-storage-contract.js";
+import { isSameSessionOccurrence } from "./session-archive-undo.js";
 import {
   matchesSessionEntryKey,
   type SessionEntryKeySelection,
@@ -62,7 +63,6 @@ function errorFacts(error: unknown) {
     : { name: "Error", message: "Session actor command failed" };
 }
 
-/** Memory is authoritative until session close; it is never evicted into a database. */
 export function createMemorySessionActorOwner(
   options: MemoryOwnerOptions,
 ): MemorySessionActorOwner {
@@ -251,7 +251,6 @@ export function createMemorySessionActorOwner(
                   for (const evidence of authority.workspaceEvidence ?? []) {
                     await validateWorkspaceFilesystemEvidence(evidence);
                   }
-                  // This is the sole effect boundary; no asynchronous work runs inside it.
                   authority.authorize("commit", structuredClone(working.hot));
                   guards.assertAccepted();
                   current();
@@ -331,12 +330,17 @@ export function createMemorySessionActorOwner(
     assertCurrent: assertOpen,
     ...factory,
     readSession,
-    captureSessionReadGuard(sessionKey: string) {
+    captureSessionReadGuard(sessionKey, expected) {
       const record = sessions.get(sessionKey);
       return () => {
         assertOpen();
         if (record?.closed) {
           throw new Error("Memory session owner closed");
+        }
+        // A reset can reuse both the memory actor and the session ID.
+        const entry = record?.state.hot.entry;
+        if (expected && (!entry || !isSameSessionOccurrence(entry, expected))) {
+          throw new Error("Memory session occurrence changed");
         }
       };
     },

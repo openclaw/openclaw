@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { Check } from "typebox/value";
 import { occurrencePeriod } from "./claim-occurrence.js";
 import { ExpectedHash } from "./hash-fence.js";
 import { BODY_INPUT_MAX_CHARS } from "./limits.js";
@@ -16,6 +17,7 @@ import {
   schemaErrors,
 } from "./model.js";
 import { PageBudget } from "./page-budget.js";
+import { SourceCitation } from "./source-descriptors.js";
 export const requestId = Type.String({
   pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
 });
@@ -104,7 +106,6 @@ const CreateClaim = Type.Object(
   },
   { additionalProperties: false },
 );
-// Remove Optional markers inherited from the portable (multi-kind) envelope.
 export const ClaimInput = CreateClaim;
 export type ClaimInput = Static<typeof ClaimInput>;
 export const RelationshipInput = Type.Object(
@@ -118,7 +119,6 @@ export const RelationshipInput = Type.Object(
   { additionalProperties: false },
 );
 export type RelationshipInput = Static<typeof RelationshipInput>;
-/** Lifecycle changes are explicit, revision-fenced operations, not editable fields. */
 const target = {
   requestId,
   id,
@@ -327,6 +327,12 @@ const replacements = {
     {
       kind: Type.Literal("claim"),
       ...Type.Omit(ClaimInput, replacementFences).properties,
+      clear: Type.Optional(Type.Array(name)),
+      title: Type.Optional(common.title),
+      claim_kind: Envelope.properties.claim_kind,
+      assertion_origin: Envelope.properties.assertion_origin,
+      attribution: Type.Optional(common.attribution),
+      evidence: Type.Array(Type.Union([SourceCitation, Evidence]), { minItems: 1 }),
     },
     { additionalProperties: false },
   ),
@@ -346,8 +352,20 @@ const ClaimDateChange = Type.Object(
   },
   { additionalProperties: false },
 );
-export type ClaimDateWrite = Omit<Static<typeof ClaimDateChange>, "kind"> &
-  Pick<ClaimInput, "requestId" | "expectedOntologyFingerprint" | "expectedVaultId">;
+export const ClaimUserExcerpt = Type.String({ minLength: 1, maxLength: 500, pattern: "\\S" });
+const ClaimUserStatement = Type.Object(
+  {
+    kind: Type.Literal("claim"),
+    userExcerpt: ClaimUserExcerpt,
+  },
+  { additionalProperties: false },
+);
+type ClaimWriteFences = Pick<
+  ClaimInput,
+  "requestId" | "expectedOntologyFingerprint" | "expectedVaultId"
+>;
+export type ClaimCorrectionWrite = Extract<CorrectInput["replacement"], { kind: "claim" }> &
+  ClaimWriteFences;
 const correctFields = {
   ...target,
   expectedOntologyFingerprint: common.expectedOntologyFingerprint,
@@ -355,27 +373,91 @@ const correctFields = {
 export const CorrectInput = Type.Object(
   {
     ...correctFields,
-    replacement: Type.Union([replacements.claim, replacements.relationship, ClaimDateChange]),
+    replacement: Type.Union([
+      replacements.claim,
+      replacements.relationship,
+      ClaimDateChange,
+      ClaimUserStatement,
+    ]),
   },
   { additionalProperties: false },
 );
-/** The tool schema names the replacement shape instead of repeating both write inputs; correct() validates CorrectInput. */
 export const CorrectToolInput = Type.Object(
   {
     ...correctFields,
     requestId: requiredMutationRequestId,
     replacement: Type.Object(
-      { kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]) },
+      {
+        kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]),
+        due_at: ClaimInput.properties.due_at,
+        userExcerpt: Type.Optional(ClaimUserStatement.properties.userExcerpt),
+      },
       {
         additionalProperties: true,
         description:
-          'Date only: {kind:"claim",occurred_at}. Other claim: {kind:"claim",title,body,claim_kind,assertion_origin,attribution,evidence}; preserve applicable entities. Relationship: use its create fields. No inner fences.',
+          'With a source ID use {kind:"claim",body,evidence:[{source,start_line,end_line}]}. Otherwise use full citations. Include due_at for deadlines. Use {kind:"claim",userExcerpt} for the current user’s exact words or {kind:"claim",occurred_at} for event dates alone. Relationships use create fields without fences.',
       },
     ),
   },
   { additionalProperties: false },
 );
-/** Validation failures for a correction, checking the replacement against its own kind. */
+export type CorrectToolInput = Static<typeof CorrectToolInput>;
+export const CorrectionRef = Type.String({ minLength: 1, maxLength: 232 });
+export const CorrectAgentInput = Type.Object(
+  {
+    ...Type.Partial(CorrectToolInput).properties,
+    reason: target.reason,
+    replacement: CorrectToolInput.properties.replacement,
+    requestId: Type.Optional(
+      Type.String({
+        ...requestId,
+        description: "Generated if omitted. Reuse the receipt UUID for an identical retry.",
+      }),
+    ),
+    correctionRef: Type.Optional(
+      Type.String({
+        ...CorrectionRef,
+        description: "Copy the entire correctionRef from one active knowledge_grep hit.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export function correctionRequest(
+  input: Static<typeof CorrectAgentInput> & { requestId: string },
+): CorrectToolInput {
+  if (input.correctionRef === undefined && Check(CorrectToolInput, input)) {
+    return input;
+  }
+  const { correctionRef, requestId: request, reason, replacement, ...fields } = input;
+  const [recordId, revision, expectedHash, expectedVaultId, expectedOntologyFingerprint, extra] =
+    correctionRef?.split(":") ?? [];
+  const expectedRevision = Number(revision);
+  const value = {
+    requestId: request,
+    reason,
+    replacement,
+    id: recordId,
+    expectedRevision,
+    expectedHash,
+    expectedVaultId,
+    expectedOntologyFingerprint,
+  };
+  if (
+    Object.keys(fields).length ||
+    extra !== undefined ||
+    !Number.isSafeInteger(expectedRevision) ||
+    String(expectedRevision) !== revision ||
+    !Check(CorrectToolInput, value)
+  ) {
+    throw new Error(
+      "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.",
+    );
+  }
+  return value;
+}
+
 export function correctInputErrors(input: unknown): string[] {
   const replacement = isObject(input) ? input.replacement : undefined;
   const kind = isObject(replacement) ? replacement.kind : undefined;
@@ -383,13 +465,15 @@ export function correctInputErrors(input: unknown): string[] {
     ...schemaErrors(CorrectToolInput, input),
     ...(kind === "claim" || kind === "relationship"
       ? schemaErrors(
-          kind === "claim" &&
-            isObject(replacement) &&
-            "occurred_at" in replacement &&
-            !("body" in replacement) &&
-            !("title" in replacement)
-            ? ClaimDateChange
-            : replacements[kind],
+          kind === "claim" && isObject(replacement) && "userExcerpt" in replacement
+            ? ClaimUserStatement
+            : kind === "claim" &&
+                isObject(replacement) &&
+                "occurred_at" in replacement &&
+                !("body" in replacement) &&
+                !("title" in replacement)
+              ? ClaimDateChange
+              : replacements[kind],
           replacement,
           "/replacement",
         )

@@ -25,16 +25,19 @@ import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.j
 
 it.each([
   "file",
+  "code-mode",
   "scheduled-personal-plugin",
   "scheduled-unprofiled-write-only",
   "scheduled-different-profile",
   "overflow",
   "different-model",
+  "rate-limited",
 ] as const)(
   "selects the cache-eligible prefix without widening the %s flush",
   { timeout: 180_000 },
   async (arm) => {
     const pluginPlan = arm === "scheduled-personal-plugin";
+    const codeMode = arm === "code-mode";
     const cold =
       arm === "overflow" || arm === "different-model" || arm === "scheduled-different-profile";
     await withOpenClawTestState({ label: "flush-wire" }, async (state) => {
@@ -92,8 +95,11 @@ it.each([
         const models = config.models!.providers!.openai!.models;
         models.push({ ...models[0]!, id: "other-flush-model", name: "Other" });
       }
+      if (codeMode) {
+        config.tools!.codeMode = true;
+      }
       if (arm !== "overflow") {
-        delete config.tools!.toolSearch; // Use the built-in discovery profile.
+        delete config.tools!.toolSearch;
       }
       if (arm === "scheduled-unprofiled-write-only") {
         config.tools!.deny = ["read"];
@@ -122,29 +128,51 @@ it.each([
         messages: Array<{ role: string; content: unknown }>;
         prompt_cache_key?: string;
       }> = [];
+      let rateLimit = arm === "rate-limited";
       configureAiTransportHost({
         ...host,
         buildModelFetch: () => async (input, init) => {
           const payload = await new Request(input, init).json();
           requests.push(payload);
-          const index = requests.length;
-          const calls = [
-            arm === "overflow"
-              ? { name: "read", args: { path: "USER.md" } }
-              : { name: "tool_search", args: { query: "read file" } },
-            undefined,
-            cold
-              ? undefined
-              : !pluginPlan
-                ? { name: "exec", args: { command: "pwd" } }
-                : {
-                    name: "dispatch_action",
-                    args: { id: "write", args: { path: "other.md", content: "not a note" } },
+          if (rateLimit && requests.length === 4) {
+            rateLimit = false;
+            return new Response(
+              JSON.stringify({
+                error: { message: "tpm", type: "tokens", param: null, code: "rate_limit_exceeded" },
+              }),
+              { status: 429, headers: { "retry-after-ms": "10" } },
+            );
+          }
+          const index = requests.length - (arm === "rate-limited" && requests.length > 4 ? 1 : 0);
+          const calls = codeMode
+            ? [
+                { name: "exec", args: { code: 'return await read({ path: "USER.md" });' } },
+                undefined,
+                { name: "exec", args: { code: 'return await exec({ command: "pwd" });' } },
+                {
+                  name: "exec",
+                  args: {
+                    code: `return await write({ path: ${JSON.stringify(relativePath)}, content: "Cedar" });`,
                   },
-            !pluginPlan
-              ? { name: "write", args: { path: relativePath, content: "Cedar" } }
-              : { name: "dispatch_action", args: { id: "note_save", args: {} } },
-          ];
+                },
+              ]
+            : [
+                arm === "overflow"
+                  ? { name: "read", args: { path: "USER.md" } }
+                  : { name: "tool_search", args: { query: "read file" } },
+                undefined,
+                cold
+                  ? undefined
+                  : !pluginPlan
+                    ? { name: "exec", args: { command: "pwd" } }
+                    : {
+                        name: "dispatch_action",
+                        args: { id: "write", args: { path: "other.md", content: "not a note" } },
+                      },
+                !pluginPlan
+                  ? { name: "write", args: { path: relativePath, content: "Cedar" } }
+                  : { name: "dispatch_action", args: { id: "note_save", args: {} } },
+              ];
           const call = calls[index - 1];
           return providerResponse({
             api,
@@ -240,10 +268,26 @@ it.each([
           expect(result.outcome).toBe("completed");
         }
         const [, source, flush, refusal] = requests;
+        if (arm === "rate-limited") {
+          // The retry after a 429 must replay the flush prompt bytes the first request sent.
+          for (const [index, request] of requests.slice(3).entries()) {
+            const previous = requests[index + 2]!.messages;
+            expect(JSON.stringify(request.messages.slice(0, previous.length))).toBe(
+              JSON.stringify(previous),
+            );
+          }
+          expect(await fs.readFile(path.join(state.workspaceDir, relativePath), "utf8")).toBe(
+            "Cedar",
+          );
+          return;
+        }
         assert.isDefined(flush, "expected a first memory-flush provider request");
         expect(source!.messages.some((m) => m.role === "tool")).toBe(true);
         const sourceToolNames = source!.tools.map((tool) => tool.function.name);
-        if (arm === "overflow") {
+        if (codeMode) {
+          expect(sourceToolNames).toEqual(expect.arrayContaining(["exec", "wait"]));
+          expect(sourceToolNames).not.toContain("write");
+        } else if (arm === "overflow") {
           expect(sourceToolNames).toContain("exec");
         } else {
           expect(sourceToolNames).toContain("dispatch_action");
@@ -255,7 +299,7 @@ it.each([
           expect(requests).toHaveLength(3);
           return;
         }
-        expect(source!.prompt_cache_key).toBe(sessionId + ":0");
+        expect(source!.prompt_cache_key).toMatch(/^openclaw-[0-9a-f]{32}$/);
         expect(flush.prompt_cache_key).toBe(source!.prompt_cache_key);
         expect(JSON.stringify(flush.tools)).toBe(JSON.stringify(source!.tools));
         expect(JSON.stringify(flush.messages.slice(0, source!.messages.length))).toBe(
@@ -266,7 +310,11 @@ it.each([
         );
         expect(requests).toHaveLength(5);
         expect(JSON.stringify(refusal!.messages.findLast((m) => m.role === "tool"))).toMatch(
-          !pluginPlan ? /not available/ : /[Uu]nknown|not found|not available/,
+          codeMode
+            ? /exec is not defined/
+            : !pluginPlan
+              ? /not available/
+              : /[Uu]nknown|not found|not available/,
         );
         await expect(fs.access(path.join(state.workspaceDir, "other.md"))).rejects.toMatchObject({
           code: "ENOENT",

@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND } from "../../infra/node-commands.js";
@@ -26,16 +22,20 @@ import {
   createGatewayWsTestSocket,
 } from "../server/ws-connection.test-helpers.js";
 import type { GatewayWsMessageHandlerParams } from "../server/ws-connection/message-handler-types.js";
+import { hashWorkerCredential } from "./credential.js";
 import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import * as nodeSupport from "./node-worker-tunnel.test-support.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { writePlacementEnvironmentFixture } from "./placement-test-fixtures.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
+import type { WorkerPlacementRedispatch } from "./service-contract.js";
 import { createWorkerEnvironmentService } from "./service.js";
 import { createWorkerEnvironmentStore } from "./store.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
+import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
 import * as worker from "./worker-turn-launcher.test-support.js";
+import { WorkerWorkspaceFinalFenceError } from "./workspace-finalize.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
 const handshake = vi.hoisted(() => ({
@@ -54,10 +54,10 @@ afterEach(() => {
 });
 afterEach(worker.cleanupWorkerTurnLauncherTest);
 
-it("settles a retained result after heartbeat timeout retires final verification's tunnel and the same node reconnects", async ({
+it("settles a remote-exec result after heartbeat timeout retires final verification's tunnel and the same node reconnects", async ({
   signal,
 }) => {
-  await worker.seedActivePlacement("worker-turn", worker.root);
+  await worker.seedActivePlacement("remote-exec", worker.root);
   writePlacementEnvironmentFixture(
     worker.database,
     {
@@ -70,11 +70,18 @@ it("settles a retained result after heartbeat timeout retires final verification
   );
   const entered = createDeferred();
   const release = createDeferred();
-  const cancelled = createDeferred();
   const disconnected = createDeferred();
   const store = await createWorkerEnvironmentStore({ database: worker.database });
   const environment = store.get(worker.ENVIRONMENT_ID);
   assert(environment?.bootstrapReceipt);
+  await store.renewCredential({
+    environmentId: worker.ENVIRONMENT_ID,
+    expectedOwnerEpoch: environment.ownerEpoch,
+    credentialHash: hashWorkerCredential("finalization-reconnect-owner"),
+    sessionId: worker.SESSION_ID,
+    rpcSetVersion: 1,
+    expiresAtMs: Date.now() + 3_600_000,
+  });
   const {
     nodeRegistry,
     nodeWorkerSupervisorTransport: transport,
@@ -127,6 +134,7 @@ it("settles a retained result after heartbeat timeout retires final verification
         entered.resolve();
         return;
       }
+      const nodeScript = input.argv?.[0] === "node";
       void (async () => {
         try {
           const stdout = input.quiescence
@@ -136,7 +144,9 @@ it("settles a retained result after heartbeat timeout retires final verification
                 env: { PATH: process.env.PATH, HOME: worker.root },
                 retainWorkspace: () => () => {},
               })
-            : "drained\n";
+            : nodeScript
+              ? ""
+              : "drained\n";
           nodeRegistry.handleInvokeResult({
             id,
             nodeId: "node-1",
@@ -180,17 +190,14 @@ it("settles a retained result after heartbeat timeout retires final verification
   };
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
   const socket = await connect();
-  let launches = 0;
-  let launchSignal: AbortSignal | undefined;
+  let reconciliations = 0;
   let verification: Promise<unknown> | undefined;
-  let firstHandle: WorkerTurnTunnelHandle | undefined;
+  let firstHandle: WorkerTunnelHandle | undefined;
   const tunnels = createNodeWorkerTunnelManager({
     gatewayDeviceId: "gateway-fixture",
     getEnvironment: store.get,
     listEnvironments: store.list,
     getTransport: () => transport,
-    launchNodeWorker: vi.fn(),
-    validateWorkerTurn: (claim) => worker.placements.validateTurnClaim(claim),
     workspaceTransfer: nodeSupport.workspaceTransfer({
       closeAll: async () => {},
       prepareSync: async () => ({
@@ -216,7 +223,7 @@ it("settles a retained result after heartbeat timeout retires final verification
     getConfig: () => ({}),
     resolveProvider: () => ({
       id: environment.providerId,
-      supportedExecutionModes: ["worker-turn"],
+      supportedExecutionModes: ["remote-exec"],
       resolveAllocation: async () => ({ leaseId: environment.leaseId!, sharedHost: false }),
       provision: async () => {
         throw new Error("unexpected provision");
@@ -243,11 +250,9 @@ it("settles a retained result after heartbeat timeout retires final verification
         firstHandle ??= handle;
         return {
           ...handle,
-          measureLaunchTurn: worker.measureLaunchTurn,
-          readLaunchCapabilities: worker.readLaunchCapabilities,
           reconcileWorkspace: async (reconcileRequest) => {
             const reconciliation = await worker.reconcileUnchangedLocalWorkspace(reconcileRequest);
-            if (launches !== 1 || verification) {
+            if (++reconciliations !== 2) {
               return reconciliation;
             }
             return {
@@ -259,16 +264,6 @@ it("settles a retained result after heartbeat timeout retires final verification
                 await release.promise;
               },
             };
-          },
-          launchTurn: async (launchRequest) => {
-            launches++;
-            launchSignal = launchRequest.signal;
-            launchSignal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
-            launchRequest.onDispatchReady?.();
-            return worker.acknowledgeCompletedWorkerTurn(
-              launchRequest.turnClaim,
-              await worker.appendWorkerReply(`Reply ${launches}`, launches),
-            );
           },
         };
       },
@@ -299,93 +294,102 @@ it("settles a retained result after heartbeat timeout retires final verification
     dispatch: recovery,
     isStopping: () => false,
   });
+  const redispatchRefused = new Error("fixture refuses provisioning a replacement worker");
+  const redispatchPlacement = vi.fn<WorkerPlacementRedispatch>(async () => {
+    throw redispatchRefused;
+  });
   const provider = worker.createWorkerSessionTurnPlacementProvider({
     placements: worker.placements,
     environments: service,
     workspaceOperations,
     reconcileActivePlacement: (id) => recovery.reconcileActive(id),
+    redispatchPlacement,
   });
   const uninstall = installSessionPlacementAdmissionProvider(provider);
   const firstInput = worker.turn("slow-finalization");
   const nextInput = worker.turn("next-message");
+  let replies = 0;
+  const runLocal = vi.fn(async () => {
+    const text = `Reply ${++replies}`;
+    await worker.appendWorkerReply(text, replies);
+    return { payloads: [{ text }], meta: { durationMs: 1 } };
+  });
   const execute = (input: typeof firstInput) =>
-    provider.executeTurn({ ...worker.sessionTarget, runId: input.runId }, input, async () => {
-      throw new Error("unexpected local execution");
-    });
-  const first = execute(firstInput);
+    provider.executeTurn({ ...worker.sessionTarget, runId: input.runId }, input, runLocal);
+  let firstSettled = false;
+  const first = execute(firstInput).finally(() => {
+    firstSettled = true;
+  });
   void first.catch((error: unknown) => entered.reject(error));
-  let expiry: Promise<unknown> | undefined;
   try {
     await withinTest(entered.promise, signal);
-    await expect(withinTest(first, signal)).resolves.toMatchObject({
-      payloads: [{ text: "Reply 1" }],
-    });
+    expect(firstSettled).toBe(false);
+    expect(runLocal).toHaveBeenCalledOnce();
     const transcript = worker.readWorkerTurnTranscriptStorageRows();
-    const { getSessionControllerOperation } =
-      await import("../../sessions/session-controller.state.js");
-    const operation = getSessionControllerOperation(worker.SESSION_KEY);
-    assert(operation);
-    const deadline = operation.watchdog.snapshot().cleanupDeadlineAtMs;
-    assert(deadline);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(deadline);
-    try {
-      expiry = operation.watchdog.tick(deadline);
-      await awaitGateBeforeSettlement(
-        cancelled.promise,
-        expiry,
-        "watchdog did not cancel the worker backend",
-      );
-      expect(launchSignal?.aborted).toBe(true);
-      socket.emit("pong");
-      await vi.advanceTimersByTimeAsync(50_000);
-      await withinTest(disconnected.promise, signal);
-      expect(socket.terminate).toHaveBeenCalledOnce();
-      expect(await withinTest(verification!, signal)).toBeInstanceOf(Error);
-      expect(tunnels.status(worker.ENVIRONMENT_ID)).toBe("stopped");
-      assert(firstHandle);
-      await expect(
-        firstHandle.runWorkspaceCommand({ argv: ["old-owner"], transportRetry: "never" }),
-      ).rejects.toThrow("authority closed");
-      vi.useRealTimers();
-      const pending = await worker.placements.listPendingWorkspaceResultsAsync();
-      expect(pending).toEqual([
-        expect.objectContaining({
-          runId: firstInput.runId,
-          workspaceAcceptedAtMs: null,
-          recoveryRequestedAtMs: null,
-        }),
-      ]);
-      await connect();
-      await recovery.reconcileActive(worker.ENVIRONMENT_ID);
-      release.resolve();
-      await withinTest(waitForSessionRunEnd(worker.SESSION_ID, null), signal);
-      await withinTest(expiry, signal);
-    } finally {
-      clock.mockRestore();
-    }
+    expect(JSON.stringify(transcript)).toContain("Reply 1");
+    socket.emit("pong");
+    await vi.advanceTimersByTimeAsync(50_000);
+    await withinTest(disconnected.promise, signal);
+    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(await withinTest(verification!, signal)).toBeInstanceOf(Error);
+    expect(tunnels.status(worker.ENVIRONMENT_ID)).toBe("stopped");
+    assert(firstHandle);
+    await expect(
+      firstHandle.runWorkspaceCommand({ argv: ["old-owner"], transportRetry: "never" }),
+    ).rejects.toThrow("authority closed");
+    vi.useRealTimers();
+    expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([
+      expect.objectContaining({
+        runId: firstInput.runId,
+        workspaceAcceptedAtMs: null,
+        recoveryRequestedAtMs: null,
+      }),
+    ]);
+    expect(firstSettled).toBe(false);
+    await connect();
+    await recovery.reconcileActive(worker.ENVIRONMENT_ID);
+    release.resolve();
+    const outcome = await withinTest(
+      first.then(
+        (result) => result,
+        (error: unknown) => error,
+      ),
+      signal,
+    );
+    expect(outcome).toBeInstanceOf(WorkerWorkspaceReconciliationError);
+    expect((outcome as WorkerWorkspaceReconciliationError).cause).toBeInstanceOf(
+      WorkerWorkspaceFinalFenceError,
+    );
+    expect((outcome as WorkerWorkspaceReconciliationError).cause).toMatchObject({
+      reclaimDisposition: "preserve-result",
+    });
+    await withinTest(waitForSessionRunEnd(worker.SESSION_ID, null), signal);
     await recovery.reconcileActive(worker.ENVIRONMENT_ID);
     expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expect(await worker.placements.getAsync(worker.SESSION_ID)).toMatchObject({
+    const recovered = await worker.placements.getAsync(worker.SESSION_ID);
+    expect(recovered).toMatchObject({
+      state: "failed",
+      activeOwnerEpoch: expect.any(Number),
+      recoveryError: expect.any(String),
       turnClaim: null,
       workspaceBaseManifestRef: worker.MANIFEST_REF,
     });
     expect(worker.readWorkerTurnTranscriptStorageRows().slice(0, transcript.length)).toEqual(
       transcript,
     );
-    await expect(execute(nextInput)).resolves.toMatchObject({ payloads: [{ text: "Reply 2" }] });
+    await expect(execute(nextInput)).rejects.toBe(redispatchRefused);
+    expect(redispatchPlacement).toHaveBeenCalledOnce();
+    expect(redispatchPlacement).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: worker.SESSION_ID, state: "failed" }),
+      expect.objectContaining({ assertCurrent: expect.any(Function) }),
+    );
+    expect(runLocal).toHaveBeenCalledOnce();
     await withinTest(waitForSessionRunEnd(worker.SESSION_ID, null), signal);
-    await expect(
-      recovery.reclaim({
-        sessionId: worker.SESSION_ID,
-        sessionKey: worker.SESSION_KEY,
-        agentId: "main",
-      }),
-    ).resolves.toMatchObject({ state: "reclaimed", turnClaim: null });
     expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
   } finally {
     vi.useRealTimers();
     release.resolve();
-    await Promise.allSettled([first, expiry]);
+    await Promise.allSettled([first]);
     await waitForSessionRunEnd(worker.SESSION_ID, null);
     uninstall();
     await uninstallGuard();

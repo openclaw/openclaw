@@ -2,7 +2,6 @@ import path from "node:path";
 import type { PermissionExec as ExecFn } from "@openclaw/fs-safe/advanced";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   listAgentEntries,
   listAgentIds,
@@ -10,10 +9,12 @@ import {
 } from "../agents/agent-scope-config.js";
 import { resolveExecDefaults } from "../agents/exec-defaults.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { SecurityAuditSuppression } from "../config/types.openclaw.js";
 import {
@@ -27,12 +28,15 @@ import {
   normalizeConfiguredSafeBins,
   normalizeConfiguredTrustedSafeBinDirs,
 } from "../infra/exec-safe-bin-config.js";
+import { normalizeSafeBinProfileFixtures } from "../infra/exec-safe-bin-policy.js";
 import {
   listInterpreterLikeSafeBins,
   resolveMergedSafeBinProfileFixtures,
 } from "../infra/exec-safe-bin-runtime-policy.js";
 import { listRiskyConfiguredSafeBins } from "../infra/exec-safe-bin-semantics.js";
 import { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-workspace.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
 import { collectAgentRosterFindings } from "./audit-agent-roster.js";
 import { collectDeepCodeSafetyFindings } from "./audit-deep-code-safety.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";
@@ -43,8 +47,12 @@ import {
   type McporterRegistryReadOutcome,
   type McporterRegistryRejectReason,
 } from "./audit-mcporter-registry.js";
-import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import {
+  listConfiguredOpenInboundPolicyPaths,
+  loadInboundPolicyMetadata,
+} from "./audit-open-inbound.js";
 import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
+import { collectGlobalAndAgentToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type {
   SecurityAuditFinding,
   SecurityAuditReport,
@@ -85,29 +93,17 @@ type SecurityAuditOptions = {
   platform?: NodeJS.Platform;
   deep?: boolean;
   includeFilesystem?: boolean;
-  /** Override where to check state (default: resolveStateDir()). */
   stateDir?: string;
-  /** Override config path check (default: resolveConfigPath()). */
   configPath?: string;
-  /** Time limit for deep gateway probe. */
   deepTimeoutMs?: number;
-  /** Dependency injection for tests. */
   plugins?: ChannelPlugin[];
-  /** Whether to import plugin modules to discover plugin security audit collectors. */
   loadPluginSecurityCollectors?: boolean;
-  /** Dependency injection for tests (Windows ACL checks). */
   execIcacls?: ExecFn;
-  /** Dependency injection for tests (Docker label checks). */
   execDockerRawFn?: ExecDockerRawFn;
-  /** Optional preloaded config snapshot to skip audit-time config file reads. */
   configSnapshot?: ConfigFileSnapshot | null;
-  /** Optional explicit auth for deep gateway probe. */
   deepProbeAuth?: SecurityAuditExplicitGatewayAuth;
-  /** Optional explicit Gateway auth mode/secret for config-only audit checks. */
   auditGatewayAuthOverride?: SecurityAuditGatewayAuthOverride;
-  /** Override workspace used for workspace plugin discovery. */
   workspaceDir?: string;
-  /** Dependency injection for tests. */
   probeGatewayFn?: ProbeGatewayFn;
 };
 
@@ -357,36 +353,43 @@ async function collectFilesystemFindings(params: {
 
 async function collectPluginSecurityAuditFindings(
   context: AuditExecutionContext,
+  activeCollectors: PluginRegistry["securityAuditCollectors"],
+  metadataSnapshot: PluginMetadataSnapshot | undefined,
 ): Promise<SecurityAuditFinding[]> {
-  if (!context.loadPluginSecurityCollectors) {
-    return [];
-  }
-  const { getActivePluginRegistry } = await import("../plugins/runtime.js");
-  let collectors = getActivePluginRegistry()?.securityAuditCollectors ?? [];
-  if (collectors.length === 0) {
-    const { applyPluginAutoEnable } = await import("../config/plugin-auto-enable.js");
-    const autoEnabled = applyPluginAutoEnable({
+  const { env } = context;
+  let collectors = activeCollectors;
+  if (metadataSnapshot) {
+    const { resolvePluginRuntimeLoadContext } =
+      await import("../plugins/runtime/load-context.resolve.js");
+    const runtimeContext = resolvePluginRuntimeLoadContext({
       config: context.sourceConfig,
-      env: context.env,
+      activationSourceConfig: context.sourceConfig,
+      env,
+      workspaceDir: context.workspaceDir,
+      metadataSnapshot,
     });
+    const plugins =
+      runtimeContext.config === context.sourceConfig
+        ? metadataSnapshot.index.plugins
+        : (await import("../plugins/installed-plugin-index.js")).projectInstalledPluginIndexPolicy({
+            plugins: metadataSnapshot.index.plugins,
+            config: runtimeContext.config,
+            env,
+          });
     const requestedPluginIds = new Set(
-      normalizeStringEntries([
-        ...Object.keys(autoEnabled.autoEnabledReasons),
-        ...(autoEnabled.config.plugins?.allow ?? []).filter((id) => typeof id === "string"),
-        ...Object.entries(autoEnabled.config.plugins?.entries ?? {})
-          .filter(([, entry]) => entry?.enabled !== false)
-          .map(([id]) => id),
-      ]),
+      plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.pluginId),
     );
     if (context.plugins !== undefined) {
       const { resolveConfiguredChannelPluginIdsAsync } =
         await import("../plugins/channel-plugin-ids.js");
       const auditedChannelPluginIds = new Set(context.plugins.map((plugin) => plugin.id));
       for (const pluginId of await resolveConfiguredChannelPluginIdsAsync({
-        config: autoEnabled.config,
+        config: runtimeContext.config,
         activationSourceConfig: context.sourceConfig,
         workspaceDir: context.workspaceDir,
-        env: context.env,
+        env,
+        manifestRecords: metadataSnapshot.manifestRegistry.plugins,
+        discovery: metadataSnapshot.discovery,
       })) {
         if (auditedChannelPluginIds.has(pluginId)) {
           requestedPluginIds.delete(pluginId);
@@ -399,10 +402,7 @@ async function collectPluginSecurityAuditFindings(
     const snapshot = (
       await import("../plugins/runtime/metadata-registry-loader.js")
     ).loadPluginMetadataRegistrySnapshot({
-      config: autoEnabled.config,
-      activationSourceConfig: context.sourceConfig,
-      env: context.env,
-      workspaceDir: context.workspaceDir,
+      runtimeContext,
       onlyPluginIds: [...requestedPluginIds],
     });
     collectors = snapshot.securityAuditCollectors ?? [];
@@ -413,7 +413,7 @@ async function collectPluginSecurityAuditFindings(
         return await entry.collector({
           config: context.cfg,
           sourceConfig: context.sourceConfig,
-          env: context.env,
+          env,
           stateDir: context.stateDir,
           configPath: context.configPath,
         });
@@ -443,26 +443,48 @@ function collectExecRuntimeFindings(
   const defaultHostIsExplicitSandbox = globalExecHost === "sandbox";
   const approvals = loadExecApprovals();
 
-  if (defaultHostIsExplicitSandbox && defaultSandboxMode === "off") {
+  const isMainSessionSandboxed = (agentId: string) =>
+    resolvePreparedSandboxRuntimeStatus({
+      cfg,
+      agentId,
+      sessionKey: resolveCanonicalMainSessionKey({
+        agentId,
+        mainKey: cfg.session?.mainKey,
+        sessionScope: cfg.session?.scope,
+      }),
+      preparedSessionEntry: null,
+    }).sandboxed;
+  const unsandboxedMainAgents = listAgentIds(cfg).filter(
+    (agentId) =>
+      (resolveAgentConfig(cfg, agentId)?.tools?.exec?.host ?? globalExecHost) === "sandbox" &&
+      !isMainSessionSandboxed(agentId),
+  );
+
+  if (
+    defaultHostIsExplicitSandbox &&
+    (defaultSandboxMode === "off" || unsandboxedMainAgents.length > 0)
+  ) {
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_defaults",
       severity: "warn",
-      title: "Exec host is sandbox but sandbox mode is off",
+      title:
+        defaultSandboxMode === "off"
+          ? "Exec host is sandbox but sandbox mode is off"
+          : "Exec host is sandbox but main sessions are not sandboxed",
       detail:
-        "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
-        "In this mode, exec fails closed because no sandbox runtime is available.",
+        defaultSandboxMode === "off"
+          ? "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
+            "In this mode, exec fails closed because no sandbox runtime is available."
+          : `tools.exec.host is explicitly set to sandbox, but main sessions for ${unsandboxedMainAgents.join(", ")} ` +
+            "still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode (`agents.defaults.sandbox.mode="non-main"` or `"all"`) or set tools.exec.host to "gateway" with approvals.',
+        'Enable sandbox mode (`agents.defaults.sandbox.mode="all"`, and `agents.entries.*.sandbox.mode="all"` for overrides) or set tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
   const agents = listAgentEntries(cfg).filter((entry) => typeof entry.id === "string");
   const riskyAgents = agents
-    .filter(
-      (entry) =>
-        entry.tools?.exec?.host === "sandbox" &&
-        resolveSandboxConfigForAgent(cfg, entry.id).mode === "off",
-    )
+    .filter((entry) => entry.tools?.exec?.host === "sandbox" && !isMainSessionSandboxed(entry.id))
     .map((entry) => entry.id)
     .slice(0, 5);
 
@@ -470,34 +492,40 @@ function collectExecRuntimeFindings(
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_agents",
       severity: "warn",
-      title: "Agent exec host uses sandbox while sandbox mode is off",
+      title: "Agent exec host uses sandbox but main sessions are not sandboxed",
       detail:
         `agents.entries.*.tools.exec.host is set to sandbox for: ${riskyAgents.join(", ")}. ` +
-        "With sandbox mode off, exec fails closed for those agents.",
+        "Their main sessions still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode`) or set their tools.exec.host to "gateway".',
+        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode="all"`) or set their tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
-  // Judge host exec the way the runtime runs it: an unsandboxed scope with no
-  // exec settings runs security=full, ask=off (prepareExecDefaults), not deny.
   const defaultsExec = cfg.tools?.exec;
   const effectiveExecScopes = listAgentIds(cfg).map((agentId) => {
     const exec = resolveAgentConfig(cfg, agentId)?.tools?.exec;
     const resolved = resolveExecDefaults({
       cfg,
       agentId,
-      // Non-main mode leaves each agent's main session on the host.
-      sandboxAvailable: resolveSandboxConfigForAgent(cfg, agentId).mode === "all",
+      sandboxAvailable: isMainSessionSandboxed(agentId),
       execApprovals: approvals,
     });
-    // Explicit full trust or switched-off approvals is an operator choice worth a
-    // finding on its own; a bare default only counts once open channels reach it.
     const configured =
       (exec?.security ?? defaultsExec?.security) === "full" ||
       (exec?.mode ?? defaultsExec?.mode) === "full" ||
       (exec?.ask ?? defaultsExec?.ask) === "off";
-    return { id: agentId, security: resolved.security, host: resolved.host, configured };
+    const legacyPolicy =
+      exec?.mode === undefined &&
+      [defaultsExec, exec].some(
+        (policy) => policy?.security !== undefined || policy?.ask !== undefined,
+      );
+    return {
+      id: agentId,
+      security: resolved.security,
+      host: resolved.host,
+      configured,
+      legacyPolicy,
+    };
   });
   const fullExecScopes = effectiveExecScopes.filter((entry) => entry.security === "full");
   const execEnabledScopes = effectiveExecScopes.filter((entry) => entry.security !== "deny");
@@ -515,6 +543,9 @@ function collectExecRuntimeFindings(
           ? ` Open channel access was also detected at:\n${openExecSurfacePaths.map((entry) => `- ${entry}`).join("\n")}`
           : ""),
       remediation:
+        (configuredFullScopes.some((entry) => entry.legacyPolicy)
+          ? 'Run "openclaw doctor --fix" to migrate supported legacy tools.exec.security/ask settings, then change mode at the flagged scope. Remove any remaining security/ask keys from that exec object when setting mode. '
+          : "") +
         'Prefer tools.exec.mode="ask" or "allowlist", and reserve "full" for tightly scoped break-glass agents only.',
     });
   }
@@ -642,12 +673,20 @@ function collectExecRuntimeFindings(
 
   const interpreterHits: string[] = [];
   const riskySemanticSafeBinHits: string[] = [];
+  const unboundedSafeBinProfileHits: string[] = [];
   const collectSafeBinHits = (
     scopePath: string,
-    configuredBins: unknown,
+    exec: typeof globalExec,
     profiles: Parameters<typeof resolveMergedSafeBinProfileFixtures>[0],
   ) => {
-    const safeBins = normalizeConfiguredSafeBins(configuredBins);
+    for (const [bin, profile] of Object.entries(
+      normalizeSafeBinProfileFixtures(exec?.safeBinProfiles),
+    )) {
+      if (profile.maxPositional === undefined) {
+        unboundedSafeBinProfileHits.push(`- ${scopePath}.safeBinProfiles.${bin}`);
+      }
+    }
+    const safeBins = normalizeConfiguredSafeBins(exec?.safeBins);
     if (safeBins.length === 0) {
       return;
     }
@@ -660,10 +699,10 @@ function collectExecRuntimeFindings(
       riskySemanticSafeBinHits.push(`- ${scopePath}.safeBins: ${hit.bin} (${hit.warning})`);
     }
   };
-  collectSafeBinHits("tools.exec", globalExec?.safeBins, { global: globalExec });
+  collectSafeBinHits("tools.exec", globalExec, { global: globalExec });
   for (const entry of agents) {
     const agentExec = entry.tools?.exec;
-    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec?.safeBins, {
+    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec, {
       global: globalExec,
       local: agentExec,
     });
@@ -679,6 +718,19 @@ function collectExecRuntimeFindings(
         "These entries can turn safeBins into a broad execution surface when used with permissive argv profiles.",
       remediation:
         "Remove interpreter/runtime bins from safeBins (prefer allowlist entries) or define hardened tools.exec.safeBinProfiles.<bin> rules.",
+    });
+  }
+
+  if (unboundedSafeBinProfileHits.length > 0) {
+    findings.push({
+      checkId: "tools.exec.safe_bin_profiles_unbounded",
+      severity: "warn",
+      title: "Custom safe-bin profiles have no positional argument limit",
+      detail:
+        `Detected safeBinProfiles entries without maxPositional:\n${unboundedSafeBinProfileHits.join("\n")}\n` +
+        "When enabled in safeBins, these profiles can accept file operands without an approval prompt.",
+      remediation:
+        "Set tools.exec.safeBinProfiles.<bin>.maxPositional (or the per-agent equivalent); use { maxPositional: 0 } for stdin-only bins. Prefer explicit allowlist entries or approval-gated execution for file-oriented commands.",
     });
   }
 
@@ -848,8 +900,6 @@ async function collectAgentSkillMcpBoundaryFindings(params: {
   }
   const globalMcporterRegistry = await readGlobalMcporterRegistrySummary(params.stateDir);
   if (globalMcporterRegistry.status === "rejected") {
-    // An existing registry that cannot be inspected must not silently vanish
-    // from the audit; tell the operator the MCP boundary check is incomplete.
     findings.push({
       checkId: "tools.exec.mcporter_registry_inspection_incomplete",
       severity: "warn",
@@ -928,12 +978,15 @@ async function createAuditExecutionContext(
 ): Promise<AuditExecutionContext> {
   const cfg = opts.config;
   const sourceConfig = opts.sourceConfig ?? opts.config;
-  const env = opts.env ?? process.env;
+  const sourceEnv = opts.env ?? process.env;
+  const sourceStateDir = resolveStateDir(sourceEnv);
+  const stateDir = opts.stateDir ?? sourceStateDir;
+  const env =
+    stateDir === sourceStateDir ? sourceEnv : { ...sourceEnv, OPENCLAW_STATE_DIR: stateDir };
   const platform = opts.platform ?? process.platform;
   const includeFilesystem = opts.includeFilesystem !== false;
   const deep = opts.deep === true;
   const deepTimeoutMs = Math.max(250, opts.deepTimeoutMs ?? 5000);
-  const stateDir = opts.stateDir ?? resolveStateDir(env);
   const configPath = opts.configPath ?? resolveConfigPath(env, stateDir);
   const workspaceDir = resolvePluginControlPlaneWorkspace({
     config: cfg,
@@ -968,6 +1021,53 @@ async function createAuditExecutionContext(
   };
 }
 
+async function collectConfiguredChannelAudit(context: AuditExecutionContext) {
+  const { cfg, env, stateDir } = context;
+  let shouldAuditChannelSecurity: boolean;
+  if (context.plugins !== undefined) {
+    shouldAuditChannelSecurity = true;
+  } else {
+    const { hasConfiguredChannelsForReadOnlyScopeAsync, resolveConfiguredChannelPluginIdsAsync } =
+      await import("../plugins/channel-plugin-ids.js");
+    shouldAuditChannelSecurity =
+      (await hasConfiguredChannelsForReadOnlyScopeAsync({
+        config: cfg,
+        activationSourceConfig: context.sourceConfig,
+        workspaceDir: context.workspaceDir,
+        env,
+      })) ||
+      (
+        await resolveConfiguredChannelPluginIdsAsync({
+          config: cfg,
+          activationSourceConfig: context.sourceConfig,
+          workspaceDir: context.workspaceDir,
+          env,
+        })
+      ).length > 0;
+  }
+  if (shouldAuditChannelSecurity) {
+    const channelPlugins =
+      context.plugins ??
+      (await (
+        await import("../channels/plugins/read-only.js")
+      ).listReadOnlyChannelPluginsForConfigAsync(cfg, {
+        activationSourceConfig: context.sourceConfig,
+        workspaceDir: context.workspaceDir,
+        env,
+        stateDir,
+        includePersistedAuthState: true,
+        includeSetupFallbackPlugins: true,
+      }));
+    const { collectChannelSecurityAudit } = await import("./audit-channel.collect.runtime.js");
+    return await collectChannelSecurityAudit({
+      cfg,
+      sourceConfig: context.sourceConfig,
+      plugins: channelPlugins,
+    });
+  }
+  return undefined;
+}
+
 export async function runSecurityAuditCore(
   opts: SecurityAuditOptions,
 ): Promise<SecurityAuditReport> {
@@ -976,17 +1076,31 @@ export async function runSecurityAuditCore(
   const { cfg, env, platform, stateDir, configPath } = context;
   copyConfigResolutionFacts(context.sourceConfig, cfg);
   const auditNonDeep = await import("./audit.nondeep.runtime.js");
-  const channelMetadata = cfg.channels
-    ? (await import("../plugins/plugin-registry.js"))
-        .loadPluginRegistrySnapshot({
-          config: cfg,
+  const activeCollectors =
+    context.loadPluginSecurityCollectors && stateDir === resolveStateDir(process.env)
+      ? ((await import("../plugins/runtime.js")).getActivePluginRegistry()
+          ?.securityAuditCollectors ?? [])
+      : [];
+  const collectorMetadata =
+    context.loadPluginSecurityCollectors && activeCollectors.length === 0
+      ? (await import("../plugins/plugin-metadata-snapshot.js")).loadPluginMetadataSnapshot({
+          config: context.sourceConfig,
           env,
           stateDir,
           workspaceDir: context.workspaceDir,
         })
-        .plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
-    : [];
-  const openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata);
+      : undefined;
+  const channelMetadata = await loadInboundPolicyMetadata(cfg, {
+    env,
+    stateDir,
+    workspaceDir: context.workspaceDir,
+    index: cfg === context.sourceConfig ? collectorMetadata?.registryIndex : undefined,
+  });
+  const channelAudit = await collectConfiguredChannelAudit(context);
+  const openInboundPolicies = [
+    ...listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata),
+    ...(channelAudit?.openInboundPolicies ?? []),
+  ];
 
   findings.push(...collectNodeRuntimeSecurityFindings());
 
@@ -994,7 +1108,7 @@ export async function runSecurityAuditCore(
     ...(await auditNonDeep.collectAttackSurfaceSummaryFindings(cfg, openInboundPolicies)),
   );
   findings.push(...collectAgentRosterFindings(context.sourceConfig));
-  findings.push(...auditNonDeep.collectSyncedFolderFindings({ stateDir, configPath }));
+  findings.push(...auditNonDeep.collectSyncedFolderFindings({ cfg, env, stateDir, configPath }));
 
   findings.push(
     ...collectGatewayConfigFindings(cfg, context.sourceConfig, env, {
@@ -1002,9 +1116,19 @@ export async function runSecurityAuditCore(
       gatewayAuthOverride: context.auditGatewayAuthOverride,
     }),
   );
-  findings.push(...(await collectPluginSecurityAuditFindings(context)));
+  if (context.loadPluginSecurityCollectors) {
+    findings.push(
+      ...(await collectPluginSecurityAuditFindings(context, activeCollectors, collectorMetadata)),
+    );
+  }
   findings.push(...collectElevatedFindings(cfg));
-  findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
+  findings.push(...collectGlobalAndAgentToolsBySenderFindings(cfg));
+  findings.push(
+    ...collectExecRuntimeFindings(
+      cfg,
+      openInboundPolicies.map((policy) => policy.path),
+    ),
+  );
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
   const hooksGatewayAuthCfg = shouldMaterializeHooksGatewayAuthRefs(cfg)
     ? await materializeAuditGatewayAuthRefs({
@@ -1065,50 +1189,7 @@ export async function runSecurityAuditCore(
     );
   }
 
-  let shouldAuditChannelSecurity: boolean;
-  if (context.plugins !== undefined) {
-    shouldAuditChannelSecurity = true;
-  } else {
-    const { hasConfiguredChannelsForReadOnlyScopeAsync, resolveConfiguredChannelPluginIdsAsync } =
-      await import("../plugins/channel-plugin-ids.js");
-    shouldAuditChannelSecurity =
-      (await hasConfiguredChannelsForReadOnlyScopeAsync({
-        config: cfg,
-        activationSourceConfig: context.sourceConfig,
-        workspaceDir: context.workspaceDir,
-        env,
-      })) ||
-      (
-        await resolveConfiguredChannelPluginIdsAsync({
-          config: cfg,
-          activationSourceConfig: context.sourceConfig,
-          workspaceDir: context.workspaceDir,
-          env,
-        })
-      ).length > 0;
-  }
-  if (shouldAuditChannelSecurity) {
-    const channelPlugins =
-      context.plugins ??
-      (await (
-        await import("../channels/plugins/read-only.js")
-      ).listReadOnlyChannelPluginsForConfigAsync(cfg, {
-        activationSourceConfig: context.sourceConfig,
-        workspaceDir: context.workspaceDir,
-        env,
-        stateDir,
-        includePersistedAuthState: true,
-        includeSetupFallbackPlugins: true,
-      }));
-    const { collectChannelSecurityFindings } = await import("./audit-channel.collect.runtime.js");
-    findings.push(
-      ...(await collectChannelSecurityFindings({
-        cfg,
-        sourceConfig: context.sourceConfig,
-        plugins: channelPlugins,
-      })),
-    );
-  }
+  findings.push(...(channelAudit?.findings ?? []));
 
   const deepProbeResult = context.deep
     ? await (

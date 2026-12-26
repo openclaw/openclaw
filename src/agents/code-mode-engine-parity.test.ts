@@ -47,7 +47,6 @@ describe.each(["node", "quickjs"] as const)("%s guest contract across checkpoint
     const h = createCatalogCodeModeHarness([fixture], {
       codeMode: { executor, maxSnapshotBytes: 4 * 1024 * 1024 },
     });
-    // First-call middleware discovery is asynchronous; this case needs ready replies.
     expect(
       await h.run("return await fixture_echo({});", "required-ready-init", {
         awaitResults: true,
@@ -195,8 +194,6 @@ describe.each(["node", "quickjs"] as const)("%s guest contract across checkpoint
           expect(reached.result.status, JSON.stringify(reached.result)).toBe("waiting");
           await gated.started.promise;
         }
-        // Ordinary execution must really park before the host tool settles. This
-        // catches snapshot corruption and accidental action replay on QuickJS resume.
         const first = required ? undefined : await pending;
         if (required) {
           const parked = await Promise.race([

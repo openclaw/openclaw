@@ -18,10 +18,6 @@ function fingerprint(file: BigIntStats): string {
   return [file.dev, file.ino, file.birthtimeNs, file.ctimeNs, file.mtimeNs, file.size].join(":");
 }
 
-/**
- * As root, SQLite fchowns the WAL on every native open, including read-only ones.
- * That changes ctime (and birthtime where libuv derives it) but never the WAL's bytes.
- */
 function walFingerprint(file: BigIntStats): string {
   return [file.dev, file.ino, file.mtimeNs, file.size].join(":");
 }
@@ -37,7 +33,6 @@ function readFile(pathname: string): BigIntStats | undefined {
   return file;
 }
 
-/** Only the retained read owner calls this, before lending its newly prepared image. */
 export function captureSqlitePrivateSnapshotFamily(
   pathname: string,
   root: string,
@@ -47,8 +42,6 @@ export function captureSqlitePrivateSnapshotFamily(
   }
   const main = readFile(pathname);
   const wal = readFile(`${pathname}-wal`);
-  // SQLite ignores WALs no larger than its 32-byte header. Read-only opens can
-  // create/remove these frame-free files without changing the owned main image.
   return main
     ? { root, main: fingerprint(main), wal: wal && wal.size > 32n ? walFingerprint(wal) : null }
     : undefined;
@@ -69,7 +62,6 @@ export function readSqlitePrivateSnapshotFamily(value: unknown): SqlitePrivateSn
   return { root: value.root, main: value.main, wal: value.wal };
 }
 
-/** Raw descriptors belong in the isolated child, never beside native SQLite handles. */
 export async function forkSqlitePrivateSnapshotInProcess(
   pathname: string,
   family: SqlitePrivateSnapshotFamily,
@@ -121,7 +113,6 @@ export async function forkSqlitePrivateSnapshotInProcess(
           fs.closeSync(opened.fd);
         }
       }
-      // This owned image has no writers; trust each rooted source through its copy.
       return publishPreparedCopy(directory);
     });
   } catch (error) {

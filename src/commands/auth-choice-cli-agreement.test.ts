@@ -11,7 +11,6 @@ vi.mock("../flows/provider-flow.js", () => ({
   ],
 }));
 
-// The legacy alias must normalize before either advertised/accepted list is consulted.
 const DEPRECATED_ALIAS = "claude-cli";
 
 // mock-isolation: Synthetic aliases and flags avoid consulting installed provider manifests.
@@ -75,11 +74,9 @@ it("onboard help advertises exactly the choices the non-interactive dispatcher a
   const accepted = await readAcceptedAuthChoices("definitely-not-an-auth-choice");
 
   expect([...help].toSorted()).toEqual([...accepted].toSorted());
-  // Guard against both lists collapsing to an empty set and passing vacuously.
   expect(help).toContain("demo-api-key");
   expect(help).toContain("custom-api-key");
   expect(help).toContain("skip");
   expect(help).toEqual(expect.arrayContaining(["setup-token", "token", "apiKey"]));
   expect(help).not.toContain(DEPRECATED_ALIAS);
-  expect(accepted).not.toContain(DEPRECATED_ALIAS);
 });

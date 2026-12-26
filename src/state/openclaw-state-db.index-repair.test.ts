@@ -84,7 +84,6 @@ it("upgrades the plugin listing index through runtime without rewriting entries"
   expect(pragma(reopened, "schema_version")).toBe(schemaVersion);
   expectPreserved(reopened);
 
-  // An older same-version owner restores its own derived index on binary rollback.
   expect(
     repairCanonicalSqliteIndexes(
       requireNativeSqliteDatabase(reopened.db),

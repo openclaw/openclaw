@@ -33,20 +33,20 @@ type GuestGatewayOptions = {
   approvalOwnership?: boolean;
   invitedScopes?: OperatorScope[];
   maxInvitedAccess?: "read" | "suggest" | "send";
-  /** "creator" makes carol an uncapped non-admin writer instead of a capped invitee. */
   carolRole?: "invited" | "creator" | "administrator";
-  /** Adds a second model on the same provider as the default model's fallback. */
   fallbackModelId?: string;
   invitedTools?: string[];
   cronEnabled?: boolean;
   invitedAlsoAllow?: string[];
-  /** Registry projects the invited role may use without operator.write. */
   invitedProjects?: "*" | string[];
   setupPlugins?: (
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
+  session?: OpenClawConfig["session"];
+  worktreeMaxCount?: OpenClawConfig["worktreeMaxCount"];
   onInvitedEvent?: (event: GatewayEvent) => void;
+  onSenderEvent?: (event: GatewayEvent) => void;
 };
 
 async function startInvitedGuestGateway(
@@ -188,6 +188,7 @@ async function startInvitedGuestGateway(
     scopes: guestScopes,
     onEvent: (event) => events.guest.push(event),
     cfg: {
+      worktreeMaxCount: options.worktreeMaxCount,
       agents: {
         defaults: {
           workspace: state.workspaceDir,
@@ -213,7 +214,7 @@ async function startInvitedGuestGateway(
         },
       },
       plugins: plugins ?? { slots: { memory: "none" } },
-      ...(options.approvalOwnership ? { session: { dmScope: "main" as const } } : {}),
+      session: options.approvalOwnership ? { dmScope: "main" as const } : options.session,
       tools: options.tools ?? {
         profile: "minimal",
         alsoAllow: [
@@ -284,7 +285,10 @@ async function startInvitedGuestGateway(
       mode: "webchat",
       scopes: ["operator.admin"],
       caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
-      onEvent: (event) => events.sender.push(event),
+      onEvent: (event) => {
+        events.sender.push(event);
+        options.onSenderEvent?.(event);
+      },
       deviceIdentity: loadOrCreateDeviceIdentity({
         path: state.path("sender-device", "client", "credentials.sqlite"),
       }),
@@ -341,6 +345,25 @@ async function startInvitedGuestGateway(
       sender = await connectSender();
       invited = await connectInvited();
       await gateway.server.startupSettled;
+    },
+    async connectCreator(device: string, caps: string[], onEvent: (event: GatewayEvent) => void) {
+      const client = await connectGatewayClient({
+        signal,
+        url: `wss://127.0.0.1:${gateway.port}`,
+        tlsFingerprint,
+        origin,
+        edgeAuthHeaders: headers(senderEmail),
+        clientName: "openclaw-control-ui",
+        mode: "webchat",
+        scopes: ["operator.admin"],
+        caps,
+        onEvent,
+        deviceIdentity: loadOrCreateDeviceIdentity({
+          path: state.path(device, "client", "credentials.sqlite"),
+        }),
+      });
+      cleanup.defer(() => disconnectGatewayClient(client));
+      return client;
     },
     async connectMember(who: "carol" | "dave", device: string) {
       const client = await connectMember(`${who}@committed-mention.example.test`, device);

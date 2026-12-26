@@ -1,12 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { loadOpenRouterModelCapabilities } from "../agents/embedded-agent-runner/openrouter-model-capabilities.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -16,9 +13,8 @@ it("joins an accepted catalog refresh across the close prelude before plugin-sta
   signal,
 }) => {
   const fixture = await createGatewayMetadataCloseFixture("gateway-plugin-state-close");
-  const fetching = createDeferred();
-  const releaseResponse = createDeferred();
-  const prelude = createDeferred();
+  const responseGate = createEnteredGate();
+  const prelude = createTestCheckpoint();
   const caller = new AsyncWorkScope();
   let closing: Promise<void> | undefined;
   let loading: Promise<void> | undefined;
@@ -28,15 +24,11 @@ it("joins an accepted catalog refresh across the close prelude before plugin-sta
     const kernel = expectDefined(fixture.kernels.get(port), "Gateway kernel");
     const database = openOpenClawStateDatabase({ env: fixture.state.env }).db;
     vi.stubGlobal("fetch", async () => {
-      fetching.resolve();
-      await releaseResponse.promise;
+      await responseGate.hold();
       return Response.json({ data: [{ id: "synthetic/close-proof", name: "Close proof" }] });
     });
     loading = caller.run(() => loadOpenRouterModelCapabilities("synthetic/close-proof"));
-    await withinTest(
-      awaitGateBeforeSettlement(fetching.promise, loading, "Catalog did not enter its fetch"),
-      signal,
-    );
+    await responseGate.waitForEntry(loading, "Catalog did not enter its fetch", signal);
     kernel.scheduler.signal.addEventListener(
       "abort",
       () => {
@@ -49,14 +41,11 @@ it("joins an accepted catalog refresh across the close prelude before plugin-sta
     closing = server.close({ reason: "plugin state close regression" }).then(() => {
       closed = true;
     });
-    await withinTest(
-      awaitGateBeforeSettlement(prelude.promise, closing, "Gateway skipped its close prelude"),
-      signal,
-    );
+    await prelude.waitBefore(closing, "Gateway skipped its close prelude", signal);
     expect(caller.signal.aborted).toBe(true);
     expect(closed).toBe(false);
     expect(database.isOpen).toBe(true);
-    releaseResponse.resolve();
+    responseGate.release();
     await withinTest(Promise.all([loading, closing]), signal);
     expect(database.isOpen).toBe(false);
     const persisted = new DatabaseSync(resolveOpenClawStateSqlitePath(fixture.state.env), {
@@ -73,7 +62,7 @@ it("joins an accepted catalog refresh across the close prelude before plugin-sta
       persisted.close();
     }
   } finally {
-    releaseResponse.resolve();
+    responseGate.release();
     await Promise.allSettled([loading, closing]);
     vi.unstubAllGlobals();
     await caller.drain();

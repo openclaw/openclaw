@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -17,7 +18,6 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   createContext,
   createGateway,
-  createLiveSessionContext,
   createManagedSessions,
   createRenderedPage,
   createSessions,
@@ -172,6 +172,36 @@ describe("sessions page agent-scope retirement", () => {
     },
   );
 
+  it("keeps a replacement archive preparation busy when the retired list replies", async () => {
+    const first = createDeferred<SessionsListResult>();
+    const replacement = createDeferred<SessionsListResult>();
+    const list = vi
+      .fn<SessionCapability["list"]>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(replacement.promise);
+    const sessions = createSessions({ list });
+    const { page, changeScope } = await setupArchivedPage(sessions);
+    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+
+    const retired = page.deleteAllArchived();
+    changeScope("main");
+    await page.updateComplete;
+    await vi.waitFor(() => expect(page.loading).toBe(false));
+    const current = page.deleteAllArchived();
+    expect(list).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentId: "main" }));
+
+    first.resolve(archivedWriterRows());
+    await retired;
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+    await page.deleteAllArchived();
+    expect(list).toHaveBeenCalledTimes(2);
+
+    replacement.resolve(sessionsResult([archivedRow("agent:main:current")], 1));
+    await current;
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("retries a failed deep-link delete without letting retired completion release new work", async () => {
     const oldDelete = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();
     const newDelete = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();
@@ -239,34 +269,20 @@ describe("session selection across roster refresh", () => {
       const missingIds = change === "replacement without IDs during confirmation";
       const retained = change === "retained during confirmation";
       const confirmation = createDeferred<boolean>();
-      const rows = Array.from({ length: 27 }, (_, index) =>
-        sessionRow(`selection-${index}`, {
-          sessionId: index === 0 && missingIds ? undefined : `selected-generation-${index}`,
-          updatedAt: 100 - index,
-        }),
-      );
-      const [original, stable] = [rows[0]!, rows[1]!];
-      let serverRows = rows;
-      let revision = 0;
-      const deletedTargets: SessionDeleteTarget[] = [];
+      const original = sessionRow("original", {
+        sessionId: missingIds ? undefined : "original-id",
+      });
+      const stable = sessionRow("stable");
+      const other = sessionRow("unselected");
+      let rows = [original, stable, other];
+      const remove = vi.fn((_target?: SessionDeleteTarget) => ({ deleted: true }));
       const { context, sessions } = liveSessions<SessionDeleteTarget>({
         "sessions.subscribe": () => ({ subscribed: true }),
-        "sessions.list": () =>
-          sessionsResult(
-            serverRows.filter((row) => !row.archived),
-            ++revision,
-          ),
-        "sessions.delete": (target) => {
-          if (!target) {
-            throw new Error("Missing delete target");
-          }
-          deletedTargets.push(target);
-          serverRows = serverRows.filter((row) => row.key !== target.key);
-          return { deleted: true };
-        },
+        "sessions.list": () => sessionsResult(rows),
+        "sessions.delete": remove,
       });
       const subscribe = vi.spyOn(sessions, "subscribeList");
-      const page = await createRenderedPage(context, sessionsResult(rows, revision));
+      const page = await createRenderedPage(context, sessionsResult(rows));
       try {
         selectRows(page, original, stable);
         page.querySelector<HTMLButtonElement>(".sessions-select")?.click();
@@ -280,22 +296,11 @@ describe("session selection across roster refresh", () => {
           deletion = page.deleteSelected();
           expect(showConfirmDialog).toHaveBeenCalledOnce();
         }
-        if (change === "removed") {
-          serverRows = rows.slice(1);
-        } else {
-          serverRows = [
-            {
-              ...original,
-              label: "Replacement session",
-              sessionId: retained
-                ? original.sessionId
-                : missingIds
-                  ? undefined
-                  : "replacement-generation",
-            },
-            ...rows.slice(1),
-          ];
+        const replacement = { ...original, label: "Replacement session" };
+        if (change === "replaced") {
+          replacement.sessionId = "replacement-generation";
         }
+        rows = change === "removed" ? [stable, other] : [replacement, stable, other];
         await sessions.refreshList({ ...subscribe.mock.calls[0]![0], force: true });
         await page.updateComplete;
         expect([...page.selectedSessions.keys()]).toEqual(
@@ -306,7 +311,7 @@ describe("session selection across roster refresh", () => {
         }
         confirmation.resolve(true);
         await deletion;
-        expect(deletedTargets).toMatchObject([
+        expect(remove.mock.calls.map(([target]) => target)).toMatchObject([
           ...(retained ? [{ key: original.key, expectedSessionId: original.sessionId }] : []),
           { key: stable.key, expectedSessionId: stable.sessionId },
         ]);
@@ -364,26 +369,22 @@ describe("sessions page lifecycle", () => {
     const refreshed = createDeferred<ReturnType<typeof sessionsResult>>();
     const readStarted = createDeferred();
     let edited = false;
-    const { context, sessions } = createLiveSessionContext(
-      createTestGatewayClient((method) => {
-        switch (method) {
-          case "sessions.list":
-            if (edited) {
-              readStarted.resolve();
-              return refreshed.promise;
-            }
-            return sessionsResult([target], 1);
-          case "sessions.describe":
-            return { session: target };
-          case "sessions.patch":
-            edited = true;
-            return { ok: true, path: "", key: target.key, entry: { sessionId: target.sessionId } };
-          default:
-            throw new Error(`Unexpected request: ${method}`);
+    const initial = sessionsResult([target]);
+    const { context, sessions } = liveSessions({
+      "sessions.list": () => {
+        if (!edited) {
+          return initial;
         }
-      }),
-    );
-    const page = await createRenderedPage(context, sessionsResult([target], 1), "all");
+        readStarted.resolve();
+        return refreshed.promise;
+      },
+      "sessions.describe": () => ({ session: target }),
+      "sessions.patch": () => {
+        edited = true;
+        return { ok: true, path: "", key: target.key, entry: { sessionId: target.sessionId } };
+      },
+    });
+    const page = await createRenderedPage(context, initial, "all");
     const next = sessionsResult([{ ...target, label: "After edit" }], 2);
     onTestFinished(() => localStorage.removeItem("openclaw:sessions:group-by"));
     try {
@@ -412,4 +413,24 @@ describe("sessions page lifecycle", () => {
       sessions.dispose();
     }
   });
+});
+it("keeps the latest device list when a previous filter opening finishes last", async () => {
+  const first = createDeferred<unknown>();
+  const inventory = (label: string) => ({ environments: [{ id: "studio", label }] });
+  const list = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(inventory("Studio"));
+  const client = createTestGatewayClient((method) =>
+    method === "environments.list" ? list() : Promise.resolve({}),
+  );
+  const { gateway } = createGateway(client);
+  const page = await createRenderedPage(
+    createContext(gateway, createSessions()),
+    sessionsResult([], 1),
+  );
+  page.onFiltersOpen();
+  page.onFiltersOpen();
+  const current = [{ value: "studio", label: "Studio" }];
+  await waitForFast(() => expect(page.deviceOptions).toEqual(current));
+  first.resolve(inventory("Previous studio"));
+  await nextTurn();
+  expect(page.deviceOptions).toEqual(current);
 });

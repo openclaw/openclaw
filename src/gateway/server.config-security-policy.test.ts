@@ -1,4 +1,3 @@
-// A config writer receives the committed revision before its own policy retires its socket.
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot } from "../config/config.js";
@@ -140,7 +139,6 @@ describe("config writer policy-close ordering", () => {
             : null,
         });
       if (policy === "publicOrigin") {
-        // Adding the public origin must supersede the runtime-only localhost seed.
         const setup = await connect(token);
         const snapshot = await setup.client.request<ConfigSnapshot>("config.get");
         await setup.client.request("config.patch", {
@@ -156,7 +154,6 @@ describe("config writer policy-close ordering", () => {
       const recordMetadata = configWriteMetadata.recordConfigWriteMetadata;
       vi.spyOn(configWriteMetadata, "recordConfigWriteMetadata").mockImplementationOnce(
         async (...args) => {
-          // Let the real watcher revoke the requester after publication but before reread.
           filePublished.resolve();
           await finishMetadata.promise;
           await recordMetadata(...args);
@@ -310,8 +307,6 @@ describe("config writer policy-close ordering", () => {
       );
       expect(grantedScopes).toEqual(["operator.read"]);
 
-      // Keep one admitted reader while the on-disk snapshot becomes invalid.
-      // Direct fixture writes must invalidate cached config.get responses.
       for (const useInclude of [false, true]) {
         for (const valid of [true, false]) {
           await state.writeConfig({
@@ -344,6 +339,37 @@ describe("config writer policy-close ordering", () => {
         }
       }
     });
+
+    it.each(["config.patch", "config.apply"])(
+      "refuses %s binding to the LAN while Gateway auth is off",
+      async (method) => {
+        const initialConfig = makeConfig({
+          bind: "loopback",
+          auth: { mode: "none" },
+          controlUi: { enabled: false },
+          reload: { mode: "hybrid" },
+        });
+        const writer = await start(initialConfig, { scopes: ["operator.admin"] });
+        const before = await writer.request<{ hash: string }>("config.get", {});
+        const beforeBytes = await fs.readFile(state.configPath, "utf8");
+        const nextConfig = structuredClone(initialConfig);
+        nextConfig.gateway.bind = "lan";
+        await expect(
+          writer.request(method, {
+            baseHash: before.hash,
+            raw: JSON.stringify(
+              method === "config.patch" ? { gateway: { bind: "lan" } } : nextConfig,
+            ),
+          }),
+        ).rejects.toMatchObject({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("gateway.bind=lan needs Gateway auth"),
+          details: { mutationAccepted: false },
+        });
+        expect(await fs.readFile(state.configPath, "utf8")).toBe(beforeBytes);
+        expect((await writer.request<{ hash: string }>("config.get", {})).hash).toBe(before.hash);
+      },
+    );
 
     it.each([
       { method: "config.patch", disableUi: false },

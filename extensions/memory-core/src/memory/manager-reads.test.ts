@@ -21,13 +21,10 @@ import {
 } from "./manager-index.test-support.js";
 import { observeDatabaseReads } from "./manager-read-observation.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory manager reads", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const sessionConfig = () =>
     fixture.createConfig({ provider: "none", sources: ["sessions"], sessionMemory: true });
   const seedSession = (sessionId: string, content: string, senderIsOwner?: boolean) =>
@@ -46,7 +43,7 @@ describe("memory manager reads", () => {
     };
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     const manager = fixture.requireManager(
-      await getMemorySearchManager({
+      await memoryIndex.getMemorySearchManager({
         cfg,
         agentId: "main",
         runInBackgroundContext: (run) => {

@@ -12,7 +12,6 @@ export function isExecApprovalMutationRefused(error: unknown): boolean {
   );
 }
 
-/** A refused caller is not storage corruption and must not settle its pending waiter. */
 export function createExecApprovalMutationGuard(
   assertActive: () => void,
   assertBinding: () => void,

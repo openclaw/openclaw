@@ -3,6 +3,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { normalizeChatChannelId } from "../../../channels/ids.js";
 import {
+  readTextDmAllowFrom,
   resolveChannelDmAccess,
   setCanonicalDmAllowFrom,
 } from "../../../channels/plugins/dm-access.js";
@@ -29,7 +30,14 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
     if (!channelConfig || channelConfig.enabled === false) {
       continue;
     }
-    const mode = getDoctorChannelCapabilities(channelName).dmAllowFromMode;
+    const {
+      dmAllowFromMode: mode,
+      dmSupportsPairing,
+      dmAllowFromKey,
+    } = getDoctorChannelCapabilities(channelName);
+    if (dmSupportsPairing === false || dmAllowFromKey) {
+      continue;
+    }
     const recoverAllowFromForAccount = async (params: {
       account: Record<string, unknown>;
       parent?: Record<string, unknown>;
@@ -41,7 +49,11 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
         parent: params.parent,
         mode,
       });
-      if (dmPolicy !== "allowlist" || hasAllowFromEntries(allowFrom)) {
+      if (
+        dmPolicy !== "allowlist" ||
+        hasAllowFromEntries(allowFrom) ||
+        readTextDmAllowFrom({ ...params, mode }) !== undefined
+      ) {
         return;
       }
 

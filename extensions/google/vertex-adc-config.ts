@@ -1,4 +1,3 @@
-// Synchronous Vertex discovery facts do not load token exchange or transport helpers.
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,7 +5,7 @@ import type { GoogleAuthOptions } from "google-auth-library";
 import { readSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
+export const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
 
 export function isGoogleVertexCredentialsMarker(
   apiKey: string | undefined,
@@ -80,9 +79,7 @@ function readGoogleAdcCredentialsTypeSync(credentialsPath: string): string | und
   }
 }
 
-// File-backed ADC includes authorized users, workload identity, and service accounts.
-// Metadata-server ADC stays with the asynchronous google-auth-library request owner.
-function hasGoogleVertexAdcSync(env: NodeJS.ProcessEnv = process.env): boolean {
+export function hasGoogleVertexAdcSync(env: NodeJS.ProcessEnv = process.env): boolean {
   const credentialsPath = resolveGoogleApplicationCredentialsPath(env);
   if (credentialsPath) {
     const type = readGoogleAdcCredentialsTypeSync(credentialsPath);

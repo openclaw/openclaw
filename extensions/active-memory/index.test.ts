@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -12,8 +13,6 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
-import { parseSqliteSessionFileMarker } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
   type SessionTranscriptTargetParams,
@@ -61,7 +60,6 @@ import { readPartialAssistantText } from "./transcript-result.js";
 import * as transcriptWatch from "./transcript-watch.js";
 import { readMemoryResultFromSessionRecord } from "./transcript.js";
 
-// Match only lone surrogates so valid supplementary-plane characters remain allowed.
 const UNPAIRED_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -230,8 +228,6 @@ describe("active-memory plugin", () => {
       await writeUsableMemoryTranscript(sessionFile, memoryText);
       return { payloads: [{ text: summary }] };
     });
-  // Default: recall routes are not CLI-dispatch-eligible; tests that prove the
-  // raised budget override this per-case.
   const resolveCliBackendDispatchEligibility = vi.fn(
     () => undefined as { provider: string } | undefined,
   );
@@ -640,11 +636,9 @@ describe("active-memory plugin", () => {
     recallStateFixture.observe();
     hoisted.memoryCapability.deterministicRecallToolName = "memory_search";
     hoisted.memoryCapability.recallToolNames = undefined;
-    // Memory Core is the legacy slot owner unless a test selects a native provider.
     hoisted.memoryCapability.providerRuntime = undefined;
     stateDir = path.join(fixtureRoot, `state-${++stateIndex}`);
     await fs.mkdir(stateDir, { recursive: true });
-    // Keep the SQLite file/schema warm, but clear the plugin's only real namespace.
     await createPluginStateKeyedStoreForTests("active-memory", {
       namespace: "session-toggles",
       maxEntries: 10_000,
@@ -689,15 +683,11 @@ describe("active-memory plugin", () => {
       applySessionPatch(params),
     );
     hoisted.cleanupSessionLifecycleArtifacts.mockImplementation(
-      async (params: { sessionKeySegmentPrefix: string }) => {
-        const entry = Object.entries(hoisted.sessionStore).find(([sessionKey]) => {
-          const parsed = sessionKey.split(":").slice(2).join(":");
-          return parsed.startsWith(params.sessionKeySegmentPrefix);
-        });
-        if (!entry) {
+      async ({ sessionKey }: { sessionKey: string }) => {
+        const sessionEntry = hoisted.sessionStore[sessionKey];
+        if (!sessionEntry) {
           return { archivedTranscriptArtifacts: 0, removedEntries: 0 };
         }
-        const [sessionKey, sessionEntry] = entry;
         const sessionId = sessionEntry.sessionId;
         if (typeof sessionId === "string") {
           const testSessionFile = hoisted.runtimeTranscriptFiles[sessionId];
@@ -793,6 +783,37 @@ describe("active-memory plugin", () => {
     }
   });
 
+  it("propagates the parent turn's sender identity into the recall run", async () => {
+    await runRecall({
+      sessionKey: "agent:main:telegram:direct:12345",
+      messageProvider: "telegram",
+      channelId: "12345",
+      senderId: "alice",
+    });
+
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(lastRecallParams().senderId).toBe("alice");
+  });
+
+  it("keeps per-sender identity for concurrent senders sharing a parent session", async () => {
+    const context = {
+      sessionKey: "agent:main:telegram:direct:shared",
+      messageProvider: "telegram",
+      channelId: "shared",
+    };
+    await runPromptBuild("what wings should alice order?", {
+      ...context,
+      senderId: "alice",
+    });
+    expect(lastRecallParams().senderId).toBe("alice");
+
+    await runPromptBuild("what wings should bob order?", {
+      ...context,
+      senderId: "bob",
+    });
+    expect(lastRecallParams().senderId).toBe("bob");
+  });
+
   it("does not inject recall that completes after the turn authority closes", async () => {
     const { promise: recallGate, resolve: releaseRecall } = createDeferred<void>();
     mockSummary("- stale private memory", "stale private memory", recallGate);
@@ -842,28 +863,18 @@ describe("active-memory plugin", () => {
       runtimeParams.sessionKey,
       "expected runtime session key",
     );
-    const runtimeSessionFile = requireNonEmptyString(
-      runtimeParams.sessionFile,
-      "expected runtime session file",
-    );
-    expect(parseSqliteSessionFileMarker(runtimeSessionFile)).toEqual({
+    expect(runtimeParams).not.toHaveProperty("sessionFile");
+    expect(runtimeParams.sessionTarget).toEqual({
       agentId: "main",
       sessionId,
+      sessionKey,
       storePath: path.join(stateDir, "sessions.json"),
     });
     expect(persistedEntryAtRun).toMatchObject({
       pluginOwnerId: "active-memory",
       sessionId,
-      sessionFile: runtimeSessionFile,
     });
-    expect(hoisted.cleanupSessionLifecycleArtifacts).toHaveBeenCalledWith({
-      agentId: "main",
-      archiveRemovedEntryTranscripts: false,
-      orphanTranscriptMinAgeMs: 0,
-      sessionKeySegmentPrefix: parseAgentSessionKey(sessionKey)?.rest,
-      storePath: path.join(stateDir, "sessions.json"),
-      transcriptContentMarker: `"runId":"${sessionId}"`,
-    });
+    expect(persistedEntryAtRun).not.toHaveProperty("sessionFile");
     expect(sessionKey).toMatch(
       /^agent:main:telegram:direct:12345:thread:99:active-memory:[a-f0-9]{12}$/,
     );
@@ -912,7 +923,6 @@ describe("active-memory plugin", () => {
     expect(lastRecallParams().prompt).not.toContain("PROJECTED_HISTORY_ONE");
     const firstSessionKey = lastRecallSessionKey();
 
-    // Expire the independent cross-turn cache so native admission identity is observable.
     using _ = recallStateFixture.expireCacheAfter(1000);
     await attempt("PROJECTED_HISTORY_THREE", "message-2");
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
@@ -1448,7 +1458,6 @@ describe("active-memory plugin", () => {
         return controller.signal;
       });
     }
-    // Lane one must budget from elapsed time, including setup, rather than wall-clock time.
     vi.spyOn(api.runtime.state, "openKeyedStore").mockReturnValue({
       lookup: async () =>
         await new Promise<undefined>((resolve) => {
@@ -1873,11 +1882,9 @@ describe("active-memory plugin", () => {
       try {
         if (cleanupFails) {
           await firstCleanupAttempt.promise;
-          // Exhaust the two retry delays before holding the last attempt across the deadline.
           await vi.advanceTimersByTimeAsync(500);
         }
         await cleanupStarted.promise;
-        // Execution has settled; only cleanup is held across the original watchdog.
         await vi.advanceTimersByTimeAsync(cleanupFails ? 500 : 1_000);
         await recallAborted.promise;
       } finally {
@@ -1904,7 +1911,6 @@ describe("active-memory plugin", () => {
   );
 
   it("returns partial transcript text after temporary SQLite recall rows are cleaned up", async () => {
-    // Worker transcript timestamps and cleanup share the real wall clock.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     registerPluginConfig({
       timeoutMs: 250,
@@ -1924,6 +1930,15 @@ describe("active-memory plugin", () => {
     hoisted.cleanupSessionLifecycleArtifacts.mockImplementationOnce(
       sessionRuntime.cleanupSessionLifecycleArtifacts,
     );
+    const writes: unknown[] = [];
+    const diagnostics = diagnosticsChannel("openclaw.session.write");
+    const collect = (event: unknown) => {
+      writes.push(event);
+    };
+    diagnostics.subscribe(collect);
+    onTestFinished(() => {
+      diagnostics.unsubscribe(collect);
+    });
     const sessionKey = seedRecallSession("timeout-partial-sqlite-transcript");
     const transcriptWritten = createDeferred<SessionTranscriptTargetParams>();
     mockRun(async (params) => {
@@ -1951,6 +1966,9 @@ describe("active-memory plugin", () => {
     expect(prependContext).not.toContain("theta");
     expect(prependContext).not.toContain("ignore this user text");
     expect(sessionRuntime.getSessionEntry(target)).toBeUndefined();
+    expect(writes).not.toContainEqual(
+      expect.objectContaining({ operation: "session.lifecycle.artifacts-prepare" }),
+    );
     expect(await transcriptRuntime.readSessionTranscriptEvents(target)).toEqual([]);
     expect(hoisted.rawDeltaReads).toContainEqual({
       sessionId: target.sessionId,
@@ -2034,7 +2052,6 @@ describe("active-memory plugin", () => {
           message: { role: "assistant", content: "partial abort summary" },
         },
       ]);
-      // Select the direct rejection projection without firing the watchdog's abort listener.
       Object.defineProperty(params.abortSignal as AbortSignal, "aborted", {
         configurable: true,
         value: true,
@@ -2192,7 +2209,6 @@ describe("active-memory plugin", () => {
     const PARTIAL_DATA_GRACE_MS = 500;
     registerPluginConfig({ timeoutMs: CONFIGURED_TIMEOUT_MS, logging: true });
     const embeddedStarted = createDeferred<AbortSignal | undefined>();
-    // Simulate a subagent that never cooperatively checks the abort signal.
     mockRun((params) => {
       embeddedStarted.resolve(params.abortSignal);
       return new Promise<never>(() => {});
@@ -2427,13 +2443,9 @@ describe("active-memory plugin", () => {
     try {
       await cleanupStarted.promise;
       releaseStaleRead.resolve();
-      // Drain continuations of the old read after execution has completed;
-      // a stopped watcher must not publish that stale unavailable snapshot.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
-      // The completed run already has evidence; pending cleanup must not
-      // let a later transcript replace that grounded result.
       await watcherStopped.promise;
     } finally {
       releaseStaleRead.resolve();
@@ -2688,11 +2700,8 @@ describe("active-memory plugin", () => {
       );
       expect(mkdir).toHaveBeenCalledWith(expectedDir, { recursive: true, mode: 0o700 });
       if (unsafe) {
-        const sessionFile = requireNonEmptyString(
-          lastRuntimeParams().sessionFile,
-          "expected runtime session file",
-        );
-        expect(parseSqliteSessionFileMarker(sessionFile)).toMatchObject({ agentId: "main" });
+        expect(lastRuntimeParams()).not.toHaveProperty("sessionFile");
+        expect(lastRuntimeParams().sessionTarget).toMatchObject({ agentId: "main" });
       } else {
         expect(mkdtemp).not.toHaveBeenCalled();
         const transcriptPath = await expectSingleTranscriptArtifact(expectedDir);

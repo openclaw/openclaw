@@ -9,26 +9,19 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../../agents/admitted-run-context.js";
-import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
-  captureAgentRunDelegatedSourceAssertion,
-  claimAgentRunApprovalAuthority,
-  getActiveAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
-import {
-  captureGatewayRootWorkAdmissionContinuationScope,
-  type GatewayRootWorkAdmissionContinuationScope,
-} from "../../process/gateway-work-admission.js";
+import type { GatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { safeEqualSecret } from "../../security/secret-equal.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
@@ -57,9 +50,7 @@ export type WorkerTurnExecutionIdentity = Readonly<{
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   operationalRunInstance: OperationalRunInstanceRef;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Authenticated requester facts remain on the host and confer no worker authority. */
   requesterOrigin?: RequesterOrigin;
-  /** Original presence reader, retained on the Gateway without a worker-writable claim. */
   assertPresenceSourceCurrent?: () => void;
   receiptAuthority: () => void;
   sessionKey: string;
@@ -148,173 +139,6 @@ function claimKey(claim: WorkerSessionTurnClaim): string {
   ]);
 }
 
-/** Bind every worker to its live run and original operator source when one exists. */
-export async function bindWorkerTurnOwner(
-  store: WorkerTurnExecutionIdentityStore,
-  requestedClaim: WorkerSessionTurnClaim,
-  token: ExecutionIdentityAdmissionToken | undefined,
-  operationalRunInstance: OperationalRunInstanceRef,
-  requestedSource: BoundAgentRunSessionTarget,
-  assertRunActive: () => void,
-  prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage,
-  operatorAuthority?: AdmittedRunOperatorAuthority,
-  assertPresenceSourceCurrent?: () => void,
-  promptCacheContext?: WorkerTurnPromptCacheContext,
-  requesterOrigin?: RequesterOrigin,
-): Promise<
-  Readonly<{
-    capability: WorkerTurnExecutionIdentityCapability;
-    takeFinishingOutcome: (credentialHash: string) => WorkerTurnFinishingOutcome | undefined;
-  }>
-> {
-  let claim = structuredClone(requestedClaim);
-  const preparedRequesterOrigin = requesterOrigin
-    ? captureRequesterOrigin({ requesterOrigin })
-    : undefined;
-  const sessionTarget = Object.freeze(captureSessionTranscriptTargetBinding(requestedSource));
-  const preparedPromptCacheContext = promptCacheContext
-    ? Object.freeze({ ...promptCacheContext })
-    : undefined;
-  const scope = captureGatewayRootWorkAdmissionContinuationScope();
-  const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
-  const runAuthority = getActiveAgentRunDelegatedAuthority(operationalRunInstance);
-  if (!path || !runAuthority) {
-    scope?.release();
-    throw new Error(`Session ${claim.sessionId} run ended. Start a new turn.`);
-  }
-  let claimAuthority: PlacementTurnClaimAuthority | undefined;
-  const approvalLifetime = new AbortController();
-  let delegatedAuthority: AgentRunDelegatedAuthority;
-  try {
-    const prepared = await store.prepareTurnClaimAuthority(claim);
-    claimAuthority = prepared;
-    const assertPreparedCurrent = () => {
-      if (
-        !prepared.isCurrent() ||
-        !validateAgentRunDelegatedAuthority(runAuthority) ||
-        sessionTarget.sessionId !== claim.sessionId ||
-        prepared.identity.agentId !== sessionTarget.agentId ||
-        prepared.identity.sessionKey !== sessionTarget.sessionKey
-      ) {
-        throw new Error(`Session ${claim.sessionId} worker turn ended. Start a new turn.`);
-      }
-    };
-    assertRunActive();
-    assertPreparedCurrent();
-    delegatedAuthority = claimAgentRunApprovalAuthority(runAuthority, [approvalLifetime.signal]);
-  } catch (error) {
-    approvalLifetime.abort();
-    claimAuthority?.release();
-    scope?.release();
-    throw error;
-  }
-  const authority = claimAuthority;
-  claim = authority.claim;
-  const owners = workerTurnOwners.get(path) ?? new Map();
-  const refuseOwner: () => never = () => {
-    throw new Error(`Session ${claim.sessionId} worker turn ended. Start a new turn.`);
-  };
-  const delegatedSource = captureAgentRunDelegatedSourceAssertion(delegatedAuthority, refuseOwner);
-  if (!delegatedSource) {
-    approvalLifetime.abort();
-    authority.release();
-    scope?.release();
-    refuseOwner();
-  }
-  const assertOwnerCurrent = () => {
-    if (
-      owners.get(claim.sessionId) !== owner ||
-      workerTurnOwners.get(path) !== owners ||
-      !authority.isCurrent()
-    ) {
-      refuseOwner();
-    }
-    delegatedSource.assertBinding();
-  };
-  const assertActive = composeSessionSourceAssertion(
-    [delegatedSource.assertCurrent, assertRunActive],
-    (assertSources) => {
-      assertSources();
-      assertOwnerCurrent();
-    },
-  );
-  const identity = Object.freeze({
-    agentId: sessionTarget.agentId,
-    delegatedAuthority,
-    ...(token ? { executionIdentityToken: token } : {}),
-    operationalRunInstance,
-    ...(operatorAuthority ? { operatorAuthority } : {}),
-    ...(preparedRequesterOrigin ? { requesterOrigin: preparedRequesterOrigin } : {}),
-    ...(assertPresenceSourceCurrent ? { assertPresenceSourceCurrent } : {}),
-    receiptAuthority: assertActive,
-    sessionKey: sessionTarget.sessionKey,
-    sessionTarget,
-    turnClaim: claim,
-  });
-  const capability = Object.freeze({
-    sessionTarget,
-    receiptAuthority: assertActive,
-    ...(assertPresenceSourceCurrent ? { assertPresenceSourceCurrent } : {}),
-    async run<T>(callback: (current: WorkerTurnExecutionIdentity) => Promise<T> | T): Promise<T> {
-      assertActive();
-      const result = await callback(identity);
-      // Awaited policy, RPC, approval, and recovery work may close either owner.
-      assertActive();
-      return result;
-    },
-  });
-  const existing = owners.get(claim.sessionId);
-  const currentClaimKey = claimKey(claim);
-  const owner: BoundWorkerTurnOwner = {
-    capability,
-    claimKey: currentClaimKey,
-    runtime: {
-      assertActive,
-      delegatedAuthority,
-      approvalLifetime,
-      prepareAssistantTranscriptMessage,
-      promptCacheContext: preparedPromptCacheContext,
-      scope: scope ?? undefined,
-      claimAuthority: authority,
-    },
-  };
-  const closeOwner = () => {
-    if (owners.get(claim.sessionId) === owner) {
-      owners.delete(claim.sessionId);
-      if (owners.size === 0 && workerTurnOwners.get(path) === owners) {
-        workerTurnOwners.delete(path);
-      }
-    }
-    closeBoundOwner(owner);
-  };
-  try {
-    if (existing) {
-      closeBoundOwner(existing);
-    }
-    owners.set(claim.sessionId, owner);
-    workerTurnOwners.set(path, owners);
-    owner.runtime.stopWatchingAuthority = authority.onRevoked(closeOwner);
-    assertActive();
-  } catch (error) {
-    closeOwner();
-    throw error;
-  }
-  const takeFinishingOutcome = (credentialHash: string) => {
-    assertActive();
-    const finishing = owner.runtime.finishing;
-    if (
-      !finishing ||
-      !safeEqualSecret(finishing.credentialHash, credentialHash) ||
-      !finishing.isAckCurrent?.()
-    ) {
-      return undefined;
-    }
-    owner.runtime.finishing = undefined;
-    return finishing.outcome;
-  };
-  return Object.freeze({ capability, takeFinishingOutcome });
-}
-
 export function getWorkerTurnExecutionIdentityCapability(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
@@ -326,7 +150,6 @@ export function getWorkerTurnExecutionIdentityCapability(
     : undefined;
 }
 
-/** Retain this operational owner's claim incarnation across an approval's awaited work. */
 export function captureWorkerTurnClaimCurrentness(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
@@ -393,60 +216,6 @@ function resolveWorkerTurnRuntime(identity: Parameters<typeof resolveBoundWorker
     : undefined;
 }
 
-/** Cache identity follows the Gateway's admitted transcript, never worker-supplied history. */
-export function readWorkerTurnPromptCacheContext(
-  identity: WorkerConnectionIdentity,
-): WorkerTurnPromptCacheContext | undefined {
-  return resolveWorkerTurnRuntime(identity)?.promptCacheContext;
-}
-
-function requireOwnedTurnOwner(
-  store: WorkerTurnExecutionIdentityStore,
-  claim: WorkerSessionTurnClaim,
-  message: string,
-): BoundWorkerTurnOwner {
-  const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
-  const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
-  if (
-    !owner ||
-    owner.claimKey !== claimKey(claim) ||
-    !owner.runtime.claimAuthority.isCurrent() ||
-    !validateAgentRunDelegatedAuthority(owner.runtime.delegatedAuthority)
-  ) {
-    throw new Error(message);
-  }
-  return owner;
-}
-
-export function bindWorkerTurnCapabilities(
-  store: WorkerTurnExecutionIdentityStore,
-  claim: WorkerSessionTurnClaim,
-  capabilities: {
-    toolSurface: WorkerGatewayToolRuntime;
-    prepareReplyMedia?: WorkerReplyMediaPreparer;
-    inference?: WorkerInferenceExecutor;
-    admitTurn?: WorkerTurnAdmission;
-    observeModel?: (event: WorkerModelObservation) => void;
-    execApproval?: WorkerExecApprovalOwner;
-    toolAdmission?: WorkerToolAdmissionOwner;
-  },
-): () => void {
-  const owner = requireOwnedTurnOwner(
-    store,
-    claim,
-    "Worker turn has no admitted tool surface owner",
-  );
-  owner.runtime.toolSurface?.abort();
-  Object.assign(owner.runtime, capabilities);
-  owner.runtime.inputApproved = false;
-  // Finalization retains this claim's decision after execution authority closes.
-  return () => {
-    if (capabilities.admitTurn) {
-      assertWorkerTurnInputApproval(owner.runtime);
-    }
-  };
-}
-
 export function captureWorkerReplyMedia(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.prepareReplyMedia;
 }
@@ -459,46 +228,16 @@ export function getWorkerTurnExecApproval(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.execApproval;
 }
 
-export function bindWorkerTurnToolAdmission(
-  store: WorkerTurnExecutionIdentityStore,
-  claim: WorkerSessionTurnClaim,
-  toolAdmission: WorkerToolAdmissionOwner,
-): void {
-  requireOwnedTurnOwner(
-    store,
-    claim,
-    "Worker tool admission lost its admitted turn owner",
-  ).runtime.toolAdmission = toolAdmission;
-}
-
 export function getWorkerTurnToolAdmission(
   identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
 ) {
   return resolveWorkerTurnRuntime(identity)?.toolAdmission;
 }
 
-/** The exact admitted turn retains the grant; reconnects cannot elect another issuer. */
-export function bindWorkerTurnGitHubGrant(
-  store: WorkerTurnExecutionIdentityStore,
-  claim: WorkerSessionTurnClaim,
-  grant: WorkerGitHubBindingGrant,
-): void {
-  const owner = requireOwnedTurnOwner(
-    store,
-    claim,
-    "Worker GitHub grant lost its admitted turn owner",
-  );
-  if (owner.runtime.githubGrant) {
-    throw new Error("Worker GitHub grant lost its admitted turn owner");
-  }
-  owner.runtime.githubGrant = grant;
-}
-
 export function getWorkerTurnGitHubGrant(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.githubGrant;
 }
 
-/** Publication consumes both the retained grant and its current turn/profile authority. */
 export function assertWorkerTurnGitHubGrantCurrent(
   identity: WorkerConnectionIdentity,
   expected: WorkerGitHubBindingGrant | undefined,
@@ -557,7 +296,6 @@ export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity
   admittedWorkerTurnRuntime(identity, "execution");
 }
 
-/** Cancellation closes execution, but the exact claim retains its prior input decision. */
 export function assertWorkerTurnLiveEventInputAdmitted(identity: WorkerConnectionIdentity): void {
   admittedWorkerTurnRuntime(identity, "settlement");
 }
@@ -580,14 +318,12 @@ export async function admitWorkerTurnInput(
   assertCurrent();
   const result = await runtime.admitTurn(request, assertCurrent, () => {
     assertCurrent();
-    // Approval belongs to this claim's callback and its captured Gateway input.
     runtime.inputApproved = true;
   });
   assertCurrent();
   return { ok: true as const, result };
 }
 
-/** Capture before buffering; delayed events must never bind to a replacement owner. */
 export function captureWorkerTurnFinishing(
   identity: WorkerConnectionIdentity,
   request: WorkerLiveEventParams,
@@ -619,13 +355,10 @@ export function captureWorkerTurnFinishing(
     try {
       runtime.assertActive();
       runtime.finishing = finishing;
-    } catch {
-      // Cancellation still drains its ACK, but cannot revive a closed turn's failure.
-    }
+    } catch {}
   };
 }
 
-/** The durable ACK and its admission predicate belong to the same process turn. */
 export function acknowledgeWorkerTurnFinishing(
   identity: WorkerConnectionIdentity,
   ackedSeq: number,
@@ -643,11 +376,8 @@ export function acknowledgeWorkerTurnFinishing(
   }
   try {
     runtime.assertActive();
-    // Recheck at consumption too: credentials may rotate before the claim is released.
     finishing.isAckCurrent = isAckCurrent;
-  } catch {
-    // Retaining error detail cannot change cancellation or terminal ACK semantics.
-  }
+  } catch {}
 }
 
 export function runWorkerTurnAdmissionContinuation<T>(
@@ -657,7 +387,6 @@ export function runWorkerTurnAdmissionContinuation<T>(
   return resolveWorkerTurnRuntime(identity)?.scope?.run(run) ?? null;
 }
 
-/** Host-owned preparation runs at append time, after any awaited transcript admission. */
 export function prepareWorkerTurnTranscriptMessage<T extends AssistantHistoryMessage>(
   identity: WorkerConnectionIdentity,
   message: T,

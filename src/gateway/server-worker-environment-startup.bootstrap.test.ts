@@ -4,6 +4,7 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import * as packageRoot from "../infra/openclaw-root.js";
 import * as temporaryRoot from "../infra/tmp-openclaw-dir.js";
@@ -11,7 +12,6 @@ import * as metadataState from "../plugins/current-plugin-metadata-state.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
@@ -132,7 +132,6 @@ it.skipIf(process.platform === "win32")(
     );
     vi.spyOn(version, "resolveRuntimeServiceBuildId").mockReturnValue(buildId);
     vi.spyOn(metadataState, "getGatewayPluginMetadataSnapshot").mockReturnValue(metadata);
-    // Observe the actual managers; the producer, enrollment, and transfer implementations run.
     const enrollmentFactory = vi.spyOn(enrollmentModule, "createWorkerNodeEnrollmentManager");
     const transferFactory = vi.spyOn(
       transferModule,
@@ -221,8 +220,7 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
     enabledPluginIds: string[],
     install: "bundle" | "npm" = "bundle",
   ) => {
-    const closure = createDeferredCore();
-    const closing = createDeferredCore();
+    const closingGate = createEnteredGate();
     const artifact = {
       tarballPath: path.join(stateDir, `runtime-${number}.tgz`),
       tarballSha256: String(number).repeat(64),
@@ -239,12 +237,11 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
         return artifact;
       }),
       close: vi.fn(async () => {
-        closing.resolve();
-        await closure.promise;
+        await closingGate.hold();
         await fs.rm(artifact.tarballPath, { force: true });
       }),
-      closing: closing.promise,
-      release: () => closure.resolve(),
+      closing: closingGate.entered,
+      release: () => closingGate.release(),
     };
   };
   const producers: ReturnType<typeof makeProducer>[] = [];

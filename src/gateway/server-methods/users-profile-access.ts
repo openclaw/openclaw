@@ -15,7 +15,6 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Writers recheck this authority at commit; reads use prepareAuthenticatedProfile. */
 export async function prepareAuthenticatedProfileMutation(
   options: GatewayRequestHandlerOptions,
   includeProfile = false,
@@ -47,7 +46,6 @@ export async function prepareAuthenticatedProfileMutation(
     }
   };
   assertConnection();
-  // Failed provider acquisition must never create an email alias for its login.
   const legacyEmail = !profileReference && !sync && !provider ? email : undefined;
   const reference =
     profileReference ??
@@ -57,7 +55,6 @@ export async function prepareAuthenticatedProfileMutation(
     ? await prepareUserProfileRoleAuthority(reference, { includeProfile })
     : undefined;
   assertConnection();
-  // Bind the alias after authority capture to reject relinking between the two reads.
   if (
     legacyEmail &&
     (await ensureProfileIdForEmail(legacyEmail, {}, assertConnection)) !== profile?.profileId
@@ -74,7 +71,6 @@ export async function prepareAuthenticatedProfileMutation(
   return { profileId: profile?.profileId, listItem: profile?.listItem, assertCurrent };
 }
 
-/** A read checks its requester once at admission and publishes with that captured profile. */
 export async function prepareAuthenticatedProfile(
   options: GatewayRequestHandlerOptions,
   includeProfile = false,
@@ -106,7 +102,7 @@ export async function prepareProfileMutationAccess(
   };
   try {
     assertCurrent();
-    return assertCurrent;
+    return { assertCurrent, requesterProfileId: requester.profileId };
   } catch (error) {
     options.respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, formatErrorMessage(error)));
     return undefined;
@@ -171,10 +167,6 @@ export async function prepareUserProfileAdministration(options: GatewayRequestHa
   return assertCurrent;
 }
 
-/**
- * Refuses only unknown roles. An assignment saved before gateway.roles.default exists grants
- * nothing until a default turns enforcement on, so administrators can be chosen first.
- */
 export function resolveUserRoleAssignmentError(
   getConfig: () => OpenClawConfig,
   role: string | null,

@@ -38,7 +38,6 @@ import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
-// These synthetic sessions own no browser tabs or browser cleanup resources.
 vi.mock("../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));
@@ -113,7 +112,6 @@ describe("sessions_send steering", () => {
             },
             async () => {
               await withDelayedSessionToolsSteering(cfg, async (receiver) => {
-                // Persisted membership permits discovery; it must not become creator authority.
                 expect(
                   await callAgentToolGatewayRequest({
                     method: "sessions.describe",
@@ -232,7 +230,6 @@ describe("sessions_send steering", () => {
             status: "accepted",
             targetDisposition: "steered",
           });
-          // The sender's turn ends before the receiver commits the accepted input.
           await turn.complete();
           await setImmediate();
           await receiver.commit();

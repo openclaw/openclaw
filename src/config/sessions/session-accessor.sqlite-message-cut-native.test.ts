@@ -83,8 +83,6 @@ it.each([
     binding: reset ? undefined : "native-history-before-cut",
     finalized: reset,
   });
-  // An in-place cut keeps the transcript identity and retires the old native
-  // context through a rotated lifecycle revision instead.
   expect(read.entry?.sessionId).toBe(owner.sourceId);
   expect(read.entry?.lifecycleRevision === owner.before?.lifecycleRevision).toBe(!reset);
 });

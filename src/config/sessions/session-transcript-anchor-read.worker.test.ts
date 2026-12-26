@@ -1,15 +1,12 @@
 import fs from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it as baseIt, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -123,7 +120,7 @@ function expectRebuilding(read: Promise<unknown>, scope: Scope) {
 }
 
 function replacementGate() {
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   return {
     async hold<T>(value: T) {
@@ -133,7 +130,7 @@ function replacementGate() {
     },
     async rejects(pending: Promise<unknown>, replace: () => Promise<void>, error: string) {
       try {
-        await awaitGateBeforeSettlement(entered.promise, pending, "Read bypassed replacement gate");
+        await entered.waitBefore(pending, "Read bypassed replacement gate");
         await replace();
         release.resolve();
         await expect(pending).rejects.toThrow(error);
@@ -424,7 +421,7 @@ it.for([false, true])(
   "lets writers finish while hydration waits (changed=%s)",
   async (changed, { scope }) => {
     const { append } = await seedDatabase(scope);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
     let held = false;
@@ -458,11 +455,7 @@ it.for([false, true])(
     );
     let writer: Promise<void> | undefined;
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        reading,
-        "Hydration never entered the worker",
-      );
+      await entered.waitBefore(reading, "Hydration never entered the worker");
       writer = runOpenClawAgentWriteAdmission(
         { agentId: scope.agentId, path: scope.storePath, env: scope.env },
         () => {
@@ -888,7 +881,6 @@ it("joins the retained anchor reader when closing its original logical store pat
   const claimSoleCustody = () => {
     const raw = new DatabaseSync(scope.storePath);
     try {
-      // A retained WAL connection prevents sole custody even between read transactions.
       raw.exec("PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
     } finally {
       raw.close();

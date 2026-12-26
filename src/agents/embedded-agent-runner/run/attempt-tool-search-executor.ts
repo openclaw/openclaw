@@ -27,7 +27,6 @@ import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 
-/** A projection may withhold evidence of a failure or an unfinished operation, never supply it. */
 function isCompletedReadResult(result: unknown): result is object {
   if (!isRecord(result) || !Array.isArray(result.content) || !("details" in result)) {
     return false;
@@ -39,12 +38,71 @@ function isCompletedReadResult(result: unknown): result is object {
     !readToolEffectReceipt(result) &&
     !isToolResultError(result) &&
     details?.async !== true &&
-    // A tool-specific or unknown status isn't proof that the work finished.
     (status === undefined || status === "ok" || status === "success" || status === "completed")
   );
 }
 
-/** One owner for nested execution, acceptance, and durable display activity. */
+type ObservedShellOutcome = {
+  readonly status: "completed" | "failed";
+  readonly exitCode: number;
+  readonly failureKind: "shell-not-executable" | "shell-command-not-found" | undefined;
+  readonly isError: boolean;
+};
+
+function readObservedShellOutcome(result: unknown): ObservedShellOutcome | undefined {
+  const details = readToolResultDetails(result);
+  if (
+    !isRecord(result) ||
+    !details ||
+    readToolEffectReceipt(result) ||
+    typeof details.exitCode !== "number" ||
+    !Number.isFinite(details.exitCode) ||
+    (details.exitReason && details.exitReason !== "exit") ||
+    details.exitSignal ||
+    details.timedOut ||
+    details.noOutputTimedOut ||
+    details.reason ||
+    details.error ||
+    details.middlewareError ||
+    details.cleanupUncertain ||
+    details.finalizationFailed ||
+    details.async === true
+  ) {
+    return undefined;
+  }
+  const { status, exitCode, failureKind } = details;
+  const isError = isToolResultError(result);
+  if (result.isError !== undefined && result.isError !== isError) {
+    return undefined;
+  }
+  if (status === "completed" && failureKind === undefined && !isError) {
+    return { status, exitCode, failureKind, isError };
+  }
+  if (
+    status === "failed" &&
+    isError &&
+    details.ok !== true &&
+    details.success !== true &&
+    ((exitCode !== 0 && failureKind === undefined) ||
+      (exitCode === 126 && failureKind === "shell-not-executable") ||
+      (exitCode === 127 && failureKind === "shell-command-not-found"))
+  ) {
+    return { status, exitCode, failureKind, isError };
+  }
+  return undefined;
+}
+
+function matchesObservedShellOutcome(result: unknown, observed: ObservedShellOutcome): boolean {
+  const current = readObservedShellOutcome(result);
+  return (
+    current !== undefined &&
+    current.status === observed.status &&
+    current.exitCode === observed.exitCode &&
+    current.failureKind === observed.failureKind &&
+    current.isError === observed.isError
+  );
+}
+
 export function createSubscribedToolSearchExecutor(params: {
   attempt: Pick<EmbeddedRunAttemptInternalParams, "runId" | "sessionKey">;
   runSignal: AbortSignal;
@@ -61,6 +119,9 @@ export function createSubscribedToolSearchExecutor(params: {
     const runSignal = params.runSignal;
     const signal = AbortSignal.any([toolParams.signal ?? runSignal, runSignal]);
     let rawReadCompleted = false;
+    let acceptedShellObservation:
+      | { result: unknown; key: string; outcome: ObservedShellOutcome }
+      | undefined;
     let input = toolParams.input;
     let preparationFailure: { error: unknown } | undefined;
     try {
@@ -116,7 +177,13 @@ export function createSubscribedToolSearchExecutor(params: {
             timestamp: Date.now(),
           });
           const receipt = !isNestedToolActivityResultOmitted(nested)
-            ? shellCallResultKey(terminal.result, attempt.runId, toolParams.toolCallId)
+            ? (shellCallResultKey(terminal.result, attempt.runId, toolParams.toolCallId) ??
+              (acceptedShellObservation &&
+              terminal.result === acceptedShellObservation.result &&
+              terminal.isError === acceptedShellObservation.outcome.isError &&
+              matchesObservedShellOutcome(terminal.result, acceptedShellObservation.outcome)
+                ? acceptedShellObservation.key
+                : undefined))
             : undefined;
           const message = {
             ...nested,
@@ -126,7 +193,6 @@ export function createSubscribedToolSearchExecutor(params: {
             { sessionTarget: manager.getSessionTarget(), sessionKey: attempt.sessionKey },
             () =>
               withSessionManagerAppend(manager, async () => {
-                // Revalidate the exact attempt after awaited acceptance and writer admission.
                 if (!params.isCurrent()) {
                   return false;
                 }
@@ -136,7 +202,6 @@ export function createSubscribedToolSearchExecutor(params: {
                 const target = manager.getSessionTarget();
                 const sessionId = manager.getSessionId();
                 const entryId = await manager.appendMessageAsync(message);
-                // Committed activity still belongs to settlement after presentation loses authority.
                 const activity = params.nestedToolActivityState;
                 if (!terminal.isError) {
                   activity.successfulToolNames.add(toolParams.toolName);
@@ -167,7 +232,6 @@ export function createSubscribedToolSearchExecutor(params: {
           notifyToolActivity(attempt.runId);
           return undefined;
         },
-        // Acceptance belongs inside execution: observers must never see a rejected success.
         execute: async (onImplementationStart) =>
           await raceWithAbortSignal(
             retainToolSearchImplementation(
@@ -204,10 +268,8 @@ export function createSubscribedToolSearchExecutor(params: {
                 } finally {
                   prepared.dispose();
                 }
-              })().then((result) => {
+              })().then(async (result) => {
                 signal.throwIfAborted();
-                // Nested tools bypass the session's tool_result middleware hook.
-                // Preserve committed delivery before output acceptance can reject it.
                 recordEmbeddedToolReceipt(
                   manager,
                   toolParams.toolCallId,
@@ -216,9 +278,14 @@ export function createSubscribedToolSearchExecutor(params: {
                     toolParams.sourceName === "core" &&
                     toolParams.toolName === "message",
                 );
-                // Middleware can replace or mutate this raw envelope during acceptance.
                 rawReadCompleted = toolParams.replaySafe === true && isCompletedReadResult(result);
-                return toolParams.acceptResultBeforeProjection(result);
+                const shellKey = shellCallResultKey(result, attempt.runId, toolParams.toolCallId);
+                const outcome = shellKey ? readObservedShellOutcome(result) : undefined;
+                const accepted = await toolParams.acceptResultBeforeProjection(result);
+                if (shellKey && outcome && matchesObservedShellOutcome(accepted, outcome)) {
+                  acceptedShellObservation = { result: accepted, key: shellKey, outcome };
+                }
+                return accepted;
               }),
             ),
             signal,

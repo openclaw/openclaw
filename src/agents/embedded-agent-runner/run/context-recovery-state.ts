@@ -1,23 +1,64 @@
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import type { EmbeddedAgentMeta } from "../types.js";
-import type { EmbeddedContextAccountingEvent } from "./internal-params.js";
+import type {
+  EmbeddedContextAccountingEvent,
+  ReadOverflowSystemPrompt,
+  SummaryFallback,
+  SummaryHandOff,
+} from "./internal-params.js";
+
+// Capture only these scalars, never the model's headers or the request history.
+// A fallback or a live switch must build its own prompt.
+export function captureOverflowSystemPrompt(
+  { provider, id, api, baseUrl }: Parameters<ReadOverflowSystemPrompt>[0],
+  authProfileId: string | undefined,
+  systemPrompt: string | undefined,
+): ReadOverflowSystemPrompt | undefined {
+  if (systemPrompt === undefined) {
+    return undefined;
+  }
+  return (candidate, profileId) =>
+    candidate.provider === provider &&
+    candidate.id === id &&
+    candidate.api === api &&
+    candidate.baseUrl === baseUrl &&
+    profileId === authProfileId
+      ? systemPrompt
+      : undefined;
+}
 
 export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
   let settledToolEffects = initialSettledToolEffects;
+  let summaryHandOff: SummaryHandOff | undefined;
+  let summaryFallbackSpent = false;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
     compactionRequestBudget: undefined as CompactionRequestBudget | undefined,
+    // SAFETY: Only the active attempt's budget callback can supply its route-checked reader.
+    readOverflowSystemPrompt: undefined as ReadOverflowSystemPrompt | undefined,
     lastCompactionTokensAfter: undefined as number | undefined,
     // SAFETY: The snapshot starts absent; typed accounting events supply its later values.
     currentContextSnapshot: undefined as { tokens: number | undefined } | undefined,
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
-    /** One overflow compaction per stretch of failed model calls; a successful call re-arms it. */
     overflowRecoveryAttempted: false,
-    /** One rejected-history compaction per run; a successful call does not re-arm it. */
     rejectedHistoryCompactionAttempted: false,
+    requestTooLargeRecoveryAttempted: false,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
+    repetitiveOutputContinueAttempted: false,
+    handOffSummary(next: SummaryHandOff | undefined, fallbacksFailed = false) {
+      summaryHandOff = next;
+      summaryFallbackSpent ||= fallbacksFailed;
+    },
+    takeSummaryFallback(): SummaryFallback | undefined {
+      const handOff = summaryHandOff;
+      summaryHandOff = undefined;
+      if (handOff) {
+        return { handOff };
+      }
+      return summaryFallbackSpent ? undefined : {};
+    },
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;
@@ -25,7 +66,6 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
       return settledToolEffects === true;
     },
     observeContextAccounting(event: EmbeddedContextAccountingEvent) {
-      // Producer order, not terminal usage copies, determines the current context.
       const tokens = event.kind === "compaction" ? event.tokensAfter : event.contextTokens;
       state.currentContextSnapshot = { tokens };
       if (event.kind === "compaction") {
@@ -33,19 +73,23 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.requestTooLargeRecoveryAttempted = false;
         state.degenerateOutputRetryAttempted = false;
       }
     },
-    // Retained accounting callbacks must not share the loop's attempt/result closure.
     beginAttempt(signal: AbortSignal | undefined) {
       let acceptsRequestBudget = true;
       const accounting = {
         recordedCompactionCount: 0,
-        onCompactionRequestBudget: (budget: CompactionRequestBudget | undefined) => {
+        onCompactionRequestBudget: (
+          budget: CompactionRequestBudget | undefined,
+          readOverflowSystemPrompt?: ReadOverflowSystemPrompt,
+        ) => {
           if (!acceptsRequestBudget || signal?.aborted) {
             return;
           }
           state.compactionRequestBudget = budget;
+          state.readOverflowSystemPrompt = readOverflowSystemPrompt;
         },
         onContextAccountingEvent: (event: EmbeddedContextAccountingEvent) => {
           if (event.kind === "compaction") {
@@ -58,6 +102,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         },
       };
       state.compactionRequestBudget = undefined;
+      state.readOverflowSystemPrompt = undefined;
       return accounting;
     },
   };

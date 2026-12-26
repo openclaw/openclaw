@@ -104,16 +104,6 @@ export function holdAssistantResponse(text: string | (() => AssistantMessage)) {
   };
 }
 
-export function createOverflowAssistant(activeModel: Model) {
-  const contextWindow = activeModel.contextWindow;
-  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
-    throw new Error("Overflow fixture requires a finite positive model context window");
-  }
-  const message = createAssistant(activeModel, "truncated answer", "length", contextWindow);
-  message.usage.output = 0;
-  return message;
-}
-
 export const createAutoCompactionSettings = (
   compaction: Partial<ReturnType<SettingsManager["getCompactionSettings"]>> = {},
 ) =>
@@ -126,6 +116,7 @@ type TestSessionOptions = Partial<
   Pick<
     CreateAgentSessionOptions,
     | "systemPrompt"
+    | "initialHistoryGuard"
     | "model"
     | "thinkingLevel"
     | "settingsManager"
@@ -133,6 +124,8 @@ type TestSessionOptions = Partial<
     | "resourceLoader"
     | "customTools"
     | "resolveCompactionThinkingLevel"
+    | "rejectedCompactionRequests"
+    | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
     | "callableToolNames"
   >
@@ -212,7 +205,6 @@ export async function appendHistory(
   await sessionManager.appendMessageAsync({ ...assistant, timestamp: Date.now() - 1 });
 }
 
-/** Collect compaction_end events in order; both compaction suites assert on them. */
 export function collectCompactionEnds(session: {
   subscribe: (listener: (event: AgentSessionEvent) => void) => unknown;
 }) {

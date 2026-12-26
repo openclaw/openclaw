@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../llm/types.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { runtimeAuthMetadataState } from "./auth-profiles/runtime-snapshot-owner.js";
+import { retainFailedAudioScope } from "./model-catalog-account-outcomes.js";
 import { modelCatalogRouteVariantKey } from "./model-catalog-entry.js";
 import { compareModelCatalogEntries } from "./model-catalog-order.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -18,8 +19,6 @@ import type { PreparedModelCatalogInventory } from "./prepared-model-runtime.typ
 
 function catalogPublicationContent(catalog: ModelCatalogSnapshot) {
   const { pendingProviders: _pending, refreshFailed: _failed, ...inventory } = catalog;
-  // Scoped merges move providers, not their model preference order. Compare a grouped view
-  // without changing the published order used by model-selection fallbacks.
   const byProvider = <T extends { provider: string }>(rows: readonly T[] = []) =>
     rows.toSorted((left, right) => left.provider.localeCompare(right.provider));
   const byRuntime = <T extends { provider: string }>(
@@ -45,7 +44,6 @@ function catalogPublicationContent(catalog: ModelCatalogSnapshot) {
     nativeHostRows: byRuntime(catalog.nativeHostRows),
     authoritative: catalog.authoritative !== false,
     full: isPreparedModelCatalogFull(catalog),
-    // Workers can observe auth changes before the parent gets a store publication.
     auth: auth && {
       modes: auth.authModes,
       oauthRefreshProviders: auth.oauthRefreshProviders,
@@ -55,7 +53,6 @@ function catalogPublicationContent(catalog: ModelCatalogSnapshot) {
   };
 }
 
-/** Keep inventory identity stable across renewals while adopting the latest private auth. */
 export function retainPreparedModelCatalogPublication(
   catalog: ModelCatalogSnapshot | undefined,
   previous: ModelCatalogSnapshot | undefined,
@@ -76,7 +73,6 @@ export function mergePreparedNativeCatalog(
   providers: ModelCatalogSnapshot,
 ): ModelCatalogSnapshot {
   const keyOf = createModelCatalogIdentityKeyResolver();
-  // Host observations carry their own provenance; inherited API rows are never native facts.
   return {
     ...providers,
     nativeProviderOutcomes: native.nativeProviderOutcomes,
@@ -204,7 +200,6 @@ export function prepareModelCatalogPublication(
 ): Pick<PreparedModelCatalogInventory, "catalog" | "discoveryOrigins" | "runtimeModels"> & {
   legacyProviders: ReadonlySet<string>;
 } {
-  // Provider discovery publishes provider rows; the inventory owner merges native observations.
   const catalog: ModelCatalogSnapshot = {
     ...discovered,
     entries: dedupeByKey(
@@ -249,7 +244,6 @@ export function prepareModelCatalogPublication(
       const hasLegacyInventory = inventory?.providers.get(provider)?.legacyAcquired === true;
       if (
         discoveryOrigins.some((origin) => origin.provider === provider) ||
-        // A completed legacy acquisition can retain rows without claiming live discovery.
         (!previousOrigins?.length && !hasLegacyInventory) ||
         !previousAuth ||
         !previousAuth.credentials ||
@@ -281,7 +275,6 @@ export function prepareModelCatalogPublication(
       entry: ModelCatalogSnapshot["entries"][number],
     ) => string = createModelCatalogIdentityKeyResolver(),
   ) =>
-    // A failed refresh keeps the provider's last-good view, including its configured overlays.
     dedupeByKey(
       [
         ...current.filter((entry) => !retainedProviders.has(normalizeProvider(entry.provider))),
@@ -297,20 +290,21 @@ export function prepareModelCatalogPublication(
       ],
       key,
     ).toSorted(compareModelCatalogEntries);
-  // Route dedupe follows another round of normalization callbacks; acquire its policy afresh.
   const routeKeyOf = createModelCatalogIdentityKeyResolver();
   const providerOutcomes: NonNullable<ModelCatalogSnapshot["providerOutcomes"]>[number][] = [];
   for (const outcome of catalog.providerOutcomes ?? []) {
+    if (outcome.status === "ready" || !retainedProviders.has(normalizeProvider(outcome.provider))) {
+      providerOutcomes.push(outcome);
+      continue;
+    }
     const accepted = previous?.providerOutcomes?.find(
-      (candidate) => candidate.provider === outcome.provider,
+      (candidate) =>
+        candidate.provider === outcome.provider && candidate.profileId === outcome.profileId,
     );
-    providerOutcomes.push(
-      outcome.status !== "ready" &&
-        retainedProviders.has(normalizeProvider(outcome.provider)) &&
-        accepted?.listedModelIds !== undefined
-        ? { ...outcome, listedModelIds: accepted.listedModelIds }
-        : outcome,
-    );
+    providerOutcomes.push({
+      ...retainFailedAudioScope(outcome, previous?.providerOutcomes),
+      ...(accepted?.listedModelIds ? { listedModelIds: accepted.listedModelIds } : {}),
+    });
   }
   const published: ModelCatalogSnapshot = {
     ...catalog,

@@ -1,5 +1,5 @@
 ---
-summary: "Index of the model provider reference: quick rules, Control UI and keys, bundled provider plugins, and custom providers"
+summary: "Where to find model provider setup: quick rules, API keys, provider plugins, and custom providers"
 read_when:
   - You need a provider-by-provider model setup reference
   - You want example configs or CLI onboarding commands for model providers
@@ -7,23 +7,18 @@ title: "Model providers"
 sidebarTitle: "Model providers"
 ---
 
-Reference for **LLM/model providers** (not chat channels like WhatsApp/Telegram). For model selection rules, see [Models](/concepts/models).
+Set up **LLM providers** here, not chat channels such as WhatsApp or Telegram. To choose a model, see [Models](/concepts/models).
 
-This page is an index. The provider reference is documented on four pages, one
-per reader job. Open the page that matches your task.
+| Page                                                                              | Read it to                                                                |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| [Quick rules](/concepts/model-providers/quick-rules)                              | Learn model refs, and what decides your primary model and OpenAI runtime. |
+| [Control UI and API keys](/concepts/model-providers/control-ui-and-keys)          | Configure providers in **Settings → Models**, or use several API keys.    |
+| [Official provider plugins](/concepts/model-providers/official-provider-plugins)  | Set up a supported provider: its ID, key variable, and example model.     |
+| [Custom providers and local runtimes](/concepts/model-providers/custom-providers) | Use a custom base URL, a proxy, or a local model server.                  |
 
-| Page                                                                              | Read it when                                                                                                        |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [Quick rules](/concepts/model-providers/quick-rules)                              | You need model refs, CLI helpers, or the rules that decide your primary model and OpenAI runtime.                   |
-| [Control UI and API keys](/concepts/model-providers/control-ui-and-keys)          | You are configuring providers from Settings -> Models, or setting up multiple API keys and rotation.                |
-| [Official provider plugins](/concepts/model-providers/official-provider-plugins)  | You are setting up a bundled provider, or need its id, auth env, example model, and quirks.                         |
-| [Custom providers and local runtimes](/concepts/model-providers/custom-providers) | You are configuring a provider through `models.providers`, a custom base URL, a proxy, or a local inference server. |
+<a id="where-each-section-moved" />
 
-## Where each section moved
-
-Every section heading from the previous single-page version keeps its anchor
-here, so an existing link such as `/concepts/model-providers#byteplus-international` still resolves.
-Each entry points at the page that now holds the content.
+## Find a provider or topic
 
 - <a id="quick-rules" />[Quick rules](/concepts/model-providers/quick-rules#quick-rules)
 - <a id="model-refs-and-cli-helpers" />[Model refs and CLI helpers](/concepts/model-providers/quick-rules#model-refs-and-cli-helpers)
@@ -31,7 +26,7 @@ Each entry points at the page that now holds the content.
 - <a id="openai-provider-runtime-split" />[OpenAI provider/runtime split](/concepts/model-providers/quick-rules#openai-provider-runtime-split)
 - <a id="cli-runtimes" />[CLI runtimes](/concepts/model-providers/quick-rules#cli-runtimes)
 - <a id="configure-providers-in-the-control-ui" />[Configure providers in the Control UI](/concepts/model-providers/control-ui-and-keys#configure-providers-in-the-control-ui)
-- <a id="plugin-owned-provider-behavior" />[Plugin-owned provider behavior](/concepts/model-providers/control-ui-and-keys#plugin-owned-provider-behavior)
+- <a id="plugin-owned-provider-behavior" />[Provider plugins (for plugin authors)](/plugins/sdk-provider-plugins)
 - <a id="api-key-rotation" />[API key rotation](/concepts/model-providers/control-ui-and-keys#api-key-rotation)
 - <a id="key-sources-and-priority" />[Key sources and priority](/concepts/model-providers/control-ui-and-keys#key-sources-and-priority)
 - <a id="when-rotation-kicks-in" />[When rotation kicks in](/concepts/model-providers/control-ui-and-keys#when-rotation-kicks-in)
@@ -81,7 +76,7 @@ openclaw models set opencode/claude-opus-4-6
 openclaw models list
 ```
 
-See also: [Configuration](/gateway/configuration) for full configuration examples.
+See [Configuration](/gateway/configuration) for full examples.
 
 ## Related
 

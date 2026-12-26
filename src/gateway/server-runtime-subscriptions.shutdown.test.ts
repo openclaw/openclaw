@@ -22,6 +22,7 @@ import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { broadcastFor, createBroadcastPeer } from "./server-broadcast.test-support.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
 import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "./server-runtime-subscriptions.test-support.js";
@@ -56,12 +57,12 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
   const sessionKey = "agent:main:publication";
   params.sessionEventSubscribers.subscribe("viewer");
   let now = 0;
-  const sent: string[] = [];
   const monitor = createMainThreadStallMonitor(() => now);
-  params.broadcastToConnIds = (event) => {
+  const viewer = createBroadcastPeer("viewer", true);
+  viewer.client.socket.recordEventSent = () => {
     now += 300;
-    sent.push(event);
   };
+  params.broadcastToConnIds = broadcastFor([viewer]).broadcastToConnIds;
   const subscriptions = startGatewayEventSubscriptions(params);
   try {
     emitSessionLifecycleEvent({ sessionKey, agentId: "main", reason: "delete" });
@@ -71,7 +72,10 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
       message: { role: "user", content: "Synthetic message" },
     });
     await subscriptions.agentUnsub();
-    expect(sent.toSorted()).toEqual(["session.message", "sessions.changed"]);
+    expect(viewer.frames.map(({ event }) => event).toSorted()).toEqual([
+      "session.message",
+      "sessions.changed",
+    ]);
     expect(monitor.drain().stalls.map(({ task, taskMs }) => [task, taskMs])).toEqual([
       ["gateway:session-event:publish", 300],
       ["gateway:session-event:publish", 300],
@@ -117,13 +121,34 @@ it("coalesces background process changes without invalidating session rows and s
     deleteSession(process.id);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(params.broadcast).toHaveBeenCalledTimes(3);
+    const automationKey = "agent:main:cron:nightly";
+    params.getSessionRowProjection = () =>
+      ({ isConfirmedAbsent: ({ key }: { key: string }) => key.endsWith(":unrecorded") }) as never;
+    for (const run of ["recorded", "unrecorded"]) {
+      const command = createProcessSessionFixture({ id: run, backgrounded: true });
+      command.scopeKey = `${automationKey}:run:${run}`;
+      command.agentId = "main";
+      addSession(command);
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(
+      vi
+        .mocked(params.broadcast)
+        .mock.calls.slice(3)
+        .map((call) => call[2]?.sessionKeys),
+    ).toEqual([
+      [`${automationKey}:run:recorded`],
+      [`${automationKey}:run:recorded`, automationKey],
+      [`${automationKey}:run:unrecorded`],
+      [automationKey],
+    ]);
     const later = createProcessSessionFixture({ id: "later-build", backgrounded: true });
     later.scopeKey = process.scopeKey;
     later.agentId = "main";
     addSession(later);
     unsubs.lifecycleUnsub();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(params.broadcast).toHaveBeenCalledTimes(3);
+    expect(params.broadcast).toHaveBeenCalledTimes(7);
   } finally {
     vi.useRealTimers();
     await unsubs.agentUnsub();
@@ -135,7 +160,6 @@ it("coalesces background process changes without invalidating session rows and s
   }
 });
 
-// Logical completion before physical settlement is covered by the recap owner's retry suite.
 it.for(["before startup", "before inherited connection drain"])(
   "cancels auxiliary model work %s",
   async (phase, { signal }) => {
@@ -184,7 +208,6 @@ it.for(["before startup", "before inherited connection drain"])(
       await connectionWork.track(() =>
         unsubs!.sessionActivitySummaries.ensure(target, entry ?? undefined),
       );
-      // ensure returns a projection before the real transcript worker reaches the model.
       await withinTest(started.promise, signal);
       expect(complete).toHaveBeenCalledOnce();
       let drained = false;

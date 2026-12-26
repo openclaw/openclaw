@@ -1,4 +1,3 @@
-/** Resolves bundled document extractor providers from enabled manifest contracts. */
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -14,13 +13,11 @@ import { loadBundledPublicArtifactEntries } from "./public-artifact-factories.js
 
 const log = createSubsystemLogger("plugins");
 
-/** Returns enabled document extractors in deterministic auto-detect order. */
 export function resolvePluginDocumentExtractors(params?: {
   config?: OpenClawConfig;
 }): PluginDocumentExtractorEntry[] {
   const extractors: PluginDocumentExtractorEntry[] = [];
   const loadErrors: unknown[] = [];
-  // Document allowlists stay restrictive when upgrade compatibility broadens activation.
   const allowlist = normalizePluginsConfig(params?.config?.plugins).allow;
   for (const plugin of resolveEnabledBundledManifestContractPlugins({
     config: params?.config,

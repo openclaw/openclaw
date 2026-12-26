@@ -1,11 +1,11 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { inspectManagedWorktreeCheckout } from "./checkout-inspection.js";
-import { deferWorktreeGcRecord, type WorktreeCleanupOwnerPolicy } from "./gc-removal.js";
+import { deferWorktreeGcRecord } from "./gc-removal.js";
 import type { createWorktreeGcPrefilter } from "./git-lock.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
 import { deferFailedWorktreeRemoval, worktreeCleanupProtection } from "./registry-retirement.js";
-import type { ManagedWorktreeRecord } from "./types.js";
+import type { ManagedWorktreeRecord, WorktreeCleanupOwnerPolicy } from "./types.js";
 
 export type WorktreeCleanupDeferrals = Map<
   string,
@@ -37,8 +37,6 @@ export async function autoRemovalProtectionReason(
   }
   const recheckNested = record.gcRetry?.stage === "nested-repository";
   if (record.gcRetry && !recheckNested) {
-    // Do not walk or fingerprint a checkout whose last attempt exhausted its budget.
-    // The registry revision invalidates this receipt when its owner changes.
     const protection = worktreeCleanupProtection(record, context.now, policy.retryDeferred);
     if (protection) {
       return protection;
@@ -58,8 +56,6 @@ export async function autoRemovalProtectionReason(
         : previous.fingerprint;
     context.deferrals.set(record.id, { revision, fingerprint });
     if (record.gcProtection) {
-      // The registry already admitted this receipt at the current revision.
-      // A snapshot saved during removal can supersede this service's old observation.
       if (
         !policy.retryDeferred &&
         ((!recheckNested && (!previous || previous.revision !== revision)) ||
@@ -74,9 +70,6 @@ export async function autoRemovalProtectionReason(
   }
   const protection = await prefilter(record);
   if (protection !== undefined) {
-    if (protection === "branch-moved") {
-      await deferWorktreeGcRecord(context.env, record, protection, context.beforeRun);
-    }
     return protection;
   }
   const provisioned = await inspectManagedWorktreeCheckout(record, "provisioned", context);
@@ -97,7 +90,7 @@ export async function autoRemovalProtectionReason(
       reason,
       elapsedMs: 0,
       now: context.now,
-      previousAttempts: record.gcRetry?.attempts ?? 0,
+      previousRetry: record.gcRetry,
       observed: record,
       assertCurrent: () => context.beforeRun?.(),
     });

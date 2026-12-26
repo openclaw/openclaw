@@ -1,10 +1,10 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   ConnectErrorDetailCodes,
   readConnectPairingRequiredMessage,
 } from "../../../packages/gateway-protocol/src/connect-error-details.js";
-import { formatUiError } from "./format-error.ts";
+import { isProxyAuthReason } from "./connection-error.ts";
+export { redactLoginFailureError } from "./format-error.ts";
 
 const AUTH_REQUIRED_CODES = new Set<string>([
   ConnectErrorDetailCodes.AUTH_REQUIRED,
@@ -35,26 +35,6 @@ const INSECURE_CONTEXT_CODES = new Set<string>([
   ConnectErrorDetailCodes.DEVICE_IDENTITY_REQUIRED,
 ]);
 
-const PROXY_AUTH_REASONS = new Set<string>([
-  "trusted_proxy_no_request",
-  "trusted_proxy_untrusted_source",
-  "trusted_proxy_loopback_source",
-  "trusted_proxy_local_interface_check_failed",
-  "trusted_proxy_local_interface_source",
-  "trusted_proxy_user_missing",
-  "trusted_proxy_user_not_allowed",
-  "trusted_proxy_config_missing",
-  "trusted_proxy_no_proxies_configured",
-  "proxy_attribution_required",
-]);
-
-// Generic unauthorized codes need their proxy reason; retain only these fixed
-// producer values rather than arbitrary server details in the application snapshot.
-export function readConnectionAuthReason(details: unknown): string | null {
-  const reason = asNullableRecord(details)?.authReason;
-  return typeof reason === "string" && PROXY_AUTH_REASONS.has(reason) ? reason : null;
-}
-
 export function resolvePairingHint(lastError: string | null, lastErrorCode?: string | null) {
   if (!lastError) {
     return null;
@@ -79,10 +59,6 @@ export function resolvePairingHint(lastError: string | null, lastErrorCode?: str
   return null;
 }
 
-/**
- * Keep fallback string matching narrow so generic "connect failed" close reasons
- * do not get misclassified as token/password problems.
- */
 export function resolveAuthHintKind(params: {
   connected: boolean;
   lastError: string | null;
@@ -98,17 +74,13 @@ export function resolveAuthHintKind(params: {
     if (
       params.lastErrorCode === ConnectErrorDetailCodes.AUTH_IDENTITY_HEADER_REQUIRED ||
       (params.lastErrorCode === ConnectErrorDetailCodes.AUTH_UNAUTHORIZED &&
-        typeof params.lastErrorAuthReason === "string" &&
-        PROXY_AUTH_REASONS.has(params.lastErrorAuthReason))
+        isProxyAuthReason(params.lastErrorAuthReason))
     ) {
       return "trusted-proxy";
     }
     if (!AUTH_FAILURE_CODES.has(params.lastErrorCode)) {
       return null;
     }
-    // A remembered device token the Gateway no longer knows is not an operator-supplied
-    // secret; without a typed token or password the Gateway is asking for its token,
-    // not rejecting one (the client already dropped the stale device token).
     const staleDeviceTokenOnly =
       (params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH ||
         params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
@@ -139,19 +111,4 @@ export function shouldShowInsecureContextHint(
   }
   const lower = normalizeLowercaseStringOrEmpty(lastError);
   return lower.includes("secure context") || lower.includes("device identity required");
-}
-
-// Shared with offline presentation so no disconnected surface prints credentials.
-export function redactLoginFailureError(value: string): string {
-  const redacted = value
-    .replace(
-      /([?#&])(?:access_token|auth|deviceToken|password|refresh_token|token)=([^&#\s]+)/gi,
-      "$1[redacted-credential]",
-    )
-    .replace(/\bBearer\s+([A-Za-z0-9._~+/-]+=*)/gi, "Bearer [redacted]")
-    .replace(
-      /(["']?(?:access|accessToken|deviceToken|password|refresh|refreshToken|token)["']?\s*[:=]\s*)["']?[^"',\s}]+/gi,
-      "$1[redacted]",
-    );
-  return formatUiError(redacted);
 }

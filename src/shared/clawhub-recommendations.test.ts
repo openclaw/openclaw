@@ -61,10 +61,15 @@ describe("readClawHubRecommendations", () => {
       { value: [], expected: [] },
       { value: [plugin, skill, plugin], expected: [plugin, skill, plugin] },
       { value: [plugin, skill, plugin, skill], expected: [] },
-      // Plugin cards carry the registry's official flag; skill cards stay official-only.
       { value: [{ ...plugin, official: false }], expected: [{ ...plugin, official: false }] },
+      {
+        value: [{ ...plugin, loadOn: "interaction" }],
+        expected: [{ ...plugin, loadOn: "interaction" }],
+      },
+      { value: [{ ...plugin, loadOn: "visible" }], expected: [] },
+      { value: [{ ...skill, loadOn: "interaction" }], expected: [] },
       { value: [{ ...plugin, official: "yes" }], expected: [] },
-      { value: [{ ...skill, official: false }], expected: [] },
+      { value: [{ ...skill, official: false }], expected: [{ ...skill, official: false }] },
       { value: [{ ...plugin, extra: true }], expected: [] },
       { value: [{ ...skill, skillRef: "@another/calendar" }], expected: [] },
     ];
