@@ -2,22 +2,11 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
 import { executionTitleSchema, optionalStringEnum } from "./schema/typebox.js";
 
 const EXEC_TOOL_HOST_VALUES = ["auto", "sandbox", "gateway", "node"] as const;
-const PROCESS_TOOL_ACTIONS = [
-  "list",
-  "poll",
-  "log",
-  "write",
-  "send-keys",
-  "submit",
-  "paste",
-  "kill",
-  "clear",
-  "remove",
-] as const;
 
 export const execSchema = Type.Object({
   title: executionTitleSchema(),
@@ -151,7 +140,7 @@ export function isProcessObservationAction(args: unknown): boolean {
 export const processSchema = Type.Object({
   action: Type.String({
     enum: [...PROCESS_TOOL_ACTIONS],
-    description: "Process action (list|poll|log|write|send-keys|submit|paste|kill|clear|remove)",
+    description: PROCESS_ACTION_GUIDANCE,
   }),
   sessionId: Type.Optional(Type.String({ description: "Required for every action except list." })),
   data: Type.Optional(Type.String({ description: "Data to write for write" })),

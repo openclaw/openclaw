@@ -106,6 +106,7 @@ function isTurnYieldCall(tool: AnyAgentTool, args: unknown): boolean {
       (input?.action === "prepare_pr" ||
         ((input?.action ?? "publish") === "publish" &&
           (typeof input?.workspacePath === "string" ||
+            input?.publisher === "personal" ||
             getGatewayToolCallerIdentity()?.operatorAuthority?.participationCeiling !==
               undefined))))
   );

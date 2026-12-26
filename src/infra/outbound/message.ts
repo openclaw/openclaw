@@ -143,6 +143,7 @@ export type MessageSendResult = {
   suppressionReason?: Extract<DurableMessageBatchSendResult, { status: "suppressed" }>["reason"];
   error?: string;
   sentBeforeError?: boolean;
+  mediaDelivered?: number;
   payloadOutcomes?: SerializedDurableMessagePayloadOutcome[];
   dryRun?: boolean;
 };
@@ -471,6 +472,9 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       ...baseResult,
       result: results.at(-1),
       deliveryStatus: send.status,
+      mediaDelivered: results.filter(({ receipt }) =>
+        receipt?.parts.some(({ kind }) => kind === "media" || kind === "voice"),
+      ).length,
       ...(send.status === "suppressed" ? { suppressionReason: send.reason } : {}),
       ...(send.status === "failed" || send.status === "partial_failed"
         ? { error: formatErrorMessage(send.error) }

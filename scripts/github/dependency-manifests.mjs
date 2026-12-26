@@ -69,7 +69,7 @@ function registryDependencySource(specifier) {
       : "registry";
 }
 
-async function isDependencyUpdateOrRemoval(base = {}, head = {}, isExistingDependency = null) {
+async function isDependencyUpdateOrRemoval(base = {}, head = {}, canAddDependency = null) {
   if (
     !base ||
     typeof base !== "object" ||
@@ -82,7 +82,7 @@ async function isDependencyUpdateOrRemoval(base = {}, head = {}, isExistingDepen
   }
   for (const [name, version] of Object.entries(head)) {
     if (!Object.hasOwn(base, name)) {
-      if (!isExistingDependency || !(await isExistingDependency(name, version))) {
+      if (!canAddDependency || !(await canAddDependency(name, version))) {
         return false;
       }
       continue;
@@ -103,7 +103,7 @@ async function isMaintainerUpdateOnly(
   baseManifest,
   headManifest,
   fields,
-  isExistingDependency,
+  canAddDependency,
   added,
 ) {
   const { isReleaseManifest } = loadSecurityReviewPolicy();
@@ -136,7 +136,7 @@ async function isMaintainerUpdateOnly(
     if (!dependencyDeclarationFields.includes(field)) {
       return false;
     }
-    if (!(await isDependencyUpdateOrRemoval(base, head, isExistingDependency))) {
+    if (!(await isDependencyUpdateOrRemoval(base, head, canAddDependency))) {
       return false;
     }
   }
@@ -236,7 +236,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
     }
     return baseManifests.get(path);
   }
-  async function isExistingDependency(name, version) {
+  async function canAddDependency(name, version) {
     const source = registryDependencySource(version);
     const workspaceRange =
       typeof version === "string" ? /^workspace:(.*)$/u.exec(version)?.[1] : undefined;
@@ -245,6 +245,12 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
       (workspaceRange === "^" || workspaceRange === "~" || validRange(workspaceRange) !== null);
     if (source === null && !workspace) {
       return false;
+    }
+    if (
+      source !== null &&
+      /^@openclaw\/[^/@\s]+$/u.test(source === "registry" ? name : source.slice(4))
+    ) {
+      return true;
     }
     const matches = (manifest) =>
       dependencyDeclarationFields.some((field) =>
@@ -310,7 +316,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
             baseManifest,
             headManifest,
             fields,
-            isExistingDependency,
+            canAddDependency,
             file.status === "added" && baseManifest === null,
           )),
         ...(basePath !== headPath ? { previousPath: basePath } : {}),

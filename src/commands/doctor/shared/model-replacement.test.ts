@@ -4,6 +4,7 @@ import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import { replaceSessionEntryInDatabase } from "../../../config/sessions/session-accessor.sqlite-entry-mutation.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -12,6 +13,10 @@ import {
   saveCronJobsStore,
 } from "../../../cron/store.js";
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../../../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -384,6 +389,30 @@ it("preserves alias identity across interruption after config save and retries w
     cyberAccessProgram: "daybreak_blue",
     authProfileOverride: "openai:work",
   });
+});
+
+it("prepares a saved alias in the same historical database that Doctor scanned", async () => {
+  const file = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+  runOpenClawAgentWriteTransaction(
+    (database) => {
+      replaceSessionEntryInDatabase(database, "agent:main:retained", {
+        sessionId: "retained",
+        updatedAt: 1,
+        modelOverride: "defensive",
+      });
+    },
+    { agentId: "main", path: file, env: state.env },
+  );
+  await closeOpenClawAgentDatabasesAsync(state.root);
+  const readOverride = async () => {
+    const scan = await inspectDoctorModelReferences({ cfg, env: state.env, matches: () => true });
+    return scan.references.find(
+      (ref) => ref.path === "sessions.main.agent:main:retained.modelOverride",
+    )?.rawModelRef;
+  };
+  expect(await readOverride()).toBe("defensive");
+  await prepareExplicitModelReplacement({ cfg, env: state.env, choices: [choice] });
+  expect(await readOverride()).toBe(from);
 });
 
 it("refuses to retarget config aliases while a locked saved alias cannot be prepared", async () => {

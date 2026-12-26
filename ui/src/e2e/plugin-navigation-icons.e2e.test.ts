@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import {
+  takeControlUiScreenshotFrame,
+  waitForControlUiProofSurface,
+} from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -118,6 +121,7 @@ suite.define(() => {
           );
           expect(await link("Emoji entry").locator(".session-css-icon").count()).toBe(0);
           expect(await link("Unknown entry").locator(".session-css-icon").count()).toBe(1);
+          await waitForControlUiProofSurface(artwork, []);
           const box = await artwork.boundingBox();
           expect(box?.width).toBeCloseTo(16, 0);
           expect(box?.height).toBeCloseTo(16, 0);

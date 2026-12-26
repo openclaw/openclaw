@@ -62,11 +62,18 @@ export function cronRunResultHistory(
   defaultAgentId?: string,
 ): CronRunHistoryWrite {
   const quiet = result.status === "ok" && result.triggerEval?.fired === false;
-  const entry = cronRunLogEntryFromEvent(
-    cronRunResultEvent(job, result),
-    result.endedAt,
-    result.errorReason,
-  );
+  const event = cronRunResultEvent(job, result);
+  if (result.conflictNotice) {
+    const recorded = event.status === "ok" ? event.result?.summary : undefined;
+    event.summary = [
+      event.summary,
+      recorded && !event.summary?.includes(recorded) ? recorded : undefined,
+      result.conflictNotice,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  const entry = cronRunLogEntryFromEvent(event, result.endedAt, result.errorReason);
   return {
     storeKey,
     jobId: result.jobId,

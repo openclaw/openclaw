@@ -103,6 +103,14 @@ export function buildLoginProviders({
     }
   }
   for (const group of groups.values()) {
+    const entry = directEntry(group);
+    if (entry && "apiKeyProvider" in entry && entry.apiKeyProvider !== group.id) {
+      const name = providerDisplayLabel(entry.apiKeyProvider);
+      if (name !== entry.apiKeyProvider) {
+        group.label = name;
+        continue;
+      }
+    }
     const names = labels.get(group.id);
     group.label =
       names?.size === 1

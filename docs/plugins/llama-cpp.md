@@ -38,12 +38,12 @@ The same plugin supplies the separate `llama-app` provider for
 ```
 
 The running app supplies its model list. References use
-`llama-app/<server-model-id>`, including slashes and quantization suffixes. Local
-servers without a key need no placeholder. For protected endpoints, use
+`llama-app/<server-model-id>`, including slashes and quantization suffixes. A local
+server without a key needs no placeholder. For protected endpoints, use
 `LLAMA_APP_API_KEY` or the provider's API-key and header SecretRefs.
 
-This connection is separate from `models.providers.llama-cpp`. Refreshing the
-catalog never downloads, loads, or unloads models.
+This connection is separate from `models.providers.llama-cpp`. Listing models
+never downloads, loads, or unloads them.
 
 ### Set up the app connection
 
@@ -51,16 +51,13 @@ catalog never downloads, loads, or unloads models.
    keep the app open. OpenClaw does not install the app or choose a model.
 2. Choose **Llama** in provider setup.
 
-Fresh automatic setup prefers a usable model served by the Llama app on the Gateway
-host, after existing configured models, saved sign-ins, and supported cloud
-credentials. A standalone llama-server on the same port is treated as llama.cpp.
-For remote or forwarded servers, choose **Llama** explicitly.
+On a fresh install, setup prefers existing configured models, saved sign-ins, and
+cloud credentials, then a model served by the Llama app on the Gateway host. For
+remote or forwarded servers, choose **Llama** explicitly.
 
-The endpoint must be reachable **from the Gateway**. Windows-host loopback and a
-WSL Gateway's loopback are different network locations. Setup does not change
-firewall, proxy, or WSL networking.
-
-A successful setup probe does not prove that tools or vision work.
+The endpoint must be reachable **from the Gateway**. A WSL Gateway cannot use the
+Windows host's loopback address, and setup does not change firewall, proxy, or WSL
+networking.
 
 ## Choose server ownership
 
@@ -70,29 +67,25 @@ A successful setup probe does not prove that tools or vision work.
 | Existing llama-server | You or an external supervisor | No               |
 
 If `models.providers.llama-cpp.localService` exists, OpenClaw manages the process.
-Without it, `baseUrl` identifies an existing endpoint. Switching choices rewrites
-these settings on the same provider.
+Without it, `baseUrl` identifies an existing endpoint.
 
 ## Managed local server
 
 Choose **Managed local server** when OpenClaw should install, start, and stop the
-server. The model is installed and runs on the **Gateway host**, not on the
-computer running your browser. The managed loopback server needs no API key; an
-existing `apiKey` SecretRef stays in your config but is not used.
+server. The model runs on the **Gateway host**, not on the computer running your
+browser. The server needs no API key.
 
-Review the host, backend, model, and download size, then confirm. Setup verifies
-the pinned files, starts a loopback endpoint, and checks both a reply and a tool
-call before it saves the new default. Each check has a 90-second deadline, which
-`agents.defaults.timeoutSeconds` does not extend. If setup is cancelled or fails,
-your previous default model stays selected and verified downloads stay cached.
+Review the host, backend, model, and download size, then confirm. Setup checks a
+reply and a tool call before it saves the new default. Each check has a 90-second
+deadline. If setup is cancelled or fails, your previous default model stays
+selected and finished downloads are kept.
 
-If the managed server executable goes missing, chat and local embeddings restore
-the same build. Custom server paths and installations from older releases need
-manual repair or another setup run.
+If the managed server executable goes missing, OpenClaw restores it. For a custom
+server path or an installation from an older release, repair it yourself or run
+setup again.
 
 Managed local models use structured [Tool Search](/tools/tool-search) unless you
-configured it explicitly. On CPU-only hosts, the first reply can take several
-minutes.
+configured it. On CPU-only hosts, the first reply can take several minutes.
 
 ### Model recommendations
 
@@ -108,19 +101,16 @@ free disk. Each uses a 65,536-token context and supports tools:
 | Qwen3.8 27B UD-Q4_K_M   | About 16.5 GB | 32 GiB and GPU acceleration |
 
 - These are minimums, not guaranteed fit or speed. Setup may recommend a smaller
-  model when memory or disk is limited. Separate NVIDIA cards are not added together.
-- Qwen3.8 is the first recommendation when it fits. Muse can fit a 24 GiB NVIDIA
-  card where Qwen3.8 does not. CPU recommendations stop at Qwen3.5 9B.
-- Existing Gemma 4 E2B, E4B, and 26B A4B configurations keep working.
-- The download also includes your configured local embedding model, or EmbeddingGemma 2
-  by default (about 0.3 GB, text-only). Leave extra disk space for the runtime and
-  staging.
+  model when memory or disk is limited. Memory on separate NVIDIA cards is not
+  added together.
+- Qwen3.8 is recommended first when it fits. CPU recommendations stop at
+  Qwen3.5 9B.
+- The download also includes your configured local embedding model, or
+  EmbeddingGemma 2 by default (about 0.3 GB, text-only). Leave extra disk space for
+  the runtime.
 
-If memory search has no settings yet, the first managed setup also offers to enable
-local memory search. It does not change existing memory choices or rebuild indexes.
-
-Interrupted downloads restart from the beginning. Setup removes managed leftovers
-older than ten minutes before it measures free space.
+If memory search has no settings yet, setup also offers to enable local memory
+search. Interrupted downloads restart from the beginning.
 
 ### Execution backends
 
@@ -138,31 +128,27 @@ older than ten minutes before it measures free space.
 | Linux        | glibc 2.34 or later on x64, 2.38 or later on arm64. Install OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3 (`libssl3t64` or `libssl3`) before setup; minimal servers may lack them. |
 | Windows CUDA | NVIDIA driver 551.78 or newer and compute capability 5.0 or newer.                                                                                                                      |
 
-If an NVIDIA GPU has no compatible managed CUDA build, setup uses the CPU and says so in
-the confirmation. OpenClaw does not auto-select ROCm, SYCL, OpenVINO, or Vulkan builds. For other
-acceleration, run a compatible server yourself and choose **Existing llama-server**.
+If an NVIDIA GPU has no compatible managed build, setup uses the CPU and says so.
+For ROCm, SYCL, OpenVINO, Vulkan, or other acceleration, run a compatible server
+yourself and choose **Existing llama-server**.
 
-On Linux, llmman can serve on an NVIDIA (CUDA, llmman 0.1.694 or newer), AMD (ROCm),
-or Vulkan GPU. Stop any running llmman daemon, start `llmman serve --runtime bin`,
-then run `llmman pull`. Pulling first can start a daemon with the default runtime.
-See [llmman provider setup](/providers/llmman#getting-started).
-
-Runtime validation can take up to two minutes per version check and can be cancelled.
+On Linux, [llmman](/providers/llmman#getting-started) can serve on an NVIDIA, AMD,
+or Vulkan GPU.
 
 ### Managed embedding settings
 
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
-context, and a 2,048-token physical batch (`ubatch-size`). Your own context, batch,
-and slot settings in the preset's embedding section, `[*]`, or the service's
-arguments or environment take precedence. If you change the slot count, size the
-context too, because llama.cpp can divide it across slots. Setup keeps your comments
-and extra options on retained models, and removes model sections that are no longer
-configured.
+context, and a 2,048-token physical batch (`ubatch-size`). Your own settings in the
+preset's embedding section, `[*]`, or the service's arguments or environment take
+precedence. If you change the slot count, size the context too, because llama.cpp
+can divide it across slots.
+
+Running setup again keeps your comments and extra options for configured models, but
+removes preset sections for models that are no longer configured.
 
 `memory.search.outputDimensionality` shortens local embedding vectors. Use a GGUF
-model that supports dimensionality reduction; asking for more than the model returns
-fails. If an index still holds native-size vectors, rebuild it with
-`openclaw memory index --force --agent <id>`.
+model that supports dimensionality reduction. If the index still holds full-size
+vectors, rebuild it with `openclaw memory index --force --agent <id>`.
 
 ### Set up only local embeddings
 
@@ -190,10 +176,9 @@ openclaw memory index --force
 openclaw memory status --deep
 ```
 
-This flag is not available in v2026.10.5; use the interactive commands there. It
-uses the enabled agents' configured embedding model, and agents that use local
-memory must agree on that model. Without the flag, non-interactive managed setup
-fails before downloading. Managed chat models always need interactive setup.
+This flag is not available in v2026.10.5; use the interactive commands there.
+Agents that use local memory must agree on one embedding model. Managed chat models
+always need interactive setup.
 
 ### Use your own llama-server build
 
@@ -248,9 +233,9 @@ For embeddings, set `memory.search.provider` to `local` and
 `memory.search.local.modelPath` to your embedding GGUF's absolute path, then run
 `openclaw memory status --deep`. You do not need to run managed setup.
 
-For custom Linux CUDA builds with `--load-mode`, OpenClaw defaults to direct I/O
-for chat, OCR, and vision. Cold loads can be faster, but cached reloads may be slower.
-To opt out, set `load-mode = mmap` in the preset’s `[*]` section.
+For custom Linux CUDA builds with `--load-mode`, OpenClaw defaults to direct I/O for
+chat, OCR, and vision. If cached reloads are slow, set `load-mode = mmap` in the
+preset's `[*]` section.
 
 ### Use another managed GGUF
 
@@ -293,13 +278,13 @@ NVIDIA L40S.
 
 Configure Muse Glimmer 30B as the managed model and run managed setup; it then asks
 whether to turn the helper on. To change the choice, run setup again, or choose
-**Set up model** for the managed local server in the Control UI. Both choices take
-effect when setup finishes. Turning it on also moves the model from the CPU to the
-graphics card. Answers can be worded slightly differently.
+**Set up model** for the managed local server in the Control UI. Turning it on also
+moves the model from the CPU to the graphics card. Answers can be worded slightly
+differently.
 
-If the model no longer fits on the graphics card, OpenClaw turns the helper off, logs
-a warning, and answers with the model alone. It stays off until you turn it on in
-setup. Other pairs need your own [existing llama-server](/plugins/llama-cpp#existing-llama-server).
+If the model no longer fits on the graphics card, OpenClaw turns the helper off and
+logs a warning. It stays off until you turn it on in setup. Other pairs need your own
+[existing llama-server](/plugins/llama-cpp#existing-llama-server).
 
 ## Managed local OCR and vision
 
@@ -311,8 +296,8 @@ openclaw models auth login --provider llama-cpp --method local-media
 ```
 
 Setup shows the host, backend, downloads, and memory budget, and asks before it
-downloads anything. It runs one OCR and one vision check and saves the configuration
-only when both pass. Updating OpenClaw never activates these routes.
+downloads anything. It saves the configuration only when one OCR and one vision check
+pass.
 
 | Role   | Recipe               | Model + projector download | Model memory budget |
 | ------ | -------------------- | -------------------------- | ------------------- |
@@ -343,16 +328,14 @@ Omitting `task` selects vision:
 OCR transcribes visible text. Use vision for photographs, charts, maps, or
 interfaces. The tool is unavailable in sandboxes.
 
-Setup stores its selections in `models.providers.llama-cpp.params.mediaModels`, adds
-an image route in `tools.media.models`, and sets local vision as
-`agents.defaults.imageModel` with no fallbacks. Chat, embedding, and other provider
-settings stay intact. Before you run it:
+Setup adds an image route in `tools.media.models` and sets local vision as
+`agents.defaults.imageModel` with no fallbacks. Chat and embedding settings stay
+intact. Before you run it:
 
-- Give existing media entries explicit `capabilities`, so setup can keep audio/video
-  routes while it replaces image routes.
-- Configure external servers and managed direct-model commands as managed routers.
-- Lower router arguments for image tokens, context, or parallelism that exceed the
-  recipes' budgets, or move them into the individual model sections.
+- Give existing media entries explicit `capabilities`, so setup keeps audio and
+  video routes when it replaces image routes.
+- If you customized the managed server's arguments, it must use router mode, and
+  image-token, context, or parallel settings must fit the budgets above.
 
 To select the OCR route from the CLI:
 
@@ -381,9 +364,9 @@ processing does not change the main chat provider.
 
 Choose **Existing llama-server** when another terminal, container, service manager,
 or machine owns the process. Setup looks for a server at `http://127.0.0.1:9931`,
-the llama.cpp default since `b11521`; older native builds default to port 8080.
-The official Docker image listens on port 8080 inside the container: publish
-`-p 127.0.0.1:9931:8080`, or enter `localhost:8080` if you already publish host port 8080.
+the llama.cpp default since `b11521`. Older builds and the official Docker image
+listen on port 8080: enter `localhost:8080`, or publish the container with
+`-p 127.0.0.1:9931:8080`.
 
 <Steps>
   <Step title="Start llama-server">
@@ -412,29 +395,19 @@ The official Docker image listens on port 8080 inside the container: publish
   </Step>
 </Steps>
 
-OpenClaw reads `/health`, `/models` (or `/v1/models`), and `/props`. Discovery never
-loads, unloads, or downloads models. After you load a model yourself, refresh its
-context and tool facts:
+Listing models never loads, unloads, or downloads them. After you load a model
+yourself, refresh its context and tool facts:
 
 ```bash
 openclaw models list --provider llama-cpp --refresh
 ```
 
-Refresh does not change your explicit overrides. It reports authentication or
-availability errors; fix the server or credentials, then refresh again. Until a model
-is loaded, OpenClaw can assume 128,000 tokens and no tool support.
+Refresh keeps your explicit overrides. Until a model is loaded, OpenClaw can assume
+128,000 tokens and no tool support.
 
-Older setup versions may have saved `contextWindow: 128000`,
-`contextTokens: 128000`, and `compat.supportsTools: false` for unloaded models. If you
-did not set those yourself, remove the model row from
-`models.providers.llama-cpp.models`, load the model, then refresh. Rerunning setup
-alone keeps them.
-
-| Fact                              | Source                                                                          |
-| --------------------------------- | ------------------------------------------------------------------------------- |
-| Native capacity (`contextWindow`) | `context_length` or `meta.n_ctx_train`, then `context_window` or `context_size` |
-| Serving limit (`contextTokens`)   | `/props` or `meta.n_ctx`                                                        |
-| Total parameters                  | `meta.n_params` or `parameterCount`                                             |
+If a loaded model still shows those values and you did not set them, remove its row
+from `models.providers.llama-cpp.models`, then refresh. Rerunning setup alone keeps
+them.
 
 Thinking levels appear only when the server reports effort support. Without it, a
 template that supports `enable_thinking` offers `off` (the default) and `low` (on).
@@ -448,8 +421,7 @@ endpoint. `false` disables private-network trust for both.
 
 Existing endpoints support no auth, API keys, SecretRefs, auth profiles, and explicit
 authorization headers. An explicit `Authorization` header wins over a discovered API
-key unless setup receives a new key. Endpoint URLs with a username or password are
-rejected. For initial setup:
+key. Endpoint URLs with a username or password are rejected. For initial setup:
 
 ```bash
 export LLAMA_SERVER_API_KEY="<API_KEY>"
@@ -489,9 +461,6 @@ Guided setup is recommended because it verifies discovery. The minimal manual sh
 }
 ```
 
-`merge` mode saves the connection and your overrides. `replace` mode also saves
-discovered rows.
-
 A custom provider ID can also point at llama-server. Declare the `llamacpp`
 tool-schema profile explicitly; see
 [custom provider capability declarations](/gateway/config-tools#custom-provider-capability-declarations).
@@ -517,17 +486,14 @@ embedding model explicitly:
 ```
 
 After you change the embedding model, run `openclaw memory status --index`. Memory
-search, including keyword search, pauses until the index is rebuilt. Indexes built by
-older versions without EmbeddingGemma task prefixes rebuild once on their own, and
-usable keyword search stays available during that rebuild.
+search, including keyword search, pauses until the index is rebuilt.
 
 ### Upgrading local embeddings
 
-Fresh managed setup selects EmbeddingGemma 2 Q8_0 (768 dimensions, text only). During
-an update, Doctor pins an existing setup that never named a model to EmbeddingGemma
-300M, so its index keeps working. Explicit and per-agent model choices are kept. If
-you upgrade a package or source install directly, run `openclaw doctor --fix` before
-restarting.
+Fresh managed setup selects EmbeddingGemma 2 Q8_0 (768 dimensions, text only). An
+existing setup that never named a model stays on EmbeddingGemma 300M, so its index
+keeps working. If you upgrade a package or source install directly, run
+`openclaw doctor --fix` before restarting.
 
 Set `memory.search.local.modelPath` explicitly in these cases:
 
@@ -576,7 +542,6 @@ need upstream metadata after a restart.
 
 - **Managed setup:** run `openclaw doctor` and `openclaw memory status --deep`.
 - **Server health:** check `/health`, `/models`, and `/props`. HTTP 503 means loading.
-  A missing `/metrics` is harmless.
 - **No tools:** use a tool-capable Jinja template (`/props`:
   `chat_template_caps.supports_tool_calls: true`).
 - **Windows:** managed builds require the Microsoft Visual C++ 2015-2022

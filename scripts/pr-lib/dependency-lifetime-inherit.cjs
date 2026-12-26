@@ -1,10 +1,10 @@
 const childProcess = require("node:child_process");
-const { fstatSync, lstatSync, realpathSync } = require("node:fs");
+const { closeSync, fstatSync, lstatSync, realpathSync } = require("node:fs");
 const { syncBuiltinESMExports } = require("node:module");
 const { resolve } = require("node:path");
 const { promisify } = require("node:util");
 
-const lifetime = process.env.OPENCLAW_PR_LIFETIME_FILE;
+let lifetime = process.env.OPENCLAW_PR_LIFETIME_FILE;
 const ancestorKey = "OPENCLAW_PR_LIFETIME_ANCESTORS";
 const ancestors = JSON.parse(process.env[ancestorKey] || "[]");
 const validate = (path, fd) => {
@@ -32,6 +32,15 @@ for (const { path, fd } of ancestors) {
 if (lifetime) {
   validate(lifetime, 7);
 }
+exports.release = (path) => {
+  if (lifetime !== path || path !== resolve(__dirname, "../../lifetime")) {
+    throw new Error("PR dependency lifetime changed");
+  }
+  validate(path, 7);
+  closeSync(7);
+  lifetime = undefined;
+  delete process.env.OPENCLAW_PR_LIFETIME_FILE;
+};
 if (lifetime || ancestors.length) {
   const preload = `--require ${JSON.stringify(__filename)}`;
   const nodeOptions = (value = "") =>

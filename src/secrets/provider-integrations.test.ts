@@ -250,7 +250,10 @@ describe("secret provider integration presets", () => {
     },
   );
 
-  it("resolves a node-based plugin preset with plugin trusted dirs", async () => {
+  it.each([false, true])("runs a trusted disk resolver (standalone: %s)", async (standalone) => {
+    if (standalone) {
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+    }
     const rootDir = makeTempDir();
     const resolverPath = path.join(rootDir, "bin", "resolve.mjs");
     makeSecureDir(path.dirname(resolverPath));
@@ -262,6 +265,7 @@ describe("secret provider integration presets", () => {
         "process.stdin.on('data', (chunk) => { input += chunk; });",
         "process.stdin.on('end', () => {",
         "  const request = JSON.parse(input);",
+        `  if (process.env.BUN_BE_BUN !== ${standalone ? "'1'" : "undefined"}) process.exit(2);`,
         "  const values = Object.fromEntries(request.ids.map((id) => [id, `value:${id}`]));",
         "  process.stdout.write(JSON.stringify({ protocolVersion: 1, values }));",
         "});",

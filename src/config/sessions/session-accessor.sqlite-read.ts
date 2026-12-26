@@ -63,6 +63,7 @@ import {
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
+  transcriptPredicateSql,
 } from "./transcript-payload.js";
 
 export {
@@ -70,10 +71,6 @@ export {
   readTranscriptIdentityByEventId,
 } from "./session-accessor.sqlite-projection-read.js";
 export { readTranscriptEventAtSeqInTransaction };
-export {
-  createTranscriptIdentityReader,
-  readTranscriptIdentityByEventId,
-} from "./session-accessor.sqlite-transcript-metadata-read.js";
 
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;
@@ -233,17 +230,38 @@ function readTranscriptEventsFromDatabase<T>(
       database.db,
       prepareTranscriptEventReadQuery(database, sessionId, options)
         .select([
-          options.projection === "reset-boundary"
+          options.projection
             ? transcriptEventResetNavigationSql(database.db).as("event_json")
             : transcriptEventJsonSql(database.db).as("event_json"),
         ])
+        .$if(options.projection === "reset-tail", (query) =>
+          query.select((eb) =>
+            eb
+              .selectFrom("session_transcript_active_events as active")
+              .select("active.active_position")
+              .whereRef("active.session_id", "=", "transcript_events.session_id")
+              .whereRef("active.event_seq", "=", "transcript_events.seq")
+              .where("active.context_eligible", "=", 1)
+              .as("context_position"),
+          ),
+        )
         .$if(options.projection === "reset-boundary", (query) =>
           query.select(selectResetPlacementFactsSql(database, sessionId).as("placement_json")),
         )
         .orderBy("seq", "asc"),
     );
     const events = (function* () {
+      let previousPosition: number | null = null;
       for (const row of rows) {
+        if (options.projection === "reset-tail") {
+          const position = row.context_position ?? null;
+          const inOrder = previousPosition === null || position === previousPosition + 1;
+          previousPosition = position;
+          if (position === null || !inOrder) {
+            yield null;
+            continue;
+          }
+        }
         const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
         yield facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
         isPendingBackgroundResultMessage(facts?.message)
@@ -456,10 +474,12 @@ export function findTranscriptEventInDatabase(
     malformed = "skip",
     diagnostics,
     afterSeq,
+    eventType,
   }: {
     malformed?: "skip" | "throw";
     diagnostics?: SessionTranscriptMatchDiagnostics;
     afterSeq?: number;
+    eventType?: string;
   } = {},
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
@@ -474,6 +494,14 @@ export function findTranscriptEventInDatabase(
       .select((eb) => eb("navigation_json", "is not", null).as("projected"));
     if (afterSeq !== undefined) {
       query = query.where("seq", ">", afterSeq);
+    }
+    if (eventType) {
+      query = query.where((eb) =>
+        eb.or([
+          eb(transcriptPredicateSql(database.db, "navigation_last_type"), "=", eventType),
+          eb(transcriptPredicateSql(database.db, "navigation_valid"), "=", 0),
+        ]),
+      );
     }
     for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
       if (diagnostics) {

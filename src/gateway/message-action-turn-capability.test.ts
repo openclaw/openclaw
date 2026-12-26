@@ -46,6 +46,22 @@ describe("message action turn capability", () => {
     expect(beforeAttempt).toHaveBeenCalledOnce();
   });
 
+  it("stops a revoked lookup without marking a delivery attempt", async () => {
+    const beforeAttempt = vi.fn(async () => {});
+    const lookup = issue({
+      deliveryAttempt: {
+        prepare: async () => {
+          revokeCapability(lookup.token);
+        },
+        assertCurrent: () => {},
+        beforeAttempt,
+      },
+    });
+    const restriction = resolveAuthorization(lookup)?.deliveryAttempt;
+    await expect(restriction?.prepare?.()).rejects.toThrow("turn capability is no longer active");
+    expect(beforeAttempt).not.toHaveBeenCalled();
+  });
+
   it("keeps dashboard permission private and rejects a retained grant after revocation", () => {
     const assertSourceCurrent = vi.fn();
     const lookup = issue({ assertDashboardReadCurrent: assertSourceCurrent });

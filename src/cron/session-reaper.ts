@@ -1,4 +1,6 @@
 import path from "node:path";
+import { stopSessionExecProcesses } from "../agents/bash-process-control.js";
+import { listAutomationRunScopeKeys } from "../agents/bash-process-observation.js";
 import {
   buildPendingGeneratedMediaSessionKeySet,
   hasPendingGeneratedMediaTaskForSessionKey,
@@ -108,6 +110,10 @@ export async function removeCronJobBaseSession(params: {
     sessionKey: `cron:${params.jobId}`,
   });
   const context = captureOpenClawStateWorkerContext();
+  await stopSessionExecProcesses(
+    [`${sessionKey}:trigger`, ...listAutomationRunScopeKeys(sessionKey)],
+    () => assertSubagentReadContext(context),
+  );
   const read = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
     storePath: params.sessionStorePath,

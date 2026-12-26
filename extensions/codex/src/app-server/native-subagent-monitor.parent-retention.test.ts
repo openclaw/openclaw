@@ -117,7 +117,10 @@ it("keeps an interrupted assignment resumable without pinning its restored paren
   await retainCodexAppServerLiveThread(client.client, binding.threadId);
   const continued = await registerParent(monitor, binding.threadId, "agent:main:main");
   await client.notify(turnStartedNotification("continued-turn"));
-  await expect(releaseForResume()).rejects.toThrow("claimed by active work; stop it first");
+  await expect(releaseForResume()).rejects.toMatchObject({
+    code: "NATIVE_THREAD_BUSY",
+    message: expect.stringContaining("claimed by active work; stop it first"),
+  });
   await client.notify(
     childTurnCompletedNotification({ turnId: "continued-turn", status: "interrupted" }),
   );
@@ -144,7 +147,10 @@ it("permits parent cold resume once every child is terminal, while preserving un
   await client.notify(
     nativeCompletionNotification({ agentPath: "child-a", result: "first result" }),
   );
-  await expect(releaseForResume()).rejects.toThrow("claimed by active work; stop it first");
+  await expect(releaseForResume()).rejects.toMatchObject({
+    code: "NATIVE_THREAD_BUSY",
+    message: expect.stringContaining("claimed by active work; stop it first"),
+  });
   expect(client.request.mock.calls.some(([method]) => method === "thread/unsubscribe")).toBe(false);
   await vi.advanceTimersByTimeAsync(600_000);
   expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();

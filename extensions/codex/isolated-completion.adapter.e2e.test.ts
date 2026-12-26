@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { createIsolatedCompletionBoundaryFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveNodeRuntimeExecutable } from "openclaw/plugin-sdk/process-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import { createCodexAppServerAgentHarness } from "./harness.js";
@@ -11,7 +12,12 @@ import { testCodexAppServerBindingStore } from "./src/app-server/session-binding
 import { CODEX_APP_SERVER_VERSION } from "./src/app-server/version.js";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 beforeAll(async () => {
   await Promise.all([
     import("./src/app-server/isolated-completion.js"),

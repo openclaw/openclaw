@@ -3,14 +3,11 @@ summary: "Gateway service, pairing, security, workspace status, auth, health, an
 title: "Gateway, service, and security checks"
 read_when:
   - Doctor reports a gateway service, supervisor, pairing, or auth problem
-  - You are changing gateway service migrations or runtime diagnostics
 ---
 
-Checks 8-17 cover gateway service migrations, device pairing, security warnings, workspace status, gateway auth and health, and supervisors.
+**Gateways owned by OpenClaw.app.** Update and restart the app to update or restart its Gateway. When that Gateway is offline, `openclaw doctor --fix` can still repair config and state for the same account.
 
-**App-owned installs.** When a valid `openclaw-install-owner.json` marker is at the package root, Doctor leaves the package, service, and startup to that app and prints its update hint. Update OpenClaw.app to update its Gateway. When that Gateway is offline, standalone `openclaw doctor --fix` can still repair the same account's config and state; restart the Gateway through the app.
-
-**Slow startup after a repair.** If the service is running but not listening yet, Doctor completes with a warning and exit code 0. Check `openclaw gateway status` in a minute. A stopped or failed service still reports a restoration failure.
+**Slow startup after a repair.** If the service is running but not listening yet, Doctor warns and exits with code 0. Check `openclaw gateway status` after a minute.
 
 ## Checks 8-17
 
@@ -18,9 +15,9 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
   <Accordion title="8. Gateway service migrations and cleanup hints">
     Run `openclaw doctor` interactively to review legacy and extra gateway services (launchd/systemd/schtasks). Doctor names the services it can stop and remove; press Enter or choose **No** to keep them. `--fix` skips this cleanup. Use `openclaw gateway install` when the intended service is missing.
 
-    - Cleanup covers only your own services and recognized legacy OpenClaw launchers. Profile-named OpenClaw services are not flagged as extra. Review Windows services, unrecognized Linux units, and system-wide services manually.
-    - If Doctor reports incomplete inspection or skipped cleanup, restore access to the reported path and rerun it. If stopping or disabling a Linux service fails, its unit file is kept.
-    - Custom systemd settings and `X-` metadata are reported and left unchanged. Unknown keys, or keys in the wrong section, produce a warning.
+    - Cleanup covers only your own services and recognized legacy OpenClaw launchers. Review Windows services, unrecognized Linux units, and system-wide services manually.
+    - If Doctor reports incomplete inspection or skipped cleanup, restore access to the reported path and rerun it.
+    - Custom systemd settings and `X-` metadata are reported and left unchanged.
     - An older system Gateway under another account blocks schema migration when it uses, or might use, the same database. Restore inspection access or run Doctor as the service account.
     - On Linux, Doctor does not install a user service when a system-level OpenClaw service exists. Inspect with `openclaw gateway status --deep` or `openclaw doctor --deep`, then remove the duplicate, or set `OPENCLAW_SERVICE_REPAIR_POLICY=external` when a system supervisor owns the Gateway.
 
@@ -38,8 +35,6 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
     | Device identity no longer matches the approved record | `openclaw devices remove <deviceId>`, then approve again |
     | Retired `identity/device-auth.json` | Stop the Gateway and run `openclaw doctor --fix` |
     | Retired `devices/*.json` and `nodes/*.json` | Stop the Gateway and run `openclaw doctor --fix`. Existing SQLite records take precedence, and the originals are archived. |
-
-    Node-hosting checks run only when your config requests node execution, a browser node target, node commands, or remote pairing.
 
   </Accordion>
   <Accordion title="9. Security warnings">
@@ -64,9 +59,9 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
 
   </Accordion>
   <Accordion title="11b. Bootstrap file size">
-    Doctor compares `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`, and `MEMORY.md` with the configured character budget. This includes files with those names from the bundled `bootstrap-extra-files` hook. Root `BOOTSTRAP.md` is excluded after setup completes.
+    Doctor compares `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`, and `MEMORY.md` with the configured character budget.
 
-    It reports raw and injected sizes, the truncation cause (`max/file` or `max/total`), and files dropped completely. A truncated file reaches the model as start and end excerpts, with a policy digest for `AGENTS.md` when available. Raise `agents.defaults.bootstrapMaxChars` or `agents.defaults.bootstrapTotalMaxChars`, or shorten the file. `USER.md` has a fixed 4,000-character cap; compact it instead. See [User model](/concepts/user-model).
+    It reports files that are cut or dropped, and whether the per-file (`max/file`) or total (`max/total`) limit caused it. Raise `agents.defaults.bootstrapMaxChars` or `agents.defaults.bootstrapTotalMaxChars`, or shorten the file. `USER.md` has a fixed 4,000-character cap; compact it instead. See [User model](/concepts/user-model).
 
   </Accordion>
   <Accordion title="11c. Shell completion">
@@ -78,7 +73,7 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
   <Accordion title="11e. Project clone shape">
     Doctor checks project clones that OpenClaw created (`source: "cloned"`) for shallow history. Agent workspaces and manually registered checkouts are not checked.
 
-    With `--fix` and access to `origin`, Doctor runs `git fetch --unshallow --filter=blob:none origin` with a 30-minute timeout per clone. Busy clones are skipped; retry later. If `origin` is itself shallow, Doctor reports incomplete history. This does not reclaim space; for clones with at least 1,000 packs, Doctor suggests a separate repack.
+    With `--fix` and access to `origin`, Doctor runs `git fetch --unshallow --filter=blob:none origin` with a 30-minute timeout per clone. Busy clones are skipped; retry later. If `origin` is itself shallow, Doctor reports incomplete history.
 
     For a read-only report:
 
@@ -86,23 +81,20 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
     openclaw doctor --lint --only core/doctor/project-clone-shape --json
     ```
 
-    The check also runs in ordinary Doctor and `--lint --all`, but not in the default lint profile.
-
   </Accordion>
   <Accordion title="12. Gateway auth checks (local token)">
     - If token mode has no token, Doctor offers to generate one.
     - If `gateway.auth.token` is an unavailable SecretRef, Doctor warns and does not overwrite it with plaintext.
-    - `openclaw doctor --generate-gateway-token` reports when a healthy SecretRef makes generation unnecessary.
-    - If a store-backed token resolves to a redaction placeholder, `--fix` or `--generate-gateway-token` backs up the database and regenerates the entry, then prints restart and re-pair guidance. Replace other external secrets at their source.
+    - If the stored token is only a redaction placeholder, `--fix` or `--generate-gateway-token` creates a new one. Restart the Gateway and re-pair clients as printed.
 
   </Accordion>
   <Accordion title="12b. Read-only SecretRef-aware repairs">
-    Some repairs use configured credentials, such as resolving Telegram `@username` entries in `allowFrom` and `groupAllowFrom`. If a SecretRef credential is unavailable in the current shell, Doctor reports it as configured but unavailable and skips that lookup.
+    Some repairs need a channel credential, such as resolving Telegram `@username` entries in `allowFrom` and `groupAllowFrom`. If a SecretRef credential is unavailable in the current shell, Doctor reports it as configured but unavailable and skips that lookup.
   </Accordion>
   <Accordion title="13. Gateway health check + restart">
-    Guided Doctor checks health and can offer to recover a local Gateway. A failed remote check never triggers local recovery, even when the remote URL is a loopback SSH tunnel; recover the Gateway on its own host.
+    Guided Doctor checks health and can offer to recover a local Gateway. If a remote Gateway fails the check, recover it on its own host.
 
-    Doctor resumes the matching service it stopped. After a successful standalone `openclaw doctor --fix`, it also starts an already-stopped managed Gateway that targets the current installation. During an update, the updater handles restarts.
+    After a successful `openclaw doctor --fix`, Doctor starts the managed Gateway for this installation, even if it was stopped before.
 
   </Accordion>
   <Accordion title="13b. Memory search readiness">
@@ -123,10 +115,10 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
 
     | Command | Effect on the service |
     | --- | --- |
-    | `openclaw doctor` | Asks before rewriting. Declining maintenance continues with read-only checks and changes nothing. |
+    | `openclaw doctor` | Asks before rewriting. If you decline, it only runs read-only checks. |
     | `openclaw doctor --force` | Allows aggressive repair choices, but still asks. |
-    | `openclaw doctor --yes` | Accepts default non-service repairs and enters maintenance. |
-    | `openclaw doctor --fix` (alias `--repair`) | Applies recommended repairs without prompts. Stops the matching managed Gateway, repairs, and restarts it once, even when nothing changed. Reconciles [eligible installation drift](/cli/doctor/recovery#gateway-service-recovery). Adding `--force` follows the same rules. |
+    | `openclaw doctor --yes` | Accepts the default repairs, but does not rewrite the service. |
+    | `openclaw doctor --fix` (alias `--repair`) | Applies recommended repairs without prompts. Restarts the managed Gateway once, even when nothing changed. See [Gateway and service recovery](/cli/doctor/recovery#gateway-service-recovery). |
     | `openclaw gateway install --force` | Replaces the launcher and managed environment. Run it from the intended installation. |
 
     **What Doctor never does**
@@ -134,11 +126,11 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
     - Rewrite operator-owned systemd drop-ins or unrecognized custom settings.
     - Repair a service from an older OpenClaw binary when a newer version last wrote the config. See [Gateway troubleshooting](/gateway/troubleshooting#split-brain-installs-and-newer-config-guard).
     - Adopt native services for custom state directories, or stop a Gateway that is its own parent process.
-    - Write resolved SecretRef tokens into service metadata. It also moves values that older installs embedded inline back to their runtime source.
+    - Write resolved SecretRef tokens into service metadata.
 
     **Externally managed Gateways**
 
-    `OPENCLAW_SERVICE_REPAIR_POLICY=external` disables all service changes, while health reporting and non-service repairs still run. Have the deployment owner stop the Gateway, run Doctor as the account that owns the state, then restart through that owner. See [Existing system LaunchDaemons](/gateway#existing-system-launchdaemons).
+    `OPENCLAW_SERVICE_REPAIR_POLICY=external` disables all service changes. Have the deployment owner stop the Gateway, run Doctor as the account that owns the state, then restart through that owner. See [Existing system LaunchDaemons](/gateway#existing-system-launchdaemons).
 
     **When repair is refused or blocked**
 
@@ -157,9 +149,8 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
     **Ports, tokens, and environment**
 
     - Doctor updates a service command that still pins an old `--port` after `gateway.port` changes.
-    - If only the environment or old service holds the token, Doctor asks before saving it as a protected store entry and writing its SecretRef to `gateway.auth.token`. The default is No, and non-interactive runs skip it. If the config write then fails, keep the store entry, fix the failure, and rerun Doctor.
-    - Linux token checks read both `Environment=` and `EnvironmentFile=`. `OPENCLAW_SERVICE_MANAGED_ENV_KEYS` lists values that OpenClaw regenerates; it does not preserve your own values. Reinstall keeps existing safe PATH entries.
-    - Before a Linux maintenance stop, Doctor refreshes outdated unit settings so that `TimeoutStopSec` covers shutdown (currently 330 seconds).
+    - If only the environment or old service holds the token, Doctor asks before saving it as a protected store entry and writing its SecretRef to `gateway.auth.token`. The default is No.
+    - `OPENCLAW_SERVICE_MANAGED_ENV_KEYS` lists the service variables that OpenClaw regenerates. Do not add your own values to it.
 
   </Accordion>
   <Accordion title="16. Gateway runtime + port diagnostics">
@@ -181,3 +172,9 @@ Checks 8-17 cover gateway service migrations, device pairing, security warnings,
 
   </Accordion>
 </AccordionGroup>
+
+## Related
+
+- [Doctor](/gateway/doctor)
+- [Run doctor](/gateway/doctor/running)
+- [Gateway troubleshooting](/gateway/troubleshooting)
