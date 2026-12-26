@@ -394,6 +394,13 @@ describe("searchMemoryWiki", () => {
     expect((await search("Silverpine ready"))[0]?.snippet).toContain("ready for Silverpine");
   });
 
+  it("counts decomposed characters against the original preview length", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const line = `alpha cafe\u0301 ${"x".repeat(684)} beta ${"x".repeat(710)} alpha and beta`;
+    await writeNote("entities/status.md", "Report", line);
+    expect((await search("alpha beta"))[0]?.snippet).toContain("alpha and beta");
+  });
+
   it("shows both terms when a repeat falls outside a centered preview", async () => {
     const { search, writeNote } = await createQueryVault();
     const pair = `alpha ${"x".repeat(400)} beta`;

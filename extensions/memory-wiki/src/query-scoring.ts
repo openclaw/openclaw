@@ -134,29 +134,60 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
-  const exact = phrase && phrase.length <= limit ? text.indexOf(phrase) : -1;
-  if (exact >= 0) {
-    return { first: exact, end: exact + phrase.length };
+function snippetOffsets(text: string, normalized: string) {
+  const starts = new Uint32Array(normalized.length);
+  const ends = new Uint32Array(normalized.length);
+  let offset = 0;
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  for (const { index, segment } of segmenter.segment(text)) {
+    const next = offset + segment.toLowerCase().normalize("NFC").length;
+    starts.fill(index, offset, next);
+    ends.fill(index + segment.length, offset, next);
+    offset = next;
   }
-  let hits = tokens
-    .filter((term) => term.length <= limit)
-    .map((term) => ({ term, index: text.indexOf(term) }))
-    .filter((hit) => hit.index >= 0);
+  return { starts, ends };
+}
+
+function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
+  const lower = text.toLowerCase();
+  const normalized = lower.normalize("NFC");
+  const offsets =
+    lower.length !== text.length || lower !== normalized
+      ? snippetOffsets(text, normalized)
+      : undefined;
+  function findHit(term: string, from: number, minStart = 0) {
+    if (!term || (!offsets && term.length > limit)) {
+      return undefined;
+    }
+    let index = normalized.indexOf(term, from);
+    while (index >= 0) {
+      const first = offsets?.starts[index] ?? index;
+      const end = offsets?.ends[index + term.length - 1] ?? index + term.length;
+      if (first >= minStart && end - first <= limit) {
+        return { term, index, first, end };
+      }
+      index = normalized.indexOf(term, index + 1);
+    }
+    return undefined;
+  }
+  const exact = findHit(phrase, 0);
+  if (exact) {
+    return exact;
+  }
+  let hits = tokens.map((term) => findHit(term, 0)).filter((hit) => hit !== undefined);
   let best = { first: 0, end: 0 };
   let bestCount = 0;
   while (hits.length > bestCount) {
-    const first = hits.reduce((start, hit) => Math.min(start, hit.index), text.length);
+    const first = hits.reduce((start, hit) => Math.min(start, hit.first), text.length);
     let end = first;
     let count = 0;
     let next = text.length;
     for (const hit of hits) {
-      const hitEnd = hit.index + hit.term.length;
-      if (hitEnd <= first + limit) {
-        end = Math.max(end, hitEnd);
+      if (hit.end <= first + limit) {
+        end = Math.max(end, hit.end);
         count++;
       } else {
-        next = Math.min(next, hitEnd - limit);
+        next = Math.min(next, hit.end - limit);
       }
     }
     if (count > bestCount) {
@@ -166,12 +197,11 @@ function findSnippetRange(text: string, phrase: string, tokens: string[], limit:
     if (count === hits.length) {
       break;
     }
-    hits = hits.filter((hit) => {
-      if (hit.index < next) {
-        hit.index = text.indexOf(hit.term, next);
-      }
-      return hit.index >= 0;
-    });
+    hits = hits
+      .map((hit) =>
+        hit.first < next ? findHit(hit.term, offsets ? hit.index + 1 : next, next) : hit,
+      )
+      .filter((hit) => hit !== undefined);
   }
   return best;
 }
@@ -181,25 +211,7 @@ function boundWikiSnippet(text: string, queryLower: string, queryTokens: string[
   if (text.length <= limit) {
     return text;
   }
-  const lower = text.toLowerCase();
-  const normalized = lower.normalize("NFC");
-  let { first, end } = findSnippetRange(normalized, queryLower, queryTokens, limit);
-  if (end && (lower.length !== text.length || lower !== normalized)) {
-    const matchStart = first;
-    let offset = 0;
-    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    for (const { index, segment } of segmenter.segment(text)) {
-      const next = offset + segment.toLowerCase().normalize("NFC").length;
-      if (offset <= matchStart && matchStart < next) {
-        first = index;
-      }
-      if (next >= end) {
-        end = index + segment.length;
-        break;
-      }
-      offset = next;
-    }
-  }
+  const { first, end } = findSnippetRange(text, queryLower, queryTokens, limit);
   if (end > limit) {
     const padding = Math.max(0, Math.floor((limit - (end - first)) / 2));
     const start = Math.min(end + padding, text.length) - limit;
