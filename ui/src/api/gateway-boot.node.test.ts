@@ -335,6 +335,37 @@ it.each(["inline", "inline with approvals", "retry succeeds", "both replies lost
   },
 );
 
+it("retries rejected cleanup when the pane leaves before the boot reply expires", async () => {
+  const connection = await handshake();
+  const { socket } = connection;
+  const first = await acceptHello(connection);
+  expect(boot.adopt(options)).toBe(boot.client);
+  const { sessions } = makeChatHost({ client: boot.client, sessionKey: key });
+  const expired = sessions
+    .subscribeMessages(key, { initialHistory })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(0);
+  sessions.dispose();
+  for (let i = 0; i < 9; i++) {
+    await vi.advanceTimersByTimeAsync(5_000);
+    socket.emitMessage({ type: "event", event: "tick" });
+  }
+  expect(await expired).toMatchObject({ code: "CLIENT_TIMEOUT" });
+  const cleanup = JSON.parse(socket.sent.at(-1)!);
+  expect(cleanup).toMatchObject({
+    method: "sessions.messages.unsubscribe",
+    params: { subscriptionId: first.params.subscriptionId },
+  });
+  socket.emitMessage(
+    gatewayErrorFrame(cleanup.id, { code: "UNAVAILABLE", message: "busy", retryable: true }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  const retry = JSON.parse(socket.sent.at(-1)!);
+  expect(retry.id).not.toBe(cleanup.id);
+  expect(retry).toMatchObject({ method: cleanup.method, params: cleanup.params });
+  socket.emitMessage(gatewaySuccessFrame(retry.id, {}));
+});
+
 it("prepares authorized approval replay on the same observer before the pane attaches", async () => {
   const connection = await handshake();
   const { socket } = connection;

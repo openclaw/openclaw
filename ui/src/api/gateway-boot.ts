@@ -17,6 +17,12 @@ const MAX_BOOT_WAIT_MS = 10_000;
 export const CONTROL_UI_HISTORY_TIMEOUT_MS = 45_000;
 const boots = new WeakMap<GatewayBrowserClient, EarlyGateway>();
 
+type PendingHistory = {
+  request: Promise<GatewaySessionMessageSubscription>;
+  sentAt?: number;
+  retainFailedCleanup?: GatewaySessionMessageSubscriptionOptions["retainFailedCleanup"];
+};
+
 export class EarlyGateway {
   readonly client: GatewayBrowserClient;
   private owner: GatewayBrowserClientOptions | undefined;
@@ -26,8 +32,7 @@ export class EarlyGateway {
   private bytes = 0;
   private active = true;
   private draining?: Promise<void>;
-  private subscription: Promise<GatewaySessionMessageSubscription> | undefined;
-  private historySentAt?: number;
+  private subscription?: PendingHistory;
   private subscriptionRuntime:
     | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
     | undefined;
@@ -122,7 +127,7 @@ export class EarlyGateway {
     ) {
       return;
     }
-    this.subscription = import("../lib/sessions/session-message-subscriptions.runtime.ts")
+    const request = import("../lib/sessions/session-message-subscriptions.runtime.ts")
       .then((runtime) => {
         if (
           !this.active ||
@@ -142,9 +147,11 @@ export class EarlyGateway {
             opening: {
               timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS,
               onSent: () => {
-                this.historySentAt ??= monotonicNow();
+                pending.sentAt ??= monotonicNow();
               },
             },
+            retainFailedCleanup: (retry) =>
+              pending.retainFailedCleanup?.(retry) ?? (() => undefined),
             includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
           });
       })
@@ -154,7 +161,9 @@ export class EarlyGateway {
         }
         return subscription;
       });
-    void this.subscription.catch(() => undefined);
+    const pending: PendingHistory = { request };
+    this.subscription = pending;
+    void request.catch(() => undefined);
   }
 
   private retain(value: unknown): boolean {
@@ -219,15 +228,16 @@ export class EarlyGateway {
       if (!pending) {
         return null;
       }
+      pending.retainFailedCleanup = options.retainFailedCleanup;
       const historyMatches =
         JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
       if (this.owner) {
         this.draining = this.deliverEvents();
       }
       let deadline: number | undefined;
-      const subscription = await pending.finally(() => {
-        if (this.historySentAt !== undefined) {
-          deadline = adoptHistory?.(this.historySentAt);
+      const subscription = await pending.request.finally(() => {
+        if (pending.sentAt !== undefined) {
+          deadline = adoptHistory?.(pending.sentAt);
         }
       });
       const runtime = this.subscriptionRuntime;
@@ -311,7 +321,6 @@ export class EarlyGateway {
   private clearBuffer() {
     this.events = [];
     this.bytes = 0;
-    this.historySentAt = undefined;
     this.subscription = undefined;
     this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
   }
