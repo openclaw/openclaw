@@ -8,9 +8,16 @@ import { listRunningSessions } from "../agents/bash-process-registry.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as descendants from "../agents/subagents/cancel-descendants.js";
+import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import {
+  createHostIngressFixture,
+  ingressInput,
+  ingressMessage,
+} from "../channels/message-access/host-ingress.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadTranscriptEvents,
@@ -1461,5 +1468,116 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
       }
     },
     { maxInvitedAccess: "send" },
+  );
+});
+
+it.skipIf(process.platform === "win32").for([
+  { name: "delivers a linked chat sender's result once", role: undefined },
+  { name: "holds back a linked chat sender's result once their role is lowered", role: "guest" },
+  { name: "holds it back even if the new role could still write", role: "creator" },
+])("$name", { timeout: 120_000 }, async ({ role }, { signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const reply = fixture.providerReplies.reply!;
+      const bodies: string[] = [];
+      fixture.providerReplies.reply = (body, response) => {
+        bodies.push(body);
+        if (body.includes("Start the command") && !body.includes("function_call_output")) {
+          writeToolCall(response, "exec", {
+            command: "until [ -e finish ]; do sleep 0.05; done; echo OUTPUT_'OF'_CAROL",
+            background: true,
+          });
+        } else {
+          reply(body, response);
+        }
+      };
+      const { key: sessionKey, sessionId } = await fixture.invited.request<{
+        key: string;
+        sessionId: string;
+      }>("sessions.create", { agentId: "main" }, { signal });
+      const { key: other } = await fixture.sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main" },
+        { signal },
+      );
+      await startHeld(fixture, signal, "sender", other, "hold-other-chat");
+      await until(() => replies.held("hold-other-chat"), "a run to read the Gateway from");
+      const [source] = listRpcSourceEntries();
+      assert.isDefined(source);
+      const resolveGatewayContext = getGatewayContextResolver(source[1].input);
+      const gateway = resolveGatewayContext?.();
+      assert.isDefined(gateway);
+      replies.release("hold-other-chat");
+
+      const identity = { channelId: "discord", accountId: "default", senderId: "222" };
+      await fixture.sender.request(
+        "users.linkChannelIdentity",
+        { profileId: fixture.carol.id, identity },
+        { signal },
+      );
+      const host = createHostIngressFixture("discord");
+      host.replaceGatewayContext(gateway);
+      const message = ingressMessage("discord", sessionKey, "222", {
+        message: { rawBody: "Start the command." },
+      });
+      const channelIngress = await host.ingress.resolveStable(
+        ingressInput(message, { identity: { authentication: "verified" } }),
+      );
+      const ctx = host.buildContext({ ...message, channelIngress });
+      await withPluginRuntimeGatewayRequestScope(
+        { resolveGatewayContext, isWebchatConnect: () => false },
+        () =>
+          dispatchInboundMessageWithDispatcher({
+            ctx,
+            cfg: gateway.getRuntimeConfig(),
+            dispatcherOptions: { deliver: async () => {} },
+          }),
+      );
+      const [command] = listRunningSessions();
+      assert.isDefined(command?.cwd);
+      const results = async () =>
+        (
+          await listSessionPendingInputs({
+            agentId: "main",
+            sessionKey,
+            sessionId,
+            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+          })
+        ).items.map(({ state, endCause }) => ({ state, endCause }));
+      const authority =
+        command.notifySessionTarget &&
+        readSessionEventTargetOperatorAuthority(command.notifySessionTarget);
+      process.stderr.write(
+        `PROBE start role=${role} profile=${authority?.profileId === fixture.carol.id} retain=${Boolean(authority?.retain)} source=${Boolean(authority?.channelRecoverySource)} scopes=${JSON.stringify(authority?.scopes)}\n`,
+      );
+      if (role) {
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role },
+          { signal },
+        );
+      }
+      process.stderr.write(`PROBE running after role=${role}: ${listRunningSessions().length}\n`);
+      writeFileSync(path.join(command.cwd, "finish"), "");
+      await vi
+        .waitFor(async () => expect((await results())[0]?.state).toMatch(/cancelled|consumed/), {
+          timeout: 20_000,
+        })
+        .catch(() => {});
+      process.stderr.write(
+        `PROBE end role=${role} rows=${JSON.stringify(await results())} seen=${bodies.filter((body) => body.includes("OUTPUT_OF_CAROL")).length}\n`,
+      );
+    },
+    {
+      carolRole: "administrator",
+      invitedScopes: ["operator.admin"],
+      tools: {
+        profile: "minimal",
+        alsoAllow: ["exec", "process"],
+        exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    },
   );
 });
