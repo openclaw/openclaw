@@ -576,7 +576,7 @@ function* readSessionTranscriptSearch(
     if (filtered) {
       hits = [];
       const groups = new Map<number, OtherFork[]>();
-      const forks = new Map<Hit, OtherFork[]>();
+      const forks = new WeakMap<Hit, OtherFork[]>();
       let batch: Candidate[] = [];
       let batchSize = limit + 1;
       const pastEnd = (row: Candidate) => {
@@ -627,6 +627,9 @@ function* readSessionTranscriptSearch(
         }
         batchSize = limit + 1;
         const distinct = visible.filter((row) => {
+          if (!shared) {
+            return true;
+          }
           const group = groups.get(row.fts_rowid);
           if (!group) {
             groups.set(row.fts_rowid, []);
@@ -642,7 +645,10 @@ function* readSessionTranscriptSearch(
           if (!hit) {
             continue;
           }
-          forks.set(hit, groups.get(row.fts_rowid)!);
+          const group = groups.get(row.fts_rowid);
+          if (group) {
+            forks.set(hit, group);
+          }
           if (recent) {
             hits.push(hit);
             if (hits.length > limit) {
@@ -656,6 +662,14 @@ function* readSessionTranscriptSearch(
           hits.splice(position < 0 ? hits.length : position, 0, hit);
           if (hits.length > limit + 1) {
             hits.pop();
+          }
+        }
+        // One message's forks arrive together, so only the last one can continue in the next batch.
+        const kept = new Set(hits.map((hit) => forks.get(hit)));
+        const last = visible.at(-1)?.fts_rowid;
+        for (const [id, group] of groups) {
+          if (id !== last && !kept.has(group)) {
+            groups.delete(id);
           }
         }
       }
