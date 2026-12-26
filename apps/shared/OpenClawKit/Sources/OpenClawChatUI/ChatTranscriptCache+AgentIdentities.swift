@@ -31,7 +31,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     nonisolated func loadCancellableAgentIdentities() async -> [OpenClawChatCachedAgentIdentity] {
         do {
             return try await self.databases.cacheQueue.read { [gatewayID] db in
-                try Self.readAgentIdentities(in: db, gatewayID: gatewayID)
+                try Self.readAgentIdentities(in: db, gatewayID: gatewayID, beforeRow: Task.checkCancellation)
             }
         } catch is CancellationError {
             return []
@@ -43,7 +43,8 @@ extension OpenClawChatSQLiteTranscriptCache {
 
     private static func readAgentIdentities(
         in db: Database,
-        gatewayID: String) throws -> [OpenClawChatCachedAgentIdentity]
+        gatewayID: String,
+        beforeRow: () throws -> Void = {}) throws -> [OpenClawChatCachedAgentIdentity]
     {
         try Row.fetchAll(
             db,
@@ -52,6 +53,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             FROM cached_agent_identities WHERE gateway_id = ? ORDER BY position
             """,
             arguments: [gatewayID]).compactMap { row in
+            try beforeRow()
             let agentID: String = row["agent_id"]
             let json: String = row["payload_json"]
             guard let payload = try? JSONDecoder().decode(AgentIdentityPayload.self, from: Data(json.utf8))

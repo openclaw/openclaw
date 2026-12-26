@@ -137,8 +137,8 @@ struct ChatLaunchRestoreTests {
                 rowid AS position, '' AS payload_json, NULL AS avatar
             FROM endless WHERE rowid < 0;
             """)
-            db.trace { event in
-                if "\(event)".contains("FROM \(table)") { start.yield() }
+            db.trace { @Sendable event in
+                if case let .statement(statement) = event, statement.sql.contains("FROM \(table)") { start.yield() }
             }
         }
         let snapshot = Task.detached {
