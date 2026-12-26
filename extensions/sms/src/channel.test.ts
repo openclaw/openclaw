@@ -373,36 +373,6 @@ describe("smsPlugin outbound", () => {
     expect(sendSmsViaTwilio).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { name: "a passing failure", failures: 1, retryable: true, prepares: 2, picture: true },
-    { name: "a lasting failure", failures: 3, retryable: true, prepares: 3, picture: false },
-    { name: "a refusal", failures: 1, retryable: false, prepares: 1, picture: false },
-  ])("always sends the text of a reply after $name", async (scenario) => {
-    vi.useFakeTimers();
-    const error = new PlatformMessageNotDispatchedError("media failed", {
-      cause: new Error("media failed"),
-      retryable: scenario.retryable,
-    });
-    for (let index = 0; index < scenario.failures; index += 1) {
-      hostedMediaMocks.prepare.mockRejectedValueOnce(error);
-    }
-    const onFailed = vi.fn();
-    const ctx = { ...mediaContext(), deps: { smsReplyMediaFailed: onFailed } };
-    const prepared = smsPlugin.message?.send?.lifecycle?.beforeSendAttempt?.(ctx);
-    await vi.runAllTimersAsync();
-    await prepared;
-    const result = await smsPlugin.message?.send?.media?.(ctx);
-
-    expect(hostedMediaMocks.prepare).toHaveBeenCalledTimes(scenario.prepares);
-    expect(onFailed.mock.calls).toEqual(scenario.picture ? [] : [[error]]);
-    expect(result?.receipt.parts.map((part) => part.kind)).toEqual([
-      scenario.picture ? "media" : "text",
-    ]);
-    expect(sendSmsViaTwilio).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ to: TO, text: expect.stringContaining("caption") }),
-    );
-  });
-
   it.each([false, true])(
     "retains staged MMS media after dispatch (partial: %s)",
     async (partial) => {

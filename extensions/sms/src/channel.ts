@@ -12,15 +12,11 @@ import {
 import {
   createAccountStatusSink,
   defineChannelMessageAdapter,
-  resolveOutboundSendDep,
-  type OutboundSendDeps,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { createConditionalWarningCollector } from "openclaw/plugin-sdk/channel-policy";
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
 import { createEmptyChannelDirectoryAdapter } from "openclaw/plugin-sdk/directory-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { appendReplyMediaFailures } from "openclaw/plugin-sdk/reply-payload";
-import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
@@ -49,7 +45,6 @@ import {
   prepareSmsMediaAttempt,
   sendPreparedSmsMediaAttempt,
   sendSmsTextChunks,
-  SMS_REPLY_MEDIA_FAILED_DEP,
   toSmsPlainText,
   type PreparedSmsMediaAttempt,
 } from "./send.js";
@@ -215,7 +210,6 @@ type SmsAttachmentContext = {
   accountId?: string | null;
   to: string;
   text: string;
-  deps?: OutboundSendDeps;
   mediaUrl: string;
   mediaAccess?: Parameters<typeof prepareSmsMediaAttempt>[0]["mediaAccess"];
   mediaLocalRoots?: readonly string[];
@@ -229,8 +223,7 @@ type SmsAttachmentContext = {
 type PreparedSmsAttachmentAttempt = {
   account: ResolvedSmsAccount;
   to: string;
-  /** Absent when the attachment of a reply failed, which then goes out as text. */
-  attempt?: PreparedSmsMediaAttempt;
+  attempt: PreparedSmsMediaAttempt;
   platformDispatchStarted: boolean;
 };
 
@@ -238,7 +231,7 @@ const preparedSmsAttachmentAttempts = new WeakMap<object, Promise<PreparedSmsAtt
 
 function resolveSmsAttachmentAttemptToken(
   attemptToken: unknown,
-): Required<Pick<PreparedSmsAttachmentAttempt, "attempt" | "platformDispatchStarted">> | undefined {
+): Pick<PreparedSmsAttachmentAttempt, "attempt" | "platformDispatchStarted"> | undefined {
   if (
     !isRecord(attemptToken) ||
     typeof attemptToken.platformDispatchStarted !== "boolean" ||
@@ -247,9 +240,7 @@ function resolveSmsAttachmentAttemptToken(
   ) {
     return undefined;
   }
-  return attemptToken as Required<
-    Pick<PreparedSmsAttachmentAttempt, "attempt" | "platformDispatchStarted">
-  >;
+  return attemptToken as Pick<PreparedSmsAttachmentAttempt, "attempt" | "platformDispatchStarted">;
 }
 
 async function prepareSmsAttachmentAttempt(
@@ -260,31 +251,13 @@ async function prepareSmsAttachmentAttempt(
   if (!looksLikeSmsPhoneNumber(to)) {
     throw new Error(`Invalid SMS target: ${ctx.to}`);
   }
-  const prepare = () =>
-    prepareSmsMediaAttempt({
-      account,
-      text: ctx.text,
-      mediaUrl: ctx.mediaUrl,
-      mediaAccess: ctx.mediaAccess,
-      mediaLocalRoots: ctx.mediaLocalRoots,
-      mediaReadFile: ctx.mediaReadFile,
-    });
-  const onReplyMediaFailed = resolveOutboundSendDep<(error: unknown) => void>(
-    ctx.deps,
-    SMS_REPLY_MEDIA_FAILED_DEP,
-  );
-  if (!onReplyMediaFailed) {
-    return { account, to, attempt: await prepare(), platformDispatchStarted: false };
-  }
-  // Retry here, not through the queue: a queued retry would hold back the text for minutes.
-  const attempt = await retryAsync(prepare, {
-    attempts: 3,
-    minDelayMs: 1_000,
-    maxDelayMs: 4_000,
-    shouldRetry: (error) => error instanceof PlatformMessageNotDispatchedError && error.retryable,
-  }).catch((error: unknown) => {
-    onReplyMediaFailed(error);
-    return undefined;
+  const attempt = await prepareSmsMediaAttempt({
+    account,
+    text: ctx.text,
+    mediaUrl: ctx.mediaUrl,
+    mediaAccess: ctx.mediaAccess,
+    mediaLocalRoots: ctx.mediaLocalRoots,
+    mediaReadFile: ctx.mediaReadFile,
   });
   return { account, to, attempt, platformDispatchStarted: false };
 }
@@ -308,17 +281,8 @@ async function sendPreparedSmsAttachment(ctx: SmsAttachmentContext) {
     throw new Error("SMS message lifecycle did not prepare the MMS attachment.");
   }
   const prepared = await preparation;
-  const { attempt } = prepared;
-  if (!attempt) {
-    const failure = { code: "delivery-failed", kind: "document", label: "Attachment" } as const;
-    return await sendSmsText({
-      ...ctx,
-      text: appendReplyMediaFailures(ctx.text, [failure]) ?? "",
-    });
-  }
   const results = await sendPreparedSmsMediaAttempt({
     ...prepared,
-    attempt,
     onPlatformSendDispatch: async () => {
       await ctx.onPlatformSendDispatch?.();
       prepared.platformDispatchStarted = true;

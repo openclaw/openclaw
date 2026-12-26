@@ -21,8 +21,6 @@ import { sendSmsViaTwilio, TWILIO_MESSAGE_BODY_MAX_LENGTH } from "./twilio.js";
 import type { ResolvedSmsAccount, SmsSendResult } from "./types.js";
 
 const SMS_ASSISTANT_TRANSCRIPT_ROLE_PREFIX = "[assistant-authored transcript] ";
-/** Set only by replies to an inbound text; other senders get the failure as an error. */
-export const SMS_REPLY_MEDIA_FAILED_DEP = "smsReplyMediaFailed";
 type SmsMessageKind = "text" | "media";
 type SmsDeliveryProgressResult = ChannelMessageSendResult & {
   channel: "sms";
@@ -220,13 +218,9 @@ export async function prepareSmsMediaAttempt(params: {
   });
   const [caption, ...remainingChunks] = chunks;
   let hostedMedia: Pick<PreparedSmsMediaAttempt, "hostedMediaUrl" | "cleanupHostedMedia">;
-  // Once credentials are current and until the MMS checks pass, a failure is final unless it is a
-  // passing network fault: sending the same attachment again cannot succeed.
-  let refusable = false;
   try {
     const { prepareHostedSmsMedia } = await import("./media.js");
     assertSmsCredentialOwnerAvailable(params.account);
-    refusable = true;
     const prepared = await prepareHostedSmsMedia({
       account: params.account,
       mediaUrl: params.mediaUrl,
@@ -234,9 +228,6 @@ export async function prepareSmsMediaAttempt(params: {
       mediaLocalRoots: params.mediaLocalRoots,
       mediaReadFile: params.mediaReadFile,
       captionByteLength: Buffer.byteLength(caption ?? "", "utf8"),
-      onAccepted: () => {
-        refusable = false;
-      },
     });
     hostedMedia = {
       hostedMediaUrl: prepared.url,
@@ -246,10 +237,9 @@ export async function prepareSmsMediaAttempt(params: {
     if (error instanceof PlatformMessageNotDispatchedError) {
       throw error;
     }
-    const refused = refusable && !(await import("./media.js")).isRetryableSmsMediaError(error);
     throw new PlatformMessageNotDispatchedError(
       `SMS media preparation failed before Twilio dispatch: ${formatErrorMessage(error)}`,
-      { cause: error, retryable: !refused },
+      { cause: error, retryable: !(await import("./media.js")).resolveSmsMediaRefusal(error) },
     );
   }
   return {

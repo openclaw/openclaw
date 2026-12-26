@@ -10,10 +10,16 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { appendReplyMediaFailures, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import {
+  appendReplyMediaFailures,
+  type ReplyMediaFailure,
+  type ReplyPayload,
+} from "openclaw/plugin-sdk/reply-payload";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSmsAccount } from "./accounts.js";
@@ -115,7 +121,7 @@ describe("SMS configured media limits", () => {
     );
   });
 
-  it("marks a refused attachment as final and a full media store as worth a retry", async () => {
+  it("marks a refused attachment as final and a passing failure as worth a retry", async () => {
     const account = accountFor({});
     const missing = path.join(state.stateDir, "gone.pdf");
     for (const refused of [
@@ -132,6 +138,18 @@ describe("SMS configured media limits", () => {
     ]) {
       await expect(refused()).rejects.toMatchObject({ retryable: false });
     }
+
+    await expect(
+      prepareSmsMediaAttempt({
+        account,
+        text: "caption",
+        mediaUrl: missing,
+        mediaLocalRoots: [state.stateDir],
+        mediaReadFile: async () => {
+          throw Object.assign(new Error("i/o error"), { code: "EIO" });
+        },
+      }),
+    ).rejects.toMatchObject({ retryable: true });
 
     for (let index = 0; index < 64; index += 1) {
       await prepare(account);
@@ -179,11 +197,10 @@ describe("SMS configured media limits", () => {
   });
 });
 
-describe("SMS replies with a refused attachment", () => {
+describe("SMS replies with attachments", () => {
   const from = "+15555550101";
-  const note = appendReplyMediaFailures(undefined, [
-    { code: "delivery-failed", kind: "document", label: "Attachment" },
-  ]);
+  const note = (code: ReplyMediaFailure["code"]) =>
+    appendReplyMediaFailures(undefined, [{ code, kind: "document", label: "Attachment" }]);
   const cfg = {
     channels: { sms: { ...baseAccount, dmPolicy: "allowlist" as const, allowFrom: [from] } },
   };
@@ -217,7 +234,7 @@ describe("SMS replies with a refused attachment", () => {
     await state.cleanup();
   });
 
-  async function deliverReply(payload: ReplyPayload) {
+  async function deliverReply(kind: "block" | "final", payload: ReplyPayload) {
     const { channel } = createPluginRuntimeMock();
     const run = vi.fn();
     const ctxPayload = { SessionKey: "agent:main:sms" };
@@ -243,47 +260,122 @@ describe("SMS replies with a refused attachment", () => {
     });
     const { adapter } = expectDefined(run.mock.calls[0]?.[0], "SMS inbound run parameters");
     const { delivery } = await adapter.resolveTurn(adapter.ingest(msg));
-    return await deliverInboundReplyWithMessageSendContext({
-      cfg,
-      channel: "sms",
-      agentId: "main",
-      ctxPayload: ctxPayload as never,
-      payload: delivery.preparePayload(payload),
-      info: { kind: "final" },
-      ...delivery.durable(),
-    });
+    const prepared = delivery.preparePayload({ ...payload, replyToId: MESSAGE_SID });
+    const route = kind === "final" && delivery.durable(prepared);
+    if (route) {
+      const result = await deliverInboundReplyWithMessageSendContext({
+        cfg,
+        channel: "sms",
+        agentId: "main",
+        ctxPayload: ctxPayload as never,
+        payload: prepared,
+        info: { kind },
+        ...route,
+      });
+      if (result.status === "failed") {
+        delivery.onError(result.error);
+        await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+        return result;
+      }
+    } else {
+      expect(await delivery.deliver(prepared, { kind })).toEqual({ visibleReplySent: true });
+    }
+    await delivery.onDelivered(prepared, { kind }, { visibleReplySent: true });
+    return prepared;
   }
 
-  it.each([
-    { order: ["tooBig"] as const, expected: [[`Here it is\n${note}`, 0]] },
-    {
-      order: ["tooBig", "fits"] as const,
-      expected: [
-        [`Here it is\n${note}`, 0],
-        [undefined, 1],
-      ],
-    },
-    {
-      order: ["fits", "tooBig"] as const,
-      expected: [
-        ["Here it is", 1],
-        [note, 0],
-      ],
-    },
-  ])("sends the text once and every attachment that fits: $order", async ({ order, expected }) => {
-    const result = await deliverReply({
-      text: "Here it is",
-      mediaUrls: order.map((name) => files[name]),
-      replyToId: MESSAGE_SID,
+  const sent = () =>
+    sendSmsViaTwilio.mock.calls.map(([call]) => [call.text, call.mediaUrls?.length ?? 0]);
+  const text = "Here it is";
+
+  it.each(["final", "block"] as const)("sends a %s as its text, then its picture", async (kind) => {
+    const payload = await deliverReply(kind, {
+      text,
+      mediaUrl: files.fits,
+      attachments: [{ name: "fits.pdf" }],
+      audioAsVoice: true,
     });
 
-    expect(result).toMatchObject({ status: "handled_visible" });
-    expect(
-      sendSmsViaTwilio.mock.calls.map(([call]) => [call.text, call.mediaUrls?.length ?? 0]),
-    ).toEqual(expected);
-    expect(warn).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/sent without its attachment: .*500,000 byte limit/),
+    // Core resends an interrupted text only when it carries nothing but text.
+    expect(Object.entries(payload).filter(([, value]) => value !== undefined)).toEqual([
+      ["text", text],
+    ]);
+    expect(sent()).toEqual([
+      [text, 0],
+      [undefined, 1],
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["final", "block"] as const)(
+    "sends the rest of a %s when an attachment is refused",
+    async (kind) => {
+      await deliverReply(kind, { text, mediaUrls: [files.tooBig, files.fits] });
+      await deliverReply(kind, { mediaUrl: files.tooBig });
+
+      expect(sent()).toEqual([
+        [text, 0],
+        [undefined, 1],
+        [note("file-too-large"), 0],
+        [note("file-too-large"), 0],
+      ]);
+      expect(warn.mock.calls).toEqual([
+        ["SMS reply attachment not confirmed: file-too-large"],
+        ["SMS reply attachment not confirmed: file-too-large"],
+      ]);
+    },
+  );
+
+  it("queues an attachment-only block once while Twilio is offline", async () => {
+    sendSmsViaTwilio.mockRejectedValueOnce(
+      new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") }),
     );
+    // Reports a visible reply, so core does not send the same attachment again as a final.
+    await deliverReply("block", { mediaUrl: files.fits });
+
+    expect(sent()).toEqual([[undefined, 1]]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "SMS reply attachment not confirmed: left to the delivery queue",
+    );
+  });
+
+  it("keeps the text when Twilio refuses the MMS", async () => {
+    const send = expectDefined(sendSmsViaTwilio.getMockImplementation(), "Twilio send");
+    sendSmsViaTwilio.mockImplementation(async (params) => {
+      const result = await send(params);
+      if (params.mediaUrls) {
+        throw Object.assign(new Error("MMS is not supported"), { status: 400 });
+      }
+      return result;
+    });
+    await deliverReply("final", { text, mediaUrl: files.fits });
+
+    expect(sent()).toEqual([
+      [text, 0],
+      [undefined, 1],
+      [note("delivery-failed"), 0],
+    ]);
+  });
+
+  it("keeps the text queued when Twilio is offline, whatever happens to its attachment", async () => {
+    sendSmsViaTwilio.mockRejectedValueOnce(
+      new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") }),
+    );
+    const result = await deliverReply("final", { text, mediaUrl: files.tooBig });
+    expect(result).toMatchObject({ status: "failed", retainedForRecovery: true });
+
+    await drainPendingDeliveries({
+      drainKey: "sms-test",
+      logLabel: "SMS test",
+      cfg,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      selectEntry: () => ({ match: true, bypassBackoff: true }),
+    });
+    expect(sent()).toEqual([
+      [text, 0],
+      [note("file-too-large"), 0],
+      [text, 0],
+    ]);
   });
 
   it("reports the refusal to a direct sender", async () => {
