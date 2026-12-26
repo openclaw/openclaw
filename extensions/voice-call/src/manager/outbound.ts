@@ -159,6 +159,7 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(opts.resultTarget ? { requesterContinuation: { status: "pending" } } : {}),
       ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
       ...(opts.senderIsOwner === false ||
       (placingCall && readCallOwnerCeiling(placingCall) === false)

@@ -797,10 +797,15 @@ describe("session event target custody", () => {
   }) => {
     const guest = createTestOperatorAuthority({ profileId: "guest", scopes: ["operator.write"] });
     const invocation = new AbortController();
-    const capture = (operatorRunAuthority?: typeof guest, system = false) =>
+    const capture = (
+      operatorRunAuthority?: typeof guest,
+      system = false,
+      directHttpInvocation?: true,
+    ) =>
       runWithOperatorToolGatewayAuthority(
         {
           operatorRoleActor: system ? { kind: "system" } : { kind: "operator", profileId: "guest" },
+          directHttpInvocation,
           sessionEventToolsAllow: { mode: "exact", allow: ["read"] },
           scopes: guest.scopes,
           signal: invocation.signal,
@@ -814,6 +819,7 @@ describe("session event target custody", () => {
       );
     await expect(capture()).rejects.toThrow(GatewayOperatorAccessUnavailableError);
     await expect(capture(undefined, true)).rejects.toThrow(GatewayOperatorAccessUnavailableError);
+    await expect(capture(guest, true, true)).rejects.toThrow("not HTTP");
     const target = await capture(guest);
     expect(target.toolsAllow).toEqual({ mode: "exact", allow: ["read"] });
     invocation.abort();

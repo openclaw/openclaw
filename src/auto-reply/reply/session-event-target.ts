@@ -372,6 +372,11 @@ export async function captureSessionEventTargetForHost(
     const direct =
       options.pinnedSessionId && inheritOperator ? readOperatorToolGatewayAuthority() : undefined;
     if (direct) {
+      if (direct.directHttpInvocation) {
+        throw new Error(
+          "Pinned session results require an agent turn or authenticated Gateway WebSocket, not HTTP tools.invoke.",
+        );
+      }
       direct.signal.throwIfAborted();
       direct.assertCurrent?.();
       capturedDirect = await captureAmbientGatewayOperatorAuthority({

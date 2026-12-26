@@ -174,7 +174,10 @@ export class CallManager {
     }
   };
 
-  persistDeliveryStatus(snapshot: CallRecord): Promise<void> {
+  persistDeliveryStatus(
+    snapshot: CallRecord,
+    key: "callReport" | "liveTranscriptDelivery" | "requesterContinuation",
+  ): Promise<void> {
     const work = this.mutationQueue.enqueue("state", async () => {
       const current =
         this.activeCalls.get(snapshot.callId) ??
@@ -183,12 +186,7 @@ export class CallManager {
         throw new Error("Call delivery record is unavailable");
       }
       const next = copyCallRecord(current);
-      next.metadata = { ...next.metadata };
-      for (const key of ["callReport", "liveTranscriptDelivery"]) {
-        if (snapshot.metadata?.[key] !== undefined) {
-          next.metadata[key] = snapshot.metadata[key];
-        }
-      }
+      next.metadata = { ...next.metadata, [key]: snapshot.metadata?.[key] };
       await persistCallRecord(this.storePath, next, this.stateRuntime);
       if (this.activeCalls.get(snapshot.callId) === current) {
         Object.assign(current, next);
@@ -246,7 +244,11 @@ export class CallManager {
 
     for (const call of persisted.interruptedDeliveries) {
       const metadata = { ...call.metadata };
-      for (const key of ["callReport", "liveTranscriptDelivery"] as const) {
+      for (const key of [
+        "callReport",
+        "liveTranscriptDelivery",
+        "requesterContinuation",
+      ] as const) {
         const status = metadata[key];
         if (
           status !== null &&

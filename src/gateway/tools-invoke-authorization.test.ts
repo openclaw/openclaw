@@ -115,6 +115,9 @@ it.each(["HTTP", "WebSocket"])(
         return { blocked: false as const, params };
       });
       runtime.execute.mockImplementationOnce(async () => {
+        expect(readOperatorToolGatewayAuthority()?.directHttpInvocation).toBe(
+          transport === "HTTP" ? true : undefined,
+        );
         expect(readOperatorToolGatewayAuthority()?.sessionEventToolsAllow).toMatchObject({
           mode: "exact",
           allow: expect.arrayContaining(["session_status"]),

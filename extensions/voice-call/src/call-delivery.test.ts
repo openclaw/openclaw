@@ -122,20 +122,38 @@ describe("requester call delivery", () => {
     await delivery.stop();
   }
 
-  it.each(["hangup-user", "no-answer"] as const)(
-    "returns one internal result for %s without reports or a channel send",
-    async (reason) => {
+  it.each([
+    ["hangup-user", "completed"],
+    ["no-answer", "completed"],
+    ["no-answer", "failed"],
+  ] as const)(
+    "returns one internal result for %s with %s continuation and no channel send",
+    async (reason, status) => {
       const { manager } = await createManagerHarness({ agentId: "owner" });
       const runtime = createPluginRuntimeMock();
       const config = normalizeVoiceCallConfig({ reports: { enabled: false } });
       const messages: CallDeliveryMessage[] = [];
       const delivery = createDelivery(manager, config, messages, undefined, runtime);
+      if (status === "failed") {
+        vi.mocked(runtime.system.enqueueSessionEvent).mockReturnValueOnce({
+          id: "refused",
+          cancel: () => false,
+          accepted: Promise.resolve({ ok: false, error: "private error" }),
+          settled: Promise.resolve({
+            status: "failed",
+            executionStarted: false,
+            delivered: false,
+            error: "private error",
+          }),
+        });
+      }
       const resultTarget = await runtime.system.captureSessionEventTarget("owner", requester);
       const { callId } = await manager.initiateCall("+15550000001", undefined, {
         requesterSessionKey: requester,
         resultTarget,
       });
       const call = expectDefined(manager.getCall(callId), "outbound call");
+      expect(call.metadata?.requesterContinuation).toMatchObject({ status: "pending" });
       if (reason === "hangup-user") {
         await speech(manager, call, "user", "x".repeat(9000), "long");
         manager.beforeCallEnd = (ending) =>
@@ -153,6 +171,8 @@ describe("requester call delivery", () => {
       await delivery.observe(call);
       await delivery.stop();
       expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();
+      const saved = await manager.getCallFromMemoryOrStore(callId);
+      expect(saved?.metadata?.requesterContinuation).toEqual({ status, at: expect.any(Number) });
       const [text, options] = expectDefined(
         vi.mocked(runtime.system.enqueueSessionEvent).mock.calls[0],
         "result event",

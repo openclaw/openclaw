@@ -332,6 +332,28 @@ it.each(["single", "list"])("returns redacted %s call status", async (mode) => {
   expect(calls).toEqual([redactedStatus]);
 });
 
+it("shows a safe failed follow-up only to the requesting session", async () => {
+  const sessionKey = "agent:main:main";
+  const call = completedCall();
+  call.metadata = {
+    requesterSessionKey: sessionKey,
+    requesterContinuation: { status: "failed", error: "private error" },
+  };
+  runtimeStub.manager.getCallFromMemoryOrStore = vi.fn(async () => call);
+  const status = async (key: string) =>
+    (
+      await (
+        await activeTool({ sessionKey: key })
+      ).execute("status", { action: "get_status", callId: call.callId })
+    ).details;
+  const own = await status(sessionKey);
+  expect(own.call).toMatchObject({
+    continuation: { status: "failed", nextStep: expect.stringContaining("fresh follow-up") },
+  });
+  expect(JSON.stringify(own)).not.toContain("private error");
+  expect((await status("agent:main:other")).call).not.toHaveProperty("continuation");
+});
+
 it.each(["gateway", "tool"])("sends DTMF through the %s adapter", async (adapter) => {
   const params = { callId: "call-1", digits: "ww123#" };
   if (adapter === "gateway") {

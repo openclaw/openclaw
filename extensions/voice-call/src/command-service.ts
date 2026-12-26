@@ -5,9 +5,34 @@ import { TerminalStates, type CallRecord, type OutboundCallOptions } from "./typ
 
 export class VoiceCallCommandInputError extends Error {}
 
-function toVoiceCallStatus(call: CallRecord) {
+function requesterContinuation(call: CallRecord, sessionKey?: string) {
+  const state = call.metadata?.requesterContinuation;
+  if (
+    !sessionKey ||
+    call.metadata?.requesterSessionKey !== sessionKey ||
+    !state ||
+    typeof state !== "object" ||
+    !("status" in state)
+  ) {
+    return undefined;
+  }
+  if (state.status === "failed") {
+    return {
+      status: "failed",
+      nextStep:
+        "The follow-up did not complete. Check the call outcome and request a fresh follow-up; do not redial automatically.",
+    };
+  }
+  return state.status === "completed" || state.status === "pending"
+    ? { status: state.status }
+    : undefined;
+}
+
+function toVoiceCallStatus(call: CallRecord, requesterSessionKey?: string) {
+  const continuation = requesterContinuation(call, requesterSessionKey);
   return {
     callId: call.callId,
+    ...(continuation ? { continuation } : {}),
     ...(call.providerCallId !== undefined ? { providerCallId: call.providerCallId } : {}),
     provider: call.provider,
     direction: call.direction,
@@ -208,13 +233,18 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       return { success: true };
     },
 
-    async status(callId?: string) {
+    async status(callId?: string, requesterSessionKey?: string) {
       const rt = await ensureRuntime();
       if (!callId) {
-        return { found: true, calls: rt.manager.getActiveCalls().map(toVoiceCallStatus) };
+        return {
+          found: true,
+          calls: rt.manager.getActiveCalls().map((call) => toVoiceCallStatus(call)),
+        };
       }
       const call = await rt.manager.getCallFromMemoryOrStore(callId);
-      return call ? { found: true, call: toVoiceCallStatus(call) } : { found: false };
+      return call
+        ? { found: true, call: toVoiceCallStatus(call, requesterSessionKey) }
+        : { found: false };
     },
   };
 }

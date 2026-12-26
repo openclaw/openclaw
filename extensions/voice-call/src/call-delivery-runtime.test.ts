@@ -435,6 +435,7 @@ describe("call delivery runtime", () => {
       endedAt: Date.now(),
       metadata: {
         requesterSessionKey: "agent:owner:telegram:direct:42",
+        requesterContinuation: { status: "pending", at: 1 },
         callReport: { status: "pending", at: 1 },
         liveTranscriptDelivery: { status: "pending", at: 1 },
       },
@@ -494,6 +495,7 @@ describe("call delivery runtime", () => {
       manager.getCallFromMemoryOrStore(String(pendingCall.callId)),
     ).resolves.toMatchObject({
       metadata: {
+        requesterContinuation: { status: "failed", error: "interrupted by restart" },
         callReport: { status: "failed", error: "interrupted by restart" },
         liveTranscriptDelivery: { status: "failed", error: "interrupted by restart" },
       },

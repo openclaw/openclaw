@@ -605,6 +605,7 @@ async function invokeGatewayToolWithSignal(
         authenticatedUserProfile,
         operatorRoleActor: params.operatorRoleActor,
         scopes: client.connect.scopes ?? [],
+        ...(params.toolCallIdPrefix === "http" ? { directHttpInvocation: true as const } : {}),
         sessionEventToolsAllow: exactToolGrant(
           tools.filter(isAgentToolExecutionAvailable).flatMap(toolPolicyNames),
         ),

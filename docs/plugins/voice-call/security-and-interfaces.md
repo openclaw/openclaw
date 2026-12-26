@@ -97,7 +97,12 @@ tail of the finalized transcript, even if reports are off. Speech can be incompl
 and does not authorize new actions. The result and agent reply stay in the
 requesting session's transcript, not in a direct channel post.
 This option is off by default and does not change call reports. It does not follow
-session resets or survive a Voice Call service restart.
+session resets or survive a Voice Call service restart. Direct HTTP tool requests
+cannot opt in. Use an agent turn or authenticated Gateway WebSocket instead.
+
+In the requesting session, `get_status` shows `call.continuation.status` as
+`pending`, `completed`, or `failed`. A failed follow-up does not mean the call
+failed. Check the outcome before asking for another action.
 
 See [Per-call briefs and errands](/plugins/voice-call/realtime-and-streaming#per-call-briefs-and-errands)
 for `brief` and `steer_call`.

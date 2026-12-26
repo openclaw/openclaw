@@ -87,6 +87,7 @@ export type ResolvedInProcessGatewayDispatch = {
 
 export type OperatorToolGatewayAuthority = {
   sessionEventToolsAllow?: import("../shared/tool-grant.js").ExactToolGrant;
+  directHttpInvocation?: true;
   authenticatedUserProfile?: NonNullable<
     NonNullable<GatewayRequestOptions["client"]>["authenticatedUserProfile"]
   >;

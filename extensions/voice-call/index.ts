@@ -558,7 +558,7 @@ export default definePluginEntry({
                   if (!callId) {
                     throw new VoiceCallCommandInputError("callId required");
                   }
-                  return json(await commands.status(callId));
+                  return json(await commands.status(callId, requesterSessionKey));
                 }
                 default:
                   throw new VoiceCallCommandInputError(

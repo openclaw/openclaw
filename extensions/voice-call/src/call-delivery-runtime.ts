@@ -263,13 +263,14 @@ export function createCallDeliveryRuntime(params: {
       throw new Error("Voice Call delivery stopped");
     }
   };
-  const saveStatus = async (call: CallRecord, key: string, value: Record<string, unknown>) => {
+  type DeliveryKey = Parameters<CallManager["persistDeliveryStatus"]>[1];
+  const saveStatus = async (call: CallRecord, key: DeliveryKey, value: Record<string, unknown>) => {
     call.metadata = { ...call.metadata, [key]: value };
-    await params.manager.persistDeliveryStatus(call);
+    await params.manager.persistDeliveryStatus(call, key);
   };
   const recordFailure = async (
     call: CallRecord,
-    key: string,
+    key: DeliveryKey,
     error: unknown,
     extra?: Record<string, unknown>,
   ) => {
@@ -383,20 +384,22 @@ export function createCallDeliveryRuntime(params: {
       ...(tail.length < transcript.length ? ["Earlier speech omitted."] : []),
       tail ? wrapExternalContent(tail, { source: "unknown" }) : "No final speech recorded.",
     ].join("\n");
-    const receipt = params.runtime.system.enqueueSessionEvent(text, {
-      agentId: call.agentId,
-      sessionKey,
-      expectedTarget,
-      idempotencyKey: `voice-call:${call.callId}:result`,
-      presentation: "internal",
-      abortSignal: abort.signal,
-    });
-    const outcome = await receipt.settled;
-    if (outcome.status !== "completed" && !abort.signal.aborted) {
-      const stage = outcome.executionStarted ? "execution" : "admission";
-      params.logger.warn(
-        `[voice-call] Requester continuation ${outcome.status} during ${stage} for ${call.callId}`,
-      );
+    let status = "failed";
+    try {
+      const receipt = params.runtime.system.enqueueSessionEvent(text, {
+        agentId: call.agentId,
+        sessionKey,
+        expectedTarget,
+        idempotencyKey: `voice-call:${call.callId}:result`,
+        presentation: "internal",
+        abortSignal: abort.signal,
+      });
+      const outcome = await receipt.settled;
+      if (outcome.status === "completed") {
+        status = "completed";
+      }
+    } finally {
+      await saveStatus(call, "requesterContinuation", { status, at: Date.now() });
     }
   };
 
