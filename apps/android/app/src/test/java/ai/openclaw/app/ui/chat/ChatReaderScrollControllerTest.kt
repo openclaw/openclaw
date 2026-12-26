@@ -246,7 +246,130 @@ class ChatReaderScrollControllerTest {
 
     val restored = createChatReaderStateSaver("session-new").restore(requireNotNull(saved))
 
-    assertNull(restored)
+    assertEquals(ChatReaderState(ownerSessionKey = "session-new"), restored)
+  }
+
+  @Test
+  fun savedPlaceFindsItsMessageInANewProcess() {
+    val before =
+      timeline(user("user-1"), assistant("before", text = "answer").copy(entryId = "entry"), user("user-2"))
+    val saver =
+      createChatReaderStateSaver(
+        "session",
+        itemVersion = before::itemVersion,
+        itemCanonicalVersion = before::itemCanonicalVersion,
+      )
+    val reading =
+      ChatReaderState(
+        ownerSessionKey = "session",
+        initialized = true,
+        readingItemKey = "message:before",
+        readingOffset = 40,
+      )
+    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val cached = timeline(user("user-1"), assistant("cached", text = "answer"), user("user-2"))
+    val loaded =
+      timeline(user("user-1"), assistant("loaded", text = "answer").copy(entryId = "entry"), user("user-2"))
+
+    assertEquals("message:cached", chatTimelineItemKey(cached.items[cached.readingIndex(restored)]))
+    assertEquals("message:loaded", chatTimelineItemKey(loaded.items[loaded.readingIndex(restored)]))
+    assertEquals(-1, timeline(user("user-2")).readingIndex(restored))
+  }
+
+  @Test
+  fun savedPlaceUsesCanonicalEntryIdAmongIdenticalReplies() {
+    val before =
+      timeline(
+        assistant("older", text = "Done").copy(entryId = "entry-old"),
+        assistant("newer", text = "Done").copy(entryId = "entry-new"),
+      )
+    val saver =
+      createChatReaderStateSaver(
+        "session",
+        itemVersion = before::itemVersion,
+        itemCanonicalVersion = before::itemCanonicalVersion,
+      )
+    val reading =
+      ChatReaderState(
+        ownerSessionKey = "session",
+        initialized = true,
+        readingItemKey = "message:older",
+        readingOffset = 40,
+      )
+    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val loaded =
+      timeline(
+        assistant("loaded-old", text = "Done").copy(entryId = "entry-old"),
+        assistant("loaded-new", text = "Done").copy(entryId = "entry-new"),
+      )
+    val cached = timeline(assistant("cached-old", text = "Done"), assistant("cached-new", text = "Done"))
+
+    assertEquals("message:loaded-old", chatTimelineItemKey(loaded.items[loaded.readingIndex(restored)]))
+    assertEquals(-1, cached.readingIndex(restored))
+  }
+
+  @Test
+  fun savedPlaceRejectsIdenticalReplyWithDifferentEntryIdWhenOriginalLeftWindow() {
+    val before =
+      timeline(
+        assistant("older", text = "Done").copy(entryId = "entry-old"),
+        assistant("newer", text = "Done").copy(entryId = "entry-new"),
+      )
+    val saver =
+      createChatReaderStateSaver(
+        "session",
+        itemVersion = before::itemVersion,
+        itemCanonicalVersion = before::itemCanonicalVersion,
+      )
+    val reading =
+      ChatReaderState(
+        ownerSessionKey = "session",
+        initialized = true,
+        readingItemKey = "message:older",
+        readingOffset = 40,
+      )
+    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val windowWithoutOriginal = timeline(assistant("loaded-new", text = "Done").copy(entryId = "entry-new"))
+    val cachedWithoutOriginal = timeline(assistant("cached-new", text = "Done"))
+
+    assertEquals(-1, windowWithoutOriginal.readingIndex(restored))
+    assertEquals(0, cachedWithoutOriginal.readingIndex(restored))
+  }
+
+  @Test
+  fun readingRestoreWaitsForLiveHistoryAfterCachedMiss() {
+    assertEquals(false, shouldAbandonReadingRestore(historyLoading = true, historyFromCache = false))
+    assertEquals(false, shouldAbandonReadingRestore(historyLoading = false, historyFromCache = true))
+    assertEquals(true, shouldAbandonReadingRestore(historyLoading = false, historyFromCache = false))
+  }
+
+  @Test
+  fun savedPlaceDoesNotMatchCacheProjectionWithDroppedInlineMedia() {
+    val liveContent =
+      listOf(
+        ChatMessageContent(type = "text", text = "answer"),
+        ChatMessageContent(type = "image", mimeType = "image/png", base64 = "aGVsbG8="),
+      )
+    val before = timeline(assistant("before", text = "answer").copy(entryId = "entry", content = liveContent))
+    val saver =
+      createChatReaderStateSaver(
+        "session",
+        itemVersion = before::itemVersion,
+        itemCanonicalVersion = before::itemCanonicalVersion,
+      )
+    val reading =
+      ChatReaderState(
+        ownerSessionKey = "session",
+        initialized = true,
+        readingItemKey = "message:before",
+        readingOffset = 40,
+      )
+    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val cached = timeline(assistant("cached", text = "answer"))
+    val loaded = timeline(assistant("loaded", text = "answer").copy(entryId = "entry", content = liveContent))
+
+    assertEquals(-1, cached.readingIndex(restored))
+    assertEquals("message:loaded", chatTimelineItemKey(loaded.items[loaded.readingIndex(restored)]))
   }
 
   @Test

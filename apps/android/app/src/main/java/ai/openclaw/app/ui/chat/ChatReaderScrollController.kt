@@ -48,44 +48,54 @@ internal data class ChatReaderState(
   val latestContentVersion: String? = null,
   val readingItemKey: String? = null,
   val readingOffset: Int = 0,
+  val readingItemVersion: String? = null,
+  val readingItemCanonicalVersion: String? = null,
 )
 
-internal fun createChatReaderStateSaver(expectedSessionKey: String? = null) =
-  listSaver<ChatReaderState, Any>(
-    save = { state ->
-      listOf(
-        state.ownerSessionKey != null,
-        state.ownerSessionKey.orEmpty(),
-        state.initialized,
-        state.followTarget?.name.orEmpty(),
-        state.hasNewerContent,
-        state.latestUserMessageId != null,
-        state.latestUserMessageId.orEmpty(),
-        state.latestUserMessageVersion != null,
-        state.latestUserMessageVersion.orEmpty(),
-        state.latestContentVersion != null,
-        state.latestContentVersion.orEmpty(),
-        state.readingItemKey.orEmpty(),
-        state.readingOffset,
+internal fun createChatReaderStateSaver(
+  expectedSessionKey: String? = null,
+  itemVersion: (String) -> String? = { null },
+  itemCanonicalVersion: (String) -> String? = { null },
+) = listSaver<ChatReaderState, Any>(
+  save = { state ->
+    listOf(
+      state.ownerSessionKey != null,
+      state.ownerSessionKey.orEmpty(),
+      state.initialized,
+      state.followTarget?.name.orEmpty(),
+      state.hasNewerContent,
+      state.latestUserMessageId != null,
+      state.latestUserMessageId.orEmpty(),
+      state.latestUserMessageVersion != null,
+      state.latestUserMessageVersion.orEmpty(),
+      state.latestContentVersion != null,
+      state.latestContentVersion.orEmpty(),
+      state.readingItemKey.orEmpty(),
+      state.readingOffset,
+      state.readingItemKey?.let(itemVersion).orEmpty(),
+      state.readingItemKey?.let(itemCanonicalVersion).orEmpty(),
+    )
+  },
+  restore = { saved ->
+    val restored =
+      ChatReaderState(
+        ownerSessionKey = (saved[1] as String).takeIf { saved[0] as Boolean },
+        initialized = saved[2] as Boolean,
+        followTarget =
+          (saved[3] as String).takeIf(String::isNotEmpty)?.let(ChatScrollFollowTarget::valueOf),
+        hasNewerContent = saved[4] as Boolean,
+        latestUserMessageId = (saved[6] as String).takeIf { saved[5] as Boolean },
+        latestUserMessageVersion = (saved[8] as String).takeIf { saved[7] as Boolean },
+        latestContentVersion = (saved[10] as String).takeIf { saved[9] as Boolean },
+        readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
+        readingOffset = saved.getOrNull(12) as? Int ?: 0,
+        readingItemVersion = (saved.getOrNull(13) as? String)?.takeIf(String::isNotEmpty),
+        readingItemCanonicalVersion = (saved.getOrNull(14) as? String)?.takeIf(String::isNotEmpty),
       )
-    },
-    restore = { saved ->
-      val restored =
-        ChatReaderState(
-          ownerSessionKey = (saved[1] as String).takeIf { saved[0] as Boolean },
-          initialized = saved[2] as Boolean,
-          followTarget =
-            (saved[3] as String).takeIf(String::isNotEmpty)?.let(ChatScrollFollowTarget::valueOf),
-          hasNewerContent = saved[4] as Boolean,
-          latestUserMessageId = (saved[6] as String).takeIf { saved[5] as Boolean },
-          latestUserMessageVersion = (saved[8] as String).takeIf { saved[7] as Boolean },
-          latestContentVersion = (saved[10] as String).takeIf { saved[9] as Boolean },
-          readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
-          readingOffset = saved.getOrNull(12) as? Int ?: 0,
-        )
-      restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
-    },
-  )
+    restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
+      ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
+  },
+)
 
 internal data class ChatReaderTransition(
   val state: ChatReaderState,
@@ -207,6 +217,7 @@ internal fun rememberChatReaderScrollController(
   sessionKey: String,
   timeline: ChatTimeline,
   historyLoading: Boolean,
+  historyFromCache: Boolean = false,
   localSendAdmission: String? = null,
   itemIndexOffset: Int = 0,
 ): ChatReaderScrollController {
@@ -215,7 +226,14 @@ internal fun rememberChatReaderScrollController(
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
-  val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
+  val readerStateSaver =
+    remember(sessionKey) {
+      createChatReaderStateSaver(
+        sessionKey,
+        itemVersion = { currentTimeline.itemVersion(it) },
+        itemCanonicalVersion = { currentTimeline.itemCanonicalVersion(it) },
+      )
+    }
   var readerState by
     rememberSaveable(sessionKey, stateSaver = readerStateSaver) {
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
@@ -289,16 +307,19 @@ internal fun rememberChatReaderScrollController(
 
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
-  LaunchedEffect(sessionKey, timeline, historyLoading) {
+  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache) {
     if (!restoring || timeline.items.isEmpty()) return@LaunchedEffect
-    val index = timeline.items.indexOfFirst { chatTimelineItemKey(it) == readerState.readingItemKey }
+    val index = timeline.readingIndex(readerState)
     if (index >= 0) {
       navigation
         .launch(this, automatic = true) {
           listState.scrollToItem(index + currentItemIndexOffset, readerState.readingOffset)
         }.join()
+      restoring = false
+    } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
+      applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = sessionKey))
+      restoring = false
     }
-    if (index >= 0 || !historyLoading) restoring = false
   }
 
   // Loading only changes empty-timeline transitions. A populated-history refresh
@@ -386,6 +407,27 @@ internal fun rememberChatReaderScrollController(
     nestedScrollConnection = nestedScroll,
   )
 }
+
+internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int {
+  val index = items.indexOfFirst { chatTimelineItemKey(it) == state.readingItemKey }
+  if (index >= 0) return index
+  state.readingItemCanonicalVersion?.let { canonicalVersion ->
+    val canonicalIndex = items.indexOfFirst { chatTimelineItemCanonicalVersion(it) == canonicalVersion }
+    if (canonicalIndex >= 0) return canonicalIndex
+  }
+  val version = state.readingItemVersion ?: return -1
+  val matches =
+    items.indices.filter {
+      chatTimelineItemVersion(items[it]) == version &&
+        (state.readingItemCanonicalVersion == null || chatTimelineItemCanonicalVersion(items[it]) == null)
+    }
+  return matches.singleOrNull() ?: -1
+}
+
+internal fun shouldAbandonReadingRestore(
+  historyLoading: Boolean,
+  historyFromCache: Boolean,
+): Boolean = !historyLoading && !historyFromCache
 
 internal fun initialChatReaderTransition(
   timeline: ChatTimeline,

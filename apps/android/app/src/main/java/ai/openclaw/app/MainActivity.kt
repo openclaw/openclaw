@@ -20,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -61,6 +62,9 @@ class MainActivity : AppCompatActivity() {
 
     setContent {
       var activeViewModel by remember { mutableStateOf<MainViewModel?>(null) }
+      var lastChatGatewayId by rememberSaveable { mutableStateOf<String?>(null) }
+      var lastChatSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
+      var lastChatOwnerAgentId by rememberSaveable { mutableStateOf<String?>(null) }
 
       LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -69,6 +73,11 @@ class MainActivity : AppCompatActivity() {
         }
         val readyViewModel = viewModel
         screenshotScene?.let(readyViewModel::enterScreenshotFixtureMode)
+        val restoredGatewayId = lastChatGatewayId
+        val restoredSessionKey = lastChatSessionKey
+        if (restoredGatewayId != null && restoredSessionKey != null) {
+          readyViewModel.restoreChatSession(restoredGatewayId, restoredSessionKey, lastChatOwnerAgentId)
+        }
         activateViewModel(readyViewModel)
         activeViewModel = readyViewModel
       }
@@ -81,6 +90,14 @@ class MainActivity : AppCompatActivity() {
       } else {
         val appearanceThemeMode by currentViewModel.appearanceThemeMode.collectAsState()
         val appearanceTextScale by currentViewModel.appearanceTextScale.collectAsState()
+        val chatGatewayId by currentViewModel.activeGatewayStableId.collectAsState()
+        val chatSessionKey by currentViewModel.chatSessionKey.collectAsState()
+        val chatOwnerAgentId by currentViewModel.chatSessionOwnerAgentId.collectAsState()
+        LaunchedEffect(chatGatewayId, chatSessionKey, chatOwnerAgentId) {
+          lastChatGatewayId = chatGatewayId
+          lastChatSessionKey = chatSessionKey
+          lastChatOwnerAgentId = chatOwnerAgentId
+        }
         OpenClawTheme(themeMode = appearanceThemeMode, textScale = appearanceTextScale) {
           RootScreen(viewModel = currentViewModel)
         }

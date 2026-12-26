@@ -709,6 +709,7 @@ class MainViewModel internal constructor(
   val chatTranscriptAnchor: StateFlow<ChatTranscriptAnchorState?> =
     runtimeState(initial = null) { it.chat.transcriptAnchor }
   val chatHistoryLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.historyLoading }
+  val chatHistoryFromCache: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.messagesFromCache }
   internal val chatHistoryPaging: StateFlow<ChatHistoryPaging> = runtimeState(initial = ChatHistoryPaging()) { it.chat.historyPaging }
 
   internal fun loadChatHistoryPage(older: Boolean) = ensureRuntime().chat.loadHistoryPage(older)
@@ -1906,6 +1907,12 @@ class MainViewModel internal constructor(
     sessionKey: String,
     ownerAgentId: String? = null,
   ): Unit = ensureRuntime().switchChatSession(sessionKey, ownerAgentId)
+
+  fun restoreChatSession(
+    gatewayStableId: String,
+    sessionKey: String,
+    ownerAgentId: String? = null,
+  ): Boolean = ensureRuntime().restoreChatSession(gatewayStableId, sessionKey, ownerAgentId)
 
   fun refreshSessionCatalog(agentId: String?): Unit = ensureRuntime().refreshSessionCatalog(agentId)
 
