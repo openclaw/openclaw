@@ -7,6 +7,7 @@ import {
 } from "@zag-js/menu";
 import { isPointInPolygon } from "@zag-js/rect-utils";
 import { VanillaMachine } from "@zag-js/vanilla";
+import { untrack } from "solid-js";
 import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { Overlay } from "../overlay-lifecycle.ts";
@@ -413,7 +414,8 @@ export function createMenuRuntime(
       focusItem(state);
     });
     const syncOpen = (open: boolean) => {
-      updateProps(direction(), open);
+      // Opening takes a snapshot. The binding's tracked effect handles ongoing input changes.
+      updateProps(untrack(direction), open);
       service.send({
         type: open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE",
         previousEvent: service.service.event,
@@ -421,10 +423,11 @@ export function createMenuRuntime(
       if (open) {
         pointerHighlight = false;
       }
-      if (open && options.items) {
+      const readItems = options.items;
+      if (open && readItems) {
         service.send({
           type: "HIGHLIGHTED.SET",
-          value: resolveHighlight(options.items(), options.value?.()),
+          value: untrack(() => resolveHighlight(readItems(), options.value?.())),
         });
       }
     };

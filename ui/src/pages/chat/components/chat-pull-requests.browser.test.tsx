@@ -267,7 +267,7 @@ it.each([
       name: `Hide ${branch.branch} for this session`,
       exact: true,
     });
-    const menu = page.elementLocator(row.querySelector<HTMLElement>('[role="menu"]')!);
+    const menu = page.locator(".chat-environment__branch .chat-pr-branch-menu");
     await expect.element(menu).not.toBeVisible();
     trigger.focus();
     await userEvent.keyboard("{Enter}");
@@ -283,6 +283,7 @@ it.each([
     await personalChoice.click();
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("personal");
     await expect.element(menu).not.toBeVisible();
+    await expect.element(menu).toBeInTheDocument();
     await publish.click();
     expect(onPublish).toHaveBeenCalledOnce();
     expect(onDismissBranch).not.toHaveBeenCalled();
