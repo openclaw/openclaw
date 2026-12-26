@@ -436,18 +436,12 @@ export function installEmbeddedAttemptStreamGuards(
     },
     suppressPluginHooks: attempt.operation === "settled-tool-finalization",
   });
-  const { pendingToolSurface, toolSurface } = input.prepared.sessionRuntime.sessionPromptState;
-  const savedTools = pendingToolSurface ? undefined : toolSurface?.tools;
-  const savedToolNames = savedTools && new Set(savedTools.map(({ name }) => name));
-  const toolsSavedAt = sessionManager
-    .getBranch()
-    .findLast(
-      (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
-    )?.timestamp;
   const outdatedPrefixLength = ({ messages }: Parameters<StreamFn>[1]) => {
     const summary = session.messages.findLast(({ role }) => role === "compactionSummary");
     const changedAt = Math.max(
-      ...[summary?.timestamp, toolsSavedAt].map((time) => new Date(time ?? 0).getTime()),
+      ...[summary?.timestamp, input.prepared.sessionRuntime.state.restoredTools?.savedAt].map(
+        (time) => new Date(time ?? 0).getTime(),
+      ),
     );
     return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
   };
@@ -502,6 +496,7 @@ export function installEmbeddedAttemptStreamGuards(
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
+      const { restoredTools } = input.prepared.sessionRuntime.state;
       const previousRequest =
         extendsRequest ??
         (adjacent && request.prefixUnchanged ? previous : undefined) ??
@@ -509,8 +504,8 @@ export function installEmbeddedAttemptStreamGuards(
         (request.prefixUnchanged ||
           (replaysWholeHistory &&
             request.requestGapMs === undefined &&
-            savedToolNames !== undefined &&
-            (context.tools ?? []).every(({ name }) => savedToolNames.has(name)) &&
+            restoredTools !== undefined &&
+            (context.tools ?? []).every(({ name }) => restoredTools.names.has(name)) &&
             !mayHoldPartialMeasurement(
               sessionManager.buildSessionContext().messages,
               `${model.provider}/${model.id}`,
