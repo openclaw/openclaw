@@ -1292,7 +1292,6 @@ describe("sidebar projection memo", () => {
       const cached = [...keys.slice(0, 15), keys[19]];
       expect(shown()).toEqual(cached);
 
-      owner.sessionProjection.resetMembership(); // At startup no live window exists yet.
       owner.releaseSidebarSnapshot();
       owner.invalidate();
       await settleLitElement(sidebar);

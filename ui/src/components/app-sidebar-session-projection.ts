@@ -52,6 +52,10 @@ const windowKeys = [
   "ownerFilter",
   "ownerFilterId",
 ] as const;
+export type SidebarWindowScope = Pick<
+  SidebarProjectionInput,
+  (typeof windowKeys)[number] | "collapsedSections"
+>;
 const SIDEBAR_SUBTITLE_MIN_DISPLAY_MS = 2_000;
 
 type SidebarSubtitleParams = Parameters<typeof resolveSidebarSessionSubtitle>[0];
@@ -171,6 +175,33 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
     a.length === b.length &&
     a.every((row, index) => sameSidebarPresentation(row, b[index], "children"))
   );
+}
+
+function limitSectionRows(
+  rows: readonly SidebarRecentSession[],
+  visibleLimit: number,
+  sticky: ReadonlySet<string> | undefined,
+  required: (row: SidebarRecentSession) => boolean,
+) {
+  let optionalSlots = visibleLimit - rows.filter(required).length;
+  let retainedSlots = visibleLimit;
+  // The same window without the route, to tell whether the route changed it.
+  let ordinarySlots = visibleLimit - rows.filter((row) => row.pinned).length;
+  let ordinaryRetainedSlots = visibleLimit;
+  let hiddenIncognitoCount = 0;
+  let routeShaped = false;
+  const visible = rows.filter((row) => {
+    const shown =
+      required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0);
+    const ordinary =
+      row.pinned || ordinarySlots-- > 0 || (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
+    if (!shown && row.incognito) {
+      hiddenIncognitoCount++;
+    }
+    routeShaped ||= shown !== ordinary;
+    return shown;
+  });
+  return { rows: visible, hiddenIncognitoCount, routeShaped };
 }
 
 export class SidebarSessionProjection {
@@ -521,8 +552,9 @@ export class SidebarSessionProjection {
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
-  #retainedWindows = new Map<string, ReadonlySet<string>>();
-  #retainedGrouping: SidebarProjectionInput["grouping"] | null = null;
+  #windowScope: SidebarWindowScope | null = null;
+  /** The windows were last built from cached rows, before the first live pass. */
+  #cachedWindows = false;
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -590,33 +622,19 @@ export class SidebarSessionProjection {
   project(input: SidebarProjectionInput): SidebarVisibleSections {
     this.revision += 1;
     const previous = this.#previousInput;
-    const retained = this.#retainedWindows;
-    this.#retainedWindows = new Map();
     const changed = (key: keyof SidebarProjectionInput) =>
       previous !== null && previous[key] !== input[key];
     const scopeChanged =
       changed("agentId") || changed("connectionIdentity") || changed("listSource");
-    if (scopeChanged || windowKeys.some(changed)) {
+    // The connection first appears as the live list replaces the cached one, whose rows stay.
+    if (scopeChanged && !this.#cachedWindows) {
       this.resetMembership();
     }
+    this.#cachedWindows = false;
+    this.#enterWindowScope(input);
     this.children.beginPass(input, previous);
     if (scopeChanged) {
       this.#heldSubtitles.clear();
-    }
-    for (const sectionId of input.collapsedSections) {
-      if (!previous?.collapsedSections.has(sectionId)) {
-        this.resetMembership(sectionId);
-      }
-    }
-    // Connecting (which also loads the owner filter) must not drop these; a new view must.
-    if (
-      this.#retainedGrouping === input.grouping &&
-      !changed("sortMode") &&
-      !changed("statusFilter")
-    ) {
-      for (const [id, keys] of retained) {
-        this.#stickySections.set(id, new Set(keys));
-      }
     }
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
@@ -713,25 +731,15 @@ export class SidebarSessionProjection {
       const initialCount = Math.min(totalRowCount, initialLimit);
       let hiddenIncognitoCount = 0;
       if (!collapsed) {
-        const sticky = previousWindows.get(section.id);
-        let optionalSlots = visibleLimit - requiredRowCount;
-        let retainedSlots = visibleLimit;
-        // The same window without the route, to tell whether the route changed it.
-        let ordinarySlots = visibleLimit - section.rows.filter((row) => row.pinned).length;
-        let ordinaryRetainedSlots = visibleLimit;
-        section.rows = section.rows.filter((row) => {
-          const shown =
-            required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0);
-          const ordinary =
-            row.pinned ||
-            ordinarySlots-- > 0 ||
-            (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
-          if (!shown && row.incognito) {
-            hiddenIncognitoCount++;
-          }
-          routeShapedWindow ||= shown !== ordinary;
-          return shown;
-        });
+        const window = limitSectionRows(
+          section.rows,
+          visibleLimit,
+          previousWindows.get(section.id),
+          required,
+        );
+        section.rows = window.rows;
+        hiddenIncognitoCount = window.hiddenIncognitoCount;
+        routeShapedWindow ||= window.routeShaped;
       }
       const visible = collapsed ? [] : section.rows;
       const flatOther = !input.sections && grouping === "none" && section.id === "ungrouped";
@@ -764,24 +772,56 @@ export class SidebarSessionProjection {
     };
   }
 
-  /** Rows already on screen stay in their section's window when the next pass builds it. */
-  retainMembership(
-    windows: ReadonlyMap<string, ReadonlySet<string>>,
-    grouping: SidebarProjectionInput["grouping"],
-  ): void {
-    this.revision += 1;
-    this.#retainedWindows = new Map(windows);
-    this.#retainedGrouping = grouping;
+  /** Pages open cached sections in the same windows that the live list goes on with. */
+  pageCachedSections<T extends { id: string; rows: SidebarRecentSession[] }>(
+    sections: readonly T[],
+    scope: SidebarWindowScope,
+    route: SidebarRouteSelection,
+    /** Null leaves a section as it was saved. */
+    limitOf: (section: T) => number | null,
+  ): T[] {
+    this.#cachedWindows = true;
+    this.#enterWindowScope(scope);
+    const previousWindows = this.#stickySections;
+    this.#stickySections = new Map();
+    return sections.map((section) => {
+      const visibleLimit = limitOf(section);
+      if (visibleLimit === null) {
+        return section;
+      }
+      const { rows } = limitSectionRows(
+        section.rows,
+        visibleLimit,
+        previousWindows.get(section.id),
+        (row) => row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route),
+      );
+      // Startup draws once before the route is known; that draw must not widen a page.
+      if (route.activeKey !== null) {
+        this.#stickySections.set(section.id, new Set(rows.map((row) => row.key)));
+      }
+      return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
+    });
+  }
+
+  #enterWindowScope(scope: SidebarWindowScope): void {
+    const previous = this.#windowScope;
+    if (previous && windowKeys.some((key) => previous[key] !== scope[key])) {
+      this.resetMembership();
+    }
+    for (const sectionId of scope.collapsedSections) {
+      if (!previous?.collapsedSections.has(sectionId)) {
+        this.resetMembership(sectionId);
+      }
+    }
+    this.#windowScope = scope;
   }
 
   resetMembership(sectionId?: string): void {
     this.revision += 1;
     if (sectionId === undefined) {
       this.#stickySections.clear();
-      this.#retainedWindows.clear();
     } else {
       this.#stickySections.get(sectionId)?.clear();
-      this.#retainedWindows.delete(sectionId);
     }
   }
 

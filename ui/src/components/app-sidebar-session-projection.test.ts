@@ -395,35 +395,62 @@ it("keeps explicit disclosure through the live handoff without restoring ambiguo
   expect(projection.children.capture("collapsed")).toBeUndefined();
 });
 
-it("keeps rows visited in the cached list through the first connected pass only", () => {
-  const rows = Array.from({ length: 40 }, (_, index) => sessionRow(`row-${index}`));
-  const kept = rows.filter((_, index) => index < 15 || index === 30).map(({ key }) => key);
-  const shown = (overrides: Partial<ProjectionInput>) =>
+describe("pages of cached rows", () => {
+  const rows = Array.from({ length: 60 }, (_, index) => sessionRow(`row-${index}`));
+  const keys = rows.map(({ key }) => key);
+  const visited = [...keys.slice(0, 15), keys[30]];
+  const cached = (activeKey: string, overrides: Partial<ProjectionInput> = {}) =>
+    projection
+      .pageCachedSections(
+        [{ id: "ungrouped", rows }],
+        projectionInput([], overrides),
+        { ...NO_SIDEBAR_ROUTE_SELECTION, activeKey },
+        () => 15,
+      )[0]!
+      .rows.map(({ key }) => key);
+  const live = (overrides: Partial<ProjectionInput> = {}) =>
     project(rows, overrides).visibleRows.map(({ key }) => key);
-  // Other is open here: without a header it ignores a saved collapse.
-  const live = { connectionIdentity: {}, collapsedSections: new Set(["ungrouped"]) };
-  project([], { connectionIdentity: null });
-  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]), "category");
-  expect(shown(live)).toEqual(kept);
-  expect(shown(live)).toEqual(kept);
-  expect(shown({ ...live, connectionIdentity: {} })).toEqual(kept.slice(0, 15));
-
-  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]), "category");
-  projection.resetMembership("ungrouped");
-  expect(shown({ connectionIdentity: {} })).toEqual(kept.slice(0, 15));
-});
-
-it.each([{ grouping: "none" }, { sortMode: "updated" }, { statusFilter: "all" }] as const)(
-  "drops rows visited in the cached list once the view changes to %o",
-  (view) => {
-    const rows = Array.from({ length: 60 }, (_, index) => sessionRow(`row-${index}`));
-    const pageSize = "grouping" in view ? 30 : 15;
-    const kept = new Set(rows.slice(-pageSize).map(({ key }) => key));
+  const visit = () => {
     project([], { connectionIdentity: null });
-    projection.retainMembership(new Map([["ungrouped", kept]]), "category");
-    expect(project(rows, view).visibleRows).toHaveLength(pageSize);
-  },
-);
+    for (const index of [0, 30]) {
+      cached(keys[index]!);
+    }
+    expect(cached(keys[0]!)).toEqual(visited);
+  };
+
+  it("go on when the live list and its connection arrive, but not after a later reconnect", () => {
+    visit();
+    expect(live()).toEqual(visited);
+    expect(live()).toEqual(visited);
+    expect(live({ connectionIdentity: {} })).toEqual(keys.slice(0, 15));
+  });
+
+  it("go on in a headerless Other that ignores a saved collapse", () => {
+    const collapsedSections = new Set(["ungrouped"]);
+    for (const index of [0, 30, 0]) {
+      cached(keys[index]!, { collapsedSections });
+    }
+    expect(live({ collapsedSections })).toEqual(visited);
+  });
+
+  it("start again after Collapse", () => {
+    visit();
+    projection.resetMembership("ungrouped");
+    expect(live()).toEqual(keys.slice(0, 15));
+  });
+
+  it.each([
+    { grouping: "none" },
+    { sortMode: "updated" },
+    { statusFilter: "all" },
+    { ownerFilter: "involvingMe" },
+  ] as const)("start again when the view changes to %o", (view) => {
+    visit();
+    expect(live(view)).toEqual(keys.slice(0, "grouping" in view ? 30 : 15));
+    visit();
+    expect(cached(keys[0]!, view)).toEqual(keys.slice(0, 15));
+  });
+});
 
 it("forgets expansion when a session disappears before returning", () => {
   const parent = sessionRow("parent");

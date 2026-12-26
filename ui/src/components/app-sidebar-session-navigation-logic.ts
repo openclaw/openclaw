@@ -24,6 +24,7 @@ import {
 } from "../lib/session-display.ts";
 import { resolveSessionRenameValue } from "../lib/session-rename.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   compareSessionRowsByActivity,
   type filterVisibleSessionRows,
@@ -46,8 +47,7 @@ import { sidebarPluginTabs } from "./app-sidebar-nav-menus.tsx";
 import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
-  isSidebarSectionCollapsed,
-  visibleSectionRows,
+  sidebarSessionPagination,
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
   type SidebarSessionSortMode,
@@ -357,49 +357,23 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
   };
 }
 
-/** Pages open cached sections saved closed or under another grouping, or whose limit changed. */
-export function pageSnapshotNavigation(
-  saved: ReturnType<typeof restoreSnapshotNavigation>,
-  collapsedSections: ReadonlySet<string>,
-  /** `initialLimit` is set when the rows were cached under another grouping. */
-  pagination: (sectionId: string) => { limit?: number; initialLimit?: number },
-  windows: ReadonlyMap<string, ReadonlySet<string>>,
-  nestProjectGroups: boolean,
-): ReturnType<typeof restoreSnapshotNavigation> {
-  const sections = saved.sections.map((cached) => {
-    const { limit, initialLimit } = pagination(cached.id);
-    const section =
-      initialLimit === undefined || cached.id === "work"
-        ? cached
-        : {
-            ...cached,
-            visibleLimit: initialLimit,
-            collapsedVisibleRowCount: Math.max(
-              Math.min(cached.totalRowCount, initialLimit),
-              cached.rows.filter((row) => row.pinned).length,
-            ),
-          };
-    // Older snapshots can hold a Coding section, which has no paging controls.
-    if (
-      section.id === "work" ||
-      isSidebarSectionCollapsed(section, collapsedSections) ||
-      (section.visibleRowCount > 0 && limit === undefined && initialLimit === undefined)
-    ) {
-      return section;
-    }
-    const window = windows.get(section.id);
-    const required = (row: SidebarRecentSession) => row.pinned || window?.has(row.key);
-    const visibleLimit = limit ?? section.visibleLimit;
-    let optionalSlots = visibleLimit - section.rows.filter(required).length;
-    const rows = section.rows.filter((row) => required(row) || optionalSlots-- > 0);
-    return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
-  });
-  const visibleRows = sections.flatMap((section) =>
-    isSidebarSectionCollapsed(section, collapsedSections)
-      ? []
-      : visibleSectionRows(section, collapsedSections, nestProjectGroups),
-  );
-  return { ...saved, sections, visibleRows };
+/** A section cached under another grouping takes the page size of the one in use. */
+export function regroupCachedSection(
+  section: ReturnType<typeof restoreSnapshotNavigation>["sections"][number],
+  grouping: SidebarSessionsGrouping,
+) {
+  if (section.id === "work") {
+    return section;
+  }
+  const { initialLimit } = sidebarSessionPagination(grouping, section.id);
+  return {
+    ...section,
+    visibleLimit: initialLimit,
+    collapsedVisibleRowCount: Math.max(
+      Math.min(section.totalRowCount, initialLimit),
+      section.rows.filter((row) => row.pinned).length,
+    ),
+  };
 }
 
 export function buildReconciledSidebarZone(input: {

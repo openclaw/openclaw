@@ -120,6 +120,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
 
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
     this.sidebarSnapshot = model;
+    this.sessionProjection.resetMembership();
     this.navigationView = model.navigationView;
     const rows = [...model.pinnedSessions, ...model.sections.flatMap((section) => section.rows)];
     for (const row of rows) {
@@ -186,9 +187,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.context.plugins.registryStatus !== "complete"
         ? { entries: snapshot.entries, plugins: snapshot.plugins }
         : null;
-    // A visit outside a cached page added rows that the first live window would drop.
-    this.sessionProjection.retainMembership(this.snapshotWindows, grouping);
-    this.snapshotWindows = new Map();
     this.sidebarSnapshot = null;
     if (requestedSections.size > 0 && this.sessionData.sessionsResult?.hasMore) {
       void this.loadMoreSidebarSessions(requestedSections);
@@ -196,8 +194,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   clearSidebarSnapshot(): void {
-    this.snapshotWindows = new Map();
-    this.snapshotShownSections = new Set();
+    this.sessionProjection.resetMembership();
     this.sidebarSnapshot = null;
     this.sidebarPluginSnapshot = null;
     this.sessionProjection.children.restore([]);
@@ -429,10 +426,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   resetVisibleSessionLimit(sectionId: string): void {
-    this.snapshotWindows = new Map([...this.snapshotWindows].filter(([id]) => id !== sectionId));
-    this.snapshotShownSections = new Set(
-      [...this.snapshotShownSections].filter((id) => id !== sectionId),
-    );
+    this.sessionProjection.resetMembership(sectionId);
     this.setVisibleSessionLimit(
       sectionId,
       sidebarSessionPagination(this.effectiveSessionsGrouping(), sectionId).initialLimit,
