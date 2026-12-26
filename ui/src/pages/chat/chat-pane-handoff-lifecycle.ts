@@ -18,6 +18,7 @@ export type PaneSessionHandoff = {
   mentions?: readonly HumanMention[];
   focus?: boolean;
   send?: boolean;
+  forwardCommand?: true;
 };
 
 export type PendingPaneSessionHandoff = {

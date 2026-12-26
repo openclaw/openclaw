@@ -64,6 +64,8 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 | `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                         |
 | `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                     |
 
+Text after `/new` goes to the new session: a model name picks its model, and other text becomes its first message, as in [other chat surfaces](/tools/slash-commands).
+
 Command failures explain what failed and what to try next, for example “Couldn’t load model details. Try again.” for `/model`, followed by the diagnostic.
 
 ### Attachments and media

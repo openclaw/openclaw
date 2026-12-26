@@ -288,7 +288,10 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     };
   }
 
-  protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {
+  protected readonly createSession = async (
+    harnessUpdateSummary?: string,
+    newCommandText?: string,
+  ): Promise<boolean> => {
     const state = this.state;
     if (
       !state ||
@@ -305,7 +308,10 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     const previousSessionKey = state.sessionKey;
     const expiredIncognito = isExpiredIncognitoSession(state);
     const preservesBoard =
-      harnessUpdateSummary === undefined && !expiredIncognito && this.resolveBoardView().hasBoard;
+      harnessUpdateSummary === undefined &&
+      newCommandText === undefined &&
+      !expiredIncognito &&
+      this.resolveBoardView().hasBoard;
     const createParams = {
       ...(expiredIncognito
         ? { incognito: true as const }
@@ -360,6 +366,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         preservesBoard,
         createParams,
         harnessUpdateSummary,
+        newCommandText,
         readCreateAccess,
         signal,
         isCurrent,

@@ -741,7 +741,10 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         void ready
           .then(() => {
             if (isCurrent() && !isInitialChatHistoryUnavailable(state)) {
-              return state.handleSendChat();
+              return state.handleSendChat(
+                undefined,
+                handoff.forwardCommand ? { forwardCommand: true } : undefined,
+              );
             }
             return undefined;
           })

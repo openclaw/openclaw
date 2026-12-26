@@ -369,6 +369,7 @@ export async function handleSendChat(
       }
     }
     const localCommand =
+      !opts.forwardCommand &&
       parsed?.command.executeLocal &&
       !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
