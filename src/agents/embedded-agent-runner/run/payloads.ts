@@ -498,10 +498,14 @@ export function buildEmbeddedRunPayloads(params: {
       (hasVisibleCommittedMessagingToolDeliveryEvidence(params) &&
         hasCompletedMessagingToolDeliveryEvidence(params))) &&
     !params.runAborted;
-  if (params.lastToolError && !respectIntentionalSilence && !sourceReplyPending) {
+  if (
+    params.lastToolError &&
+    (!respectIntentionalSilence || params.lastToolError.approvalDeliveryUnconfirmed) &&
+    !sourceReplyPending
+  ) {
     const warning = createToolFailureWarningPayload({
       lastToolError: params.lastToolError,
-      hasUserFacingReply,
+      hasUserFacingReply: hasUserFacingReply || respectIntentionalSilence,
       runId: params.runId,
       runStopReason: params.runStopReason,
       verboseLevel: params.verboseLevel,

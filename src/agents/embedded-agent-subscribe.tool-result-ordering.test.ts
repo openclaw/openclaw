@@ -1011,6 +1011,15 @@ describe("tool result ordering", () => {
         lastToolError,
       });
       expect(payloads[0]?.text).toMatch(/Write failed.*delivery is unconfirmed/s);
+      const silent = buildEmbeddedRunPayloads({
+        assistantTexts: ["NO_REPLY"],
+        lastAssistant: makeAgentAssistantMessage({ content: [{ type: "text", text: "NO_REPLY" }] }),
+        sessionKey: "agent:main:ordering",
+        lastToolError,
+      });
+      expect(silent.map((payload) => payload.text)).toEqual([
+        "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
+      ]);
     } finally {
       notice.resolve();
       await h.subscription.waitForPendingEvents();

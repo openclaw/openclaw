@@ -469,10 +469,16 @@ export async function emitToolResultOutput(params: {
       return undefined;
     }
     const approvalPending = "approvalId" in approval;
-    if (state.approvalDeliveryClosed) {
+    const canStartDelivery = () => {
+      if (!state.approvalDeliveryClosed && !ctx.params.runAbortSignal?.aborted) {
+        return true;
+      }
       if (approvalPending && !state.unsubscribed) {
         state.pendingApprovalAtCutoff = true;
       }
+      return false;
+    };
+    if (!canStartDelivery()) {
       return "interrupted";
     }
     let interrupted = false;
@@ -481,7 +487,7 @@ export async function emitToolResultOutput(params: {
     }
     try {
       const replies = await execApprovalReplyModuleLoader.load();
-      if (state.approvalDeliveryClosed) {
+      if (!canStartDelivery()) {
         return "interrupted";
       }
       const delivery = state.approvalDelivery ?? {

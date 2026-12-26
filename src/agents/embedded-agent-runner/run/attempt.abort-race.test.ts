@@ -145,6 +145,7 @@ const approvalCases = [
   ["deadline after answer", "failed"],
   ["budget deadline", "timeout"],
   ["budget grace", "timeout"],
+  ["queued at budget expiry", "timeout"],
   ["nested budget deadline", "timeout"],
   ["nested budget grace", "timeout"],
 ] as const;
@@ -202,6 +203,11 @@ function approvalSession(
       });
       emit({ type: "message_start", message });
       emit({ type: "message_end", message });
+    }
+    if (mode === "queued at budget expiry") {
+      const first = { toolName: "read", toolCallId: "first" };
+      emit({ type: "tool_execution_start", ...first, args: {} });
+      emit({ type: "tool_execution_end", ...first, isError: false, result: { content: [] } });
     }
     if (mode === "abort before end") {
       emit({
@@ -281,6 +287,16 @@ it.each(approvalCases)(
     const onAttemptTimeout = vi.fn();
     const onBlockReply = vi.fn();
     const onToolStreamBoundary = vi.fn();
+    const onApproval = vi.fn(() => {
+      entered.resolve();
+      return delivery.promise;
+    });
+    if (mode === "queued at budget expiry") {
+      onToolStreamBoundary.mockImplementationOnce(() => {
+        entered.resolve();
+        return delivery.promise;
+      });
+    }
     const lifecycle: Record<string, unknown>[] = [];
     onTestFinished(
       onAgentEventForRun(runId, ({ stream, data }) => {
@@ -308,8 +324,7 @@ it.each(approvalCases)(
         timeoutMs: budgetExpires ? budget : 2 * RUN_LIVENESS_JOIN_TIMEOUT_MS,
         onToolResult: (payload) => {
           if (payload.channelData?.execApproval || payload.channelData?.execApprovalUnavailable) {
-            entered.resolve();
-            return delivery.promise;
+            return onApproval();
           }
           return undefined;
         },
@@ -328,6 +343,19 @@ it.each(approvalCases)(
     try {
       await awaitGateBeforeSettlement(entered.promise, attempt, "Missing approval delivery");
       expect(lifecycle).toEqual([]);
+      if (mode === "queued at budget expiry") {
+        await vi.advanceTimersByTimeAsync(budget);
+        expect(onAttemptTimeout).toHaveBeenCalledOnce();
+        delivery.resolve();
+        vi.useRealTimers();
+        const result = await attempt;
+        expect(result.terminal.kind).toBe("timeout");
+        expect(onApproval).not.toHaveBeenCalled();
+        expect(result.didSendDeterministicApprovalPrompt).toBe(false);
+        expect(result.lastToolError).toBeUndefined();
+        return;
+      }
+      expect(onApproval).toHaveBeenCalledOnce();
       if (timed) {
         await vi.advanceTimersByTimeAsync(
           (budgetExpires ? budget : 0) + RUN_LIVENESS_JOIN_TIMEOUT_MS - 1,
