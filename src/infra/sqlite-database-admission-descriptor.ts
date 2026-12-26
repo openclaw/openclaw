@@ -236,6 +236,7 @@ export function createSqliteDatabaseDescriptorOwner(
           throw error;
         }
       }
+      const owner = state.registry.descriptors.get(identity(opened));
       const physical = exists
         ? observed
         : {
@@ -259,6 +260,9 @@ export function createSqliteDatabaseDescriptorOwner(
         throw new Error("SQLite database changed identity during admission");
       }
       params.assertCurrent();
+      if (state.registry.descriptors.get(identity(opened)) !== owner) {
+        return prepare();
+      }
       const current = state.registry.records.get(identity(opened));
       const record =
         current && !isRetired(current)

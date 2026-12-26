@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import nativeFs, { fstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -272,6 +273,64 @@ it.for(["queued work", "pool close"] as const)(
         await Promise.allSettled([next]);
       }
       await (closing ?? pool.close());
+    }
+  },
+);
+
+it.for(["creation", "read"] as const)(
+  "reopens the database when its descriptor retires during %s admission",
+  async (operation, { signal }) => {
+    const directory = directories.make("admission-retired-");
+    const location = path.join(directory, "source.sqlite");
+    if (operation === "read") {
+      new DatabaseSync(location).close();
+    }
+    const inspecting = createEnteredGate();
+    const inspect = workerIdentity.inspectDatabasePathIdentity;
+    let inspections = 0;
+    using inspection = vi.spyOn(workerIdentity, "inspectDatabasePathIdentity");
+    inspection.mockImplementation(async (...args) => {
+      const observed = await inspect(...args);
+      if (++inspections === 2) {
+        await inspecting.wait();
+      }
+      return observed;
+    });
+    const retain = vi.fn();
+    const preparation = databaseAdmission.prepareSqliteDatabaseAdmissionAsync({
+      location,
+      assertCurrent() {},
+      ...(operation === "creation" ? { create: { authorize() {}, retain } } : {}),
+    });
+    let reused: number | undefined;
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(inspecting.entered, preparation, "Expected an open descriptor"),
+        signal,
+      );
+      databaseAdmission.retireSqliteDatabaseAdmissionForPath(location);
+      reused = nativeFs.openSync(path.join(directory, "other"), "w+");
+      inspecting.release();
+      await withinTest(preparation, signal);
+      const [admission] = databaseAdmission.captureSqliteDatabaseAdmissions(undefined, {
+        location,
+      });
+      assert(admission);
+      expect(fstatSync(admission.descriptor, { bigint: true }).ino).toBe(
+        nativeFs.statSync(location, { bigint: true }).ino,
+      );
+      expect(retain).toHaveBeenCalledTimes(operation === "creation" ? 1 : 0);
+      databaseAdmission.retireSqliteDatabaseAdmissionForPath(location);
+      expect(() => fstatSync(admission.descriptor)).toThrow(
+        expect.objectContaining({ code: "EBADF" }),
+      );
+      expect(fstatSync(reused).isFile()).toBe(true);
+    } finally {
+      inspecting.release();
+      await Promise.allSettled([preparation]);
+      if (reused !== undefined) {
+        nativeFs.closeSync(reused);
+      }
     }
   },
 );
