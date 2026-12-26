@@ -475,6 +475,7 @@ async function inspectCodexComputerUseWithoutFence(
           request<CodexListMcpServerStatusResponse>("mcpServerStatus/list", {
             cursor,
             limit: 100,
+            serverName: computerUseConfig.mcpServerName,
             detail: "toolsAndAuthOnly",
           } satisfies CodexRequestObject),
         computerUseConfig.mcpServerName,
@@ -629,8 +630,17 @@ async function resolveMarketplaceRef(params: {
     return { marketplace };
   }
 
-  let candidates = await listComputerUseMarketplaceCandidates(params.request, params.config);
   const bundledMarketplacePath = params.managedMarketplacePath;
+  if (bundledMarketplacePath && !preferredMarketplaceName && !params.config.marketplaceSource) {
+    const local = await listComputerUseMarketplaceCandidates(params.request, params.config, true);
+    const bundled = local.find(
+      (entry) => entry.kind === "local" && entry.name === BUNDLED_MARKETPLACE_NAME,
+    );
+    if (bundled) {
+      return { marketplace: bundled };
+    }
+  }
+  let candidates = await listComputerUseMarketplaceCandidates(params.request, params.config);
   const discoverDefaultMarketplace =
     params.allowAdd &&
     !params.config.marketplaceSource &&
@@ -739,9 +749,11 @@ async function migrateLegacyBundledMarketplaceSource(params: {
 async function listComputerUseMarketplaceCandidates(
   request: CodexComputerUseRequest,
   config: ResolvedCodexComputerUseConfig,
+  localOnly = false,
 ): Promise<MarketplaceRef[]> {
   const listed = await request<CodexPluginListResponse>("plugin/list", {
     cwds: [],
+    ...(localOnly ? { marketplaceKinds: ["local"] } : {}),
   } satisfies CodexRequestObject);
   const { pluginName } = config;
   return listed.marketplaces.flatMap((marketplace): MarketplaceRef[] => {
