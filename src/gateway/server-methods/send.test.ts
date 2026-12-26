@@ -495,6 +495,31 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
   });
 
+  it("keeps the attested source tuple in Gateway state for direct actions", async () => {
+    const sessionKey = "agent:main:slack:channel:C1";
+    const sessionId = "incarnation-1";
+    const { respond } = await runMessageActionRequest(
+      {
+        channel: "slack",
+        action: "read",
+        params: { channelId: "C1" },
+        sessionKey,
+        sessionId,
+        agentId: "main",
+        idempotencyKey: "direct-receipt-context",
+      },
+      messageActionClientForTests(
+        sessionKey,
+        { messageActionContext: { expiresAtMs: Date.now() + 60_000, sessionId } },
+        "revision-1",
+      ),
+    );
+    expectSuccess(respond, { action: "handled" });
+    const action = lastDispatchChannelMessageActionCall();
+    expect(action).not.toHaveProperty("messageActionSource");
+    expect(action).toHaveProperty("sessionLifecycleRevision", "revision-1");
+  });
+
   it.each(["a2a", "A2A"] as const)(
     "reauthorizes cross-channel A2A reads on repeated keys (%s channel)",
     async (channel) => {

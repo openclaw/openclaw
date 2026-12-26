@@ -207,6 +207,30 @@ function registerOfficial(
   return { owner, record, plugin, handleAction, register, context, dispatch, prepare, deny };
 }
 
+describe("direct action receipt context", () => {
+  it.each([false, true])("projects lifecycle revision only with opt-in: %s", async (optIn) => {
+    const fixture = registerOfficial({
+      actions: { providerOwnedReadGates: true, forwardMessageActionSource: optIn },
+    });
+    await expect(
+      fixture.dispatch({
+        ...noCurrentContext,
+        conversationReadOrigin: "direct-operator",
+        sessionKey: "agent:main:fixture",
+        sessionId: "session-1",
+        sessionLifecycleRevision: "revision-1",
+      }),
+    ).resolves.toBe(receipt);
+    const context = fixture.handleAction.mock.calls[0]?.[0];
+    expect(context).toMatchObject({ sessionKey: "agent:main:fixture", sessionId: "session-1" });
+    if (optIn) {
+      expect(context).toHaveProperty("sessionLifecycleRevision", "revision-1");
+    } else {
+      expect(context).not.toHaveProperty("sessionLifecycleRevision");
+    }
+  });
+});
+
 describe("official plugin read-only authority", () => {
   it.each([
     ["download-file", undefined],

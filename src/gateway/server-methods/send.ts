@@ -372,7 +372,9 @@ export const sendHandlers: GatewayRequestHandlers = {
               } else {
                 await messageAuthority.beforeDeliveryAttempt();
                 assertDirectAdapterHandoff?.();
-                const handled = await dispatchChannelMessageAction(actionContext);
+                const { messageActionSource: _messageActionSource, ...directActionContext } =
+                  actionContext;
+                const handled = await dispatchChannelMessageAction(directActionContext);
                 if (!handled) {
                   return createGatewayInflightResult({
                     context,
