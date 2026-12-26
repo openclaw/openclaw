@@ -312,15 +312,11 @@ export function createFreshAppSummaryReader(
       );
     }
     const remaining = () => Math.max(1, Math.floor(deadlineMs - performance.now()));
-    const deadline = AbortSignal.timeout(remaining());
-    const signals = [deadline];
-    if (signal) {
-      signals.push(signal);
-    }
-    if (options.abandonSignal) {
-      signals.push(options.abandonSignal);
-    }
-    const abandonSignal = AbortSignal.any(signals);
+    const abandonSignal = AbortSignal.any(
+      [AbortSignal.timeout(remaining()), signal, options.abandonSignal].filter(
+        (item): item is AbortSignal => item !== undefined,
+      ),
+    );
     const { createIsolatedCodexAppServerClient } = await import("./shared-client.js");
     abandonSignal.throwIfAborted();
     const client = await createIsolatedCodexAppServerClient({
@@ -441,6 +437,7 @@ function selectScheduledAppReads(
   requestedTools: readonly string[] | undefined,
   context: PluginAppPolicyContext,
   current: CurrentCodexScheduledAppPolicy,
+  configuredTools?: ReadonlySet<string>,
 ) {
   const requested = new Set(requestedCodexAppTools(requestedTools));
   if (!requested.size) {
@@ -501,6 +498,14 @@ function selectScheduledAppReads(
   const byApp = new Map<string, Set<string>>();
   for (const qualified of requested) {
     const match = matches.get(qualified);
+    if (configuredTools?.has(qualified)) {
+      if (match) {
+        throw new Error(
+          `Ambiguous tool ${qualified}: a configured MCP tool and a native app use this name. Rename the configured tool before saving.`,
+        );
+      }
+      continue;
+    }
     if (!match || namespaces.get(match.namespace) !== match.id) {
       throw unavailableRead(qualified);
     }
@@ -508,7 +513,9 @@ function selectScheduledAppReads(
     tools.add(match.name);
     byApp.set(match.id, tools);
   }
-  return { byApp, matches, fingerprint: fingerprintCodexPolicy(Object.fromEntries(matches)) };
+  return byApp.size
+    ? { byApp, matches, fingerprint: fingerprintCodexPolicy(Object.fromEntries(matches)) }
+    : undefined;
 }
 
 function scheduledReadOnlyTools(
@@ -573,9 +580,10 @@ export async function captureScheduledCodexAppAuthority(params: {
       configCwd: params.configCwd,
     });
     const selection = selectScheduledAppReads(
-      requestedCodexAppTools(params.requestedTools, params.configuredTools),
+      params.requestedTools,
       params.policyContext,
       policy,
+      params.configuredTools,
     );
     if (selection) {
       const ids = [...selection.byApp.keys()];

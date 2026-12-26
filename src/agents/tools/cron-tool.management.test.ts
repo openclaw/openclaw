@@ -93,34 +93,21 @@ it("forwards configured MCP selectors with wildcard defaults on management-only 
   );
 });
 
-it("leaves an inherited native read to script validation without a creator lookup", async () => {
-  const patch = { payload: { kind: "script", script: "return {};" } };
-  await withAdminTool(
-    "channel-owner",
-    { kind: "agentTurn", message: "List", toolsAllow: ["mcp__codex_apps__calendar_list"] },
-    async (tool, calls) => {
-      await tool.execute("update", { action: "update", jobId, job: patch });
-      expect(calls).toEqual([["cron.update", { id: jobId, patch }]]);
-    },
-    { owner: { sessionKey: "agent:main:control-ui" } },
-  );
-});
-
-it("keeps ordinary inherited script tools without rediscovering creator authority", async () => {
-  await withAdminTool(
-    "channel-owner",
-    { kind: "agentTurn", message: "Read", toolsAllow: ["read"] },
-    async (tool, calls) => {
-      await tool.execute("update", {
-        action: "update",
-        jobId,
-        job: { payload: { kind: "script", script: "return {};" } },
-      });
-      expect(calls.at(-1)?.[0]).toBe("cron.update");
-    },
-    { owner: { sessionKey: "agent:main:control-ui" } },
-  );
-});
+it.each(["mcp__codex_apps__calendar_list", "read"])(
+  "leaves inherited %s to Gateway script validation without a creator lookup",
+  async (name) => {
+    const patch = { payload: { kind: "script", script: "return {};" } };
+    await withAdminTool(
+      "channel-owner",
+      { kind: "agentTurn", message: "List", toolsAllow: [name] },
+      async (tool, calls) => {
+        await tool.execute("update", { action: "update", jobId, job: patch });
+        expect(calls).toEqual([["cron.update", { id: jobId, patch }]]);
+      },
+      { owner: { sessionKey: "agent:main:control-ui" } },
+    );
+  },
+);
 
 it("does not reassign an automation to main for an unrepresentable agent ID", async () => {
   await withAdminTool("unknown", undefined, async (tool, calls) => {

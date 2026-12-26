@@ -734,41 +734,37 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           const resolved = new Set(
             authorityTools.map((entry) => (typeof entry === "string" ? entry : entry.name)),
           );
-          if (configuredTools?.configuredAliases.size) {
-            for (const entry of authorityTools) {
-              if (typeof entry === "string" || entry.aliasName) {
-                continue;
-              }
-              const aliasName = configuredTools.configuredAliases.get(entry.name);
-              if (aliasName && !resolved.has(aliasName)) {
-                entry.aliasName = aliasName;
+          for (const entry of authorityTools) {
+            if (typeof entry !== "string" && !entry.aliasName) {
+              const alias = configuredTools?.configuredAliases.get(entry.name);
+              if (alias && !resolved.has(alias)) {
+                entry.aliasName = alias;
               }
             }
           }
-          const appSource = scheduledAppAuthoritySourceRef.current;
-          const runtimeAuthority =
-            canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth
-              ? appSource
-                ? await captureScheduledCodexAppAuthority({
-                    ...appSource,
-                    auth: scheduledCodexAppAuth,
-                    signal: options?.signal,
-                    requestedTools: options?.requestedTools,
-                    configuredTools: resolved,
-                    readFreshAppSummaries: createFreshAppSummaryReader({
-                      ...clientOptions,
-                      agentId: sessionAgentId,
-                      assertCurrent: connection.assertLegacyCurrent,
-                    }),
-                  })
-                : (() => {
-                    throw new Error(
-                      "Codex app authority is unavailable before the exact creator thread is active. Retry this automation mutation from the current owner turn.",
-                    );
-                  })()
-              : undefined;
-          if (runtimeAuthority) {
-            authorityTools.push(...requestedCodexAppTools(options?.requestedTools, resolved));
+          let runtimeAuthority;
+          if (canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth) {
+            const source = scheduledAppAuthoritySourceRef.current;
+            if (!source) {
+              throw new Error(
+                "Codex app authority is unavailable before the exact creator thread is active. Retry this automation mutation from the current owner turn.",
+              );
+            }
+            runtimeAuthority = await captureScheduledCodexAppAuthority({
+              ...source,
+              auth: scheduledCodexAppAuth,
+              signal: options?.signal,
+              requestedTools: options?.requestedTools,
+              configuredTools: resolved,
+              readFreshAppSummaries: createFreshAppSummaryReader({
+                ...clientOptions,
+                agentId: sessionAgentId,
+                assertCurrent: connection.assertLegacyCurrent,
+              }),
+            });
+            if (runtimeAuthority) {
+              authorityTools.push(...requestedCodexAppTools(options?.requestedTools, resolved));
+            }
           }
           options?.signal?.throwIfAborted();
           return Object.freeze({

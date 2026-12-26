@@ -335,6 +335,13 @@ describe("scheduled Codex app authority", () => {
     ).not.toThrow();
   });
 
+  it("refuses the same callable name in native and configured tools instead of saving a whole app", async () => {
+    const request = policyClient({ tools: { "calendar-list": read } });
+    await expect(
+      capture(request, { requestedTools, configuredTools: new Set(requestedTools) }),
+    ).rejects.toThrow(/ambiguous|both a configured/i);
+  });
+
   it("replays only verified native names when a configured server shares the prefix", async () => {
     const inventory = [withReads("calendar", "list")];
     const request = policyClient({ inventory, tools: { "calendar-list": read } });
@@ -497,59 +504,34 @@ describe("scheduled Codex app authority", () => {
     });
   });
 
-  it.each(["/calendar/other/list", "/calendar/link/search"])(
-    "stops a scheduled read whose resource changes to %s",
-    async (resource_uri) => {
-      const inventory = [withReads("calendar", "list", "search")];
-      const request = policyClient({ inventory, tools: { "calendar-list": read } });
-      const captured = await capture(request, { requestedTools });
-      const moved = policyClient({
-        inventory,
-        tools: {
-          "calendar-list": { ...read, _meta: { ...read._meta, _codex_apps: { resource_uri } } },
-        },
-      });
-      const current = await readCurrentCodexScheduledAppPolicy({
-        request: moved,
-        appInventory: inventory,
-      });
-      expect(() =>
-        intersectCodexPluginThreadConfigWithScheduledAuthority(
-          threadConfig(true),
-          captured,
-          current,
-          requestedTools,
-        ),
-      ).toThrow(/saved grant.*reauthorize/i);
-    },
-  );
-
-  it("refuses an argument-selected connection on both capture and replay", async () => {
-    const inventory = [withReads("calendar", "list")];
+  it.each([
+    { resource_uri: "/calendar/other/list" },
+    { resource_uri: "/calendar/link/search" },
+    { resource_uri: "/calendar/link/list", requires_explicit_link_id: true },
+  ])("refuses a changed connection or action: %o", async (resource) => {
+    const inventory = [withReads("calendar", "list", "search")];
     const fixed = policyClient({ inventory, tools: { "calendar-list": read } });
     const captured = await capture(fixed, { requestedTools });
     const request = policyClient({
       inventory,
       tools: {
-        "calendar-list": {
-          ...read,
-          _meta: {
-            ...read._meta,
-            _codex_apps: { ...read._meta["_codex_apps"], requires_explicit_link_id: true },
-          },
-        },
+        "calendar-list": { ...read, _meta: { ...read._meta, _codex_apps: resource } },
       },
     });
     const current = await readCurrentCodexScheduledAppPolicy({ request, appInventory: inventory });
-    expect(() =>
+    const replay = () =>
       intersectCodexPluginThreadConfigWithScheduledAuthority(
         threadConfig(true),
         captured,
         current,
         requestedTools,
-      ),
-    ).toThrow(/calendar_list/i);
-    await expect(capture(request, { requestedTools })).rejects.toThrow(/calendar_list.*retry/i);
+      );
+    if (resource.requires_explicit_link_id) {
+      expect(replay).toThrow(/calendar_list/i);
+      await expect(capture(request, { requestedTools })).rejects.toThrow(/calendar_list.*retry/i);
+    } else {
+      expect(replay).toThrow(/saved grant.*reauthorize/i);
+    }
   });
 
   it.each(["missing", "different", "disabled", "write"])(

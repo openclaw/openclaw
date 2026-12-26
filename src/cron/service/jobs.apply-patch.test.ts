@@ -35,54 +35,37 @@ it("lets an existing script keep a configured MCP name that resembles a native r
   expect(job.payload.toolsAllow).toEqual(toolsAllow);
 });
 
-it("rejects native app tools inherited or explicitly set on a script", () => {
-  const native = "mcp__codex_apps__calendar_list";
-  const agent = () => ({
-    ...makeJob({
-      sessionTarget: "isolated",
-      payload: { kind: "agentTurn", message: "Check calendar.", toolsAllow: [native] },
-    }),
-    runtimeAuthority: {
-      version: 1 as const,
-      runtimeId: "codex",
-      namespace: "codex.apps",
-      payload: { version: 2 },
-    },
-  });
-  const script = { kind: "script" as const, script: "return {};" };
-  expect(() => applyJobPatch(agent(), { payload: script })).toThrow(/script.*agent turn/i);
-  expect(() => applyJobPatch(agent(), { payload: { ...script, toolsAllow: [native] } })).toThrow(
-    /script.*agent turn/i,
-  );
-  const local = agent();
-  applyJobPatch(local, { payload: { ...script, toolsAllow: ["read"] } });
-  expect(local.payload).toMatchObject({ kind: "script", toolsAllow: ["read"] });
-});
-
-it("allows a configured replacement but refuses the verified native identity on script conversion", () => {
-  const native = "mcp__codex_apps__calendar_list";
-  const configured = "mcp__codex_apps__list_sources";
-  const agent = () => ({
-    ...makeJob({
-      sessionTarget: "isolated",
-      payload: { kind: "agentTurn", message: "Check calendar.", toolsAllow: [native, configured] },
-    }),
-    runtimeAuthority: {
-      version: 1 as const,
-      runtimeId: "codex",
-      namespace: "codex.apps",
-      payload: { version: 2, nativeTools: [native] },
-    },
-  });
-  const script = { kind: "script" as const, script: "return {};" };
-  expect(() => applyJobPatch(agent(), { payload: script })).toThrow(/script.*agent turn/i);
-  expect(() => applyJobPatch(agent(), { payload: { ...script, toolsAllow: [native] } })).toThrow(
-    /script.*agent turn/i,
-  );
-  const job = agent();
-  applyJobPatch(job, { payload: { ...script, toolsAllow: [configured] } });
-  expect(job.payload).toMatchObject({ kind: "script", toolsAllow: [configured] });
-});
+it.each(["read", "mcp__codex_apps__list_sources"])(
+  "rejects inherited and explicit native reads but allows script replacement with %s",
+  (replacement) => {
+    const native = "mcp__codex_apps__calendar_list";
+    const mixed = replacement !== "read";
+    const agent = () => ({
+      ...makeJob({
+        sessionTarget: "isolated",
+        payload: {
+          kind: "agentTurn",
+          message: "Check calendar.",
+          toolsAllow: mixed ? [native, replacement] : [native],
+        },
+      }),
+      runtimeAuthority: {
+        version: 1 as const,
+        runtimeId: "codex",
+        namespace: "codex.apps",
+        payload: mixed ? { version: 2, nativeTools: [native] } : { version: 2 },
+      },
+    });
+    const script = { kind: "script" as const, script: "return {};" };
+    expect(() => applyJobPatch(agent(), { payload: script })).toThrow(/script.*agent turn/i);
+    expect(() => applyJobPatch(agent(), { payload: { ...script, toolsAllow: [native] } })).toThrow(
+      /script.*agent turn/i,
+    );
+    const job = agent();
+    applyJobPatch(job, { payload: { ...script, toolsAllow: [replacement] } });
+    expect(job.payload).toMatchObject({ kind: "script", toolsAllow: [replacement] });
+  },
+);
 
 const clearFailureDestination = { channel: null, to: null, accountId: null, mode: null };
 const clearedFailureDestination = {

@@ -148,26 +148,22 @@ export function projectCodexDynamicTools<T extends CodexToolDescriptor>(
       inputSchema: projection.schema,
     });
   }
-  const names = new Set<string>();
-  const conflicts = new Set<string>();
+  const aliases = new Map<string, number>();
   for (const { name } of projectedTools) {
-    if (name.startsWith("configured_mcp__codex_apps__") && names.has(name)) {
-      conflicts.add(name);
+    if (name.startsWith("configured_mcp__codex_apps__")) {
+      aliases.set(name, (aliases.get(name) ?? 0) + 1);
     }
-    names.add(name);
   }
-  const retained = conflicts.size
-    ? projectedTools.filter(({ name, tool }) => {
-        if (!conflicts.has(name) || tool.name === name) {
-          return true;
-        }
-        quarantinedTools.push({
-          tool: tool.name,
-          violations: [name + ".configured MCP alias conflicts with an existing tool"],
-        });
-        return false;
-      })
-    : projectedTools;
+  const retained = projectedTools.filter(({ name, tool }) => {
+    if ((aliases.get(name) ?? 0) < 2 || tool.name === name) {
+      return true;
+    }
+    quarantinedTools.push({
+      tool: tool.name,
+      violations: [name + ".configured MCP alias conflicts with an existing tool"],
+    });
+    return false;
+  });
   return { tools: retained, quarantinedTools };
 }
 

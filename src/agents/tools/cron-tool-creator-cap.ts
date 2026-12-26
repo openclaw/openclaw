@@ -277,23 +277,23 @@ function assertCronWildcardSelection(
   selected: readonly string[] | undefined,
   creatorTools: readonly NormalizedCronCreatorTool[],
 ): void {
-  if (!selected?.some((name) => name.includes("*")) || !hasCronNativeAppSelector(selected)) {
+  if (!selected?.some((name) => name.includes("*"))) {
     return;
   }
-  if (
-    selected.some((name) => {
-      if (!hasCronNativeAppSelector([name])) {
-        return false;
-      }
-      const matches = createToolPolicyMatcher({ allow: [name] });
-      return !creatorTools.some(
-        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+  for (const selector of selected) {
+    if (!hasCronNativeAppSelector([selector])) {
+      continue;
+    }
+    const matches = createToolPolicyMatcher({ allow: [selector] });
+    if (
+      !creatorTools.some(
+        ({ name, aliasName }) => matches(name) || (aliasName && matches(aliasName)),
+      )
+    ) {
+      throw new Error(
+        'Native app reads cannot be combined with wildcard tools. Set toolsAllowMode to "exact" and list only the required tools. No automation changes were saved.',
       );
-    })
-  ) {
-    throw new Error(
-      'Native app reads cannot be combined with wildcard tools. Set toolsAllowMode to "exact" and list only the required tools. No automation changes were saved.',
-    );
+    }
   }
 }
 
