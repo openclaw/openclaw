@@ -1,5 +1,6 @@
 import type { ModelCatalogAlias } from "@openclaw/model-catalog-core/model-catalog-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -114,6 +115,47 @@ beforeEach(() => {
 });
 
 describe("resolveBundledStaticCatalogModel", () => {
+  it.each([undefined, 65_536])("preserves omitted catalog output limits (%s)", (limit) => {
+    setManifestPlugins(manifestMocks, [
+      createManifestRecord("custom", {
+        providers: ["custom"],
+        modelCatalog: {
+          providers: {
+            custom: {
+              api: "anthropic-messages",
+              baseUrl: "https://provider.example.test",
+              models: [
+                {
+                  id: "model",
+                  name: "Model",
+                  reasoning: true,
+                  input: ["text"],
+                  ...(limit === undefined ? {} : { maxTokens: limit }),
+                },
+              ],
+            },
+          },
+          discovery: { custom: "static" },
+        },
+      }),
+    ]);
+    const model = resolveBundledStaticCatalogModel({
+      provider: "custom",
+      modelId: "model",
+      cfg: {},
+    });
+    if (!model) {
+      throw new Error("Expected a catalog model");
+    }
+    const anthropic = { ...model, api: "anthropic-messages" as const };
+    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
+      limit ?? 32_000,
+    );
+    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
+      limit ?? 48_384,
+    );
+  });
+
   it("synthesizes a runtime model with normalized tiered pricing", () => {
     const cost: ModelDefinitionConfig["cost"] = {
       input: 1.5,

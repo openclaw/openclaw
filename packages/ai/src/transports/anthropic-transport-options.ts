@@ -69,7 +69,13 @@ export function resolveAnthropicTransportOptions(
     modelMaxTokens: model.maxTokens,
     requestedMaxTokens: options?.maxTokens,
     useModelDefault:
-      usesClaude5RequestContract(model) || !resolveClaudeModelIdentity(model).startsWith("claude-"),
+      usesClaude5RequestContract(model) ||
+      (!resolveClaudeModelIdentity(model).startsWith("claude-") &&
+        !(
+          "maxTokensSource" in model &&
+          (model.maxTokensSource === "configured-default" ||
+            model.maxTokensSource === "discovered-default")
+        )),
   });
   if (baseMaxTokens === undefined) {
     throw new Error(

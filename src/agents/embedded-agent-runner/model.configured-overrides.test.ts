@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
+import { applyModelDefaults } from "../../config/defaults.js";
+import {
+  materializeConfiguredProviderModelRows,
+  recordModelThinkingDefaults,
+} from "../../config/model-provider-rows.js";
+import { captureRuntimeConfigWithSource } from "../../config/runtime-config-capture-state.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
+import { completeInlineProviderModel } from "./model.inline-provider.js";
 import { createProviderRuntimeTestMock } from "./model.provider-runtime.test-support.js";
 
 const providerMetadataOwners: PluginMetadataSnapshotOwnerMaps = {
@@ -36,6 +45,92 @@ function resolveRoute(baseUrl: string) {
     runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
   });
 }
+
+function outputModel(limit: number | undefined) {
+  const row = {
+    id: "custom-model",
+    name: "Custom model",
+    reasoning: true,
+    input: catalogModel.input,
+    cost: catalogModel.cost,
+    contextWindow: 1_000_000,
+    maxTokens: limit ?? 32_768,
+  };
+  if (limit === undefined) {
+    Reflect.deleteProperty(row, "maxTokens");
+  }
+  return row;
+}
+
+it.each<[number | undefined, "direct" | "alias" | "projected", number, number]>([
+  [undefined, "direct", 32_000, 32_768],
+  [undefined, "alias", 32_000, 32_768],
+  [undefined, "projected", 32_000, 32_768],
+  [32_768, "direct", 32_768, 32_768],
+  [65_536, "direct", 65_536, 65_536],
+])("preserves output budget %s through %s rows", (limit, variant, off, max) => {
+  const row = outputModel(limit);
+  const source: OpenClawConfig = {
+    models: {
+      providers: {
+        custom: {
+          api: "anthropic-messages",
+          baseUrl: "https://provider.example.test",
+          models: [row],
+        },
+      },
+    },
+  };
+  const runtime = applyModelDefaults(source);
+  const provider = runtime.models?.providers?.custom;
+  if (!provider) {
+    throw new Error("Expected a configured provider");
+  }
+  let modelId = row.id;
+  if (variant === "alias") {
+    provider.models = materializeConfiguredProviderModelRows(
+      provider,
+      (id) => `normalized-${id}`,
+    ).models;
+    modelId = `normalized-${modelId}`;
+  } else if (variant === "projected") {
+    const model = provider.models[0]!;
+    model.compat = { supportsTools: true };
+    recordModelThinkingDefaults({}, model, "custom", provider);
+    provider.baseUrl = "https://other.example.test";
+    provider.models = materializeConfiguredProviderModelRows(provider, (id) => id, "custom").models;
+  }
+  const cfg = captureRuntimeConfigWithSource(runtime, source);
+  const resolved = applyConfiguredProviderOverrides({
+    cfg,
+    provider: "custom",
+    modelId,
+    manifestAlias: { provider: "custom" },
+    providerMetadataOwners,
+    runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+  });
+  if (!resolved) {
+    throw new Error("Expected a configured model");
+  }
+  const model = { ...resolved, api: "anthropic-messages" as const };
+  expect(resolveAnthropicTransportOptions(model, { reasoning: "off" }).maxTokens).toBe(off);
+  expect(resolveAnthropicTransportOptions(model, { reasoning: "max" }).maxTokens).toBe(max);
+});
+
+it.each([undefined, 65_536])("preserves omitted inline output limits (%s)", (limit) => {
+  const row = outputModel(limit);
+  const model = completeInlineProviderModel(
+    { ...row, provider: "custom", api: "anthropic-messages" },
+    { api: "anthropic-messages", baseUrl: "https://provider.example.test", models: [row] },
+  );
+  const anthropic = { ...model, api: "anthropic-messages" as const };
+  expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
+    limit ?? 32_000,
+  );
+  expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
+    limit ?? 48_384,
+  );
+});
 
 describe("configured model proxy routing", () => {
   it.each([

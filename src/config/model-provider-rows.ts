@@ -21,6 +21,25 @@ type ThinkingSeed = {
 const catalogSeeds = new WeakMap<object, ThinkingSeed>();
 const defaultedReasoningRows = new WeakSet<object>();
 const defaultedInputValues = new WeakMap<object, readonly string[]>();
+const defaultedMaxTokenValues = new WeakMap<object, number>();
+
+export function recordDefaultedMaxTokens(row: Pick<ModelDefinitionConfig, "maxTokens">): void {
+  defaultedMaxTokenValues.set(row, row.maxTokens);
+}
+
+export function hasDefaultedMaxTokens(
+  row: Pick<ModelDefinitionConfig, "maxTokens"> | undefined,
+): boolean {
+  const value = row && defaultedMaxTokenValues.get(row);
+  return value !== undefined && value === row?.maxTokens;
+}
+
+function copyDefaultedMaxTokens(source: object, target: object): void {
+  const value = defaultedMaxTokenValues.get(source);
+  if (value !== undefined) {
+    defaultedMaxTokenValues.set(target, value);
+  }
+}
 
 export function recordDefaultedReasoning(row: object): void {
   defaultedReasoningRows.add(row);
@@ -172,6 +191,7 @@ export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
         defaultedReasoningRows.add(copy);
       }
       copyDefaultedInput(row, copy);
+      copyDefaultedMaxTokens(row, copy);
       for (const field of ["thinkingLevelMap", "compat"]) {
         const original = row[field];
         const target = copy[field];
@@ -197,6 +217,7 @@ export function mergeProviderModelRows<T extends { id: string }>(existing: T, in
       (defaulted && !hasDefaultedInput(incoming)));
   const merged = { ...incoming, ...existing, ...(useIncoming ? { input: incomingInput } : {}) };
   copyDefaultedInput(useIncoming ? incoming : existing, merged);
+  copyDefaultedMaxTokens(Object.hasOwn(existing, "maxTokens") ? existing : incoming, merged);
   return merged;
 }
 
@@ -253,6 +274,7 @@ export function materializeConfiguredProviderModelRows<
         defaultedReasoningRows.add(row);
       }
       copyDefaultedInput(selected, row);
+      copyDefaultedMaxTokens(selected, row);
     }
     const projected = providerId ? projectModelThinkingDefaults(row, providerId, provider) : row;
     if (projected !== row) {
@@ -260,6 +282,7 @@ export function materializeConfiguredProviderModelRows<
         defaultedReasoningRows.add(projected);
       }
       copyDefaultedInput(row, projected);
+      copyDefaultedMaxTokens(row, projected);
     }
     return [projected];
   });

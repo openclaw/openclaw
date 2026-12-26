@@ -73,7 +73,7 @@ export type ProviderModelCatalog = {
     Omit<Partial<ModelDefinitionConfig>, "id" | "api"> & {
       id: string;
       api?: string;
-      maxTokensSource?: "configured" | "discovered";
+      maxTokensSource?: "configured" | "discovered" | "configured-default" | "discovered-default";
       contextWindows?: ModelCatalogContextWindowOption[];
       contextWindowDefault?: string;
     }
