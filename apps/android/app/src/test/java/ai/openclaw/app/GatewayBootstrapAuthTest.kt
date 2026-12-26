@@ -3173,6 +3173,50 @@ class GatewayBootstrapAuthTest {
   }
 
   @Test
+  fun coldStartAutoConnectRetriesUntilPreviouslyConnectedTlsGatewayIsReachable() {
+    val probes = AtomicInteger()
+    val (_, prefs, runtime) =
+      gatewayFixture { _, _ ->
+        if (probes.incrementAndGet() == 1) {
+          GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE)
+        } else {
+          GatewayTlsProbeResult(fingerprintSha256 = "ab".repeat(32), systemTrusted = true)
+        }
+      }
+    val endpoint = gatewayEndpoint().copy(host = "gateway.example.ts.net", tlsEnabled = true)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
+    prefs.gatewayRegistry.setActive(endpoint.stableId)
+    neutralizeColdStartAutoConnect(runtime)
+
+    invokeAutoConnectIfNeeded(runtime)
+
+    waitForDesiredConnection(runtime, "nodeSession", attempts = 300)
+    assertEquals(2, probes.get())
+  }
+
+  @Test
+  fun foregroundReconnectRetriesUntilPreviouslyConnectedTlsGatewayIsReachable() {
+    val probes = AtomicInteger()
+    val (_, prefs, runtime) =
+      gatewayFixture { _, _ ->
+        if (probes.incrementAndGet() == 1) {
+          GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE)
+        } else {
+          GatewayTlsProbeResult(fingerprintSha256 = "ab".repeat(32), systemTrusted = true)
+        }
+      }
+    val endpoint = gatewayEndpoint().copy(host = "gateway.example.ts.net", tlsEnabled = true)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
+    prefs.gatewayRegistry.setActive(endpoint.stableId)
+    neutralizeColdStartAutoConnect(runtime)
+
+    runtime.setForeground(true)
+
+    waitForDesiredConnection(runtime, "nodeSession", attempts = 300)
+    assertEquals(2, probes.get())
+  }
+
+  @Test
   fun coldStartAutoConnectStandsDownAfterExplicitLifecycleIntent() {
     val (runtime, prefs) = createNeutralizedRuntime()
     armSavedActiveManualGateway(prefs)
@@ -3393,8 +3437,9 @@ class GatewayBootstrapAuthTest {
   private fun waitForDesiredConnection(
     runtime: NodeRuntime,
     sessionFieldName: String,
+    attempts: Int = 50,
   ): Any {
-    repeat(50) {
+    repeat(attempts) {
       desiredConnection(runtime, sessionFieldName)?.let { return it }
       Thread.sleep(10)
     }

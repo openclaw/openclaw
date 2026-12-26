@@ -52,6 +52,7 @@ import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.gateway.GatewayTlsProbeRunner
 import ai.openclaw.app.gateway.GatewayTlsTrustDecision
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
+import ai.openclaw.app.gateway.gatewayReconnectDelayMs
 import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.gateway.NativeControlUiCredential
 import ai.openclaw.app.gateway.NetworkMonitor
@@ -252,6 +253,29 @@ private fun GatewayRequestRejected.isUnsupportedGatewayMethod(method: String): B
     message.contains("method not found") ||
     message.contains("unsupported method") ||
     message.contains("method is not supported")
+}
+
+internal suspend fun retryAutomaticGatewayTlsProbe(
+  initialProbe: GatewayTlsProbeResult,
+  automaticReconnect: Boolean,
+  previouslyConnected: Boolean,
+  isCurrent: () -> Boolean,
+  probe: suspend () -> GatewayTlsProbeResult,
+  trustDecision: (GatewayTlsProbeResult) -> GatewayTlsTrustDecision,
+): GatewayTlsTrustDecision {
+  var decision = trustDecision(initialProbe)
+  var retryAttempt = 0
+  while (automaticReconnect && previouslyConnected && isCurrent() && decision is GatewayTlsTrustDecision.Failed &&
+    (decision.reason == GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE || decision.reason == GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT)
+  ) {
+    retryAttempt += 1
+    delay(gatewayReconnectDelayMs(retryAttempt))
+    if (!isCurrent()) break
+    val nextProbe = probe()
+    if (!isCurrent()) break
+    decision = trustDecision(nextProbe)
+  }
+  return decision
 }
 
 private data class GatewayAppearanceScopeOwner(
@@ -1435,6 +1459,7 @@ class NodeRuntime internal constructor(
     var deadlineExpired = false
     var browserTarget: okhttp3.HttpUrl? = null
     var awaitBrowserTrust: suspend () -> Boolean = { false }
+    var automaticReconnect = false
 
     // Set by the timeout recovery action: open manual pin entry instead of re-probing a handshake that stalls.
     var manualTlsTrust = false
@@ -3678,8 +3703,8 @@ class NodeRuntime internal constructor(
     if (didAutoConnect) return
     if (gatewayConnectionDisplay.value.isConnected) return
     val endpoint = resolvePreferredGatewayEndpoint() ?: return
-    // Only attempt the stored preferred gateway once per runtime lifetime; users
-    // can still reconnect explicitly from the UI after a failed auto attempt.
+    // Only claim the stored preferred gateway once per runtime lifetime. Previously
+    // connected gateways still retry transient TLS reachability checks below.
     didAutoConnect = true
     // Cold-start fallback only: discovery can emit late, so atomically claim the very first
     // lifecycle intent. If any explicit connect/disconnect/switch intent already exists, stand
@@ -3689,7 +3714,7 @@ class NodeRuntime internal constructor(
     val operation =
       synchronized(gatewayLifecycleIntentLock) {
         if (gatewayLifecycleIntentSeq.get() != 1L) return
-        createGatewayConnectionOperation(gatewayLifecycleIntent(1L))
+        createGatewayConnectionOperation(gatewayLifecycleIntent(1L)).also { it.automaticReconnect = true }
       }
     launchConnect(endpoint, explicitAuth = null, intent = operation)
   }
@@ -3710,7 +3735,7 @@ class NodeRuntime internal constructor(
         val preferred = prefs.gatewayRegistry.activeEntry() ?: return@synchronized
         val endpoint = resolveRegistryEndpoint(preferred)
         if (endpoint != null) {
-          connect(endpoint)
+          connectAutomatically(endpoint)
         } else if (waitForDiscovery && _isForeground.value &&
           gatewayConnectionOperation == null && gatewayLifecycleIntentSeq.get() != 0L &&
           preferred.kind == GatewayRegistryEntryKind.DISCOVERED
@@ -3735,8 +3760,14 @@ class NodeRuntime internal constructor(
       }
       val endpoint = resolveRegistryEndpoint(preferred) ?: return
       foregroundDiscoveryReconnectId = null
-      connect(endpoint)
+      connectAutomatically(endpoint)
     }
+  }
+
+  private fun connectAutomatically(endpoint: GatewayEndpoint) {
+    val intent = beginGatewayReplacementOperation { true } ?: return
+    intent.automaticReconnect = true
+    launchConnect(endpoint, explicitAuth = null, intent = intent)
   }
 
   /**
@@ -5066,6 +5097,30 @@ class NodeRuntime internal constructor(
               }
               throw error
             }
+          val previouslyConnected =
+            prefs.gatewayRegistry.entries.value
+              .any { it.stableId == endpoint.stableId && it.lastConnectedAtMs > 0L }
+          fun trustDecision(probe: GatewayTlsProbeResult): GatewayTlsTrustDecision =
+            if (browserTarget != null && storedFingerprint != null && probe.fingerprintSha256 == null) {
+              GatewayTlsTrustDecision.Failed(probe.failure ?: GatewayTlsProbeFailure.TLS_UNAVAILABLE)
+            } else {
+              decideGatewayTlsTrust(
+                storedFingerprint = storedFingerprint,
+                systemTrustCandidate = isGatewayTlsSystemTrustCandidate(endpoint.host),
+                probeResult = probe,
+                previouslyConnected = previouslyConnected,
+              )
+            }
+          val decision =
+            retryAutomaticGatewayTlsProbe(
+              initialProbe = tlsProbe,
+              automaticReconnect = intent.automaticReconnect,
+              previouslyConnected = previouslyConnected,
+              isCurrent = { isCurrentConnectAttempt(connectAttemptId) },
+              probe = { tlsProbeRunner.probe(endpoint.host, endpoint.port) },
+              trustDecision = ::trustDecision,
+            )
+          if (!isCurrentConnectAttempt(connectAttemptId)) return@launch
           synchronized(gatewayLifecycleIntentLock) {
             if (!isCurrentConnectAttempt(connectAttemptId)) return@launch
             intent.waitingForAdmission = true
@@ -5075,19 +5130,6 @@ class NodeRuntime internal constructor(
           launchGatewayLifecycle({ isCurrentConnectAttempt(connectAttemptId) }) {
             finishGatewayConnectionOperation(intent)
             if (!isCurrentConnectAttempt(connectAttemptId)) return@launchGatewayLifecycle
-            val decision =
-              if (browserTarget != null && storedFingerprint != null && tlsProbe.fingerprintSha256 == null) {
-                GatewayTlsTrustDecision.Failed(tlsProbe.failure ?: GatewayTlsProbeFailure.TLS_UNAVAILABLE)
-              } else {
-                decideGatewayTlsTrust(
-                  storedFingerprint = storedFingerprint,
-                  systemTrustCandidate = isGatewayTlsSystemTrustCandidate(endpoint.host),
-                  probeResult = tlsProbe,
-                  previouslyConnected =
-                    prefs.gatewayRegistry.entries.value
-                      .any { it.stableId == endpoint.stableId && it.lastConnectedAtMs > 0L },
-                )
-              }
             when (decision) {
               GatewayTlsTrustDecision.SystemTrusted -> {
                 // Automatic platform trust only applies where no user-accepted pin exists.
