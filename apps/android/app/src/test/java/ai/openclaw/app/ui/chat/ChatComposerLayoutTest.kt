@@ -217,6 +217,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.putJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1011,30 +1012,67 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun finishedReplyKeepsThePlaceYouRead() {
+  fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
+
+  @Test
+  fun savedPreviewKeepsThePlaceYouReadInALongerReply() = checkFinishedReply(liveTail = "More detail about the backup. ".repeat(285))
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhileAnotherRunContinues() = checkFinishedReply(otherRun = "other-device")
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhenANewerMessageArrivesWithIt() = checkFinishedReply(newerParagraphs = 10)
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhenANewerMessageFillsTheScreen() = checkFinishedReply(newerParagraphs = 40)
+
+  private fun checkFinishedReply(
+    liveTail: String = "",
+    otherRun: String? = null,
+    newerParagraphs: Int = 0,
+  ) {
     selectReaderGateway()
     val run = "reader-run"
     val paragraphs = List(40) { "Reader paragraph ${it + 1}." }
     val reply = paragraphs.joinToString("\n\n")
-    val answer = "$reply\n\nThe final paragraph."
+    val live = if (liveTail.isEmpty()) reply else "$reply\n\n$liveTail"
+    val answer = "$live\n\nThe final paragraph."
+    val truncated = answer.length > 8_000
+    val preview = if (truncated) answer.take(8_000) + "\n...(truncated)..." else answer
+    val newerReply = List(newerParagraphs) { "Follow-up paragraph ${it + 1}." }
     val finished = AtomicBoolean()
     val releaseHistory = CompletableDeferred<Unit>()
+
+    fun message(
+      id: String,
+      text: String,
+    ) = buildJsonObject {
+      put("role", JsonPrimitive("assistant"))
+      put("runId", JsonPrimitive(id))
+      put("timestamp", JsonPrimitive(if (id == run) 1_783_555_320_000L else 1_783_555_321_000L))
+      put("content", JsonPrimitive(text))
+      if (id == run && truncated) {
+        putJsonObject("__openclaw") {
+          put("id", JsonPrimitive("saved-reply"))
+          put("truncated", JsonPrimitive(true))
+        }
+      }
+    }
     withReaderHistory(
-      assistantCount = 2,
+      assistantCount = 12,
       inFlightRunId = run,
       historyReply = { history ->
         if (!finished.get()) {
           history
         } else {
           releaseHistory.await()
-          val saved =
-            buildJsonObject {
-              put("role", JsonPrimitive("assistant"))
-              put("runId", JsonPrimitive(run))
-              put("timestamp", JsonPrimitive(1_783_555_320_000L))
-              put("content", JsonPrimitive(answer))
+          val messages =
+            buildJsonArray {
+              history.getValue("messages").jsonArray.forEach { add(it) }
+              add(message(run, preview))
+              if (newerReply.isNotEmpty()) add(message("later-run", newerReply.joinToString("\n\n")))
             }
-          JsonObject(history - "inFlightRun" + ("messages" to JsonArray(history.getValue("messages").jsonArray + saved)))
+          JsonObject(history - "inFlightRun" + ("messages" to messages))
         }
       },
     ) { model ->
@@ -1048,14 +1086,28 @@ class ChatComposerLayoutTest {
       val reading = readerMarkerBounds(marker)
       assertReaderHeaderControl("Jump to latest")
       try {
-        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, "", "")) }
+        if (otherRun != null) {
+          composeRule.runOnIdle {
+            controller.handleGatewayEvent(
+              "sessions.changed",
+              """{"session":{"key":"$session","agentId":"main","hasActiveRun":true,"activeRunIds":["$run","$otherRun"]}}""",
+            )
+          }
+        }
+        val blankSequence = if (liveTail.isEmpty()) 2 else 3
+        if (liveTail.isNotEmpty()) {
+          composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, "\n\n$liveTail", live)) }
+          assertEquals("Keep the passage as the live reply grows", reading, readerMarkerBounds(marker))
+        }
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, blankSequence, "", "")) }
         composeRule.waitForIdle()
         assertEquals("A blank snapshot must not displace the reader", reading, readerMarkerBounds(marker))
         composeRule.runOnIdle {
           finished.set(true)
-          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, 3, assistantText = answer))
+          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, blankSequence + 1, assistantText = answer))
         }
         composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == 0 } }
+        assertEquals(otherRun, model.chatSelectedActiveRunPresentation.value.runId)
         composeRule.mainClock.advanceTimeBy(3_000)
         assertEquals("Keep the selected passage while waiting for history", reading, readerMarkerBounds(marker))
       } finally {
@@ -1065,7 +1117,8 @@ class ChatComposerLayoutTest {
       composeRule.waitForIdle()
       assertEquals("Keep the same passage in the saved answer", reading.top.value, readerMarkerBounds(marker).top.value, 1f / composeRule.density.density)
       readerHeaderControl("Jump to latest").performClick()
-      composeRule.onNodeWithText("The final paragraph.", useUnmergedTree = true).assertIsDisplayed()
+      val end = newerReply.lastOrNull() ?: if (truncated) "...(truncated)..." else "The final paragraph."
+      composeRule.onNodeWithText(end, substring = truncated, useUnmergedTree = true).assertIsDisplayed()
       readerHeaderControl("Jump to latest").assertDoesNotExist()
     }
   }

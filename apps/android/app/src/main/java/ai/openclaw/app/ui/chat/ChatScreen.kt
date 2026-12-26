@@ -1966,7 +1966,7 @@ private fun ChatMessageList(
   val anchors = rememberChatReaderAnchors(readerKey)
   val reply =
     key(fullMessageOwner, selectionGeneration) {
-      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, activeRunId, refreshingReply)
+      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReply)
     }
   val streamingAssistantText = reply?.text
   val indicatorVisible = activeRunCount > 0

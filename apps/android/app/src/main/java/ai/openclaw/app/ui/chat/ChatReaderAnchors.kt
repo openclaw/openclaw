@@ -80,7 +80,6 @@ internal class ChatReaderAnchors(
     owner: ChatComposerOwner,
     stream: ChatController.StreamingAssistant?,
     history: PreparedChatHistory,
-    activeRunId: String?,
     refreshingReply: ChatController.ChatRunOwner?,
   ): ChatController.StreamingAssistant? {
     var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
@@ -91,7 +90,7 @@ internal class ChatReaderAnchors(
     val last = held ?: return stream
     val run = checkNotNull(last.owner)
     val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
-    if (paused == null || (stream != null && stream.owner != run) || (activeRunId != null && activeRunId != run.runId)) {
+    if (paused == null || (stream != null && stream.owner != run)) {
       SideEffect { held = null }
       return stream
     }
@@ -103,7 +102,7 @@ internal class ChatReaderAnchors(
     if (saved != null) {
       SideEffect {
         held = null
-        if (reading === paused && saved.message.content.any { it.text?.startsWith(last.text.trim()) == true }) {
+        if (reading === paused) {
           val position = paused.bookmark(chatTimelineItemKey(saved))
           clearReading()
           pendingReply = position
@@ -133,15 +132,19 @@ internal class ChatReaderAnchors(
   }
 
   private fun ReplyPosition.restore(
-    row: Row,
+    point: ChatReaderAnchor,
     view: LayoutCoordinates,
   ): Reading? {
-    if (row.key != rowKey) return null
-    val point = row.matchingText(text).elementAtOrNull(occurrence) ?: return null
     if (point.measurement !== layoutInfo) return null
     val coordinates = point.coordinates?.takeIf { it.isAttached } ?: return null
     val glyph = point.textLayout?.getBoundingBox(character) ?: return null
     return Reading(point, coordinates, glyph.topLeft, text, character, targetY, view.size, glyph.height)
+  }
+
+  fun offscreenReplyIndex(timeline: ChatTimeline): Int? {
+    val key = pendingReply?.rowKey ?: return null
+    if (layoutInfo?.visibleItemsInfo?.any { it.key == key } == true) return null
+    return timeline.items.indexOfFirst { chatTimelineItemKey(it) == key }.takeIf { it >= 0 }
   }
 
   fun invalidate() {
@@ -253,9 +256,16 @@ internal class ChatReaderAnchors(
   private fun acquire(view: LayoutCoordinates) {
     if (reading != null) clearReading()
     val visible = layoutInfo?.visibleItemsInfo.orEmpty().sortedBy { it.index }
+    val restored =
+      pendingReply?.let { reply ->
+        if (visible.none { it.key == reply.rowKey }) return@let null
+        val row = rows[reply.rowKey] ?: return
+        val point = row.matchingText(reply.text).elementAtOrNull(reply.occurrence) ?: return@let null
+        reply.restore(point, view) ?: return
+      }
     for ((index, item) in visible.withIndex()) {
       val row = rows[item.key] ?: continue
-      val restored = pendingReply?.restore(row, view)
+      if (restored != null && restored.point.row !== row) continue
       val selected = restored ?: select(row, view) ?: continue
       pendingReply = null
       // LazyList positions pinned extras consecutively. Keep the intervening rows

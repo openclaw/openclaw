@@ -359,9 +359,12 @@ internal fun rememberChatReaderScrollController(
       }
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
-      } else if (navigation.anchors.needsCorrection()) {
+      } else {
+        val replyIndex = navigation.anchors.offscreenReplyIndex(currentTimeline)
+        if (replyIndex == null && !navigation.anchors.needsCorrection()) return@collect
         navigation
           .launch(this, automatic = true) {
+            if (replyIndex != null) listState.scrollToItem(replyIndex + currentItemIndexOffset)
             listState.scroll {
               if (readerState.followTarget == null) navigation.anchors.correct(::scrollBy)
             }
