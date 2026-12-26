@@ -1,10 +1,10 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
 import {
+  createUiSessionRowMatcher,
   normalizeAgentId,
   parseAgentSessionKey,
   resolveUiSelectedGlobalAgentId,
-  uiSessionRowMatchesSelectedChat,
   type UiSessionDefaultsHost,
 } from "./session-key.ts";
 import {
@@ -124,7 +124,8 @@ export function preserveCurrentSessionRow(
   backgroundHydrate: boolean,
 ): SessionsListResult {
   const currentKey = snapshot.sessionKey?.trim();
-  if (!currentKey) {
+  const previous = state.result?.sessions;
+  if (!currentKey || !previous?.length) {
     return result;
   }
   const parsedAgentId = parseAgentSessionKey(currentKey)?.agentId;
@@ -134,9 +135,9 @@ export function preserveCurrentSessionRow(
   if (!parsedAgentId && normalizeAgentId(state.agentId ?? "") !== currentAgentId) {
     return result;
   }
-  const matchesCurrent = (row: GatewaySessionRow) =>
-    uiSessionRowMatchesSelectedChat(snapshot, row.key, currentKey, row.agentId);
-  const previousCurrentRow = state.result?.sessions.find(matchesCurrent);
+  const matches = createUiSessionRowMatcher(snapshot, currentKey);
+  const matchesCurrent = (row: GatewaySessionRow) => matches(row.key, row.agentId);
+  const previousCurrentRow = previous.find(matchesCurrent);
   if (
     previousCurrentRow &&
     (backgroundHydrate || previousCurrentRow.archived === true) &&

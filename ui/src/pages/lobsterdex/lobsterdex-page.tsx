@@ -45,9 +45,9 @@ export function LobsterdexPage() {
   const seenCount = createMemo(
     () => LOBSTER_PET_PALETTES.filter((palette) => entries.read().has(palette.id)).length,
   );
-  const countLabel = () =>
+  const countLabel = (count: number) =>
     t("quickSettings.appearance.lobsterdexSeen", {
-      seen: String(seenCount()),
+      seen: String(count),
       total: String(LOBSTER_PET_PALETTES.length),
     });
   onSettled(() => {
@@ -78,7 +78,7 @@ export function LobsterdexPage() {
   function LobsterdexView(props: { entries: ReturnType<typeof getLobsterdexEntries> }) {
     return (
       <section class="lobsterdex-page">
-        <section class="lobsterdex-page__grid" aria-label={countLabel()}>
+        <section class="lobsterdex-page__grid" aria-label={countLabel(seenCount())}>
           <For each={LOBSTER_PET_PALETTES}>
             {(palette) => {
               const look = canonicalLobsterLook(palette);
@@ -158,10 +158,12 @@ export function LobsterdexPage() {
             <span
               class={[
                 "lobsterdex-page__count",
+                "state-stack",
                 { "lobsterdex-page__count--complete": seenCount() === LOBSTER_PET_PALETTES.length },
               ]}
             >
-              {countLabel()}
+              <span aria-hidden="true">{countLabel(LOBSTER_PET_PALETTES.length)}</span>
+              <span>{countLabel(seenCount())}</span>
             </span>
           </Show>
         }

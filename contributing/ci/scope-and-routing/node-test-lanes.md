@@ -35,7 +35,7 @@ with the same admission delays, the next 35m54s iOS job would limit main to
 about 43 minutes instead of 52m54s. These are projections from one run, including
 one failed file command, not measured post-change savings. The next natural
 hourly run owns that measurement; no validation dispatch or rerun is needed.
-The Docker-opt-in `node-worker-container-wire` proof remains separate, as do
+The Docker-opt-in `worker-setup-policy` proof remains separate, as do
 the ACP cancellation and ordinary local-session compatibility proofs.
 
 Repo E2Es that boot a real Gateway or built CLI through the shared test-instance
@@ -191,6 +191,11 @@ required-maintenance and session-context-accounting tests. Those behavior tests 
 A change to `src/sessions/owed.ts` selects only its own declared set: the background
 exec completion tests in `src/agents/` that deliver owed rows. Without this watch,
 a change to `owed.ts` passed PR CI while those tests failed on `main`.
+Changes to agent tool definitions (`src/agents/tools/` and the shared exec, file,
+code mode and tool search definitions) or system prompt text
+(`src/agents/system-prompt*.ts` and the prompt sections it includes) select
+`attempt-prompt-budget.test.ts`. It checks their total size but sits too many
+imports away to be found otherwise.
 Ordinary `src/` module changes in packages and plugins retain direct package-specifier tests for
 resolved exports affected by the changed source, including re-export chains.
 Unrelated resolved subpaths stay unselected. Unresolved package bindings, package

@@ -4,10 +4,10 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveCronCurrentSessionTarget } from "../../cron/session-target.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
@@ -35,6 +35,7 @@ import {
   parseCronStringList,
   parseCronStringOption,
   parseCronThinkingOption,
+  requireCronAgentId,
   printCronJson,
   printCronList,
   warnIfCronSchedulerDisabled,
@@ -48,11 +49,12 @@ const DECLARATION_UNRECONCILED_FIELDS = {
   "--session": "sessionTarget",
   "--session-key": "sessionKey",
   "--wake": "wakeMode",
+  "--delete-after-run": "deleteAfterRun",
 } as const;
 
 type DeclarationOptionRequest = {
   flag: keyof typeof DECLARATION_UNRECONCILED_FIELDS;
-  value: string | undefined;
+  value: string | boolean | undefined;
   editArgs?: string;
 };
 
@@ -65,10 +67,13 @@ function warnUnappliedDeclarationOptions(
     return;
   }
   const job = res.job;
-  const unapplied = requested.filter(
-    ({ flag, value }) =>
-      value !== undefined && (job[DECLARATION_UNRECONCILED_FIELDS[flag]] ?? "") !== value,
-  );
+  const unapplied = requested.filter(({ flag, value }) => {
+    const stored = job[DECLARATION_UNRECONCILED_FIELDS[flag]];
+    return (
+      value !== undefined &&
+      (typeof value === "boolean" ? Boolean(stored) : (stored ?? "")) !== value
+    );
+  });
   if (unapplied.length === 0) {
     return;
   }
@@ -90,7 +95,7 @@ function warnUnappliedDeclarationOptions(
               `Also pass the same Gateway options you passed to this add: ${gatewayFlags.join(", ")}.`,
             ]
           : []),
-        typeof job.id === "string"
+        typeof job.id === "string" && sanitizeTerminalText(job.id) === job.id
           ? `Job id (also job.id in the JSON output): ${job.id}`
           : "The job id is job.id in the JSON output.",
       ].join(" "),
@@ -129,7 +134,7 @@ export function registerCronListCommand(cron: Command) {
           };
           const agentId = parseCronStringOption(opts.agent, "--agent");
           if (agentId) {
-            listParams.agentId = sanitizeAgentId(agentId);
+            listParams.agentId = requireCronAgentId(agentId);
           }
           const query = normalizeOptionalString(opts.query);
           if (query) {
@@ -141,7 +146,8 @@ export function registerCronListCommand(cron: Command) {
             return;
           }
           const deliveryPreviews = coerceCronDeliveryPreviews(res);
-          printCronList(res.jobs, defaultRuntime, { deliveryPreviews });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronList(res.jobs, defaultRuntime, { deliveryPreviews, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }
@@ -188,13 +194,13 @@ export function registerCronAddCommand(cron: Command) {
             const positionalSchedule = hasScheduleFlag ? undefined : nameArg;
             const schedule = resolveCronCreateScheduleFromArgs({ ...opts, positionalSchedule });
 
-            const wakeMode = normalizeOptionalString(opts.wake) ?? "now";
+            const wakeMode = normalizeOptionalString(opts.wake);
             if (wakeMode !== "now" && wakeMode !== "next-heartbeat") {
               throw new CronCliError("--wake must be now or next-heartbeat");
             }
 
-            const rawAgentId = normalizeOptionalString(opts.agent);
-            const agentId = rawAgentId ? sanitizeAgentId(rawAgentId) : undefined;
+            const rawAgentId = parseCronStringOption(opts.agent, "--agent");
+            const agentId = rawAgentId ? requireCronAgentId(rawAgentId) : undefined;
 
             const hasAnnounce = Boolean(opts.announce) || opts.deliver === true;
             const hasNoDeliver = opts.deliver === false;
@@ -244,6 +250,11 @@ export function registerCronAddCommand(cron: Command) {
               if (chosen !== 1) {
                 throw new CronCliError(
                   "Choose exactly one payload: --system-event, --message, --command, or --script",
+                );
+              }
+              if (opts.lightContext && !message) {
+                throw new CronCliError(
+                  "--light-context requires --message or a positional message",
                 );
               }
               if (typeof opts.skipIfScratchEmpty === "boolean" && !message) {
@@ -505,6 +516,11 @@ export function registerCronAddCommand(cron: Command) {
                     flag: "--wake",
                     value: explicitWake ? wakeMode : undefined,
                     editArgs: `--wake ${wakeMode}`,
+                  },
+                  {
+                    flag: "--delete-after-run",
+                    value: params.deleteAfterRun,
+                    editArgs: params.deleteAfterRun ? "--delete-after-run" : "--keep-after-run",
                   },
                 ],
                 opts,

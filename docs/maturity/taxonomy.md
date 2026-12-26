@@ -7,7 +7,7 @@ summary: "Reference for the product areas and categories behind the OpenClaw mat
 
 # Maturity taxonomy
 
-The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2061 capabilities.
+The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2072 capabilities.
 
 ## How to read this page
 

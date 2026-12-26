@@ -753,7 +753,6 @@ it.each([
     instruction: `--session-key${DYNAMIC}`,
   },
   { add: ["--session-key="], fields: ["sessionKey"], instruction: "--clear-session-key" },
-  { add: ["--wake="], fields: ["wakeMode"], instruction: "--wake now" },
   {
     add: ["--wake", " next-heartbeat "],
     stored: { wakeMode: "now" },
@@ -761,11 +760,19 @@ it.each([
     instruction: "--wake next-heartbeat",
   },
   { add: ["--wake", "now"], fields: ["wakeMode"], instruction: "--wake now" },
+  {
+    add: ["--keep-after-run"],
+    stored: { deleteAfterRun: true },
+    fields: ["deleteAfterRun"],
+    instruction: "--keep-after-run",
+  },
 ] as Array<{
   add: string[];
   value?: string;
   stored?: Partial<CronJob>;
-  fields: Array<"name" | "description" | "sessionTarget" | "sessionKey" | "wakeMode">;
+  fields: Array<
+    "name" | "description" | "sessionTarget" | "sessionKey" | "wakeMode" | "deleteAfterRun"
+  >;
   instruction: string;
 }>)(
   "keyed add guidance $add leads edit to the value add would store",
@@ -814,7 +821,8 @@ it("tells edit to take a hyphen-leading job id after --", async () => {
     { created: false, updated: true, job },
     "--name",
     "first",
-    "--wake=",
+    "--wake",
+    "now",
   );
   expect(stderr).toContain(
     "run openclaw automations edit with --wake now, then -- and the job id as one argument, since it starts with a hyphen.",
@@ -830,6 +838,17 @@ it("tells edit to take a hyphen-leading job id after --", async () => {
     id: "--help me",
     patch: { wakeMode: "now" },
   });
+});
+
+it("refers to JSON when the terminal would display a different job id", async () => {
+  const { stdout, stderr } = await addDeclared(
+    { created: false, updated: true, job: { ...keyedStoredJob, id: "daily\u001b[2J report" } },
+    "--name",
+    "second",
+  );
+  expect(JSON.parse(stdout)).toMatchObject({ job: { id: "daily\u001b[2J report" } });
+  expect(stderr).not.toContain("daily");
+  expect(stderr.endsWith("The job id is job.id in the JSON output.")).toBe(true);
 });
 
 it.each([
@@ -1202,6 +1221,11 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
+  [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],
+  [[...EDIT, "--agent", "客服"], "openclaw agents list"],
+  [["automations", "list", "--agent", "客服"], "openclaw agents list"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [

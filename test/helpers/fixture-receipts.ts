@@ -50,6 +50,27 @@ type Waiter = {
   reject(error: Error): void;
 };
 
+type RegisterReceiptHook = (hook: () => Promise<void>) => unknown;
+
+export function useFixtureReceipts(
+  beforeAll: RegisterReceiptHook,
+  afterAll: RegisterReceiptHook,
+  close: "required" | "if-opened",
+) {
+  let receipts: FixtureReceiptChannel;
+  beforeAll(async () => {
+    receipts = await openFixtureReceiptChannel();
+  });
+  afterAll(async () => {
+    if (close === "if-opened") {
+      await receipts?.close();
+    } else {
+      await receipts.close();
+    }
+  });
+  return () => receipts;
+}
+
 export async function openFixtureReceiptChannel(): Promise<FixtureReceiptChannel> {
   const tempRoot = os.tmpdir();
   const socketRoot =

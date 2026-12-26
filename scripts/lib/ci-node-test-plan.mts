@@ -662,7 +662,6 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/infra/state-migrations.media-persistence.canonical-archives.test.ts", 9.166],
   ["src/infra/state-migrations.retained-deleted-agent.test.ts", 36.507],
   ["src/tui/tui-last-session.test.ts", 5.299],
-  ["src/worker/worker.chat-abort.test.ts", 15.867],
   ["src/agents/bash-tools.exec-background-followup.test.ts", 2.969],
   ["src/agents/subagents/registry/subagent-registry.persistence.test.ts", 23.639],
   ["src/auto-reply/reply/session.acp-reset-routing.test.ts", 8.938],
@@ -2876,23 +2875,24 @@ function createStripedBatches<T>(
     entries: typeof entries;
   }> = Array.from({ length: batchCount }, () => ({ totalWeight: 0, entries: [] }));
   for (const entry of entries) {
-    const nextWeight = (batch: (typeof batches)[number]) =>
-      weightForBatch
-        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
-        : batch.totalWeight + entry.weight;
     let target: (typeof batches)[number] | undefined;
+    let targetWeight = 0;
     for (const batch of batches) {
       if (batch.entries.length >= maxBatchEntries) {
         continue;
       }
-      if (!target || nextWeight(batch) < nextWeight(target)) {
+      const weight = weightForBatch
+        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
+        : batch.totalWeight + entry.weight;
+      if (!target || weight < targetWeight) {
         target = batch;
+        targetWeight = weight;
       }
     }
     if (!target) {
       throw new Error("striped batch capacity exhausted");
     }
-    target.totalWeight = nextWeight(target);
+    target.totalWeight = targetWeight;
     target.entries.push(entry);
   }
   return batches.map((batch) =>

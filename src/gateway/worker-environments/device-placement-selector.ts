@@ -15,7 +15,6 @@ export async function selectDevicePlacementCandidates(params: {
   environmentService: object | undefined;
   requirement: DevicePlacementRequirement | undefined;
   runtimeId: string;
-  executionMode: "worker-turn" | "remote-exec";
   config: OpenClawConfig;
   getPendingDispatchCount?: (deviceId: string) => number;
   getAdmittedSessionCounts?: () =>
@@ -74,7 +73,6 @@ export async function selectDevicePlacementCandidates(params: {
           environmentService: params.environmentService,
           deviceId,
           runtimeId: params.runtimeId,
-          executionMode: params.executionMode,
           requirement,
           config: params.config,
           currentNode: params.nodeRegistry.get(deviceId),

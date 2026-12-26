@@ -14,6 +14,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { mentionRoles, withMentionInbox } from "../mention-inbox.test-support.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { chatHistoryHandlers } from "./chat-history-handler.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
@@ -30,18 +31,11 @@ it("keeps a merged-away profile's session grant for the surviving person until r
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              agents: "*",
-              scopes: [...scopes],
-              sessions: { others: "invited", maxInvitedAccess: "send" },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        agents: "*",
+        scopes: [...scopes],
+        sessions: { others: "invited", maxInvitedAccess: "send" },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const owner = ensureProfileForEmail("owner@merged-member.test");

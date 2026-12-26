@@ -335,7 +335,7 @@ export async function runCopilotExecution(context: {
       byokProxy,
       effectiveCwd,
       effectiveWorkspaceDir,
-      hookContext,
+      hookContext: { ...hookContext, sandboxed: sandbox?.enabled === true },
       modelRef,
       messages,
       poolAcquire,
@@ -345,6 +345,7 @@ export async function runCopilotExecution(context: {
       settledToolFinalization,
       signal: params.abortSignal,
     });
+    hookContext.toolNames = sessionSetup.toolNames;
     const {
       attemptInput,
       compactionSessionConfig,

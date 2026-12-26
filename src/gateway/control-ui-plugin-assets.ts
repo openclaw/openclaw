@@ -31,6 +31,7 @@ import {
   CUSTOM_PLUGIN_UI_DISABLED_MESSAGE,
   isControlUiPluginAllowed,
 } from "./control-ui-plugin-policy.js";
+import { normalizeControlUiBasePath } from "./control-ui-shared.js";
 import { prepareControlUiPluginCookieRequest } from "./http-auth-plugin-cookie.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendGatewayAuthFailure, sendMethodNotAllowed } from "./http-common.js";
@@ -112,8 +113,7 @@ async function snapshotBrowserBuild(
     panelIcon?.dataUrl,
     navigationIcon?.dataUrl,
   );
-  const basePath = getRuntimeConfigSnapshot()?.gateway?.controlUi?.basePath;
-  const prefix = `${controlUiPluginAssetPrefix(record.id, basePath)}${revision}/`;
+  const prefix = `${controlUiPluginAssetPrefix(record.id)}${revision}/`;
   const assetUrl = (name: string) =>
     `${prefix}${name.split("/").map(encodeURIComponent).join("/")}`;
   const modules = new Map(
@@ -259,7 +259,10 @@ async function refreshBrowserCatalog(
   }
 }
 
-function projectBrowserCatalog(registry: PluginRegistry | null): PluginsControlUiCatalog {
+function projectBrowserCatalog(
+  registry: PluginRegistry | null,
+  basePath: string,
+): PluginsControlUiCatalog {
   const active = registry ? browserOwners(registry) : [];
   const plugins = active.flatMap((record) => {
     const build = browserPluginStates.get(record)?.build;
@@ -281,19 +284,33 @@ function projectBrowserCatalog(registry: PluginRegistry | null): PluginsControlU
   const revision = createHash("sha256")
     .update(JSON.stringify({ plugins, diagnostics }))
     .digest("hex");
-  return { revision, plugins, diagnostics };
+  const mountedUrl = (path: string) => `${basePath}${path}`;
+  return {
+    revision,
+    plugins: basePath
+      ? plugins.map((plugin) => ({
+          ...plugin,
+          entryUrl: mountedUrl(plugin.entryUrl),
+          styles: plugin.styles.map(mountedUrl),
+          imports: plugin.imports?.map(mountedUrl),
+        }))
+      : plugins,
+    diagnostics,
+  };
 }
 
 async function loadControlUiPluginCatalog(
   pluginId?: string,
   reloadManifest = false,
+  mount = getRuntimeConfigSnapshot()?.gateway?.controlUi?.basePath,
 ): Promise<PluginsControlUiCatalog> {
+  const basePath = normalizeControlUiBasePath(mount);
   const registry = getPluginRegistryForContext();
   if (!registry) {
     if (pluginId) {
       throw new Error("No active Control UI entrypoint for this plugin");
     }
-    return projectBrowserCatalog(null);
+    return projectBrowserCatalog(null, basePath);
   }
   if (!capturePluginLifecycleAuthority(registry)?.()) {
     throw new Error("plugin registry is no longer active");
@@ -301,7 +318,7 @@ async function loadControlUiPluginCatalog(
   const operation = (catalogOperations.pending ?? Promise.resolve()).then(async () => {
     await using compile = createPluginBrowserCompiler();
     await refreshBrowserCatalog(compile, registry, pluginId, reloadManifest);
-    return projectBrowserCatalog(registry);
+    return projectBrowserCatalog(registry, basePath);
   });
   catalogOperations.pending = operation.then(
     () => undefined,
@@ -310,12 +327,15 @@ async function loadControlUiPluginCatalog(
   return operation;
 }
 
-export function reloadControlUiPluginCatalog(pluginId?: string): Promise<PluginsControlUiCatalog> {
-  return loadControlUiPluginCatalog(pluginId, true);
+export function reloadControlUiPluginCatalog(
+  pluginId?: string,
+  basePath?: string,
+): Promise<PluginsControlUiCatalog> {
+  return loadControlUiPluginCatalog(pluginId, true, basePath);
 }
 
-export function listControlUiPluginCatalog(): Promise<PluginsControlUiCatalog> {
-  return loadControlUiPluginCatalog();
+export function listControlUiPluginCatalog(basePath?: string): Promise<PluginsControlUiCatalog> {
+  return loadControlUiPluginCatalog(undefined, false, basePath);
 }
 
 export function reportControlUiPluginActivation(

@@ -1,5 +1,39 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { parseReleaseContextRef } from "./release-context.mjs";
+
+export function releaseBranchForChecks(root = process.cwd(), env: NodeJS.ProcessEnv = process.env) {
+  let ref = env.OPENCLAW_RELEASE_CONTEXT_REF;
+  if (!ref && env.GITHUB_ACTIONS === "true") {
+    if (env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_EVENT_PATH) {
+      const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8")) as {
+        inputs?: {
+          target_context_ref?: string;
+          release_candidate_ref?: string;
+          target_ref?: string;
+        };
+      };
+      ref =
+        event.inputs?.target_context_ref ||
+        event.inputs?.release_candidate_ref ||
+        event.inputs?.target_ref;
+    }
+    ref ||= env.GITHUB_BASE_REF || env.GITHUB_REF;
+  } else if (!ref) {
+    try {
+      ref = execFileSync("git", ["symbolic-ref", "--quiet", "HEAD"], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      return undefined;
+    }
+  }
+  const context = typeof ref === "string" ? parseReleaseContextRef(ref) : null;
+  return context && context.kind !== "release tag" ? context.ref : undefined;
+}
 
 export type LimitViolation = {
   file: string;
@@ -8,8 +42,14 @@ export type LimitViolation = {
   line?: number;
 };
 
-export function limitsAreAdvisory(env: NodeJS.ProcessEnv = process.env) {
-  return env.OPENCLAW_UPDATE_IN_PROGRESS === "1" || env.GITHUB_ACTIONS === "true";
+export function limitsAreAdvisory(
+  env: NodeJS.ProcessEnv = process.env,
+  enforceInGitHubActions = false,
+) {
+  return (
+    env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ||
+    (env.GITHUB_ACTIONS === "true" && !enforceInGitHubActions)
+  );
 }
 
 function escapeCommand(value: string, property = false) {
@@ -29,8 +69,9 @@ function summaryText(value: string) {
 export function reportLimitViolations(
   violations: readonly LimitViolation[],
   env: NodeJS.ProcessEnv = process.env,
+  options: { enforceInGitHubActions?: boolean } = {},
 ) {
-  const advisory = limitsAreAdvisory(env);
+  const advisory = limitsAreAdvisory(env, options.enforceInGitHubActions);
   for (const { file, title, message, line = 1 } of violations) {
     if (advisory && env.GITHUB_ACTIONS === "true") {
       console.error(

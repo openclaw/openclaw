@@ -44,7 +44,7 @@ it("stops an oversized patch before its destination exceeds the byte budget", as
   let maximumFileBytes = 0;
   const run = commandRuntime.runCommandWithTimeout;
   vi.spyOn(commandRuntime, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-    if (!argv.includes("diff")) {
+    if (!argv.includes("diff-tree")) {
       return await run(argv, options);
     }
     const observer = typeof options === "object" ? options.onOutputChunk : undefined;

@@ -78,6 +78,7 @@ export type BackupResourceInventory = BackupResourcePolicy &
   }>;
 
 const MANAGED_STATE_ROOTS = [
+  ".pnpm-store",
   "dev",
   "git",
   "git-install",

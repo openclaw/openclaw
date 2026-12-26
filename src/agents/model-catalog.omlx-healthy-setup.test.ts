@@ -12,6 +12,7 @@ import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-
 import { loadInstalledPluginIndex } from "../plugins/installed-plugin-index.js";
 import { defaultRuntime } from "../runtime.js";
 import { withFetchPreconnect } from "../test-utils/fetch-mock.js";
+import { unstubGlobalsAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createNonExitingRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
@@ -75,10 +76,7 @@ async function inspect(id: string) {
   return sink.mock.lastCall?.[0] as ModelCatalogEntry;
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 it.each([
   { name: "no flag", flag: undefined, existing: false },

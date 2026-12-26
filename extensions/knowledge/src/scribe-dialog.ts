@@ -460,23 +460,12 @@ function memoryFields(
       toggle("daily-notes"),
       sources.has("daily-notes"),
     ),
-    choice(
-      "checkbox",
-      "scribe-memory-dreams",
-      t("knowledge.scribeDialog.memory.dreams"),
-      t("knowledge.scribeDialog.memory.dreamsHint"),
-      false,
-      toggle("dreams"),
-      sources.has("dreams"),
-    ),
   );
   return {
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "lancedb", "daily-notes", "dreams"] as const).filter((s) =>
-        sources.has(s),
-      ),
+      sources: (["memory-md", "lancedb", "daily-notes"] as const).filter((s) => sources.has(s)),
     }),
   };
 }
@@ -720,9 +709,7 @@ export function openConfirmDialog(
 export function changedLines(before: string, after: string) {
   const a = before.split("\n"),
     b = after.split("\n");
-  const common = Array.from({ length: a.length + 1 }, () =>
-    Array.from({ length: b.length + 1 }, () => 0),
-  );
+  const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
       common[i]![j] =
@@ -731,12 +718,12 @@ export function changedLines(before: string, after: string) {
           : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
     }
   }
-  const lines: { kind: "removed" | "added"; text: string }[] = [];
+  const lines: { kind: "same" | "removed" | "added"; text: string }[] = [];
   let i = 0,
     j = 0;
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) {
-      i++;
+      lines.push({ kind: "same", text: a[i++]! });
       j++;
     } else if (i < a.length && (j === b.length || common[i + 1]![j]! >= common[i]![j + 1]!)) {
       lines.push({ kind: "removed", text: a[i++]! });

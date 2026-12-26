@@ -176,11 +176,6 @@ async function inspectUpdateAdmission(
       >();
       const reasons: UpdateAdmissionVerdict["reasons"] = [];
       const warnings: UpdateAdmissionVerdict["warnings"] = [];
-      const legacyConfigWarning = {
-        code: "config-warning",
-        message:
-          "Configuration contains legacy fields that candidate Doctor can repair after installation.",
-      };
       const refuse = (name: string, code: string, message: string, nextAction?: string) => {
         checks.set(name, { status: "refuse", detail: message });
         reasons.push({ code, message, ...(nextAction ? { nextAction } : {}) });
@@ -234,10 +229,9 @@ async function inspectUpdateAdmission(
           validateConfigForAdmission: (current) =>
             projectLegacyConfigForUpdateAdmission(current, env, false),
         });
-        if (legacyConfigPlan || databaseContext.configProjectedForAdmission) {
-          warnings.push(legacyConfigWarning);
-        }
-        checks.set("config", { status: warnings.length ? "warn" : "ok" });
+        checks.set("config", {
+          status: legacyConfigPlan || databaseContext.configProjectedForAdmission ? "warn" : "ok",
+        });
       } catch (error) {
         if (error instanceof RetiredStateFormatError) {
           refuse("state-format", "retired-state-format", error.message);
@@ -395,9 +389,6 @@ async function inspectUpdateAdmission(
                 projectLegacyConfigForUpdateAdmission(current, env, true),
             });
             schemasAccepted = await checkDatabaseSchemas(databaseContext);
-            if (!warnings.includes(legacyConfigWarning)) {
-              warnings.push(legacyConfigWarning);
-            }
           }
           pluginInstallRecords = writeOptions.basePluginMetadataSnapshot?.index.installRecords;
           warnings.push(

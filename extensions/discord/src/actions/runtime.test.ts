@@ -915,6 +915,70 @@ describe("handleDiscordAction messaging", () => {
     expect(searchMessagesDiscord).not.toHaveBeenCalled();
   });
 
+  it("names the current conversation channel when a guild-wide search needs a channel", async () => {
+    fetchChannelInfoDiscord.mockResolvedValue(guildChannel("444", { name: "current" }));
+    const cfg = discordGuildChannelsCfg({ "222": { enabled: true } });
+
+    await expect(
+      handleMessagingAction("searchMessages", { guildId: "111", content: "canary" }, {}, cfg, {
+        readContext: {
+          requesterAccountId: "default",
+          currentChannelProvider: "discord",
+          currentChannelId: "channel:444",
+        },
+      }),
+    ).rejects.toThrow(
+      'Discord message search requires channelId or channelIds so each read target can be authorized. Retry with channelId "444" to search this conversation.',
+    );
+    expect(searchMessagesDiscord).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "there is no current conversation", readContext: undefined, channelGuildId: "111" },
+    {
+      name: "the current conversation is in another guild",
+      readContext: { currentChannelId: "channel:444" },
+      channelGuildId: "999",
+    },
+    {
+      name: "the current conversation channel is disabled",
+      readContext: { currentChannelId: "channel:444" },
+      channelGuildId: "111",
+      channels: { "444": { enabled: false } },
+    },
+  ])(
+    "asks for allowed channel ids when $name",
+    async ({ readContext, channelGuildId, channels }) => {
+      fetchChannelInfoDiscord.mockResolvedValue(
+        guildChannel("444", { guild_id: channelGuildId, name: "current" }),
+      );
+      const cfg = discordGuildChannelsCfg(channels ?? { "222": { enabled: true } });
+      const options = readContext
+        ? {
+            readContext: {
+              requesterAccountId: "default",
+              currentChannelProvider: "discord",
+              ...readContext,
+            },
+          }
+        : undefined;
+
+      const error = await handleMessagingAction(
+        "searchMessages",
+        { guildId: "111", content: "canary" },
+        {},
+        cfg,
+        options,
+      ).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
+        "Discord message search requires channelId or channelIds so each read target can be authorized. Retry with channelId or channelIds set to ids of channels this bot can read in this server.",
+      );
+      expect(searchMessagesDiscord).not.toHaveBeenCalled();
+    },
+  );
+
   it("allows guild-wide Discord searches when the guild has a wildcard channel allowlist", async () => {
     const cfg = discordGuildChannelsCfg({ "*": { enabled: true } });
 

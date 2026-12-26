@@ -26,7 +26,7 @@ const enRouteSubtitles = {
     skills: "Manage your agent skills",
     plugins: "Add capabilities with plugins.",
     skillWorkshop: "Drafts, recent changes, and skills your agent learned.",
-    devices: "Manage paired devices and connection requests.",
+    devices: "Manage paired devices, connection requests, and SSH machines.",
     templates: "Explore and add official Templates.",
     cloudWorkers: "Manage repository snapshots and cloud devices.",
     chat: "Gateway chat for quick interventions.",

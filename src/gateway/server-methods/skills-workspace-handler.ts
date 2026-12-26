@@ -1,11 +1,10 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import {
   listAgentIds,
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
 } from "../../agents/agent-scope.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { invalidSessionRequest } from "../session-request-error.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -14,11 +13,15 @@ export function resolveSkillsAgentWorkspace(
   context: GatewayRequestContext,
 ) {
   const cfg = context.getRuntimeConfig();
-  const agentIdRaw = normalizeOptionalString(params.agentId);
+  const selector =
+    params.agentId === undefined ? undefined : normalizeAgentIdSelectorStrict(params.agentId);
+  if (selector && !selector.ok) {
+    return invalidSessionRequest(`unknown agent id "${params.agentId}"`);
+  }
   let agentId: string;
   try {
-    agentId = agentIdRaw
-      ? normalizeAgentId(agentIdRaw)
+    agentId = selector
+      ? selector.value
       : resolveDefaultAgentId(cfg, {
           surface: "skills workspace",
           hint: "Pass agentId to select a configured agent.",
@@ -29,8 +32,8 @@ export function resolveSkillsAgentWorkspace(
     }
     return invalidSessionRequest(error.message);
   }
-  if (agentIdRaw && !listAgentIds(cfg).includes(agentId)) {
-    return invalidSessionRequest(`unknown agent id "${agentIdRaw}"`);
+  if (selector && !listAgentIds(cfg).includes(agentId)) {
+    return invalidSessionRequest(`unknown agent id "${params.agentId}"`);
   }
   return {
     ok: true as const,

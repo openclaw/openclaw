@@ -541,6 +541,17 @@ describe("unit-fast vitest lane", () => {
     expect(contractsInclude).toEqual(pluginContractPatterns);
   });
 
+  it("keeps PostgreSQL conformance tests out of the unit-fast lanes", () => {
+    const file = "src/commands/doctor-worker-placement-execution-mode.postgres.test.ts";
+    expect(paths.isUnitFastTestFile(file)).toBe(false);
+    expect(paths.isUnitFastIsolatedTestFile(file)).toBe(false);
+    expect(
+      [...unitFastTestFiles, ...unitFastIsolatedTestFiles, ...unitFastTimerTestFiles].filter(
+        (candidate) => candidate.endsWith(".postgres.test.ts"),
+      ),
+    ).toEqual([]);
+  });
+
   it("routes light siblings but not stateful owner suites", () => {
     for (const [file, expected] of [
       ["src/plugin-sdk/text-chunking.ts", "src/plugin-sdk/text-chunking.test.ts"],

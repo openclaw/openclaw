@@ -40,7 +40,7 @@ const inspectionDirs = useAutoCleanupTempDirTracker(afterAll);
 it.skipIf(process.platform === "win32")(
   "does not fetch through a repository changed after checkpoint capture",
   async () => {
-    const f = await fixture("worker-turn");
+    const f = await fixture("remote-exec");
     const repository = await f.bindDisk();
     const marker = path.join(inspectionDirs.make("worker-git-inspection-"), "executed");
     const command = `printf observed > '${marker.replaceAll("'", "'\\''")}'`;
@@ -83,7 +83,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("exports current private history and files, then fences a late source edit before handoff", async () => {
-  const f = await fixture("worker-turn");
+  const f = await fixture("remote-exec");
   const repository = await f.bindDisk();
   await f.write("committed.txt", "private committed bytes\n");
   await requireWorkspaceResultGit(f.remote, ["add", "committed.txt"]);
@@ -135,7 +135,7 @@ it("exports current private history and files, then fences a late source edit be
 });
 
 it("refuses a lossy staged-index export while retaining the original disk", async () => {
-  const f = await fixture("worker-turn");
+  const f = await fixture("remote-exec");
   const repository = await f.bindDisk();
   await f.write("partial.txt", "staged-only content\n");
   await requireWorkspaceResultGit(f.remote, ["add", "partial.txt"]);

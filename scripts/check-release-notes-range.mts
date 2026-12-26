@@ -39,11 +39,11 @@ function provePublicationAncestry(rootDir: string, recordedTarget: string, targe
     throw new Error("Expected the exact release commit SHA for publication history fetch.");
   }
   const provesAncestry = () =>
-    spawnSync("git", ["cat-file", "-e", recordedTarget + "^{commit}"], {
-      cwd: rootDir,
-      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
-      stdio: "ignore",
-    }).status === 0 && gitIsAncestor(recordedTarget, targetSha, rootDir);
+    spawnSync(
+      "git",
+      ["merge-base", "--is-ancestor", recordedTarget + "^{commit}", targetSha + "^{commit}"],
+      { cwd: rootDir, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" }, stdio: "ignore" },
+    ).status === 0;
   // Fetch only the pinned release's history, not the SHA named by its notes.
   for (const deepen of [50, 100, 200, 400]) {
     if (provesAncestry()) {
@@ -143,7 +143,8 @@ function checkNotesCoverage(
       facts.isTestOnly ||
       facts.isChangedLaneTest ||
       facts.surface === "testFixture" ||
-      filename.startsWith("scripts/e2e/")
+      filename.startsWith("scripts/e2e/") ||
+      filename === "config/test-mock-exports-baseline.txt"
     ) {
       continue;
     }
