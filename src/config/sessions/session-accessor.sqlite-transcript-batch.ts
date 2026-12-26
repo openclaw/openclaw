@@ -51,7 +51,7 @@ export function createTranscriptAppendBatch(
     knownEventIds: new Set(),
     keyOwners: new Map(),
     lateBracketRunIds: new Set(),
-    preparedArray: Array.isArray(events),
+    identitiesComplete: Array.isArray(events),
     bytes: 0,
   };
   if (Array.isArray(events) && events.length > 0) {
@@ -99,7 +99,7 @@ export function createTranscriptAppendBatch(
             batch.identities.clear();
             batch.lateBracketRunIds?.clear();
             batch.bytes = 0;
-            if (!batch.preparedArray) {
+            if (!batch.identitiesComplete) {
               batch.knownEventIds.clear();
               batch.keyOwners.clear();
             }

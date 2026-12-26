@@ -58,7 +58,7 @@ export type TranscriptAppendCursor = {
     knownEventIds: Set<string>;
     keyOwners: Map<string, { eventId: string; seq: number } | undefined>;
     lateBracketRunIds?: Set<string>;
-    preparedArray: boolean;
+    identitiesComplete: boolean;
     bytes: number;
   };
   usage?: TranscriptUsageCursor;
