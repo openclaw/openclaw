@@ -32,6 +32,7 @@ import {
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor } from "./human-owner.js";
+import { isJobOwnerSource } from "./job-owner-source.js";
 import { readCronOperatorSnapshot, resolveCronCreatorSandbox } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -265,6 +266,7 @@ export async function admitScheduledOccurrence(
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
+      let verifiedJobOwner = false;
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -296,6 +298,13 @@ export async function admitScheduledOccurrence(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
         );
+        if (result.status === "ready" && job.operatorSource) {
+          verifiedJobOwner = isJobOwnerSource(
+            job.operatorSource.source.snapshot,
+            job.ownerProfileId,
+            await captureRuntimeConfigAsyncReader()(),
+          );
+        }
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||
@@ -337,6 +346,7 @@ export async function admitScheduledOccurrence(
             ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
+            verifiedJobOwner,
           };
           const unbindContext = bindScheduledExecutionContext(admittedRun, context);
           unbind = () => {
