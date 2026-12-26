@@ -194,6 +194,7 @@ type AgentSkillCommandParams = {
   sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
+  pluginMetadataSnapshot?: PluginMetadataSnapshot;
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
 };
@@ -218,6 +219,7 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
         params.skillFilter,
         resolveEffectiveAgentSkillFilter(params.cfg, agentId),
       ),
+      pluginMetadataSnapshot: params.pluginMetadataSnapshot,
       ...(hasSingleAgentContext
         ? {
             sessionEntry: params.sessionEntry,

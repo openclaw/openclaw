@@ -6,6 +6,7 @@ import { setRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger, type SubsystemLogger } from "../logging/subsystem.js";
 import { adoptPluginHttpRouteHandoffs, registerPluginHttpRoute } from "../plugins/http-registry.js";
+import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { activatePluginRegistry, PluginLoadFailureError } from "../plugins/loader-shared.js";
 import {
   createPluginCommandRuntime,
@@ -75,6 +76,7 @@ export async function createPluginReloadRecoveryFixture(
     abortOnCandidateStart?: boolean;
     waitForDrain?: boolean;
     automatic?: boolean;
+    lifecycleReason?: PluginLifecycleReason;
     drainSignal?: AbortSignal;
     checkpoint?: Parameters<typeof reloadGatewayPlugins>[1]["checkpoint"];
     prepareAttached?: () => Promise<void>;
@@ -337,7 +339,7 @@ export async function createPluginReloadRecoveryFixture(
           pluginLifecycle: options.automatic
             ? undefined
             : {
-                reason: "reload",
+                reason: options.lifecycleReason ?? "reload",
                 waitForDrain: options.waitForDrain,
                 drainSignal: options.drainSignal,
                 operationId: "service-recovery",

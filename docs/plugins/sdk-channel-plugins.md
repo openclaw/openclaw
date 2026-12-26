@@ -520,7 +520,9 @@ Channels that publish native command catalogs use `openclaw/plugin-sdk/plugin-co
 2. Keep the winning candidate object in the registered handler. Use `{ kind: "non-plugin" }` for built-in and skill winners.
 3. On invocation, call `prepareDispatch(rawArgs)` on that winner, then `dispatch.execute(context)`.
 
-Do not serialize candidates or dispatches; send only their display fields to the provider. After a plugin change, running channel accounts restart with the new commands. Manually stopped accounts stay stopped.
+Do not serialize candidates or dispatches; send only their display fields to the provider. After a reload that changes plugin commands or plugin skills, affected running channel accounts restart with the new menus. Manually stopped accounts stay stopped.
+
+Other plugin reloads keep channel accounts running. A kept candidate still works if its command did not change, so call `prepareDispatch(rawArgs)` for each invocation. A dispatch prepared before the reload, or from a changed command, replies that the command is unavailable. To list commands again, create a new runtime.
 
 `retainNativeCatalog(provider)` is deprecated since 2026.9.2 and will be removed in the next breaking SDK release.
 
