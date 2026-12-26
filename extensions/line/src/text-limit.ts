@@ -13,19 +13,26 @@ export function boundLineTextMessages(
   messages: readonly messagingApi.Message[],
   limit: number,
 ): messagingApi.Message[] {
-  return messages.flatMap<messagingApi.Message>((message) => {
+  const bounded: messagingApi.Message[] = [];
+  for (const message of messages) {
     if (message.type !== "text" || message.text.length <= limit) {
-      return [message];
+      bounded.push(message);
+      continue;
     }
     const { text, quickReply, quoteToken, ...rest } = message;
     const chunks = chunkLinePlainText(text, limit);
-    return chunks.map((part, index) => ({
-      ...rest,
-      text: part,
-      ...(index === 0 && quoteToken ? { quoteToken } : {}),
-      ...(index === chunks.length - 1 && quickReply ? { quickReply } : {}),
-    }));
-  });
+    for (const [index, part] of chunks.entries()) {
+      const chunk: messagingApi.TextMessage = { ...rest, text: part };
+      if (index === 0 && quoteToken) {
+        chunk.quoteToken = quoteToken;
+      }
+      if (index === chunks.length - 1 && quickReply) {
+        chunk.quickReply = quickReply;
+      }
+      bounded.push(chunk);
+    }
+  }
+  return bounded;
 }
 
 export const LINE_TEXT_LIMIT = 5000;
