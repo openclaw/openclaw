@@ -128,9 +128,14 @@ describe("usage.status provider usage cache", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps internal quota auth profile identity out of usage.status", async () => {
+  it("reports banked-reset summaries without internal quota auth profile identity", async () => {
     const summary = usageSummary(now, 10);
     summary.providers[0]!.authProfileId = "openai:quota";
+    summary.providers[0]!.resetCredits = {
+      availableCount: 3,
+      earliestExpiresAt: 61_000,
+      expiryComplete: false,
+    };
     mocks.loadSummary.mockResolvedValue(summary);
     const reader = {
       ...statusClient,
@@ -140,8 +145,15 @@ describe("usage.status provider usage cache", () => {
       ...statusClient,
       connect: { ...statusClient.connect, scopes: ["operator.admin"] },
     };
-    expect((await settledStatus(reader)).providers[0]).not.toHaveProperty("authProfileId");
-    expect((await settledStatus(admin)).providers[0]).not.toHaveProperty("authProfileId");
+    for (const client of [reader, admin]) {
+      const provider = (await settledStatus(client)).providers[0];
+      expect(provider).not.toHaveProperty("authProfileId");
+      expect(provider?.resetCredits).toStrictEqual({
+        availableCount: 3,
+        earliestExpiresAt: 61_000,
+        expiryComplete: false,
+      });
+    }
   });
 
   it("returns a cold marker only to capable clients and retains invalidated refresh work", async () => {

@@ -223,24 +223,23 @@ export async function finalizeCodexAttempt(
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
     });
-    if (refreshedUsageLimitPromptError) {
+    if (enrichedPromptError instanceof CodexUsageLimitPromptError) {
+      const trustedInTurnLimits =
+        state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
+        readCodexRateLimitsRevision(resourceState.client) >
+          state.rateLimitsRevisionBeforeLastTurnStart;
+      const refreshedLimits = refreshedUsageLimitPromptError?.rateLimitsForProfile;
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
+        rateLimits:
+          refreshedLimits !== undefined
+            ? refreshedLimits
+            : trustedInTurnLimits
+              ? readRecentCodexRateLimits(resourceState.client)
+              : undefined,
       });
-      enrichedPromptError = refreshedUsageLimitPromptError.promptError;
-    } else if (
-      enrichedPromptError instanceof CodexUsageLimitPromptError &&
-      state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
-      readCodexRateLimitsRevision(resourceState.client) >
-        state.rateLimitsRevisionBeforeLastTurnStart
-    ) {
-      await markCodexAuthProfileBlockedFromRateLimits({
-        params,
-        authProfileId: startupAuthProfileId,
-        rateLimits: readRecentCodexRateLimits(resourceState.client),
-      });
+      enrichedPromptError = refreshedUsageLimitPromptError?.promptError ?? enrichedPromptError;
     }
     const projectTerminalOutcome = () => {
       const effectiveTimedOut = state.timeout !== undefined;

@@ -110,10 +110,19 @@ const catalog = [
   modelLimits(active.provider, active.model, 128_000),
 ];
 const oauth = { modelAuthOverride: "oauth", activeModelAuthOverride: "oauth" };
-const usageSummary = (enabled = true) => ({
+const usageSummary = (enabled = true, availableResetCount?: number) => ({
   updatedAt: Date.now(),
   providers: enabled
-    ? [{ provider: "openai", displayName: "Codex", windows: [{ label: "5h", usedPercent: 25 }] }]
+    ? [
+        {
+          provider: "openai",
+          displayName: "Codex",
+          windows: [{ label: "5h", usedPercent: 25 }],
+          ...(availableResetCount === undefined
+            ? {}
+            : { resetCredits: { availableCount: availableResetCount } }),
+        },
+      ]
     : [],
 });
 const params = (patch: Partial<Params> = {}): Params => ({
@@ -1072,6 +1081,7 @@ describe("prepared status", () => {
         providers[0] === "openai" &&
           auth?.[0]?.provider === "openai" &&
           auth[0].hookProvider === "codex",
+        2,
       ),
     );
     const text = await render({
@@ -1080,7 +1090,7 @@ describe("prepared status", () => {
     });
     expect(mocks.usage.mock.calls[0]?.[0].includeResetCreditDetails).toBe(false);
     if (harness === "codex") {
-      expect(text).toContain("📊 Usage: 5h 75% left");
+      expect(text).toContain("📊 Usage: 5h 75% left · 2 banked resets");
     } else {
       expect(text).not.toContain("📊 Usage:");
       expect(mocks.usage.mock.calls[0]?.[0].auth).toBeUndefined();

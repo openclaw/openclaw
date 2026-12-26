@@ -12,7 +12,7 @@ import { resolveProviderRequestHeaders } from "../agents/provider-request-config
 import { fetchUsageJson } from "./provider-usage.fetch.shared.js";
 import { clampPercent, PROVIDER_LABELS } from "./provider-usage.shared.js";
 import type {
-  ProviderUsageResetCredit,
+  ProviderUsageResetCredits,
   ProviderUsageSnapshot,
   UsageWindow,
 } from "./provider-usage.types.js";
@@ -25,23 +25,38 @@ function parseResetCreditTimestamp(value: unknown): number | undefined {
     : parseDateStringTimestampMs(value);
 }
 
-function readResetCredit(value: unknown): ProviderUsageResetCredit[] {
-  const credit = asOptionalRecord(value);
-  const id = normalizeOptionalString(credit?.id);
-  if (!credit || !id || (credit.status !== undefined && credit.status !== "available")) {
-    return [];
+function summarizeResetCredits(
+  availableCount: number,
+  credits: unknown,
+  nowMs: number,
+): ProviderUsageResetCredits {
+  let availableRows = 0;
+  let earliestExpiresAt: number | undefined;
+  for (const row of Array.isArray(credits) ? credits : []) {
+    const credit = asOptionalRecord(row);
+    if (
+      !credit ||
+      !normalizeOptionalString(credit.id) ||
+      (credit.status !== undefined && credit.status !== "available") ||
+      (credit.reset_type !== undefined && credit.reset_type !== "codex_rate_limits")
+    ) {
+      continue;
+    }
+    const expiresAt = parseResetCreditTimestamp(credit.expires_at);
+    if (credit.expires_at != null && (expiresAt === undefined || expiresAt <= nowMs)) {
+      continue;
+    }
+    availableRows++;
+    if (
+      expiresAt !== undefined &&
+      (earliestExpiresAt === undefined || expiresAt < earliestExpiresAt)
+    ) {
+      earliestExpiresAt = expiresAt;
+    }
   }
-  const grantedAt = parseResetCreditTimestamp(credit.granted_at);
-  const expiresAt = parseResetCreditTimestamp(credit.expires_at);
-  const title = normalizeOptionalString(credit.title);
-  return [
-    {
-      id,
-      ...(grantedAt === undefined ? {} : { grantedAt }),
-      ...(expiresAt === undefined ? {} : { expiresAt }),
-      ...(title ? { title } : {}),
-    },
-  ];
+  return earliestExpiresAt === undefined
+    ? { availableCount }
+    : { availableCount, earliestExpiresAt, expiryComplete: availableRows >= availableCount };
 }
 
 export async function fetchCodexUsage(
@@ -193,9 +208,8 @@ export async function fetchCodexUsage(
   if (count === 0) {
     return snapshot;
   }
-  const credits = Array.isArray(detail?.credits) ? detail.credits.flatMap(readResetCredit) : [];
   return {
     ...snapshot,
-    resetCredits: { availableCount: count, ...(credits.length ? { credits } : {}) },
+    resetCredits: summarizeResetCredits(count, detail?.credits, Date.now()),
   };
 }

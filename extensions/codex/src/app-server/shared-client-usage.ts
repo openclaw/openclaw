@@ -18,7 +18,7 @@ import {
 } from "./shared-client.js";
 
 export async function readSharedCodexAppServerUsage(
-  options: CodexAppServerClientOptions,
+  options: CodexAppServerClientOptions & { requireResetCredits?: boolean },
   maxAgeMs: number,
 ) {
   const state = getSharedCodexAppServerClientState();
@@ -92,7 +92,9 @@ export async function readSharedCodexAppServerUsage(
   if (!entry?.ready || !client || !captureSharedClientRegistration(client)()) {
     return undefined;
   }
-  const rateLimits = readRecentCodexRateLimits(client, maxAgeMs);
+  const rateLimits = readRecentCodexRateLimits(client, maxAgeMs, {
+    requireAccountRead: options.requireResetCredits,
+  });
   const accountEmail = store.profiles[profileId]?.email;
   return rateLimits === undefined
     ? undefined

@@ -72,6 +72,7 @@ describe("codex.accountUsage", () => {
     vi.mocked(readCodexAppServerUsage).mockImplementation(async (options) => {
       expect(options.startOptions).toMatchObject({ homeScope: "agent", transport: "stdio" });
       expect(options.authRequirement).toBe("subscription");
+      expect(options.requireResetCredits).toBe(true);
       expect(options.authProfileId).toBeUndefined();
       const prepared = options.preparedAuth;
       if (prepared?.kind !== "profile") {
@@ -116,6 +117,10 @@ describe("codex.accountUsage", () => {
         },
         ordinaryUsageAllowed: null,
         rateLimitUpsell: null,
+        rateLimitResetCredits: {
+          availableCount: 1,
+          credits: [{ id: "reset-1", expiresAt: null, title: "Banked reset" }],
+        },
       },
     });
     const respond = await request({ agentId: "work", profileId: "openai:alex" });
@@ -125,6 +130,7 @@ describe("codex.accountUsage", () => {
         providers: [
           expect.objectContaining({
             summary: expect.stringContaining("Ordinary Luna does not use this reserve"),
+            resetCredits: { availableCount: 1 },
             windows: expect.arrayContaining([
               expect.objectContaining({
                 groupLabel: "Luna Reserve (separate route)",

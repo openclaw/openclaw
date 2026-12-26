@@ -1,7 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import bundledProviderNames from "../shared/provider-names.generated.js";
-import type { ProviderUsageResetCredits, UsageProviderId } from "./provider-usage.types.js";
+import type { UsageProviderId } from "./provider-usage.types.js";
 
 export const PROVIDER_USAGE_TIMEOUT_MS = 5000;
 
@@ -66,23 +66,6 @@ export const ignoredErrors = new Set([
 
 export const clampPercent = (value: number) =>
   Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
-
-export function findEarliestResetCreditExpiry(
-  resetCredits: ProviderUsageResetCredits,
-  nowMs: number,
-): number | undefined {
-  let earliest: number | undefined;
-  for (const { expiresAt } of resetCredits.credits ?? []) {
-    if (
-      expiresAt !== undefined &&
-      expiresAt > nowMs &&
-      (earliest === undefined || expiresAt < earliest)
-    ) {
-      earliest = expiresAt;
-    }
-  }
-  return earliest;
-}
 
 export const raceUsageTimeout = async <T>(
   work: (signal: AbortSignal) => Promise<T>,

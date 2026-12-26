@@ -76,6 +76,7 @@ export async function handleCodexAccountUsage({
         agentDir,
         config,
         timeoutMs: 20_000,
+        requireResetCredits: true,
         preparedAuth: { kind: "profile", profileId, store },
         authRequirement: "subscription",
         assertCurrent: assertPrepared,

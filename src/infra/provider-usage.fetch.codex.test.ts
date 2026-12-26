@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   createProviderUsageFetch,
   makeResponse,
@@ -8,6 +8,9 @@ import { fetchCodexUsage } from "./provider-usage.fetch.codex.js";
 
 const usagePath = "/backend-api/wham/usage";
 const resetCreditsPath = "/backend-api/wham/rate-limit-reset-credits";
+const nowMs = Date.UTC(2026, 0, 1);
+
+afterEach(() => vi.restoreAllMocks());
 
 const window = (seconds: number, used: number, reset?: number) => ({
   limit_window_seconds: seconds,
@@ -105,9 +108,10 @@ it.each([undefined, 0, -1, 1.5, "1"])(
   },
 );
 
-it.each([2, 0])(
-  "uses the reset detail count %i and normalizes available credits",
+it.each([0, 2, 3])(
+  "summarizes available reset credits using the detail count %i",
   async (count) => {
+    vi.spyOn(Date, "now").mockReturnValue(nowMs);
     const fetchFn = createProviderUsageFetch((url) =>
       new URL(url).pathname === usagePath
         ? makeResponse(200, { rate_limit_reset_credits: { available_count: 3 } })
@@ -117,12 +121,16 @@ it.each([2, 0])(
               {
                 id: "first",
                 status: "available",
+                reset_type: "codex_rate_limits",
                 granted_at: "2026-01-01T00:00:00Z",
                 expires_at: "2026-01-02T00:00:00Z",
                 title: "Banked reset",
               },
               { id: "second", granted_at: 1_767_225_600, expires_at: null },
-              { id: "redeemed", status: "redeemed" },
+              { id: "redeemed", status: "redeemed", expires_at: 1_767_225_660 },
+              { id: "other", reset_type: "other", expires_at: 1_767_225_660 },
+              { id: "expired", expires_at: 1_767_225_600 },
+              { id: "invalid", expires_at: "invalid" },
               { id: "  " },
               null,
             ],
@@ -151,20 +159,23 @@ it.each([2, 0])(
       expect(snapshot).not.toHaveProperty("resetCredits");
     } else {
       expect(snapshot.resetCredits).toStrictEqual({
-        availableCount: 2,
-        credits: [
-          {
-            id: "first",
-            grantedAt: 1_767_225_600_000,
-            expiresAt: 1_767_312_000_000,
-            title: "Banked reset",
-          },
-          { id: "second", grantedAt: 1_767_225_600_000 },
-        ],
+        availableCount: count,
+        earliestExpiresAt: 1_767_312_000_000,
+        expiryComplete: count === 2,
       });
     }
   },
 );
+
+it("omits expiry metadata when the listed reset credits do not expire", async () => {
+  const fetchFn = createProviderUsageFetch((url) =>
+    new URL(url).pathname === usagePath
+      ? makeResponse(200, { rate_limit_reset_credits: { available_count: 2 } })
+      : makeResponse(200, { credits: [{ id: "reset-1", expires_at: null }] }),
+  );
+  const snapshot = await fetchCodexUsage("token", undefined, 5000, fetchFn);
+  expect(snapshot.resetCredits).toStrictEqual({ availableCount: 2 });
+});
 
 it.each(["HTTP 500", "network error", "malformed JSON", "timeout"])(
   "retains the usage snapshot when reset details fail with %s",

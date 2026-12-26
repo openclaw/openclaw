@@ -1,15 +1,15 @@
-import { clampPercent, findEarliestResetCreditExpiry } from "./provider-usage.shared.js";
+import { clampPercent } from "./provider-usage.shared.js";
 import type {
   ProviderUsageBilling,
   ProviderUsageSnapshot,
   UsageSummary,
 } from "./provider-usage.types.js";
 
-function formatResetRemaining(targetMs?: number): string | null {
+function formatResetRemaining(targetMs?: number, nowMs = Date.now()): string | null {
   if (!targetMs) {
     return null;
   }
-  const diffMs = targetMs - Date.now();
+  const diffMs = targetMs - nowMs;
   if (diffMs <= 0) {
     return "now";
   }
@@ -94,6 +94,7 @@ export function formatUsageReportLines(summary: UsageSummary): string[] {
   }
 
   const lines: string[] = ["Usage:"];
+  const nowMs = Date.now();
   for (const entry of summary.providers) {
     const planSuffix = entry.plan ? ` (${entry.plan})` : "";
     if (entry.error) {
@@ -112,7 +113,7 @@ export function formatUsageReportLines(summary: UsageSummary): string[] {
     }
     for (const window of entry.windows) {
       const remaining = clampPercent(100 - window.usedPercent);
-      const reset = formatResetRemaining(window.resetAt);
+      const reset = formatResetRemaining(window.resetAt, nowMs);
       const resetSuffix = reset ? ` · resets ${reset}` : "";
       lines.push(`    ${window.label}: ${remaining.toFixed(0)}% left${resetSuffix}`);
     }
@@ -120,12 +121,18 @@ export function formatUsageReportLines(summary: UsageSummary): string[] {
       lines.push(`    ${formatBillingEntry(billing)}`);
     }
     if (hasResetCredits) {
-      const { availableCount } = resetCredits;
-      const expiry = formatResetRemaining(findEarliestResetCreditExpiry(resetCredits, Date.now()));
-      const expirySuffix = expiry
-        ? ` · ${availableCount === 1 ? "expires" : "earliest expires"} ${expiry}`
-        : "";
-      lines.push(`    Banked resets: ${availableCount} available${expirySuffix}`);
+      const { availableCount, earliestExpiresAt, expiryComplete } = resetCredits;
+      let line = `    Banked resets: ${availableCount} available`;
+      if (earliestExpiresAt !== undefined && earliestExpiresAt > nowMs) {
+        const label =
+          expiryComplete === false
+            ? "earliest known expires"
+            : availableCount === 1
+              ? "expires"
+              : "earliest expires";
+        line += ` · ${label} ${formatResetRemaining(earliestExpiresAt, nowMs)}`;
+      }
+      lines.push(line);
     }
   }
   return lines;

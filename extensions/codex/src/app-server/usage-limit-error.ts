@@ -17,10 +17,10 @@ import {
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
 import {
+  describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
   readCodexRateLimitReachedType,
   resolveCodexUsageLimitResetAtMs,
-  shouldRefreshCodexRateLimitsForUsageLimitMessage,
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
@@ -89,6 +89,7 @@ export class CodexUsageLimitPromptError extends Error {
     message: string,
     readonly nativeMessage?: string | null,
     readonly code?: string,
+    readonly needsRateLimitRefresh = false,
   ) {
     super(message);
   }
@@ -98,12 +99,13 @@ export function resolveCodexPromptError(
   source: Pick<CodexUsageLimitErrorSource, "message" | "codexErrorInfo" | "rateLimits">,
   runtime: { model: string } & CodexRuntimeUpdateFacts,
 ): string | Error | undefined {
-  const usageLimitMessage = formatCodexUsageLimitErrorMessage(source);
-  if (usageLimitMessage) {
+  const usageLimit = describeCodexUsageLimitError(source);
+  if (usageLimit) {
     return new CodexUsageLimitPromptError(
-      usageLimitMessage,
+      usageLimit.message,
       source.message,
       readCodexRateLimitReachedType(source.rateLimits),
+      usageLimit.needsRateLimitRefresh,
     );
   }
   const info = source.codexErrorInfo;
@@ -281,7 +283,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
 }): Promise<CodexUsageLimitErrorResult | undefined> {
   if (
     !(params.promptError instanceof CodexUsageLimitPromptError) ||
-    !shouldRefreshCodexRateLimitsForUsageLimitMessage(params.promptError.message)
+    !params.promptError.needsRateLimitRefresh
   ) {
     return undefined;
   }
@@ -301,31 +303,35 @@ async function refreshCodexUsageLimitError(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
-  const initialMessage = formatCodexUsageLimitErrorMessage(params.source);
-  const rateLimits = shouldRefreshCodexRateLimitsForUsageLimitMessage(initialMessage)
+  const initial = describeCodexUsageLimitError(params.source);
+  if (!initial) {
+    return undefined;
+  }
+  const rateLimits = initial.needsRateLimitRefresh
     ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
     : undefined;
-  const message = rateLimits
-    ? (formatCodexUsageLimitErrorMessage({
-        ...params.source,
-        rateLimits,
-        rateLimitsAuthoritative: true,
-      }) ?? initialMessage)
-    : initialMessage;
-  return message
-    ? {
-        message,
-        promptError: new CodexUsageLimitPromptError(
-          message,
-          params.source.message,
-          readCodexRateLimitReachedType(params.source.rateLimits) ??
-            readCodexRateLimitReachedType(rateLimits),
-        ),
-        ...(rateLimits || params.source.rateLimitsTrustedForProfile
-          ? { rateLimitsForProfile: rateLimits || params.source.rateLimits }
-          : {}),
-      }
-    : undefined;
+  const message =
+    rateLimits !== undefined
+      ? (formatCodexUsageLimitErrorMessage({
+          ...params.source,
+          rateLimits,
+          rateLimitsAuthoritative: true,
+        }) ?? initial.message)
+      : initial.message;
+  return {
+    message,
+    promptError: new CodexUsageLimitPromptError(
+      message,
+      params.source.message,
+      readCodexRateLimitReachedType(params.source.rateLimits) ??
+        readCodexRateLimitReachedType(rateLimits),
+    ),
+    ...(rateLimits !== undefined
+      ? { rateLimitsForProfile: rateLimits }
+      : params.source.rateLimitsTrustedForProfile
+        ? { rateLimitsForProfile: params.source.rateLimits }
+        : {}),
+  };
 }
 
 async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {

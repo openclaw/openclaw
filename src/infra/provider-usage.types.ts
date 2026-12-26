@@ -45,16 +45,10 @@ export type ProviderUsageModelBreakdown = Omit<ProviderUsageCostDaily, "date" | 
   name: string;
 };
 
-export type ProviderUsageResetCredit = {
-  id: string;
-  expiresAt?: number;
-  grantedAt?: number;
-  title?: string;
-};
-
 export type ProviderUsageResetCredits = {
   availableCount: number;
-  credits?: ProviderUsageResetCredit[];
+  earliestExpiresAt?: number;
+  expiryComplete?: boolean;
 };
 
 export type ProviderUsageSnapshot = {

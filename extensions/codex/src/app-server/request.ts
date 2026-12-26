@@ -247,7 +247,12 @@ export async function readCodexAppServerUsage(
     | "preparedAuth"
     | "authRequirement"
     | "assertCurrent"
-  > & { timeoutMs: number; authProfileId?: string },
+  > & {
+    timeoutMs: number;
+    authProfileId?: string;
+    requireResetCredits?: boolean;
+    includeResetCreditDetails?: boolean;
+  },
 ): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
   const deadline = performance.now() + options.timeoutMs;
   options.signal?.throwIfAborted();
@@ -287,7 +292,12 @@ export async function readCodexAppServerUsage(
       isolatedShutdown: CODEX_USAGE_ISOLATED_SHUTDOWN,
     },
     async (request) => {
-      const rateLimits = await request<JsonValue>({ method: "account/rateLimits/read" });
+      const rateLimits = await request<JsonValue>({
+        method: "account/rateLimits/read",
+        ...(options.includeResetCreditDetails === false
+          ? { requestParams: { excludeResetCreditDetails: true } }
+          : {}),
+      });
       const accountEmail = await readCodexAccountEmailBestEffort(request, deadline);
       return { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
     },

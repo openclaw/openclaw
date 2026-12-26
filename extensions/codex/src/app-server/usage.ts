@@ -24,6 +24,8 @@ export async function fetchCodexAppServerUsageSnapshot(
     ...(ctx.authProfileId ? { authProfileId: ctx.authProfileId } : {}),
     config: ctx.config,
     startOptions: appServer.start,
+    requireResetCredits: true,
+    includeResetCreditDetails: ctx.includeResetCreditDetails,
   });
   const snapshot = buildCodexAppServerUsageSnapshot(usage.rateLimits);
   const accountEmail = ctx.email ?? usage.accountEmail;

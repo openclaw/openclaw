@@ -281,6 +281,9 @@ export function registerCodexUsageLimitTests() {
             }
             throwUsageError();
           }
+          if (method === "account/rateLimits/read") {
+            throw new Error("Account usage unavailable.");
+          }
           return undefined;
         });
         if (!primary) {
@@ -288,6 +291,7 @@ export function registerCodexUsageLimitTests() {
         }
         const params = createUsageParams(primary ? "agent" : undefined);
         const result = await runCodexAppServerAttempt(params);
+        expectRateRead(harness, true);
         if (primary) {
           expect(readAttemptTerminal(result).promptErrorSource).toBe("prompt");
           expectResetError(result);
@@ -380,7 +384,12 @@ export function registerCodexUsageLimitTests() {
       "blocks only native usage exhaustion with trusted in-turn limits: $blocked",
       async ({ error, blocked }) => {
         const resetsAt = Math.ceil(Date.now() / 1000) + 120;
-        const harness = createStartedThreadHarness(async () => undefined);
+        const harness = createStartedThreadHarness(async (method) => {
+          if (method === "account/rateLimits/read") {
+            throw new Error("Account usage unavailable.");
+          }
+          return undefined;
+        });
         const params = createUsageParams("trusted-streamed-usage-limit-agent");
         saveAuthProfileStore(params.authProfileStore, params.agentDir);
 
@@ -397,7 +406,7 @@ export function registerCodexUsageLimitTests() {
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
           blocked ? resetsAt * 1000 : undefined,
         );
-        expectRateRead(harness, false);
+        expectRateRead(harness, blocked);
       },
     );
   });

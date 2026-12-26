@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthProfileStore } from "./auth-profile.js";
 import { CodexAppServerClient } from "./client.js";
+import { rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
 import { readCodexAppServerUsage } from "./request.js";
 import {
   createInitializingClientHarness,
@@ -18,6 +19,8 @@ export function registerSharedClientUsageTests() {
   it.each([
     ["fresh", 0, 60_000],
     ["configured", 90_000, 120_000],
+    ["rolling only", 0, 60_000],
+    ["account read", 0, 60_000],
     ["stale", 60_000, 60_000],
     ["disabled", 0, 0],
     ["account", 0, 60_000],
@@ -30,12 +33,17 @@ export function registerSharedClientUsageTests() {
     async (scenario, age, cacheTtlMs) => {
       const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
       const live = createInitializingClientHarness();
+      const requireResetCredits = scenario === "rolling only" || scenario === "account read";
+      const inventory = { availableCount: 0 };
       const isolated = createClientHarness({
         onWrite: (line, send) => {
           const request = JSON.parse(line) as { id: number; method: string };
           const responses: Record<string, unknown> = {
             initialize: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` },
-            "account/rateLimits/read": { rateLimits: { primary: { usedPercent: 80 } } },
+            "account/rateLimits/read": {
+              rateLimits: { primary: { usedPercent: 80 } },
+              rateLimitResetCredits: inventory,
+            },
             "account/read": { account: null },
           };
           if (Object.hasOwn(responses, request.method)) {
@@ -73,6 +81,12 @@ export function registerSharedClientUsageTests() {
         authRequirement: "subscription",
         authBindingFingerprint: binding?.fingerprint,
       });
+      if (scenario === "account read") {
+        rememberCodexRateLimitsRead(live.client, {
+          rateLimits: { primary: { usedPercent: 10 } },
+          rateLimitResetCredits: inventory,
+        });
+      }
       const observed = new Promise<void>((resolve) => {
         live.client.addNotificationHandler(() => resolve());
       });
@@ -97,12 +111,25 @@ export function registerSharedClientUsageTests() {
             ? { ...startOptions, args: ["app-server", "-c", "different=true"] }
             : startOptions,
         config: { models: { usage: { cacheTtlMs } } },
+        ...(requireResetCredits ? { requireResetCredits, includeResetCreditDetails: false } : {}),
       });
-      const cacheHit = scenario === "fresh" || scenario === "configured";
+      const cacheHit =
+        scenario === "fresh" || scenario === "configured" || scenario === "account read";
       expect(result.rateLimits).toMatchObject({
         rateLimits: { primary: { usedPercent: cacheHit ? 25 : 80 } },
       });
       expect(start).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
+      if (requireResetCredits) {
+        expect(result.rateLimits).toHaveProperty("rateLimitResetCredits", inventory);
+      }
+      if (scenario === "rolling only") {
+        expect(isolated.writes.map((line) => JSON.parse(line))).toContainEqual(
+          expect.objectContaining({
+            method: "account/rateLimits/read",
+            params: { excludeResetCreditDetails: true },
+          }),
+        );
+      }
       expect(live.writes.map((line) => JSON.parse(line).method)).not.toContain(
         "account/rateLimits/read",
       );
