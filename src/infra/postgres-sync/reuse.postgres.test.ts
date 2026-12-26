@@ -444,6 +444,21 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     ]);
   });
 
+  it("retains the table on the last sampled statement of a partially dropped batch", () => {
+    const db = open(connection!, schema, { store: "agent" });
+    exec(db, "CREATE TEMP TABLE session_nodes (id integer)");
+    const { batch } = traced(() => {
+      exec(db, "SELECT 1;".repeat(1023));
+      exec(db, "SELECT * FROM session_nodes; SELECT 2");
+    });
+    expect(batch.dropped).toBe(1);
+    expect(batch.statements).toHaveLength(1024);
+    expect(batch.statements.at(-1)).toMatchObject({
+      operation: "SELECT",
+      collection: "session_nodes",
+    });
+  });
+
   it("parses each parameterized SQL text once per connection and survives DDL elsewhere", async () => {
     const own = `${schema}_named`;
     const other = `${schema}_named_other`;
