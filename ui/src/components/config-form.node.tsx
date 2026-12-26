@@ -451,7 +451,11 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
           controlClass={field().usingDefault ? "cfg-default-control" : undefined}
           ariaLabel={meta().label}
           description={
-            copy().summary ? <span class="config-field__summary">{copy().summary}</span> : undefined
+            copy().summary ? (
+              <span class={copy().hasHelp ? "config-field__summary--clamped" : undefined}>
+                {copy().summary}
+              </span>
+            ) : undefined
           }
           checked={checked()}
           disabled={props.params.disabled}

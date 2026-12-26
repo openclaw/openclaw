@@ -176,7 +176,14 @@ export function ConfigObject(props: CollectionProps): JSX.Element {
                 </Show>
               </span>
               <Show when={copy().summary}>
-                <span class="settings-row__desc config-field__summary">{copy().summary}</span>
+                <span
+                  class={[
+                    "settings-row__desc",
+                    { "config-field__summary--clamped": copy().hasHelp },
+                  ]}
+                >
+                  {copy().summary}
+                </span>
               </Show>
             </div>
             <div class="settings-row__control">
@@ -567,7 +574,10 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
                 <span
                   class={
                     current().showLabel
-                      ? "settings-row__desc config-field__summary"
+                      ? [
+                          "settings-row__desc",
+                          { "config-field__summary--clamped": current().copy.hasHelp },
+                        ]
                       : "settings-row__desc"
                   }
                 >
