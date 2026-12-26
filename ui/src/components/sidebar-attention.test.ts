@@ -23,6 +23,7 @@ import {
   isSidebarAttentionDismissed,
   reconcileSidebarAttentionDismissals,
 } from "./sidebar-attention-dismissals.ts";
+import { inboxSeenId, isNewInboxEntry } from "./sidebar-attention-entries.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import { cronPage } from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
@@ -140,6 +141,8 @@ describe("model auth attention", () => {
           kind: "modelAuthExpired",
           inlineAction: { label: "Sign in", routeId: "model-providers" },
         });
+        const visited = { ids: new Set(items.flatMap((item) => inboxSeenId(item) ?? [])) };
+        expect(items.map((item) => isNewInboxEntry(item, visited))).toEqual(items.map(() => true));
       } else {
         expect(items).toEqual([]);
       }

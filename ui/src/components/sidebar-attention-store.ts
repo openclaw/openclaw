@@ -219,7 +219,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#seenLoad = createIdleImport(
       () => import("./sidebar-inbox-seen.ts"),
       (seen) => {
-        this.#seen = new seen.SidebarInboxSeen(sources.gateway, onChange);
+        this.#seen = new seen.SidebarInboxSeen(sources.gateway, onChange, sources.connectionBootstrap);
       },
     );
     void this.#seenLoad.load().catch(() => undefined);

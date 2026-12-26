@@ -1,9 +1,15 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
-import { isNewInboxEntry, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
+import {
+  isNewInboxEntry,
+  type SidebarAttentionItem,
+  type SidebarInboxEntry,
+} from "./sidebar-attention-entries.ts";
 import { SidebarInboxSeen } from "./sidebar-inbox-seen.ts";
+import { inboxMention } from "./sidebar-inbox.test-support.ts";
 
 const owners: SidebarInboxSeen[] = [];
 
@@ -109,7 +115,9 @@ function profile() {
     }
     throw new Error(`Unexpected request: ${method}`);
   });
-  const open = async () => {
+  const reads = () =>
+    request.mock.calls.filter(([method]) => method === "users.prefs.get").length;
+  const open = async (bootstrap?: ReturnType<typeof createConnectionBootstrapCoordinator>) => {
     const harness = createGatewayHarness(mockClient(request));
     harness.update({
       hello: {
@@ -121,15 +129,29 @@ function profile() {
       },
       selfUser: { id: "bob", identity: { type: "profile", id: "bob" }, name: "Bob" },
     });
-    const owner = new SidebarInboxSeen(harness.gateway, () => undefined);
+    const client = harness.gateway.snapshot.client!;
+    bootstrap?.setForegroundRoute("agent:main:current");
+    bootstrap?.synchronize({ client, connected: true });
+    const owner = new SidebarInboxSeen(harness.gateway, () => undefined, bootstrap);
     owners.push(owner);
+    if (bootstrap) {
+      await Promise.resolve();
+      expect(reads()).toBe(0);
+      expect(owner.record).toBeUndefined();
+      bootstrap.setForegroundPane({}, { sessionKey: "agent:main:current", client, ready: true });
+    }
     await waitForFast(() => expect(owner.record).toBeTruthy());
-    return { owner, reconnect: () => harness.update({ client: mockClient(request) }) };
+    return {
+      owner,
+      harness,
+      reconnect: (fields = {}) => harness.update({ client: mockClient(request), ...fields }),
+    };
   };
   return {
     state,
     open,
     saves: () => request.mock.calls.filter(([method]) => method === "users.prefs.set").length,
+    reads,
     release: () => held?.(),
     stored: () => stored["ui.inbox.seen"],
   };
@@ -180,4 +202,37 @@ it("drops a visit whose save was cut off by a reconnect and saves the next visit
   await waitForFast(() => expect(seenProfile.saves()).toBe(2));
   expect(isNewInboxEntry(reefReview, owner.record)).toBe(false);
   seenProfile.release();
+});
+
+it("reads the seen state only after the open conversation has restored", async () => {
+  const bootstrap = createConnectionBootstrapCoordinator();
+  const seenProfile = profile();
+  try {
+    await seenProfile.open(bootstrap);
+    expect(seenProfile.reads()).toBe(1);
+  } finally {
+    bootstrap.reset();
+  }
+});
+
+it("keeps Incognito marks while a same-profile reconnect resolves the profile", async () => {
+  const privateMention: SidebarInboxEntry = {
+    type: "mention",
+    mention: { ...inboxMention("private"), sessionKey: "agent:writer:dashboard:incognito-a1" },
+    category: "mentions",
+    dismissal: null,
+    requiresAction: true,
+    severity: "neutral",
+  };
+  const seenProfile = profile();
+  const { owner, harness, reconnect } = await seenProfile.open();
+  owner.markSeen([privateMention]);
+  expect(isNewInboxEntry(privateMention, owner.record)).toBe(false);
+  const selfUser = harness.gateway.snapshot.selfUser;
+
+  reconnect({ selfUser: undefined });
+  harness.update({ selfUser });
+  await waitForFast(() => expect(seenProfile.reads()).toBe(2));
+  expect(isNewInboxEntry(privateMention, owner.record)).toBe(false);
+  expect(seenProfile.stored()).toBeUndefined();
 });

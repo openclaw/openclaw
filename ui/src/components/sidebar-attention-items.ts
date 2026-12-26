@@ -53,6 +53,7 @@ export function buildSidebarAttentionEntries(params: {
       kind: "modelAuthExpired",
       dismissal: { kind: "modelAuthExpired", signature, agentSignature, legacySignature },
       signature,
+      recurring: true,
       requiresAction: true,
       severity: "error",
       icon: "plug",

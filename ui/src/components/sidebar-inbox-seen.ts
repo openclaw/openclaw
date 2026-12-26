@@ -1,5 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { ConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { invalidateUserPreferences, saveUserPreferences } from "../app/user-prefs-cache.ts";
 import { loadUserPreferences } from "../app/user-prefs-request.ts";
@@ -36,6 +37,7 @@ export class SidebarInboxSeen {
   constructor(
     private readonly gateway: ApplicationGateway,
     private readonly onChange: () => void,
+    private readonly bootstrap?: ConnectionBootstrapCoordinator,
   ) {
     this.#stop = [
       gateway.subscribe(() => this.#synchronize()),
@@ -75,6 +77,7 @@ export class SidebarInboxSeen {
   }
 
   dispose(): void {
+    this.bootstrap?.cancelQueued(this);
     this.#generation += 1;
     this.#client = null;
     for (const stop of this.#stop) {
@@ -139,7 +142,7 @@ export class SidebarInboxSeen {
   #synchronize(): void {
     const snapshot = this.gateway.snapshot;
     const client = snapshot.phase === "connected" ? snapshot.client : null;
-    if (!client) {
+    if (!client || snapshot.selfUser === undefined) {
       this.#client = null;
       return;
     }
@@ -163,7 +166,8 @@ export class SidebarInboxSeen {
       profileId !== null &&
       canCallGatewayMethod(snapshot, "users.prefs.get", "operator.read") &&
       canCallGatewayMethod(snapshot, "users.prefs.set", "operator.read");
-    void this.#load();
+    const load = () => this.#load();
+    void (this.bootstrap?.run(this, load, { background: true }) ?? load());
   }
 
   async #load(): Promise<boolean> {
