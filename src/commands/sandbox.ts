@@ -158,15 +158,23 @@ export async function sandboxRecreateCommand(
       }
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
 
-      if (
-        !selected.force &&
-        (await clackConfirm({
-          message: "This will stop and remove these containers. Continue?",
-          initialValue: false,
-        })) !== true
-      ) {
-        runtime.log("Cancelled.");
-        return;
+      if (!selected.force) {
+        if (!process.stdin.isTTY) {
+          runtime.error(
+            `Sandbox recreate needs an interactive terminal to confirm removal. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes, or add --force to remove them non-interactively.`,
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (
+          (await clackConfirm({
+            message: "This will stop and remove these containers. Continue?",
+            initialValue: false,
+          })) !== true
+        ) {
+          runtime.log("Cancelled.");
+          return;
+        }
       }
 
       assertCurrent();
