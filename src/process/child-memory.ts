@@ -166,7 +166,7 @@ function needsProportionalCheck(
   return false;
 }
 
-function createCensus(): { regular: Census; exact: Census } {
+function createCensus(children = shareReads(readChildren)): { regular: Census; exact: Census } {
   const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
     const status = await readSmallKernelFile(`/proc/${pid}/status`);
     if (!status.includes(rssField)) {
@@ -227,7 +227,6 @@ function createCensus(): { regular: Census; exact: Census } {
     }
     return await exactMemory(pid);
   });
-  const children = shareReads(readChildren);
   return { regular: { memory, children }, exact: { memory: exactMemory, children } };
 }
 
@@ -417,7 +416,7 @@ function exceededDimension(
       : undefined;
 }
 
-function assess() {
+function assess(children?: Census["children"]) {
   if (owner.assessmentPending) {
     return;
   }
@@ -451,7 +450,7 @@ function assess() {
       if (targets.length === 0) {
         return;
       }
-      const { exact } = createCensus();
+      const { exact } = createCensus(children);
       for (const watch of targets) {
         const previousDue = watch.due;
         watch.due = Infinity;
@@ -711,7 +710,7 @@ export function watchHostExecMemory(
           watch.recheck ||= swapBytes > watch.usage.swapBytes;
         }
         intervalMs = newDescendant ? 1000 : quietIntervalMs;
-        assess();
+        assess(census.children);
       } catch {
         if (preserveDue !== undefined && owner.watches.has(watch)) {
           watch.confirmFailed = true;

@@ -411,11 +411,12 @@ it.each([1, 2])(
 );
 
 it.each([
-  { pids: 2, ram: 4, swap: 48, proportion: 24 },
-  { pids: 4, ram: 20, swap: 24, proportion: 6 },
+  { pids: 2, ram: 4, swap: 48, proportion: 24, ticks: 12 },
+  { pids: 4, ram: 20, swap: 24, proportion: 6, ticks: 12 },
+  { pids: 4, ram: 4, swap: 24, proportion: 6, ticks: 4 },
 ])(
-  "traverses each process once per pressure tick with $pids PIDs sharing swap",
-  async ({ pids, ram, swap, proportion }) => {
+  "traverses each process once per due tick with $pids PIDs sharing swap at $ram kB RSS",
+  async ({ pids, ram, swap, proportion, ticks }) => {
     procfs.readdir.mockImplementation(async (dir) =>
       pids === 4 && dir === "/proc/100/task" ? ["100"] : [],
     );
@@ -433,9 +434,9 @@ it.each([
     reads.mockClear();
     procfs.readdir.mockClear();
     await vi.advanceTimersByTimeAsync(12_000);
-    expect(procfs.readdir).toHaveBeenCalledTimes(12 * pids);
+    expect(procfs.readdir).toHaveBeenCalledTimes(ticks * pids);
     expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(
-      12 * pids,
+      ticks * pids,
     );
     expect(first.onLimit).not.toHaveBeenCalled();
     if (second) {
