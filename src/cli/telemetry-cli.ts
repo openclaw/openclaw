@@ -18,7 +18,7 @@ const TELEMETRY_REASON_LABELS = {
   "update-disabled": "update checks are disabled",
 } satisfies Record<Awaited<ReturnType<typeof resolveTelemetryStatus>>["reason"], string>;
 
-async function setTelemetryEnabled(enabled: boolean): Promise<void> {
+async function setTelemetryEnabled(enabled: boolean, json = false): Promise<void> {
   await transformConfigFileWithRetry({
     transform: (config) => ({
       nextConfig: {
@@ -31,6 +31,10 @@ async function setTelemetryEnabled(enabled: boolean): Promise<void> {
       },
     }),
   });
+  if (json) {
+    defaultRuntime.writeJson({ ok: true, enabled }, 0);
+    return;
+  }
   defaultRuntime.log(`Anonymous feature stats ${enabled ? "enabled" : "disabled"}.`);
 }
 
@@ -104,7 +108,10 @@ export function registerTelemetryCli(program: Command): void {
     telemetryCommand
       .command(name)
       .description(`${enabled ? "Enable" : "Disable"} anonymous feature statistics`)
-      .action(() => runCommandWithRuntime(defaultRuntime, () => setTelemetryEnabled(enabled)));
+      .option("--json", "Print the saved setting as JSON")
+      .action((options: { json?: boolean }) =>
+        runCommandWithRuntime(defaultRuntime, () => setTelemetryEnabled(enabled, options.json)),
+      );
   }
   applyParentDefaultHelpAction(telemetryCommand.helpCommand(true));
 }

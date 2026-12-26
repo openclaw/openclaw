@@ -141,6 +141,8 @@ Or set it in config:
 }
 ```
 
+Add `--json` to either command to print `{"ok": true, "enabled": true|false}` on stdout instead of the confirmation line. Failures return `{ "ok": false, "error" }` and exit 1.
+
 `DO_NOT_TRACK=1` (or `true`) turns off feature statistics and installation counting even when `telemetry.enabled` is `true`. See [Telemetry controls](#telemetry-controls) for what stays on.
 
 ## Update outcomes
