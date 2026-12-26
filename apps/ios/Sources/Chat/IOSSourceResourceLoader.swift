@@ -2,10 +2,12 @@ import CoreGraphics
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
+import Synchronization
 
 actor IOSSourceResourceLoader {
     private let gateway: GatewayNodeSession
     private let connectionProvider: IOSMediaArtifactLoader.ConnectionProvider
+    private let connectionReads: IOSSourceConnectionReads
     private var cached: (
         route: GatewayNodeSessionRoute,
         connection: IOSMediaArtifactLoader.Connection,
@@ -14,6 +16,7 @@ actor IOSSourceResourceLoader {
     init(gateway: GatewayNodeSession, connectionProvider: @escaping IOSMediaArtifactLoader.ConnectionProvider) {
         self.gateway = gateway
         self.connectionProvider = connectionProvider
+        self.connectionReads = IOSSourceConnectionReads(connectionProvider)
     }
 
     func invalidate() async {
@@ -300,7 +303,7 @@ actor IOSSourceResourceLoader {
     }
 
     private func loader(ifCurrentRoute route: GatewayNodeSessionRoute) async -> OpenClawChatSourceResources? {
-        guard let connection = await connectionProvider(),
+        guard let connection = await self.connectionReads.current(),
               await gateway.currentGatewayID(ifCurrentRoute: route) == connection.gatewayID,
               await gateway.currentRoute() == route
         else { return nil }
@@ -335,7 +338,7 @@ actor IOSSourceResourceLoader {
         connection: IOSMediaArtifactLoader.Connection,
         route: GatewayNodeSessionRoute) async -> Bool
     {
-        guard let current = await connectionProvider(),
+        guard let current = await self.connectionReads.current(),
               Self.sameConnection(current, connection),
               await gateway.currentRoute() == route
         else { return false }
@@ -412,5 +415,28 @@ actor IOSSourceResourceLoader {
             }
             return response
         }
+    }
+}
+
+final class IOSSourceConnectionReads: Sendable {
+    typealias Connection = IOSMediaArtifactLoader.Connection
+    private let read: IOSMediaArtifactLoader.ConnectionProvider
+    private let pending = Mutex<Task<Connection?, Never>?>(nil)
+
+    init(_ read: @escaping IOSMediaArtifactLoader.ConnectionProvider) {
+        self.read = read
+    }
+
+    nonisolated(nonsending) func current() async -> Connection? {
+        let task = self.pending.withLock { pending in
+            if let pending { return pending }
+            let next = Task { @MainActor [read] in
+                self.pending.withLock { $0 = nil }
+                return read()
+            }
+            pending = next
+            return next
+        }
+        return await task.value
     }
 }
