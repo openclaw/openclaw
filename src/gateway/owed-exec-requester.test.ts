@@ -39,6 +39,7 @@ import { readExecRequestOwners } from "../infra/exec-request-context.js";
 import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
+import type { PluginGatewayAccessPolicy } from "../plugins/gateway-access-policy.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -1073,21 +1074,48 @@ describe("a running command's result", () => {
       }),
     );
 
+    /** Runs with one access policy plugin that admits everyone. */
+    async function withAccessPolicy(
+      authorize: PluginGatewayAccessPolicy["authorize"],
+      run: (role: Partial<Role>) => Promise<void>,
+    ) {
+      const pluginId = "linked-access";
+      const registry = createEmptyPluginRegistry();
+      registry.plugins.push(createPluginRecord({ id: pluginId }));
+      registry.gatewayAccessPolicies.push({ pluginId, source: "fixture", policy: { authorize } });
+      const previous = captureActivePluginRegistrySnapshot();
+      stageActivePluginRegistry(registry, null, "default");
+      try {
+        await run({ accessPolicyPlugin: pluginId });
+      } finally {
+        restoreActivePluginRegistrySnapshot(previous);
+      }
+    }
+    const granted = (grantId?: string) => ({
+      grantId,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+    });
+
     it("stays saved while their rights cannot be checked", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-        const exec = await runningExec(stateDir, { requester: true, linked: ["222"] });
-        let saved: Awaited<ReturnType<typeof rows>> = [];
-        using check = vi
-          .spyOn(execNotify, "captureOwedRequesterTarget")
-          .mockImplementationOnce(async () => {
-            saved = await rows(exec);
+        const authorize = vi.fn(() => granted("grant"));
+        await withAccessPolicy(authorize, async (accessRole) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            linked: ["222"],
+            role: accessRole,
+          });
+          const saved: ReturnType<typeof rows>[] = [];
+          authorize.mockImplementationOnce(() => {
+            saved.push(rows(exec));
             throw new GatewayOperatorAccessUnavailableError();
           });
-        const [wake, ...others] = await exec.finish();
-        expect(saved).toEqual([{ state: "queued", endCause: undefined }]);
-        expect(check).toHaveBeenCalledTimes(2);
-        expect(others).toEqual([]);
-        expect(authorityOf(wake)?.scopes).toEqual(["operator.write"]);
+          const [wake, ...others] = await exec.finish();
+          expect(await Promise.all(saved)).toEqual([[{ state: "queued", endCause: undefined }]]);
+          expect(others).toEqual([]);
+          expect(authorityOf(wake)?.scopes).toEqual(["operator.write"]);
+        });
       }));
 
     it.each([
@@ -1136,32 +1164,21 @@ describe("a running command's result", () => {
       "PROBE policy without a grant id (reset: $reset)",
       ({ reset }) =>
         withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-          const pluginId = "grantless-access";
-          const registry = createEmptyPluginRegistry();
-          registry.plugins.push(createPluginRecord({ id: pluginId }));
-          registry.gatewayAccessPolicies.push({
-            pluginId,
-            source: "fixture",
-            policy: {
-              authorize: () => ({ signal: new AbortController().signal, assertCurrent() {} }),
+          await withAccessPolicy(
+            () => granted(),
+            async (accessRole) => {
+              const exec = await runningExec(stateDir, {
+                requester: true,
+                linked: ["222"],
+                reset,
+                role: accessRole,
+              });
+              const wakes = await exec.finish();
+              process.stderr.write(
+                `PROBE grantless reset=${reset ?? true} wakes=${wakes.length} rows=${JSON.stringify(await rows(exec))}\n`,
+              );
             },
-          });
-          const previous = captureActivePluginRegistrySnapshot();
-          stageActivePluginRegistry(registry, null, "default");
-          try {
-            const exec = await runningExec(stateDir, {
-              requester: true,
-              linked: ["222"],
-              reset,
-              role: { accessPolicyPlugin: pluginId },
-            });
-            const wakes = await exec.finish();
-            process.stderr.write(
-              `PROBE grantless reset=${reset ?? true} wakes=${wakes.length} rows=${JSON.stringify(await rows(exec))}\n`,
-            );
-          } finally {
-            restoreActivePluginRegistrySnapshot(previous);
-          }
+          );
         }),
     );
   });

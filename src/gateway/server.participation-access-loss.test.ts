@@ -1471,10 +1471,10 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
 });
 
 it.skipIf(process.platform === "win32").for([
-  { name: "delivers a linked chat sender's result once", role: undefined },
-  { name: "holds back a linked chat sender's result once their role is lowered", role: "guest" },
-  { name: "holds it back even if the new role could still write", role: "creator" },
-])("$name", { timeout: 120_000 }, async ({ role }, { signal }) => {
+  { name: "arrives once", role: undefined },
+  { name: "is held back at a lower role", role: "guest" },
+  { name: "is held back at another writer role", role: "creator" },
+])("a linked chat sender's result $name", { timeout: 120_000 }, async ({ role }, { signal }) => {
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
