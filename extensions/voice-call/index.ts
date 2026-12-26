@@ -490,20 +490,27 @@ export default definePluginEntry({
                   }
                   if (!requesterSessionKey || !agentId || !toolContext.sessionId) {
                     throw new VoiceCallCommandInputError(
-                      "resumeOnEnd requires a requesting session",
+                      "Call not placed: resumeOnEnd requires a requesting session. Retry from a signed-in agent turn or authenticated Gateway WebSocket session.",
                     );
                   }
                   const capture = api.runtime.system.capturePinnedSessionEventTargetV1;
                   if (!capture) {
                     throw new VoiceCallCommandInputError(
-                      "resumeOnEnd requires a host with transcript pinning; upgrade OpenClaw before dialing.",
+                      "Call not placed: resumeOnEnd requires a host with transcript pinning; upgrade OpenClaw before dialing.",
                     );
                   }
-                  const resultTarget = await capture(
-                    agentId,
-                    requesterSessionKey,
-                    toolContext.sessionId,
-                  );
+                  let resultTarget;
+                  try {
+                    resultTarget = await capture(
+                      agentId,
+                      requesterSessionKey,
+                      toolContext.sessionId,
+                    );
+                  } catch {
+                    throw new VoiceCallCommandInputError(
+                      "Requesting session unavailable for continuation; call not placed. Retry from a signed-in agent turn or an authenticated Gateway WebSocket session.",
+                    );
+                  }
                   const options = await placeCall();
                   toolContext.assertInvocationCurrent?.();
                   signal?.throwIfAborted();

@@ -501,6 +501,9 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   );
   const refused = await tool.execute("refused", args);
   expect(refused.details.error).toContain("session unavailable");
+  expect(refused.details.error).toContain("call not placed");
+  expect(refused.details.error).toContain("signed-in agent turn");
+  expect(refused.details.error).toContain("authenticated Gateway WebSocket");
   sessionStore[sessionKey] = { sessionId: "replacement" };
   expect((await tool.execute("replaced", args)).details.error).toContain("call not placed");
   delete sessionStore[sessionKey];
