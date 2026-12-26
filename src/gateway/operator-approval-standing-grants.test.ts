@@ -56,7 +56,8 @@ import {
 import { insertOperatorApprovalInDatabase as insertOperatorApprovalNative } from "./operator-approval-store.kernel.worker.js";
 import { createExecApprovalPresentation } from "./operator-approval-store.test-support.js";
 import { resolveOperatorApprovalInDatabase as resolveOperatorApprovalNative } from "./operator-approval-store.transitions.worker.js";
-import stableRows from "./standing-approval-upgrade.fixture.json" with { type: "json" };
+import stableKindRows from "./standing-approval-upgrade-kinds.fixture.json" with { type: "json" };
+import stableOwnerRows from "./standing-approval-upgrade.fixture.json" with { type: "json" };
 
 type StandingGrantDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -843,8 +844,10 @@ describe("cron standing grant consumption", () => {
 });
 
 describe("standing approvals saved by the latest stable release", () => {
+  const stableRows = { ...stableOwnerRows, ...stableKindRows };
   type StoredKind = keyof typeof stableRows;
-  const kinds = ["admin", "limited", "loginOnly", "transferred"] as const;
+  const jobKinds = Object.keys(stableKindRows) as Array<keyof typeof stableKindRows>;
+  const kinds: StoredKind[] = ["admin", "limited", "loginOnly", "transferred", ...jobKinds];
 
   function writeStoredJob(
     databaseOptions: OpenClawStateDatabaseOptions,
@@ -865,7 +868,14 @@ describe("standing approvals saved by the latest stable release", () => {
     openOpenClawStateDatabase(databaseOptions)
       .db.prepare("UPDATE operator_approval_standing_grants SET job_config_revision = ?")
       .run(config);
-    return { databaseOptions, revision };
+    return { databaseOptions, revision: loadedRevision(databaseOptions) };
+  }
+
+  function loadedRevision(databaseOptions: OpenClawStateDatabaseOptions) {
+    const { db } = openOpenClawStateDatabase(databaseOptions);
+    return resolveCronJobConfigRevision(
+      loadedCronStoreFromRows(loadCronRows(db, CRON_STORE_KEY)).store.jobs[0]!,
+    );
   }
 
   function saveEdit(databaseOptions: OpenClawStateDatabaseOptions, patch: Partial<CronStoredJob>) {
@@ -886,6 +896,23 @@ describe("standing approvals saved by the latest stable release", () => {
       outcome: "consumed",
       grant: { useCount: 2, jobConfigRevision: revision },
     });
+  });
+
+  it.each(jobKinds)("keeps an interrupted run with its job: %s", async (kind) => {
+    const { databaseOptions, revision } = await seedStableApproval(kind);
+    const { db } = openOpenClawStateDatabase(databaseOptions);
+    db.prepare("UPDATE cron_run_receipts SET config_revision = ?").run(stableRows[kind].config);
+    saveEdit(databaseOptions, { enabled: false });
+    expect(db.prepare("SELECT config_revision FROM cron_run_receipts").get()).toEqual({
+      config_revision: revision,
+    });
+  });
+
+  it("refuses the old approval after an operator script changes", async () => {
+    const { databaseOptions } = await seedStableApproval("operatorScript");
+    const payload = { kind: "script", script: "return 1;", toolsAllow: ["exec"] } as const;
+    const revision = saveEdit(databaseOptions, { payload: { ...payload } });
+    expect((await consume({ databaseOptions, revision })).outcome).toBe("job-revision-changed");
   });
 
   it("keeps the old approval when another command is approved before the first save", async () => {
