@@ -42,6 +42,8 @@ it.each([
     expect(claude.requiresClaudeMandatoryAdaptiveThinking(ref)).toBe(true);
     expect(claude.requiresClaudeDefaultSampling(ref)).toBe(true);
     expect(claude.usesClaude5RequestContract(ref)).toBe(true);
+    expect(claude.usesAnthropicModelOutputLimit(ref, false)).toBe(true);
+    expect(claude.usesAnthropicModelOutputLimit(ref, true)).toBe(true);
     expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
     expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
     expect(claude.supportsClaudeFastMode(ref)).toBe(true);
@@ -54,6 +56,8 @@ it("applies no Claude contract to non-Claude models", () => {
     expect(claude.requiresClaudeMandatoryAdaptiveThinking({ id })).toBe(false);
     expect(claude.requiresClaudeDefaultSampling({ id })).toBe(false);
     expect(claude.rejectsClaudeAssistantPrefill({ id })).toBe(false);
+    expect(claude.usesAnthropicModelOutputLimit({ id }, false)).toBe(false);
+    expect(claude.usesAnthropicModelOutputLimit({ id }, true)).toBe(true);
   }
 });
 
@@ -61,24 +65,34 @@ it.each([
   [
     "claude-3-5-sonnet-20241022",
     { binds: false, mandatory: false, adaptive: false, sampling: false },
+    false,
   ],
   [
     "claude-sonnet-4-5-20250929",
     { binds: false, mandatory: false, adaptive: false, sampling: false },
+    false,
   ],
-  ["claude-opus-4-6", { binds: false, mandatory: false, adaptive: true, sampling: false }],
-  ["claude-opus-4-8", { binds: false, mandatory: false, adaptive: true, sampling: true }],
-  ["claude-opus-5-20260724", { binds: false, mandatory: false, adaptive: true, sampling: true }],
-  ["claude-fable-5", { binds: false, mandatory: true, adaptive: true, sampling: true }],
-  ["claude-fable-5-1", { binds: true, mandatory: true, adaptive: true, sampling: true }],
-  ["claude-opus-5-5", { binds: true, mandatory: true, adaptive: true, sampling: true }],
-  ["claude-haiku-5-5", { binds: true, mandatory: false, adaptive: true, sampling: true }],
-  ["claude-mythos-5-1", { binds: true, mandatory: true, adaptive: true, sampling: true }],
-] as const)("keeps the released contract for %s", (id, expected) => {
+  ["claude-opus-4-6", { binds: false, mandatory: false, adaptive: true, sampling: false }, false],
+  ["claude-opus-4-8", { binds: false, mandatory: false, adaptive: true, sampling: true }, false],
+  [
+    "claude-opus-5-20260724",
+    { binds: false, mandatory: false, adaptive: true, sampling: true },
+    true,
+  ],
+  ["claude-fable-5", { binds: false, mandatory: true, adaptive: true, sampling: true }, true],
+  ["claude-fable-5-1", { binds: true, mandatory: true, adaptive: true, sampling: true }, true],
+  ["claude-opus-5-5", { binds: true, mandatory: true, adaptive: true, sampling: true }, true],
+  ["claude-haiku-5-5", { binds: true, mandatory: false, adaptive: true, sampling: true }, true],
+  ["claude-mythos-5-1", { binds: true, mandatory: true, adaptive: true, sampling: true }, true],
+] as const)("keeps the released contract for %s", (id, expected, modelOutputLimit) => {
   expect(claude.bindsClaudeThinkingPrefix({ id })).toBe(expected.binds);
   expect(claude.requiresClaudeMandatoryAdaptiveThinking({ id })).toBe(expected.mandatory);
   expect(claude.supportsClaudeAdaptiveThinking({ id })).toBe(expected.adaptive);
   expect(claude.requiresClaudeDefaultSampling({ id })).toBe(expected.sampling);
+  for (const ref of [{ id }, { id: "deployment", params: { canonicalModelId: id } }]) {
+    expect(claude.usesAnthropicModelOutputLimit(ref, false)).toBe(modelOutputLimit);
+    expect(claude.usesAnthropicModelOutputLimit(ref, true)).toBe(modelOutputLimit);
+  }
 });
 
 it.each([
@@ -105,6 +119,8 @@ it.each([
     expect(claude.bindsClaudeThinkingPrefix(ref)).toBe(true);
     expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
     expect(claude.requiresClaudeDefaultSampling(ref)).toBe(true);
+    expect(claude.usesAnthropicModelOutputLimit(ref, false)).toBe(true);
+    expect(claude.usesAnthropicModelOutputLimit(ref, true)).toBe(true);
   }
 });
 

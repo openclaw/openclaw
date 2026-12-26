@@ -175,6 +175,14 @@ export function usesClaude5RequestContract(ref: ClaudeModelRef): boolean {
   return id !== undefined && !CLAUDE_BEFORE_5_CONTRACT.test(id);
 }
 
+export function usesAnthropicModelOutputLimit(
+  ref: ClaudeModelRef,
+  hasDeclaredModelLimit: boolean,
+): boolean {
+  const id = resolveClaudeContractId(ref);
+  return id === undefined ? hasDeclaredModelLimit : !CLAUDE_BEFORE_5_CONTRACT.test(id);
+}
+
 export function rejectsClaudeAssistantPrefill(ref: ClaudeModelRef): boolean {
   const id = resolveClaudeContractId(ref);
   return id !== undefined && !CLAUDE_ASSISTANT_PREFILL.test(id);
