@@ -20,10 +20,9 @@ import { isDashboardSessionKey } from "../sessions/session-key-utils.js";
 const log = createSubsystemLogger("gateway/force-kill");
 
 export type SessionForceKillResult = {
-  helpers: number;
+  subagents: number;
   turnsAborted: number;
   queuedCancelled: number;
-  commandsCancelled: number;
   resultsHeld: number;
   failures: string[];
 };
@@ -70,16 +69,13 @@ export function forceKillSession(params: {
   });
   const resultsHeld = listUndeliveredSubagentResults(mark).length;
 
-  let commandsCancelled = 0;
   for (const key of tree.keys) {
     try {
       const commands = captureExecRequestCancellation({
         sessionKey: key,
         ...(key === sessionKey && params.agentId ? { agentId: params.agentId } : {}),
       });
-      if (commands.cancel()) {
-        commandsCancelled += commands.owners.length;
-      }
+      commands.cancel();
     } catch (error) {
       failures.push(formatErrorMessage(error));
     }
@@ -121,10 +117,9 @@ export function forceKillSession(params: {
   void reap({ ...params, mark, held }).catch(() => {});
 
   return {
-    helpers: tree.helpers.size,
+    subagents: tree.helpers.size,
     turnsAborted,
     queuedCancelled,
-    commandsCancelled,
     resultsHeld,
     failures,
   };

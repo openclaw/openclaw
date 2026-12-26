@@ -430,6 +430,61 @@ Summarizing returns:
 
 Truncating returns `"kept": 200` in place of `result`.
 
+<a id="force-kill" />
+
+## Force-kill a stuck session
+
+For emergencies only. Use Stop first. When a session keeps running after Stop, for
+example with hundreds of subagents or saves that have slowed down, force-kill ends it
+at once:
+
+```bash
+openclaw sessions force-kill "agent:main:main"
+openclaw sessions force-kill "agent:work:main" --agent work --json
+```
+
+It ends the session's turn, its queued messages, every subagent it started with their
+own subagents and commands, and stops finished subagent results from being added to
+the chat. It answers without waiting for any of them. Cleanup then continues in the
+background. History that was already saved stays readable. The session takes new
+messages again once any save that was already being written has finished.
+
+Unlike Stop, force-kill doesn't wait for saves that are still being written. They
+finish on their own. Subagents that you opened as their own chat keep running.
+
+| Flag                             | Description                                              |
+| -------------------------------- | -------------------------------------------------------- |
+| `--agent <id>`                   | Agent that owns the session. Required for `global` keys. |
+| `--url`, `--token`, `--password` | Gateway connection overrides.                            |
+| `--json`                         | Print the raw response.                                  |
+
+Force-kill needs the Gateway token or password, from `--token`, `--password` or the
+Gateway config. A paired device without them can't use it.
+
+### Force-kill HTTP route
+
+The CLI calls `POST /sessions/<key>/force-kill` on the Gateway, with an optional
+`agentId` query parameter. It requires `operator.admin`. The Gateway token or password
+(`Authorization: Bearer ...`) counts as admin here, so anyone who has it can force-kill
+any session on that Gateway. A [trusted proxy](/gateway/trusted-proxy-auth) caller is
+admin unless it narrows `x-openclaw-scopes` to leave out `operator.admin`. Device
+tokens are refused.
+
+It returns:
+
+```json
+{
+  "ok": true,
+  "sessionKey": "agent:main:main",
+  "subagents": 400,
+  "turnsAborted": 210,
+  "queuedCancelled": 0,
+  "resultsHeld": 181,
+  "failures": [],
+  "tookMs": 221.9
+}
+```
+
 ## Related
 
 - [Session config](/gateway/config-agents/sessions#session)

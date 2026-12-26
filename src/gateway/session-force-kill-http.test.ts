@@ -1,0 +1,97 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayAuthResult, ResolvedGatewayAuth } from "./auth.js";
+
+const TEST_GATEWAY_TOKEN = "test-gateway-token-1234567890";
+const KILL_PATH = "/sessions/agent%3Amain%3Astuck/force-kill";
+
+let cfg: OpenClawConfig = {};
+let resolvedAuth: ResolvedGatewayAuth;
+const authMock = vi.fn(async (): Promise<GatewayAuthResult> => ({ ok: true }));
+const forceKillMock = vi.fn();
+
+// mock-isolation: HTTP authorization cases use only the fixture's mutable config.
+vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => cfg }));
+// mock-isolation: Inject authorization outcomes at the HTTP handler boundary.
+vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: authMock }));
+vi.mock("./session-force-kill.js", () => ({ forceKillSession: forceKillMock }));
+
+const { handleSessionForceKillHttpRequest } = await import("./session-force-kill-http.js");
+
+let port = 0;
+let server: ReturnType<typeof createServer>;
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    void handleSessionForceKillHttpRequest(req, res, {
+      auth: resolvedAuth,
+      cfg,
+      getRuntimeConfig: () => cfg,
+      getResolvedAuth: () => resolvedAuth,
+    }).then((handled) => {
+      if (!handled) {
+        res.statusCode = 404;
+        res.end();
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  port = (server.address() as AddressInfo).port;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve, reject) =>
+    server.close((err) => (err ? reject(err) : resolve())),
+  );
+});
+
+beforeEach(() => {
+  cfg = {};
+  resolvedAuth = { mode: "token", token: TEST_GATEWAY_TOKEN, allowTailscale: false };
+  authMock.mockReset().mockResolvedValue({ ok: true, method: "token" });
+  forceKillMock.mockReset().mockReturnValue({
+    subagents: 0,
+    turnsAborted: 1,
+    queuedCancelled: 0,
+    resultsHeld: 0,
+    failures: [],
+  });
+});
+
+function post(headers: Record<string, string>) {
+  return fetch(`http://127.0.0.1:${port}${KILL_PATH}`, { method: "POST", headers });
+}
+
+it("lets the shared Gateway token force-kill a session", async () => {
+  const response = await post({ Authorization: `Bearer ${TEST_GATEWAY_TOKEN}` });
+
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toMatchObject({
+    ok: true,
+    sessionKey: "agent:main:stuck",
+    turnsAborted: 1,
+  });
+  expect(forceKillMock).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionKey: "agent:main:stuck", agentId: "main" }),
+  );
+});
+
+it.each([
+  ["a device token", { ok: true, method: "device-token" }, {}],
+  [
+    "a trusted proxy without admin",
+    { ok: true, method: "trusted-proxy" },
+    { "x-openclaw-scopes": "operator.write" },
+  ],
+] as const)("refuses %s", async (_name, auth, headers) => {
+  authMock.mockResolvedValueOnce(auth as GatewayAuthResult);
+
+  const response = await post({ Authorization: "Bearer other", ...headers });
+
+  expect(response.status).toBe(403);
+  expect(forceKillMock).not.toHaveBeenCalled();
+});
