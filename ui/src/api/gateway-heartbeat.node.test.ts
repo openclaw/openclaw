@@ -253,7 +253,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ws.emitMessage({ type: "res", id: probes(ws)[2]!.id, ok: true, payload: {} });
     await vi.advanceTimersByTimeAsync(15_000);
     expect(ws.lastClose).toBeNull();
-    expect(wsInstances).toHaveLength(1);
+    expect(client.connected).toBe(true);
   });
 
   it("starts probing after an unanswered send and confirms silence after its request times out", async () => {

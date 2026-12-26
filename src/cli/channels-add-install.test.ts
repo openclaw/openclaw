@@ -21,7 +21,7 @@ afterEach(restoreMocksAndEnvs);
 
 async function expectInstallFailure(
   install: { npmSpec?: string; clawhubSpec?: string; localPath?: string },
-  cause: string,
+  cause: string | string[],
   privateText?: string,
 ) {
   await withTempHome("openclaw-channels-add-", async (home) => {
@@ -81,9 +81,11 @@ async function expectInstallFailure(
       expect.stringContaining('Could not install the plugin for channel "fixture-chat". '),
     );
     const stderrText = stderr.mock.calls.flat().join("\n");
-    expect(stderrText).toContain(cause);
+    for (const expected of Array.isArray(cause) ? cause : [cause]) {
+      expect(stderrText).toContain(expected);
+      expect(stdoutText).not.toContain(expected);
+    }
     expect(stderrText).toContain("Install the plugin manually");
-    expect(stdoutText).not.toContain(cause);
     if (privateText) {
       for (const output of [stdoutText, stderrText]) {
         expect(output).not.toContain(privateText);
@@ -157,7 +159,7 @@ it.each([false, true])(
         () =>
           expectInstallFailure(
             { clawhubSpec: "clawhub:@fixture/fixture-chat", localPath: "plugins/fixture-chat" },
-            "Package not found on ClawHub.",
+            ["Package not found on ClawHub: @fixture/fixture-chat.", "plugins search --help"],
           ),
       );
     } finally {
