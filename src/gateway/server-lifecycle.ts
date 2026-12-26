@@ -531,6 +531,9 @@ export async function prepareGatewayLifecycle(params: {
     runtime.scheduler.fence();
     runtime.resolvePluginGatewayContext()?.scopeUpgradeCoordinator?.beginClose();
     cronReconciliation.invalidate();
+    // Provider cleanup starts before shutdown preparation seals state-DB reads;
+    // the persistence escalation keeps its original shutdown phase.
+    talkClose.beginProviderClose();
     const preparation = await shutdownRuntime.prepareGatewayClose(
       {
         resolveGatewayContext: runtime.resolvePluginGatewayContext,

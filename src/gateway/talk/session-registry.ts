@@ -1,4 +1,4 @@
-import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
+import { throwIfSettledRejected, throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { GatewayRetainedWorkTimeoutError } from "../../shared/async-work-scope.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
@@ -101,7 +101,9 @@ export function registerTalkConnectionCleanup(
     talkConnectionCleanups.get(connId) ??
     new Map<TalkConnectionCleanupKind, TalkConnectionCleanup>();
   const previous = cleanups.get(kind);
-  if (!previous?.pending && !previous?.failed) {
+  // Realtime cleanup snapshots the relays before awaiting their closes. Keep a fresh
+  // registration for the final scan if another relay arrives during that wait.
+  if (!previous?.failed && (!previous?.pending || kind === "realtime-relay")) {
     cleanups.set(kind, { run: cleanup, failed: false });
   }
   talkConnectionCleanups.set(connId, cleanups);
@@ -141,14 +143,13 @@ export function prepareTalkConnectionClose(
   log: { warn: (message: string) => void },
 ) {
   const persistence = prepareClientVoiceSessionClose();
-  let pending: Promise<void> | undefined;
-  const beginClose = () => {
-    if (pending) {
-      return;
-    }
+  const started = new WeakSet<TalkConnectionCleanup>();
+  let early: Promise<void> | undefined;
+  let final: Promise<void> | undefined;
+  const startProviderClose = () => {
     const connIds = Array.from(clients, (client) => client.connId);
-    const cleanup = () => closeTalkConnections(connIds);
-    pending = withClientVoiceSessionSettlement(cleanup, async (error) => {
+    const cleanup = () => closeTalkConnections(connIds, started);
+    const pending = withClientVoiceSessionSettlement(cleanup, async (error) => {
       try {
         await cleanup();
       } catch (cleanupError) {
@@ -159,15 +160,27 @@ export function prepareTalkConnectionClose(
       throw error;
     });
     void pending.catch((error: unknown) => log.warn(`Talk cleanup failed: ${formatError(error)}`));
+    return pending;
+  };
+  const beginProviderClose = () => {
+    early ??= startProviderClose();
+  };
+  const beginClose = () => {
+    final ??= startProviderClose();
     persistence.beginClose();
+    return final;
   };
   return {
     beginClose,
+    beginProviderClose,
     async drain() {
       try {
-        beginClose();
+        const closing = beginClose();
         await persistence.drain();
-        await pending;
+        throwIfSettledRejected(
+          await Promise.allSettled(early ? [early, closing] : [closing]),
+          "Talk cleanup failed",
+        );
       } catch (error) {
         if (error instanceof GatewayRetainedWorkTimeoutError) {
           log.warn(error.message);
@@ -178,11 +191,18 @@ export function prepareTalkConnectionClose(
   };
 }
 
-async function closeTalkConnections(connIds: Iterable<string>): Promise<void> {
+async function closeTalkConnections(
+  connIds: Iterable<string>,
+  started?: WeakSet<TalkConnectionCleanup>,
+): Promise<void> {
   const pending: Promise<void>[] = [];
   for (const connId of connIds) {
     const cleanups = [...(talkConnectionCleanups.get(connId) ?? [])];
     for (const [kind, cleanup] of cleanups) {
+      if (started?.has(cleanup)) {
+        continue;
+      }
+      started?.add(cleanup);
       try {
         pending.push(Promise.resolve(runTalkConnectionCleanup(connId, kind, cleanup)));
       } catch (error) {
