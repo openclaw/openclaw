@@ -13,6 +13,20 @@ export type GeneratedSqliteFingerprint = SqliteSchemaSelection & {
   readonly fingerprint: string;
 };
 
+export function canonicalSqliteTable(table: SqliteSchemaCatalog["tables"][number]) {
+  if (!table.sql || !/\bUSING\s+fts5\s*\(/iu.test(table.sql)) {
+    return table;
+  }
+  return {
+    ...table,
+    columns: table.columns.map((column) =>
+      column.hidden === 1 && column.name === table.name && column.type === "BLOB"
+        ? { ...column, type: "" }
+        : column,
+    ),
+  };
+}
+
 export function fingerprintSqliteSchemaCatalog(
   catalog: SqliteSchemaCatalog,
   selection?: SqliteSchemaSelection,
@@ -42,7 +56,7 @@ export function fingerprintSqliteSchemaCatalog(
         sql: normalizeSchemaSql(table.sql),
         strict: table.strict,
         withoutRowid: table.withoutRowid,
-        columns: columns(table.columns),
+        columns: columns(canonicalSqliteTable(table).columns),
         foreignKeys: table.foreignKeys
           .map(({ id, seq, table: targetTable, from, to, on_update, on_delete, match }) => ({
             id,
