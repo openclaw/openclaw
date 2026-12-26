@@ -202,7 +202,7 @@ it("rolls back the v42 column and all version markers on commit refusal", async 
         env: options.env,
         versionMigrationOnly: true,
       });
-      expect(steps).toHaveLength(2);
+      expect(steps).toHaveLength(3);
       writeCurrentStateSchemaMetadata(db, 2);
       expectRows(db, fixture, OPENCLAW_STATE_SCHEMA_VERSION);
     };

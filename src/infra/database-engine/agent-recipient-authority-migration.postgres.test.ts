@@ -11,6 +11,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client, type QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { openVoiceColumns } from "../../state/openclaw-agent-cache-projection.js";
 import { AGENT_CONTINUATION_LINEAGE_TABLES } from "../../state/openclaw-agent-continuation-lineage-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { agentEngineSchema, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
@@ -43,7 +44,8 @@ const historical = (version: number, from: Predecessor): StoreSchema => ({
   version,
   postgresMigrations: [],
 });
-// Upstream's 45 appends the nullable archive undo marker and 51 the owner lineage; both stay unset.
+// Upstream's 45 appends the nullable archive undo marker and 51 the owner lineage, and upstream's
+// 49 projects open voice cache rows into four nullable columns; all stay unset here.
 const withoutUnsetNodeColumns = (tables: Record<string, string | undefined>) => ({
   ...tables,
   session_nodes: JSON.stringify(
@@ -53,6 +55,16 @@ const withoutUnsetNodeColumns = (tables: Record<string, string | undefined>) => 
         return node;
       },
     ),
+  ),
+  cache_entries: JSON.stringify(
+    (JSON.parse(tables.cache_entries!) as Array<Record<string, unknown>>).map((entry) => {
+      const retained = { ...entry };
+      for (const { name } of openVoiceColumns) {
+        expect(retained[name] ?? null).toBeNull();
+        delete retained[name];
+      }
+      return retained;
+    }),
   ),
 });
 const emptyLineageTables = Object.fromEntries(
@@ -64,6 +76,13 @@ const withoutReaderFloorColumn = (facts: string[]) =>
     (fact) =>
       !(fact.includes('"table":"openclaw_schema_meta"') && fact.includes('"name":"min_reader"')),
   );
+// Upstream's step 49 retires the cache scan index and rebuilds both open-voice indexes on its
+// projection columns.
+const step49RetiredIndexes = ["idx_agent_cache_updated"];
+const step49Indexes = [
+  "idx_agent_voice_session_open_scope",
+  "idx_agent_voice_session_open_updated",
+];
 // Upstream's step 35 drops explicit NULLS ordering from these nullable-column indexes.
 const step35Indexes = [
   "idx_agent_cache_expiry",
@@ -277,7 +296,7 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
     );
     // The in-place result is the catalog a fresh recipient-authority store bootstraps.
     expect(withoutReaderFloorColumn(after.catalog)).toEqual(await catalog(reference));
-    // Step 35 rebuilds only its own indexes; every other relation keeps its storage.
+    // Steps 35 and 49 rebuild only their own indexes; every other relation keeps its storage.
     const rebuilt = before.relations
       .filter(
         (relation) =>
@@ -285,10 +304,17 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
           relation.definition,
       )
       .map((relation) => relation.name);
-    expect(rebuilt).toEqual(step35Indexes);
+    expect(rebuilt).toEqual(
+      [...step35Indexes, ...step49RetiredIndexes, ...step49Indexes].toSorted(),
+    );
     for (const relation of before.relations) {
       const current = after.relations.find((item) => item.name === relation.name);
-      if (rebuilt.includes(relation.name)) {
+      if (step49RetiredIndexes.includes(relation.name)) {
+        expect(current, relation.name).toBeUndefined();
+      } else if (step49Indexes.includes(relation.name)) {
+        expect(current?.oid, relation.name).not.toBe(relation.oid);
+        expect(current?.definition, relation.name).toContain("open_voice_updated_at");
+      } else if (rebuilt.includes(relation.name)) {
         expect(current?.oid, relation.name).not.toBe(relation.oid);
         expect(current?.definition, relation.name).not.toMatch(/NULLS (?:FIRST|LAST)/u);
       } else {

@@ -13,6 +13,7 @@ import { deleteSessionEntryRows } from "../config/sessions/session-accessor.sqli
 import { replaceSessionOwnerInTransaction } from "../config/sessions/session-accessor.sqlite-owner.js";
 import { recoverPendingSessionDeliveries } from "../infra/session-delivery-queue-recovery.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import {
   acquireAgentDeliveryLease,
   beginSessionTransitionJournal,
@@ -42,15 +43,16 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-afterEach(() => {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
+      await cleanupSessionStateForTest({ stateDir: dir });
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+  closeOpenClawAgentDatabasesForTest();
+  closeOpenClawStateDatabaseForTest();
 });
 
 describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and ambiguous-store refusal", () => {
