@@ -237,10 +237,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       const remaining = MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length;
       request.trace = {
         ...postgres.trace,
-        targets:
-          Array.isArray(targets) && targets.length > remaining
-            ? targets.slice(0, remaining)
-            : targets,
+        targets: targets && targets.length <= remaining ? targets : undefined,
         store: this.store,
         remaining,
       };

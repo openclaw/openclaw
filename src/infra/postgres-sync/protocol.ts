@@ -30,7 +30,7 @@ export type PostgresErrorData = {
   column?: string;
 };
 type StatementTarget = { operation: string; table: string };
-export type PostgresStatementTargets = StatementTarget | (StatementTarget | undefined)[];
+export type PostgresStatementTargets = (StatementTarget | undefined)[];
 
 export type BridgeCommand =
   | { operation: "connect"; schema: string }
@@ -89,7 +89,7 @@ export function preparePostgresQuery(sql: string): {
   let statement = 0;
   let parenDepth = 0;
   let command: string | undefined;
-  let targets: (StatementTarget | undefined)[] | undefined;
+  let targets: PostgresStatementTargets | undefined;
   let previousToken: string | undefined;
   let mutation: PostgresResult["mutation"];
   let ctes: Set<string> | undefined;
@@ -152,7 +152,7 @@ export function preparePostgresQuery(sql: string): {
   for (let i = 0; i < sql.length;) {
     const rest = sql.slice(i);
     const quoted =
-      /^(?:[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\r\n]*)/.exec(
+      /^(?:[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\r\n]*)/.exec(
         rest,
       );
     const dollar = /^\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/.exec(rest)?.[0];
@@ -265,12 +265,10 @@ export function preparePostgresQuery(sql: string): {
       }
     }
   }
-  const statementCount = statement + (statementStart ? 0 : 1);
-  return {
-    sql: result,
-    mutation,
-    targets: compound ? undefined : statementCount > 1 ? targets : targets?.[0],
-  };
+  if (targets) {
+    targets.length = statement + (statementStart ? 0 : 1);
+  }
+  return { sql: result, mutation, targets: compound ? undefined : targets };
 }
 
 export function validatePostgresBindings(parameters: readonly unknown[]): void {

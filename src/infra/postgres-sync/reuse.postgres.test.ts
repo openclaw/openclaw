@@ -403,6 +403,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         "SELECT 1; -- note\rSELECT * FROM session_nodes;\nSELECT * FROM session_pending_inputs",
       );
       exec(db, "SELECT * FROM session_nodesé");
+      exec(db, "SELECT ARRAY['[ok]']; SELECT 'x'; SELECT * FROM session_nodes");
       exec(
         db,
         `CREATE RULE probe_rule AS ON INSERT TO session_nodesé DO ALSO (
@@ -430,6 +431,9 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ["SELECT", "ok", "session_nodes"],
       ["SELECT", "ok", "session_pending_inputs"],
       ["SELECT", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", "session_nodes"],
       ["CREATE", "ok", undefined],
       ["SELECT", "ok", undefined],
       ["SELECT", "ok", undefined],

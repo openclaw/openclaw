@@ -337,25 +337,29 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     const registeredStore = trace.store && storeFamilies.has(trace.store) ? trace.store : undefined;
     const namespace =
       registeredStore && /^[a-z_][a-z0-9_-]{0,62}$/u.test(schema) ? schema : undefined;
+    const first = batch.statements.length;
+    const attachCollections = (count: number) => {
+      if (trace.targets?.length !== count) {
+        return;
+      }
+      trace.targets.forEach((target, index) => {
+        const timing = batch.statements[first + index];
+        if (target && timing?.operation === target.operation) {
+          const collection = statementCollection(target.table);
+          if (collection) {
+            timing.collection = collection;
+          }
+        }
+      });
+    };
     let start = performance.now();
     const record = (command: string | undefined, outcome: "ok" | "error") => {
       const end = performance.now();
       if (batch.statements.length < trace.remaining) {
-        const target = Array.isArray(trace.targets)
-          ? outcome === "ok"
-            ? trace.targets[batch.statements.length]
-            : undefined
-          : trace.targets;
-        const operation = statementOperation(
-          outcome === "error" && target ? target.operation : command,
-        );
-        const collection =
-          target?.operation === operation ? statementCollection(target.table) : undefined;
         batch.statements.push({
-          operation,
+          operation: statementOperation(command),
           store: registeredStore ?? store,
           ...(namespace ? { namespace } : {}),
-          ...(collection ? { collection } : {}),
           startedAt: performance.timeOrigin + start,
           durationMs: end - start,
           outcome,
@@ -378,12 +382,19 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       if (!Array.isArray(results) && !commandCompleted) {
         record(results.command, "ok");
       }
+      attachCollections(Array.isArray(results) ? results.length : 1);
       return results;
     } catch (error) {
+      const single = trace.targets?.length === 1 ? trace.targets[0] : undefined;
       record(
-        commandCompleted ? undefined : /^\s*([a-z]+)\b/iu.exec(sql)?.[1]?.toUpperCase(),
+        commandCompleted
+          ? undefined
+          : (single?.operation ?? /^\s*([a-z]+)\b/iu.exec(sql)?.[1]?.toUpperCase()),
         "error",
       );
+      if (!commandCompleted && single) {
+        attachCollections(1);
+      }
       throw error;
     } finally {
       if (multi) {
