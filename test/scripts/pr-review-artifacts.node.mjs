@@ -121,6 +121,83 @@ test("READY requires completed simplification evidence for the current head", (t
   assert.equal(f.validate().status, 0);
 });
 
+const docsMissingViolation =
+  "Invalid recommendation in .local/review.json: READY FOR /prepare-pr requires docs!=missing; update the user docs or set docs=not_applicable";
+
+function readyReview(t) {
+  const f = fixture(t);
+  f.review.recommendation = "READY FOR /prepare-pr";
+  Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
+  Object.assign(f.review.behavioralSweep, {
+    performed: true,
+    status: "not_applicable",
+    silentDropRisk: "none",
+  });
+  completeSimplification(f.review);
+  const prMeta = JSON.parse(readFileSync(f.metaPath, "utf8"));
+  return { ...f, prMeta };
+}
+
+test("READY with docs=missing is refused with exactly the docs violation", (t) => {
+  const f = readyReview(t);
+  f.review.docs = "missing";
+  assert.deepEqual(validateReviewArtifacts({ review: f.review, prMeta: f.prMeta }), [
+    docsMissingViolation,
+  ]);
+  const result = f.validate();
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, `${docsMissingViolation}\n1 artifact violations\n`);
+});
+
+test("READY with docs=up_to_date or not_applicable still passes", (t) => {
+  const f = readyReview(t);
+  for (const docs of ["up_to_date", "not_applicable"]) {
+    f.review.docs = docs;
+    assert.deepEqual(validateReviewArtifacts({ review: f.review, prMeta: f.prMeta }), [], docs);
+  }
+});
+
+test("a non-READY review may still record docs=missing", (t) => {
+  const f = readyReview(t);
+  f.review.docs = "missing";
+  for (const recommendation of ["NEEDS WORK", "NEEDS DISCUSSION", "NOT USEFUL (CLOSE)"]) {
+    f.review.recommendation = recommendation;
+    assert.deepEqual(
+      validateReviewArtifacts({ review: f.review, prMeta: f.prMeta }),
+      [],
+      recommendation,
+    );
+  }
+});
+
+test("READY with an absent or invalid docs value reports only the docs field error", (t) => {
+  const f = readyReview(t);
+  delete f.review.docs;
+  assert.deepEqual(validateReviewArtifacts({ review: f.review, prMeta: f.prMeta }), [
+    "Invalid docs status in .local/review.json: docs must be a string",
+  ]);
+  f.review.docs = "skipped";
+  assert.deepEqual(validateReviewArtifacts({ review: f.review, prMeta: f.prMeta }), [
+    'Invalid docs status in .local/review.json: docs="skipped" (allowed: up_to_date|missing|not_applicable)',
+  ]);
+});
+
+test("archived READY reviews with docs=missing keep their original interpretation", (t) => {
+  const f = readyReview(t);
+  f.review.docs = "missing";
+  const bytes = JSON.stringify(f.review);
+  assert.deepEqual(
+    validateReviewArtifacts({
+      review: f.review,
+      prMeta: f.prMeta,
+      requireSimplification: false,
+      requireDocsUpdate: false,
+    }),
+    [],
+  );
+  assert.equal(JSON.stringify(f.review), bytes);
+});
+
 test("retained legacy READY evidence stays readable without approving a current assessment", (t) => {
   const f = fixture(t);
   f.review.recommendation = "READY FOR /prepare-pr";
@@ -740,6 +817,24 @@ for (const incomingRuntime of [false, true]) {
     f.assertIncomingUnchanged();
   });
 }
+
+test("correction review refuses READY with docs=missing through the CLI", (t) => {
+  const f = correctionFixture(t);
+  f.commitPaths(["docs/fix.md"]);
+  const initialized = f.run("init");
+  assert.equal(initialized.status, 0, initialized.stdout + initialized.stderr);
+  f.approve();
+  const path = join(f.root, ".local/correction-review.json");
+  const correction = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...correction, docs: "missing" }));
+  const refused = f.run("validate");
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /READY FOR \/prepare-pr requires docs!=missing/);
+  writeFileSync(path, JSON.stringify({ ...correction, docs: "up_to_date" }));
+  const accepted = f.run("validate");
+  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  f.assertIncomingUnchanged();
+});
 
 test(
   "correction review rejects a failed path query without writing review artifacts",
