@@ -124,6 +124,16 @@ describe("models cli", () => {
     expect(await detectJsonOutput("models aliases list --plain")).toBe(false);
   });
 
+  it.each([
+    "models --json auth order set --provider anthropic anthropic:first",
+    "models auth order set --provider anthropic anthropic:first --json",
+    "models --json auth order clear --provider anthropic",
+    "models auth order clear --provider anthropic --json",
+  ])("honors JSON mode for %s", async (args) => {
+    expect(await detectJsonOutput(args)).toBe(true);
+    expectCommandOptions(mocks.modelsAuthOrderUpdateCommand, { json: true });
+  });
+
   const provider = { provider: "anthropic" };
   const authCase = (
     args: string,

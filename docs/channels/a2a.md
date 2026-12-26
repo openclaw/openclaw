@@ -145,7 +145,7 @@ Address outbound messages to `a2a:hermes`. OpenClaw uses the configured URL and 
 
 To skip discovery and use one version exclusively, set `channels.a2a.peers.hermes.outboundProtocolVersion` to `"0.3"` or `"1.0"`. This also disables protocol retries.
 
-By default, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw prefers 1.0 when the card advertises a matching 1.0 JSON-RPC interface at the exact configured URL. It uses 0.3 for an advertised legacy interface or when discovery is inconclusive, including HTTP 503, a timeout or an unreadable card.
+By default, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw prefers 1.0 when the card advertises a matching 1.0 JSON-RPC interface at the exact configured URL. It uses 0.3 for an advertised legacy interface or when discovery is inconclusive, including HTTP 503, a timeout or an unreadable card. When discovery is inconclusive, the first send includes both `blocking: false` and `returnImmediately: true` so an existing OpenClaw peer can return its task ID without waiting for the answer. Pinned and advertised 0.3 peers receive only `blocking: false`.
 
 If you are upgrading an existing configuration, keep your peer URL and tokens. Pin `"1.0"` before sending to a 1.0-only peer that lacks a usable card and rejects older methods without returning the request ID. Pin `"0.3"` to avoid discovery for a known legacy peer. A missing response ID never justifies repeating a send. Check the peer's task status before manually resending an unconfirmed message.
 

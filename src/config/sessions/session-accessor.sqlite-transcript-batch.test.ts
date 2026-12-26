@@ -115,58 +115,69 @@ it("creates a new transcript root and keeps its ownership and sequence on later 
     ]);
   }));
 
-it("batches bounded inserts while preserving order and subsequent identity rejection", () =>
-  withFixture(({ database, events, write, append, single, all, identities }) => {
-    const rows = Array.from({ length: 1030 }, (_, index) =>
-      message(`row-${index}`, index === 0 ? null : `row-${index - 1}`, index + 1),
-    );
-    const buckets = [
-      [
-        "classificationReads",
-        (sql: string) =>
-          /^select /i.test(sql) &&
-          sql.includes('from "session_transcript_active_events"') &&
-          !sql.includes('from "session_transcript_index_state"'),
-      ],
-      ["ftsIdentities", (sql: string) => /^insert into "session_transcript_fts_rows"/i.test(sql)],
-      ["ftsContent", (sql: string) => sql.includes('insert into "session_transcript_fts"')],
-      ["identities", (sql: string) => /^insert into "transcript_event_identities"/i.test(sql)],
-      ["payloads", (sql: string) => /^insert into "transcript_events"/i.test(sql)],
-      ["active", (sql: string) => /^insert into "session_transcript_active_events"/i.test(sql)],
-      [
-        "identityReads",
-        (sql: string) =>
-          /^select /i.test(sql) && sql.includes('from "transcript_event_identities"'),
-      ],
-    ] as const;
-    const writes = trackSqliteStatementExecutions(
-      database.db,
-      buckets.map(([key]) => key),
-      (sql) => buckets.find(([, matches]) => matches(sql))?.[0] ?? null,
-    );
-    expect(withCounts(writes, () => write(() => expect(append(rows)).toBe(1030)))).toEqual({
-      identities: 3,
-      payloads: 3,
-      active: 3,
-      identityReads: 1,
-      ftsIdentities: 3,
-      ftsContent: 3,
-      classificationReads: 0,
-    });
-    write(() => {
-      expect(single(rows[512]!)).toBe(false);
-      expect(append([rows[1029]!, message("tail", "row-1029", 2000)])).toBe(1);
-    });
-    expect(events().map((event) => event.id)).toEqual([...rows.map((row) => row.id), "tail"]);
-    expect(
-      all(
-        "SELECT message_id FROM session_transcript_fts WHERE session_id = ? AND session_transcript_fts MATCH 'row OR tail' ORDER BY rowid",
-      ),
-    ).toEqual([...rows.map((row) => row.id), "tail"].map((message_id) => ({ message_id })));
-    expect(identities()).toEqual(
-      [...rows, { id: "tail" }].map((row, seq) => ({ event_id: row.id, seq })),
-    );
-  }));
+it.each([
+  { source: "prepared-array", identityReads: 1 },
+  { source: "streaming", identityReads: 0 },
+])(
+  "batches bounded $source inserts into a new transcript in order without duplicates",
+  ({ source, identityReads }) =>
+    withFixture(({ database, events, write, append, single, all, identities }) => {
+      const rows = Array.from({ length: 1030 }, (_, index) =>
+        message(`row-${index}`, index === 0 ? null : `row-${index - 1}`, index + 1),
+      );
+      const buckets = [
+        [
+          "classificationReads",
+          (sql: string) =>
+            /^select /i.test(sql) &&
+            sql.includes('from "session_transcript_active_events"') &&
+            !sql.includes('from "session_transcript_index_state"'),
+        ],
+        ["ftsIdentities", (sql: string) => /^insert into "session_transcript_fts_rows"/i.test(sql)],
+        ["ftsContent", (sql: string) => sql.includes('insert into "session_transcript_fts"')],
+        ["identities", (sql: string) => /^insert into "transcript_event_identities"/i.test(sql)],
+        ["payloads", (sql: string) => /^insert into "transcript_events"/i.test(sql)],
+        ["active", (sql: string) => /^insert into "session_transcript_active_events"/i.test(sql)],
+        [
+          "identityReads",
+          (sql: string) =>
+            /^select /i.test(sql) && sql.includes('from "transcript_event_identities"'),
+        ],
+      ] as const;
+      const writes = trackSqliteStatementExecutions(
+        database.db,
+        buckets.map(([key]) => key),
+        (sql) => buckets.find(([, matches]) => matches(sql))?.[0] ?? null,
+      );
+      const input = [...rows, rows[0]!];
+      expect(
+        withCounts(writes, () =>
+          write(() => expect(append(source === "streaming" ? input.values() : input)).toBe(1030)),
+        ),
+      ).toEqual({
+        identities: 3,
+        payloads: 3,
+        active: 3,
+        identityReads,
+        ftsIdentities: 3,
+        ftsContent: 3,
+        classificationReads: 0,
+      });
+      write(() => {
+        expect(single(rows[512]!)).toBe(false);
+        expect(append([rows[1029]!, message("tail", "row-1029", 2000)])).toBe(1);
+      });
+      expect(events().map((event) => event.id)).toEqual([...rows.map((row) => row.id), "tail"]);
+      expect(
+        all(
+          "SELECT message_id FROM session_transcript_fts WHERE session_id = ? AND session_transcript_fts MATCH 'row OR tail' ORDER BY rowid",
+        ),
+      ).toEqual([...rows.map((row) => row.id), "tail"].map((message_id) => ({ message_id })));
+      expect(identities()).toEqual(
+        [...rows, { id: "tail" }].map((row, seq) => ({ event_id: row.id, seq })),
+      );
+    }),
+);
 
 it.each(
   (["dedupe", "preserve-owner", "relocate-owner"] as const).flatMap((mode) =>

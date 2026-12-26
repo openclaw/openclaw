@@ -213,7 +213,7 @@ describe("A2A source-bound task reads", () => {
     expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
-  it.each(["mismatched", "malformed", "contradictory"] as const)(
+  it.each(["mismatched", "contradictory"] as const)(
     "revokes a reused task ID from a rejected %s response before read I/O",
     async (kind) => {
       const f = fixture();
@@ -223,7 +223,7 @@ describe("A2A source-bound task reads", () => {
         return Response.json({
           jsonrpc: "2.0",
           id: kind === "mismatched" ? "other-request" : rpc.id,
-          result: { task: { id: "task-1", contextId: kind === "malformed" ? 42 : "ctx-oc-alpha" } },
+          result: { task: { id: "task-1", contextId: "ctx-oc-alpha" } },
           ...(kind === "contradictory"
             ? { error: { code: -32601, message: "Method not found" } }
             : {}),
@@ -237,6 +237,23 @@ describe("A2A source-bound task reads", () => {
       expect(f.cardFetch).not.toHaveBeenCalled();
     },
   );
+
+  it("reports an accepted task without carrying forward read access on invalid context", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      return reply(id, { task: { id: "task-1", contextId: 42 } });
+    });
+    const accepted = await handleA2aTaskAction(f.context);
+    expect(accepted.details).toMatchObject({ messageId: "task-1", readAvailable: false });
+    expect(accepted.details).not.toHaveProperty("contextId");
+    f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
+    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
+  });
 
   it("preserves message whitespace and the exact task ID", async () => {
     const f = fixture();

@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { sendA2aChannelText } from "./outbound.js";
+import { A2aSendMessageParamsSchema } from "./protocol.js";
 import {
   a2aPeerScope,
   clearA2aTaskReadReceipts,
@@ -150,6 +151,29 @@ describe("A2A outbound channel delivery", () => {
       expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("a2a-version")).toBe("0.3");
     },
   );
+
+  it("keeps an existing OpenClaw peer asynchronous when its Agent Card returns HTTP 503", async () => {
+    cardFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    fetchMock.mockImplementationOnce(async (_url, init) => {
+      const request = parseA2aRequestBody(init?.body);
+      expect(request.method).toBe("message/send");
+      expect(request.params).toMatchObject({ configuration: { blocking: false } });
+      // The released receiver accepts both methods but inspects returnImmediately.
+      const inbound = A2aSendMessageParamsSchema.parse(request.params);
+      expect(inbound.configuration?.returnImmediately).toBe(true);
+      return Response.json({ jsonrpc: "2.0", id: request.id, result: { task: { id: "async-1" } } });
+    });
+    await expect(send()).resolves.toMatchObject({ taskId: "async-1" });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the 0.3 configuration exact when the peer advertises its version", async () => {
+    cardFetch.mockResolvedValueOnce(legacyCard());
+    fetchMock.mockResolvedValueOnce(rpcTask("known-legacy"));
+    await send();
+    const { params } = parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body);
+    expect(params).toHaveProperty("configuration", { blocking: false });
+  });
 
   it.each([404, 503])(
     "recovers a 1.0 peer with the same message ID after a correlated rejection (Card HTTP %i)",
@@ -578,32 +602,42 @@ describe("A2A outbound channel delivery", () => {
     expect(getTaskReceipt(scope, "shared-direct")).toBeUndefined();
   });
 
-  it("revokes a reported ID even when its peer context is malformed", async () => {
-    const scope = a2aPeerScope({
-      accountId: "default",
-      peerName: "hermes",
-      url: "https://hermes.example/a2a/v1",
-      outboundToken: undefined,
-    });
-    recordAcceptedSend({
-      peerScope: scope,
-      taskId: "shared-malformed",
-      source: "prior-session",
-      contextId: "ctx",
-      protocolVersion: "1.0",
-      generation: currentReceiptGeneration(),
-    });
-    fetchMock.mockImplementationOnce(async (_url, init) =>
-      Response.json({
-        jsonrpc: "2.0",
-        id: parseA2aRequestBody(init?.body).id,
-        result: { task: { id: "shared-malformed", contextId: 42 } },
-      }),
-    );
+  it.each([42, null, { private: "peer data" }])(
+    "retains delivery and revokes the prior receipt for a malformed context %j",
+    async (contextId) => {
+      const scope = a2aPeerScope({
+        accountId: "default",
+        peerName: "hermes",
+        url: "https://hermes.example/a2a/v1",
+        outboundToken: undefined,
+      });
+      recordAcceptedSend({
+        peerScope: scope,
+        taskId: "shared-malformed",
+        source: "prior-session",
+        contextId: "ctx",
+        protocolVersion: "1.0",
+        generation: currentReceiptGeneration(),
+      });
+      fetchMock.mockImplementationOnce(async (_url, init) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: parseA2aRequestBody(init?.body).id,
+          result: { task: { id: "shared-malformed", contextId } },
+        }),
+      );
 
-    await expect(send()).rejects.toThrow("invalid A2A SendMessage result");
-    expect(getTaskReceipt(scope, "shared-malformed")).toBeUndefined();
-  });
+      const result = await send();
+      expect(result).toMatchObject({
+        messageId: "shared-malformed",
+        taskId: "shared-malformed",
+        readAvailable: false,
+      });
+      expect(result).not.toHaveProperty("contextId");
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(getTaskReceipt(scope, "shared-malformed")).toBeUndefined();
+    },
+  );
 
   it("rejects missing outbound peer URLs as a permanent pre-dispatch rejection", async () => {
     const failure = await send(createA2aOutboundConfig({ url: undefined })).catch(

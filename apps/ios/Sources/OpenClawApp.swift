@@ -669,10 +669,6 @@ struct OpenClawApp: App {
         UserDefaults.standard.removeObject(forKey: "gateway.setupCode")
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
-        OpenClawPullRequestPillFilter.migrateLegacySwitch()
-        OpenClawType.installUIKitAppearance()
-        // Tips stay hidden until the store is configured; closing one is remembered across launches.
-        try? Tips.configure()
         let appModel = NodeAppModel(
             voiceNoteRecorder: Self.voiceNoteRecorder,
             audioAdmissionInitiallyAllowed: false,
@@ -712,6 +708,11 @@ struct OpenClawApp: App {
             }
         }
         #endif
+        let launchRestore = appModel.beginChatLaunchRestore()
+        OpenClawPullRequestPillFilter.migrateLegacySwitch()
+        OpenClawType.installUIKitAppearance()
+        // Tips stay hidden until the store is configured; closing one is remembered across launches.
+        try? Tips.configure()
         OpenClawAppModelRegistry.appModel = appModel
         _appearanceModel = State(initialValue: AppAppearanceModel())
         _appModel = State(initialValue: appModel)
@@ -721,6 +722,9 @@ struct OpenClawApp: App {
                 appModel: appModel,
                 startDiscovery: !Self.screenshotModeEnabled,
                 deferDiscoveryUntilLocalNetworkRequest: true))
+        if let launchRestore {
+            appModel.finishChatLaunchRestore(launchRestore, within: .milliseconds(250))
+        }
     }
 
     var body: some Scene {

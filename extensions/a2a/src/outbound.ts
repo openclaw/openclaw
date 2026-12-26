@@ -120,7 +120,8 @@ const A2aOutboundResponseSchema = z.object({
 
 const A2aTaskReferenceSchema = z.object({
   id: z.string().optional(),
-  contextId: z.string().optional(),
+  // Optional receipt metadata cannot undo a confirmed send.
+  contextId: z.unknown().optional(),
 });
 const A2aSendResultSchema = z.union([
   A2aTaskReferenceSchema.extend({ kind: z.literal("task"), id: z.string() }).transform((task) => ({
@@ -194,7 +195,7 @@ export async function requestA2aPeer(
   params: Pick<A2aOutboundSendParams, "cfg" | "accountId" | "to"> & {
     method: "SendMessage" | "GetTask";
     rpcParams: unknown;
-    legacyRpcParams?: unknown;
+    legacyRpcParams?: (options: { discoveryUnavailable: boolean }) => unknown;
     assertCurrent?: () => void;
     resolvedPeer?: ReturnType<typeof resolveA2aOutboundPeer>;
     receiptGeneration?: number;
@@ -244,7 +245,10 @@ export async function requestA2aPeer(
       jsonrpc: "2.0",
       id: requestId,
       method: useLegacy ? legacyMethod : params.method,
-      params: useLegacy ? (params.legacyRpcParams ?? params.rpcParams) : params.rpcParams,
+      params: useLegacy
+        ? (params.legacyRpcParams?.({ discoveryUnavailable: discovery === "unknown" }) ??
+          params.rpcParams)
+        : params.rpcParams,
     };
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
@@ -370,7 +374,7 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
       message: { messageId, role: "ROLE_USER", contextId, parts: [{ text: params.text }] },
       configuration: { returnImmediately: true },
     },
-    legacyRpcParams: {
+    legacyRpcParams: ({ discoveryUnavailable }) => ({
       message: {
         messageId,
         kind: "message",
@@ -378,8 +382,13 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
         contextId,
         parts: [{ kind: "text", text: params.text }],
       },
-      configuration: { blocking: false },
-    },
+      // Older OpenClaw accepts message/send but waits unless returnImmediately
+      // is true. Only the unknown-peer envelope needs both nonblocking hints.
+      configuration: {
+        blocking: false,
+        ...(discoveryUnavailable ? { returnImmediately: true } : {}),
+      },
+    }),
     resolvedPeer,
     receiptGeneration: generation,
     assertCurrent: params.assertDirectAdapterHandoff,
@@ -397,7 +406,9 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
   const taskId = response.correlated ? result.data.task?.id : undefined;
   // Only an absent context can use the sent value. Never replace an invalid peer
   // value with a local context that could incorrectly grant a read.
-  const acceptedContext = result.data.task?.contextId ?? contextId;
+  const peerContext = result.data.task?.contextId;
+  const candidateContext = peerContext === undefined ? contextId : peerContext;
+  const acceptedContext = isStorableContextId(candidateContext) ? candidateContext : undefined;
   // Settle every accepted send exactly once in the operation that owns peer resolution.
   // Uncorrelated or receiptless sends can revoke an old receipt, but cannot grant one.
   const readAvailable = recordAcceptedSend({
@@ -426,7 +437,7 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
     messageId: deliveryId,
     taskId,
     reportedTaskId,
-    ...(isStorableContextId(acceptedContext) ? { contextId: acceptedContext } : {}),
+    ...(acceptedContext !== undefined ? { contextId: acceptedContext } : {}),
     readAvailable,
   };
 }

@@ -1,7 +1,7 @@
-import { CombinedAutocompleteProvider, type TUI } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSlashCommands, shouldSubmitExactArgumentCompletion } from "../commands.js";
-import { editorTheme } from "../theme/theme.js";
+import { editorTheme, withScreenReaderTheme } from "../theme/theme.js";
 import { createTuiAutocompleteProvider } from "../tui-autocomplete.js";
 import { CustomEditor } from "./custom-editor.js";
 
@@ -156,6 +156,54 @@ describe("CustomEditor", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("opens a pending side answer with Ctrl+X then Ctrl+O without toggling tools or editing the draft", () => {
+    const openAnswer = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    editor.onOpenSideAnswer = openAnswer;
+    const toggleTools = vi.fn();
+    editor.onCtrlO = toggleTools;
+    editor.setText("draft");
+    editor.handleInput("\x18");
+    expect(editor.getText()).toBe("draft");
+    expect(openAnswer).not.toHaveBeenCalled();
+    editor.handleInput("\x0f");
+    expect(openAnswer).toHaveBeenCalledOnce();
+    expect(toggleTools).not.toHaveBeenCalled();
+    editor.handleInput("\x0f");
+    expect(openAnswer).toHaveBeenCalledOnce();
+    expect(toggleTools).toHaveBeenCalledOnce();
+    editor.handleInput("\x18");
+    editor.handleInput("\x0f");
+    expect(openAnswer).toHaveBeenCalledTimes(2);
+    expect(toggleTools).toHaveBeenCalledTimes(2);
+    expect(editor.getText()).toBe("draft");
+  });
+
+  it("opens an unread answer from autocomplete without sending or toggling tools", async () => {
+    editor.setAutocompleteProvider(
+      new CombinedAutocompleteProvider(getSlashCommands(), process.cwd()),
+    );
+    const open = vi.fn(() => true);
+    const send = vi.fn(() => true);
+    const toggle = vi.fn();
+    editor.onOpenSideAnswer = open;
+    editor.onSendNow = send;
+    editor.onCtrlO = toggle;
+    for (const key of "/hel") {
+      editor.handleInput(key);
+    }
+    await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+    editor.handleInput("\x18");
+    editor.handleInput("\x0f");
+    expect(open).toHaveBeenCalledOnce();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(editor.isShowingAutocomplete()).toBe(true);
+    editor.handleInput("\x18");
+    editor.handleInput("\x13");
+    expect(send).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("/hel");
+  });
+
   it("types the key after an unfinished Ctrl+X chord", () => {
     const onSendNow = vi.fn(() => true);
     editor.onSendNow = onSendNow;
@@ -297,5 +345,70 @@ describe("CustomEditor", () => {
     editor.handleInput("\u001d");
     editor.handleInput(":");
     expect(editor.getText()).toBe("a :heart");
+  });
+});
+
+describe("CustomEditor in screen reader mode", () => {
+  const make = (screenReader = true, rows = 24) =>
+    new CustomEditor(
+      { requestRender: vi.fn(), terminal: { rows } } as unknown as TUI,
+      editorTheme,
+      screenReader,
+    );
+  const renderDraft = (screenReader: boolean) => {
+    const editor = make(screenReader, 40);
+    editor.focused = true;
+    editor.setText("hello");
+    return editor.render(40);
+  };
+
+  it("starts the input line with a $ marker and drops border rows", () => {
+    const lines = renderDraft(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.startsWith("$ hello")).toBe(true);
+    expect(lines[0]).toContain("\u001b_pi:c\u0007");
+  });
+
+  it("says how many draft lines are hidden and keeps the $ marker on the first text row", () => {
+    const editor = make();
+    editor.setText(Array.from({ length: 10 }, (_, index) => `line ${index}`).join("\n"));
+    const lines = editor.render(40);
+    expect(lines).toHaveLength(8);
+    expect(lines[0]).toBe("3 more lines above");
+    expect(lines[1]?.startsWith("$ line 3")).toBe(true);
+    expect(lines.join("\n")).not.toContain("─");
+  });
+
+  it("wraps the hidden line notice to a narrow terminal and keeps the direction", () => {
+    const editor = make();
+    editor.setText(Array.from({ length: 10 }, (_, index) => `${index}`).join("\n"));
+    const lines = editor.render(10);
+    expect(lines.slice(0, 2)).toEqual(["more lines", "above"]);
+    expect(lines.every((line) => visibleWidth(line) <= 10)).toBe(true);
+  });
+
+  it("parks the cursor on the selected suggestion while autocomplete is open", async () => {
+    await withScreenReaderTheme(async () => {
+      const editor = make(true, 40);
+      editor.focused = true;
+      editor.setAutocompleteProvider(
+        new CombinedAutocompleteProvider(getSlashCommands(), process.cwd()),
+      );
+      for (const character of "/hel") {
+        editor.handleInput(character);
+      }
+      await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+      const lines = editor.render(60);
+      const parked = lines.filter((line) => line.includes("\u001b_pi:c\u0007"));
+      expect(parked).toHaveLength(1);
+      expect(parked[0]?.startsWith("    \u001b_pi:c\u0007help")).toBe(true);
+      expect(lines[0]?.startsWith("$ /hel")).toBe(true);
+    });
+  });
+
+  it("keeps the bordered layout without the marker by default", () => {
+    const lines = renderDraft(false);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.join("")).not.toContain("$ ");
   });
 });

@@ -548,11 +548,16 @@ describe("A2A task reads through real host action admission", () => {
     },
   );
 
-  it.each([512, 513, 4096])(
-    "keeps accepted sends and bounds %i-byte peer contexts in both host results",
-    async (length) => {
+  it.each([
+    { label: "512 bytes", contextId: "c".repeat(512), readable: true },
+    { label: "513 bytes", contextId: "c".repeat(513), readable: false },
+    { label: "4096 bytes", contextId: "c".repeat(4096), readable: false },
+    { label: "number", contextId: 42, readable: false },
+    { label: "null", contextId: null, readable: false },
+  ])(
+    "keeps accepted sends and bounds peer contexts ($label) in both host results",
+    async ({ contextId, readable }) => {
       const f = fixture("accepted-task");
-      const contextId = "c".repeat(length);
       f.fetch.mockImplementationOnce(async (_url, init) => {
         const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
         return Response.json({
@@ -563,15 +568,17 @@ describe("A2A task reads through real host action admission", () => {
       });
 
       const { result, details } = await sendThroughCore(f.context);
-      const accepted = { taskId: "accepted-task", readAvailable: length <= 512 };
+      const accepted = { taskId: "accepted-task", readAvailable: readable };
       expect(result.payload).toMatchObject({ ...accepted, result: { meta: accepted } });
       expect(details.messageId).toBe("accepted-task");
-      if (length <= 512) {
+      if (readable) {
         expect(result.payload).toMatchObject({ contextId, result: { meta: { contextId } } });
       } else {
         expect(result.payload).not.toHaveProperty("contextId");
         expect(result.payload).not.toHaveProperty("result.meta.contextId");
-        expect(JSON.stringify(result)).not.toContain(contextId);
+        if (typeof contextId === "string") {
+          expect(JSON.stringify(result)).not.toContain(contextId);
+        }
         await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(/receipt/i);
       }
       expect(f.fetch).toHaveBeenCalledOnce();
