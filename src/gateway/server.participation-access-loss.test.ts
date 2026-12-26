@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { listRunningSessions } from "../agents/bash-process-registry.js";
@@ -18,6 +18,7 @@ import {
   ingressInput,
   ingressMessage,
 } from "../channels/message-access/host-ingress.test-support.js";
+import { resolveBaseConversationId } from "../channels/plugins/session-conversation.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadTranscriptEvents,
@@ -27,6 +28,7 @@ import { listSessionPendingInputs } from "../config/sessions/session-pending-inp
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   getGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
@@ -58,8 +60,11 @@ import {
   type Fixture,
 } from "./server.participation-access-loss.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
+import { SessionMutationFactsUnavailableError } from "./session-sharing-incognito.js";
+import type * as SessionSharingPreparation from "./session-sharing-preparation.js";
 import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 
+const failingReads = vi.hoisted(() => ({ left: 0 }));
 const { noticeGate, gated, settles } = vi.hoisted(() => {
   const gate = {
     at: undefined as "wait" | "inject" | undefined,
@@ -92,6 +97,21 @@ vi.mock("./chat-abort-lifecycle-internal.js", async (importOriginal) => {
     ...actual,
     waitForChatAbortAcknowledgment: async <T>(settlement: Promise<T>) =>
       await gated("wait", () => actual.waitForChatAbortAcknowledgment(settlement)),
+  };
+});
+vi.mock("./session-sharing-preparation.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionSharingPreparation>();
+  return {
+    ...actual,
+    prepareSessionMutationFacts: async (
+      ...args: Parameters<typeof actual.prepareSessionMutationFacts>
+    ) => {
+      if (args[0].followLifecycle && failingReads.left > 0) {
+        failingReads.left -= 1;
+        throw new SessionMutationFactsUnavailableError();
+      }
+      return await actual.prepareSessionMutationFacts(...args);
+    },
   };
 });
 vi.mock("./server-methods/chat-inject.js", async (importOriginal) => {
@@ -137,6 +157,22 @@ async function sharedSession(fixture: Fixture, signal: AbortSignal, label: strin
   return session.key;
 }
 
+const denyExecUnlessRan = async (fixture: Fixture, ran: () => boolean) => {
+  let id: string | undefined;
+  await vi.waitFor(
+    async () => {
+      const pending = await fixture.sender.request<
+        { id: string; request: { toolName?: string } }[]
+      >("plugin.approval.list", {});
+      id = pending.find(({ request }) => request.toolName === "exec")?.id;
+      expect(id !== undefined || ran()).toBe(true);
+    },
+    { timeout: 20_000 },
+  );
+  if (id) {
+    await fixture.sender.request("plugin.approval.resolve", { id, decision: "deny" });
+  }
+};
 const aborted = (fixture: Fixture, runId: string) =>
   chatEvents(fixture, runId).find((event) => event.state === "aborted");
 
@@ -242,6 +278,10 @@ it("stops only the removed person's runs in that session, keeps partial output a
       },
     },
   );
+});
+
+beforeAll(() => {
+  resolveBaseConversationId("webchat", "user:warm-up");
 });
 
 afterEach(() => {
@@ -661,12 +701,61 @@ it.for([
   },
 );
 
-it("refuses a queued message when access is downgraded before its turn", async ({ signal }) => {
+it.for<{
+  change: string;
+  carolRole?: "creator";
+  refused: boolean;
+  failedReads: number;
+  invitedTools?: string[];
+}>([
+  { change: "invitation lowered to read", refused: true, failedReads: 0 },
+  {
+    change: "role lowered without an invitation",
+    carolRole: "creator",
+    refused: true,
+    failedReads: 0,
+  },
+  { change: "access unchanged", carolRole: "creator", refused: false, failedReads: 0 },
+  { change: "two failed reads", carolRole: "creator", refused: false, failedReads: 2 },
+  {
+    change: "two failed reads for an invited person",
+    refused: false,
+    failedReads: 2,
+  },
+  {
+    change: "role replaced by an invitation with fewer tools",
+    carolRole: "creator",
+    refused: false,
+    failedReads: 0,
+    invitedTools: ["process"],
+  },
+])("checks a queued message again before its turn: $change", async (row, { signal }) => {
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
       const replies = holdReplies(fixture);
-      const sessionKey = await sharedSession(fixture, signal, "Queued downgrade");
+      const reply = fixture.providerReplies.reply!;
+      fixture.providerReplies.reply = (body, response) => {
+        if (
+          row.invitedTools &&
+          body.includes("Reply to hold-queued") &&
+          !body.includes("_QUEUED") &&
+          !body.includes("Generate a concise session title")
+        ) {
+          writeToolCall(response, "exec", { command: "echo RAN_'FOR'_QUEUED" });
+        } else {
+          reply(body, response);
+        }
+      };
+      const sessionKey = row.carolRole
+        ? (
+            await fixture.sender.request<{ key: string }>(
+              "sessions.create",
+              { agentId: "main", visibility: "shared" },
+              { signal },
+            )
+          ).key
+        : await sharedSession(fixture, signal, "Queued downgrade");
       await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
       try {
         await until(() => replies.held("hold-predecessor"), "predecessor streaming");
@@ -695,12 +784,50 @@ it("refuses a queued message when access is downgraded before its turn", async (
         const queuedSource = getRpcSource("hold-queued");
         assert.isDefined(queuedSource);
         const queuedCustody = queuedSource.input.custody;
-        await fixture.sender.request(
-          "session.members.setAccess",
-          { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
-          { signal },
-        );
+        if (row.invitedTools) {
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "invited" },
+            { signal },
+          );
+          await fixture.sender.request(
+            "session.members.add",
+            { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "send" },
+            { signal },
+          );
+        } else if (!row.refused) {
+          expect(aborted(fixture, "hold-queued")).toBeUndefined();
+        } else if (!row.carolRole) {
+          await fixture.sender.request(
+            "session.members.setAccess",
+            { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
+            { signal },
+          );
+        } else {
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "guest" },
+            { signal },
+          );
+        }
+        failingReads.left = row.failedReads;
         replies.release("hold-predecessor");
+        if (!row.refused) {
+          const ranExec = () =>
+            fixture.providerRequests.some((body) => body.includes("RAN_FOR_QUEUED"));
+          if (row.invitedTools) {
+            await denyExecUnlessRan(fixture, ranExec);
+          }
+          await until(() => replies.held("hold-queued"), "queued message running");
+          expect(failingReads.left).toBe(0);
+          replies.release("hold-queued");
+          await until(
+            () => chatEvents(fixture, "hold-queued").some((event) => event.state === "final"),
+            "queued message answered",
+          );
+          expect(ranExec()).toBe(false);
+          return;
+        }
         await until(
           () =>
             chatEvents(fixture, "hold-queued").some((event) =>
@@ -733,13 +860,123 @@ it("refuses a queued message when access is downgraded before its turn", async (
           ),
         ).rejects.toThrow();
       } finally {
+        failingReads.left = 0;
         replies.release("hold-predecessor");
         replies.release("hold-queued");
       }
     },
-    { maxInvitedAccess: "send" },
+    {
+      maxInvitedAccess: "send",
+      ...(row.carolRole ? { carolRole: row.carolRole } : {}),
+      ...(row.invitedTools
+        ? {
+            invitedTools: row.invitedTools,
+            tools: {
+              profile: "minimal",
+              alsoAllow: ["exec", "process"],
+              exec: { host: "gateway", security: "full", ask: "off" },
+            },
+          }
+        : {}),
+    },
   );
 });
+
+it.for([
+  { restartedBy: "Stop", order: ["hold-behind"] },
+  { restartedBy: "the next message", order: ["hold-queued", "hold-behind", "hold-next"] },
+])(
+  "stops retrying a queued message whose access check keeps failing until $restartedBy",
+  async (row, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const replies = holdReplies(fixture);
+        const { key: sessionKey, sessionId } = await fixture.sender.request<{
+          key: string;
+          sessionId: string;
+        }>("sessions.create", { agentId: "main", visibility: "shared" }, { signal });
+        const queue = (person: "invited" | "sender", runId: string) =>
+          fixture[person].request(
+            "chat.send",
+            {
+              agentId: "main",
+              sessionKey,
+              message: `Reply to ${runId}`,
+              idempotencyKey: runId,
+              queueMode: "followup",
+            },
+            { signal },
+          );
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+        try {
+          await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+          await queue("invited", "hold-queued");
+          await until(() => getRpcSource("hold-queued")?.input.custody.enqueued === true, "queued");
+          await queue("sender", "hold-behind");
+          const { custody } = getRpcSource("hold-queued")!.input;
+          failingReads.left = 1_000;
+          replies.release("hold-predecessor");
+          await vi.waitFor(
+            () => expect(custody.failure).toBeInstanceOf(GatewayOperatorAccessUnavailableError),
+            { timeout: 30_000 },
+          );
+          expect(failingReads.left).toBe(1_000 - 11);
+          expect(getRpcSource("hold-queued")?.input.custody).toBe(custody);
+          expect(replies.held("hold-queued")).toBe(false);
+          expect(replies.held("hold-behind")).toBe(false);
+          failingReads.left = 0;
+          const waiting = async () => {
+            const { pendingInputs } = await fixture.invited.request<{
+              pendingInputs?: Awaited<ReturnType<typeof listSessionPendingInputs>>;
+            }>("chat.history", { agentId: "main", sessionKey }, { signal });
+            const stored = await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey,
+              sessionId,
+              storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+            });
+            return [pendingInputs, stored].map((page) =>
+              page?.items.some(
+                (item) =>
+                  item.state === "queued" && JSON.stringify(item).includes("Reply to hold-queued"),
+              ),
+            );
+          };
+          expect(await waiting()).toEqual([true, true]);
+          const requests = fixture.providerRequests.length;
+          if (row.restartedBy === "Stop") {
+            await fixture.invited.request(
+              "chat.abort",
+              { agentId: "main", sessionKey, runId: "hold-queued" },
+              { signal },
+            );
+            await vi.waitFor(async () => expect(await waiting()).toEqual([false, false]));
+          } else {
+            await queue("sender", "hold-next");
+          }
+          for (const runId of row.order) {
+            await until(() => replies.held(runId), `${runId} running`);
+            expect(row.order.filter(replies.held)).toEqual([runId]);
+            replies.release(runId);
+          }
+          await until(() => row.order.every((runId) => !getRpcSource(runId)), "queue empty");
+          expect(
+            fixture.providerRequests
+              .slice(requests)
+              .flatMap((body) => [...body.matchAll(/Reply to (hold-[a-z]+)/g)].at(-1)?.[1] ?? [])
+              .filter((runId, index, all) => runId !== all[index - 1]),
+          ).toEqual(row.order);
+        } finally {
+          failingReads.left = 0;
+          replies.release("hold-predecessor");
+          row.order.forEach((runId) => replies.release(runId));
+        }
+      },
+      { carolRole: "creator" },
+    );
+  },
+);
 
 it("stops nothing on an equal access write or a role upgrade, the lowered session's run on an access downgrade, and every other session on a role downgrade", async ({
   signal,
