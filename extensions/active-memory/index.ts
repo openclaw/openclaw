@@ -75,8 +75,15 @@ export default definePluginEntry({
       initialConfig,
       resolveSelectedRecallToolNames(initialConfig),
     );
+    const transcriptRecallToolName =
+      getMemoryCapabilityRegistration()?.capability.deterministicRecallToolName ?? "memory_search";
     api.registerMemoryTranscriptReader({
-      agentIds: config.enabled && config.mode !== "off" ? "all" : [],
+      agentIds:
+        config.enabled &&
+        config.mode !== "off" &&
+        config.toolsAllow.includes(transcriptRecallToolName)
+          ? "all"
+          : [],
     });
     const warnDeprecatedModelFallbackPolicy = (pluginConfig: unknown) => {
       if (hasDeprecatedModelFallbackPolicy(pluginConfig)) {

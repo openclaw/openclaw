@@ -1283,6 +1283,7 @@ describe("active-memory plugin", () => {
     ["on", {}, "all"],
     ["with recall mode off", { mode: "off" }, []],
     ["paused in its own settings", { enabled: false }, []],
+    ["its tools cannot search", { toolsAllow: ["memory_get"] }, []],
   ])("declares which agents' chats it reads when %s", (_name, overrides, agentIds) => {
     registerPluginConfig(overrides);
     expect(api.registerMemoryTranscriptReader).toHaveBeenLastCalledWith({ agentIds });
