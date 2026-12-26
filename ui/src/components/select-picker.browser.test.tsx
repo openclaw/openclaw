@@ -83,6 +83,8 @@ async function mountPickers(content: () => JSX.Element, style = "", direction = 
 describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout", () => {
   it("measures a selected label at its displayed weight when windowed", async () => {
     const { userEvent } = await browser(1280);
+    // Keep the lazy renderer load out of the selected-row layout check.
+    await import("./select-picker-window.tsx");
     const widths = [];
     for (const windowed of [false, true]) {
       const { picker } = await mountModel(
