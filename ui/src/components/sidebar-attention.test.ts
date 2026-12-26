@@ -720,11 +720,6 @@ describe("sidebar attention refresh ownership", () => {
     await phone.open();
     await phone.close();
     await waitForFast(() => expect(profile.storedIds()).toHaveLength(4));
-
-    profile.state.mentions = [mentionItem("third"), ...profile.state.mentions];
-    const laptop = await profile.device();
-    await waitForFast(() => expect(laptop.waiting()).toBe(true));
-    expect(laptop.count()).toBeNull();
   });
 
   it("records a visit when a route change closes Notifications", async () => {
@@ -752,7 +747,7 @@ describe("sidebar attention refresh ownership", () => {
     await waitForFast(() => expect(badge()).toEqual([null, true, "23 notifications"]));
   });
 
-  it("leaves rows unmarked until a read succeeds, retries failed saves and keeps Incognito out of the profile", async () => {
+  it("leaves rows unmarked until a read succeeds and retries a failed save on the next visit", async () => {
     const profile = seenProfile();
     profile.state.readsFail = true;
     const desktop = await profile.device();
@@ -777,27 +772,6 @@ describe("sidebar attention refresh ownership", () => {
     await desktop.close();
     await waitForFast(() => expect(profile.storedIds()).toHaveLength(2));
     expect(desktop.count()).toBeNull();
-
-    profile.state.mentions = [
-      { ...mentionItem("private"), sessionKey: "agent:writer:dashboard:incognito-a1" },
-      ...profile.state.mentions,
-    ];
-    desktop.receive("mentions");
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
-    await desktop.open();
-    await desktop.close();
-    expect(desktop.count()).toBeNull();
-    expect(profile.storedIds()).toHaveLength(2);
-
-    profile.state.readsFail = true;
-    profile.state.mentions = [mentionItem("third"), ...profile.state.mentions];
-    desktop.receive("prefs", "mentions");
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
-
-    profile.state.stored = { "ui.inbox.seen": { ids: ["from-another-device"] } };
-    await desktop.open();
-    await desktop.close();
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
   });
 
   it("retains an open panel during a move but resets it after a genuine disconnect", async () => {

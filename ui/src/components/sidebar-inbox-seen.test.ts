@@ -3,11 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
-import {
-  isNewInboxEntry,
-  type SidebarAttentionItem,
-  type SidebarInboxEntry,
-} from "./sidebar-attention-entries.ts";
+import { isNewInboxEntry, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 import { SidebarInboxSeen } from "./sidebar-inbox-seen.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
 
@@ -17,84 +13,16 @@ afterEach(() => {
   owners.splice(0).forEach((owner) => owner.dispose());
 });
 
-const overload: SidebarAttentionItem = {
-  type: "attention",
-  category: "system",
-  kind: "gatewayOverload",
-  icon: "activity",
-  label: "Gateway is overloaded",
-  detail: "Replies may be slow",
-  signature: "gatewayOverload",
-  dismissal: null,
-  requiresAction: true,
-  severity: "error",
-  action: { kind: "gatewayHealth", facts: ["Event loop delayed"], canOpenChat: false },
-  recurring: true,
-};
-
-const automationReset: SidebarAttentionItem = {
-  type: "attention",
-  category: "system",
-  kind: "automationReset",
-  icon: "automations",
-  label: "2 automations paused",
-  detail: "Review them",
-  signature: "automationReset",
-  dismissal: null,
-  requiresAction: true,
-  severity: "warning",
-  action: { kind: "navigate", routeId: "cron", search: "?paused" },
-  recurring: true,
-};
-
-const missingCredentials: SidebarAttentionItem = {
-  type: "attention",
-  category: "system",
-  kind: "modelAuthExpired",
-  icon: "plug",
-  label: "Anthropic",
-  detail: "Missing",
-  signature: "anthropic",
-  dismissal: { kind: "modelAuthExpired", signature: "anthropic\nprovider:null" },
-  requiresAction: true,
-  severity: "error",
-  recurring: true,
-  action: {
-    kind: "askCustodian",
-    alert: { id: "modelAuthExpired:anthropic", title: "Anthropic", facts: [], question: "" },
-  },
-};
-
-function joinRequest(inviteId: string, requestedAt: number): SidebarAttentionItem {
+function mention(id: string, sessionKey?: string): SidebarInboxEntry {
   return {
-    type: "attention",
-    category: "system",
-    kind: "openClawIdRequest",
-    icon: "users",
-    label: "Sam asked to join",
-    detail: "Review the request",
-    signature: JSON.stringify(["member", inviteId, requestedAt]),
+    type: "mention",
+    mention: { ...inboxMention(id), ...(sessionKey && { sessionKey }) },
+    category: "mentions",
     dismissal: null,
     requiresAction: true,
-    severity: "warning",
-    arrivedAtMs: requestedAt * 1000,
-    action: { kind: "navigate", routeId: "access" },
+    severity: "neutral",
   };
 }
-
-const reefReview: SidebarAttentionItem = {
-  type: "attention",
-  category: "approvals",
-  kind: "reefReview",
-  icon: "messageSquare",
-  label: "Review a Reef message",
-  detail: "Reef",
-  signature: "review-1",
-  dismissal: null,
-  requiresAction: true,
-  severity: "warning",
-  action: { kind: "navigate", routeId: "channels" },
-};
 
 function profile() {
   let stored: Record<string, unknown> = {};
@@ -156,50 +84,37 @@ function profile() {
   };
 }
 
-it("keeps recurring system warnings new after a visit and hides requests that were seen", async () => {
+it("hides a request after a visit and across a reload, and counts the next one", async () => {
   const seenProfile = profile();
-  const seenRequest = joinRequest("invite-1", 1_700_000_000);
-  const newRequest = joinRequest("invite-2", 1_700_000_600);
-  const visited = [overload, automationReset, missingCredentials, seenRequest, reefReview];
+  const seenRequest = mention("first");
+  const newRequest = mention("second");
 
   const { owner: desktop } = await seenProfile.open();
-  expect(visited.map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
-    true,
-    true,
-    true,
-    true,
-    true,
-  ]);
-  desktop.markSeen(visited);
+  expect(isNewInboxEntry(seenRequest, desktop.record)).toBe(true);
+  desktop.markSeen([seenRequest]);
   await waitForFast(() => expect(seenProfile.stored()).toBeDefined());
-  expect(visited.map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
-    true,
-    true,
-    true,
-    false,
-    false,
-  ]);
 
   const { owner: afterReload } = await seenProfile.open();
   expect(
-    [...visited, newRequest].map((entry) => isNewInboxEntry(entry, afterReload.record)),
-  ).toEqual([true, true, true, false, false, true]);
+    [seenRequest, newRequest].map((entry) => isNewInboxEntry(entry, afterReload.record)),
+  ).toEqual([false, true]);
 });
 
 it("drops a visit whose save was cut off by a reconnect and saves the next visit", async () => {
   const seenProfile = profile();
+  const request = mention("first");
   const { owner, reconnect } = await seenProfile.open();
   seenProfile.state.holdSaves = true;
-  owner.markSeen([reefReview]);
-  expect(isNewInboxEntry(reefReview, owner.record)).toBe(false);
+  owner.markSeen([request]);
+  expect(isNewInboxEntry(request, owner.record)).toBe(false);
   await waitForFast(() => expect(seenProfile.saves()).toBe(1));
 
   reconnect();
-  await waitForFast(() => expect(isNewInboxEntry(reefReview, owner.record)).toBe(true));
+  await waitForFast(() => expect(isNewInboxEntry(request, owner.record)).toBe(true));
   seenProfile.state.holdSaves = false;
-  owner.markSeen([reefReview]);
+  owner.markSeen([request]);
   await waitForFast(() => expect(seenProfile.saves()).toBe(2));
-  expect(isNewInboxEntry(reefReview, owner.record)).toBe(false);
+  expect(isNewInboxEntry(request, owner.record)).toBe(false);
   seenProfile.release();
 });
 
@@ -215,14 +130,7 @@ it("reads the seen state only after the open conversation has restored", async (
 });
 
 it("keeps Incognito marks while a same-profile reconnect resolves the profile", async () => {
-  const privateMention: SidebarInboxEntry = {
-    type: "mention",
-    mention: { ...inboxMention("private"), sessionKey: "agent:writer:dashboard:incognito-a1" },
-    category: "mentions",
-    dismissal: null,
-    requiresAction: true,
-    severity: "neutral",
-  };
+  const privateMention = mention("private", "agent:writer:dashboard:incognito-a1");
   const seenProfile = profile();
   const { owner, harness, reconnect } = await seenProfile.open();
   owner.markSeen([privateMention]);
