@@ -5,10 +5,8 @@ import {
   type WorkerSessionPlacementRecord,
 } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
-import { sessionWorkspaceRoot } from "./session-workspace.js";
 import { holdsUnsavedDeviceWorkspace } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
-import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 
 type DrainingPlacement = Extract<WorkerSessionPlacementRecord, { state: "draining" }>;
 type AttachedPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>;
@@ -25,62 +23,13 @@ async function findPendingResult(deps: Pick<UnsavedStopDeps, "placements">, sess
   return pending;
 }
 
-export async function findUnfinishedSave(
+async function findUnfinishedSave(
   { placements }: Pick<UnsavedStopDeps, "placements">,
   { environmentId }: Pick<AttachedPlacement, "environmentId">,
 ) {
   return (await placements.listWorkspaceReconciliationOwners()).find(
     (owner) => owner.environmentId === environmentId,
   );
-}
-
-export async function explainUnfinishedSave(
-  deps: Pick<UnsavedStopDeps, "placements">,
-  placement: AttachedPlacement,
-  error: unknown,
-): Promise<unknown> {
-  if (!(await findUnfinishedSave(deps, placement))) {
-    return error;
-  }
-  const cause = error instanceof Error && "rollbackError" in error ? error.rollbackError : error;
-  return new Error(
-    `OpenClaw couldn’t undo an unfinished save on the Gateway, so the chat didn’t stop. The latest files are still on the device. Fix the cause, then stop the chat again. Reason: ${boundedWorkerError(cause)}`,
-    { cause: error },
-  );
-}
-
-export async function undoUnfinishedSave(
-  deps: Pick<UnsavedStopDeps, "placements" | "workspaceOperations"> &
-    Pick<PlacementRecoveryDeps, "withPreparedRecovery">,
-  placement: Extract<AttachedPlacement, { state: "active" }>,
-  assertCurrent: () => void,
-): Promise<void> {
-  const { placements } = deps;
-  const owner = await findUnfinishedSave(deps, placement);
-  if (!owner) {
-    return;
-  }
-  try {
-    await deps.withPreparedRecovery(placement, assertCurrent, (recovery) =>
-      deps.workspaceOperations.run(placement.environmentId, async () => {
-        const journal = await placements.loadWorkspaceReconciliation(
-          owner,
-          undefined,
-          recovery.assertCurrent,
-        );
-        if (journal && !journal.appliedManifestRef) {
-          await recoverWorkerWorkspaceReconciliation({
-            root: sessionWorkspaceRoot(recovery.workspace),
-            journal,
-            assertCurrent: recovery.assertCurrent,
-          });
-        }
-        await placements.abortWorkspaceReconciliation(owner, undefined, recovery.assertCurrent);
-      }),
-    );
-  } catch (error) {
-    throw await explainUnfinishedSave(deps, placement, error);
-  }
 }
 
 async function releaseUnsavedPlacement(
@@ -142,8 +91,10 @@ export async function discardUnsavedDeviceWorkspace(
     ) {
       return undefined;
     }
-    await environments.reclaim(placement.environmentId);
     const reclaimed = await releaseUnsavedPlacement(deps, placement.sessionId);
+    await environments.reclaim(placement.environmentId).catch((error: unknown) => {
+      log.warn(`Device worker cleanup will retry: ${boundedWorkerError(error)}`);
+    });
     await recovery
       .reportFailure(boundedWorkerError(params.error), {
         directory: placement.remoteWorkspaceDir,

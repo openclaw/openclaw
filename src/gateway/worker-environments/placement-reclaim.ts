@@ -11,11 +11,7 @@ import { placementTurnOwner, reportPlacementTransition } from "./placement-recor
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
 import { isExactAttachedEnvironment } from "./placement-target.js";
 import { completeWorkerWorkspaceTeardown } from "./placement-teardown.js";
-import {
-  explainUnfinishedSave,
-  discardUnsavedDeviceWorkspace,
-  undoUnfinishedSave,
-} from "./placement-unsaved-stop.js";
+import { discardUnsavedDeviceWorkspace } from "./placement-unsaved-stop.js";
 import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type {
   WorkerPlacementAuthorization,
@@ -27,7 +23,6 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
-import { isPairedDeviceEnvironment } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
@@ -99,12 +94,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         }
         if (current.state === "draining") {
           return current;
-        }
-        if (isPairedDeviceEnvironment(environment)) {
-          await undoUnfinishedSave(options, current, () => {
-            assertCurrent?.();
-            beforeDrain?.assertCurrent?.();
-          });
         }
         let draining: WorkerDispatchPlacement;
         try {
@@ -497,9 +486,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                 if (released) {
                   reportPlacementTransition(onTransition, released);
                   return released;
-                }
-                if (isPairedDeviceEnvironment(environments.get(current.environmentId))) {
-                  error = await explainUnfinishedSave(options, current, error);
                 }
               }
               await cancelUnstagedFailedReclaim(isRetryableWorkspaceFenceError(failure)).catch(

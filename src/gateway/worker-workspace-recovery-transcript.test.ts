@@ -262,27 +262,19 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   expect(String(firstEvents[0]?.content).length).toBeLessThanOrEqual(1_024);
 
   await reportFailure("snapshot verification failed");
-  await reportFailure("permission denied, open 'private.txt'", {
-    directory: "/device/workspace",
-    chat: "running",
-  });
+  const running = { directory: "/device/workspace", chat: "running" } as const;
   const unreadable = (file: string) =>
     `workspace-transfer-failed: operation=upload stage=capture: EACCES: permission denied, open '${file}' | EACCES`;
-  const waiting = { directory: "/device/workspace", chat: "waiting" } as const;
-  await reportFailure(unreadable("/device/workspace/notes/it's private.txt"), waiting);
-  await reportFailure(unreadable("notes/it's private.txt"), waiting);
-  await reportFailure("The device was offline.", { ...waiting, chat: "stopped" });
+  await reportFailure(unreadable("/device/workspace/notes/it's private.txt"), running);
+  await reportFailure(unreadable("notes/it's private.txt"), running);
+  await reportFailure("The device was offline.", { ...running, chat: "stopped" });
 
   expect(await readRecoveryEvents()).toMatchObject([
     {},
     { content: "Cloud workspace recovery attempt failed: snapshot verification failed" },
     {
       content:
-        "OpenClaw couldn’t save this chat’s latest files. Reason: permission denied, open 'private.txt'. Fix the cause, then send a message to save them. Until then, they stay on the device. Folder on the device: /device/workspace",
-    },
-    {
-      content:
-        "This chat is waiting until its latest files are saved. Reason: OpenClaw can’t read notes/it's private.txt on the device. OpenClaw will try again. To stop waiting, choose “Stop session on device”. The unsaved files are then discarded. Folder on the device: /device/workspace",
+        "OpenClaw couldn’t save this chat’s latest files. Reason: OpenClaw can’t read notes/it's private.txt on the device. Fix the cause, then send a message to save them. Until then, they stay on the device. Folder on the device: /device/workspace",
     },
     {
       content:

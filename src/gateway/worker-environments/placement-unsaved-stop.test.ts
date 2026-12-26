@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import {
@@ -11,14 +8,12 @@ import {
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerPlacementIdleSweep } from "./placement-idle-sweep.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
-import { journalOwner, placementClaim } from "./placement-suite.test-support.js";
+import { placementClaim } from "./placement-suite.test-support.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import type { WorkerTunnelManager } from "./tunnel.js";
-import { workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
-import type { WorkerWorkspaceReconciliationJournal as SavedJournal } from "./workspace-manifest.js";
-import { applyWorkspace, gitInit, manifestFor } from "./workspace-recovery.test-support.js";
+import { gitInit } from "./workspace-recovery.test-support.js";
 
 support.setupWorkerEnvironmentServiceSuite();
 
@@ -106,7 +101,7 @@ async function pairedDevice(
     }
     return harness.tunnelHandle(ownerEpoch);
   });
-  return { placements, harness, service, active, attached, stop, warn, environmentId };
+  return { placements, harness, service, active, environmentId };
 }
 
 function expectFilesDiscarded({ service, environmentId }: PairedDevice) {
@@ -127,10 +122,6 @@ it.each([{ offline: false }, { offline: true }])(
   async ({ offline }) => {
     const device = await pairedDevice({ offline });
     const { harness, placements, active } = device;
-    await placements.beginWorkspaceReconciliation(
-      journalOwner(active),
-      workspaceJournal(active.workspaceBaseManifestRef, `sha256:${"d".repeat(64)}`),
-    );
 
     await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({
       state: "reclaimed",
@@ -138,87 +129,11 @@ it.each([{ offline: false }, { offline: true }])(
     });
 
     expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expect(await placements.listWorkspaceReconciliationOwners()).toEqual([]);
     expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         unsaved: { directory: active.remoteWorkspaceDir, chat: "stopped" },
       }),
     );
-    expectFilesDiscarded(device);
-  },
-);
-
-it.each(["before Stop", "during Stop"])(
-  "refuses Stop while an unfinished Gateway save cannot be undone, then stops (%s)",
-  async (phase) => {
-    const device = await pairedDevice();
-    const { harness, placements, active } = device;
-    const { root } = support.testState;
-    const staged = path.join(root, ".git", "staged");
-    await fs.mkdir(staged);
-    await fs.writeFile(path.join(root, "a.txt"), "old a");
-    await fs.writeFile(path.join(root, "b.txt"), "old b");
-    await fs.writeFile(path.join(staged, "a.txt"), "new a");
-    await fs.writeFile(path.join(staged, "b.txt"), "new b");
-    const files = async () => [
-      await fs.readFile(path.join(root, "a.txt"), "utf8"),
-      await fs.readFile(path.join(root, "b.txt"), "utf8"),
-    ];
-    const entriesOnly = (manifest: Awaited<ReturnType<typeof manifestFor>>) => ({
-      version: manifest.version,
-      baseCommit: manifest.baseCommit,
-      entries: manifest.entries.filter(({ path: name }) => /^[ab]\.txt$/u.test(name)),
-    });
-    const base = entriesOnly(await manifestFor(root));
-    const current = entriesOnly(await manifestFor(staged));
-    const interruptSave = async (begin: (journal: SavedJournal) => Promise<unknown>) => {
-      const interrupted = new Error("save interrupted");
-      await expect(
-        applyWorkspace({
-          root,
-          stagingRoot: staged,
-          base,
-          current,
-          begin: async (journal) => {
-            await begin({ ...journal, baseManifestRef: active.workspaceBaseManifestRef });
-            throw interrupted;
-          },
-        }),
-      ).rejects.toBe(interrupted);
-      await fs.writeFile(path.join(root, "a.txt"), "new a");
-      await fs.writeFile(path.join(root, "b.txt"), "cut off");
-    };
-    if (phase === "before Stop") {
-      await interruptSave((journal) =>
-        placements.beginWorkspaceReconciliation(journalOwner(active), journal),
-      );
-    } else {
-      const tunnel = harness.tunnelHandle(active.activeOwnerEpoch);
-      vi.mocked(tunnel.reconcileWorkspace).mockImplementationOnce(async ({ source }) => {
-        assert(source.kind === "local");
-        await interruptSave(async (journal) => source.journal.begin?.(journal));
-        throw new Error("Cloud reconciliation failed and rollback needs recovery");
-      });
-      vi.mocked(harness.environments.startTunnel).mockResolvedValue(tunnel);
-    }
-
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await expect(harness.service.reclaim(REQUEST)).rejects.toThrow(
-        "couldn’t undo an unfinished save on the Gateway",
-      );
-    }
-    expect(placements.get(REQUEST.sessionId)).toMatchObject({
-      state: phase === "before Stop" ? "active" : "draining",
-      turnClaim: null,
-    });
-    expect(await placements.listWorkspaceReconciliationOwners()).toHaveLength(1);
-    expectFilesStay(device);
-
-    await fs.rm(path.join(root, "b.txt"));
-    await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
-
-    expect(await files()).toEqual(["old a", "old b"]);
-    expect(await placements.listWorkspaceReconciliationOwners()).toEqual([]);
     expectFilesDiscarded(device);
   },
 );
@@ -244,29 +159,6 @@ it.each([
     expectFilesDiscarded(device);
   },
 );
-
-it("keeps retrying an interrupted stop until another Stop frees the chat", async () => {
-  const device = await pairedDevice();
-  const { harness, placements, active, environmentId } = device;
-  await placements.startDrain({
-    sessionId: active.sessionId,
-    environmentId,
-    ownerEpoch: active.activeOwnerEpoch,
-    expectedGeneration: active.generation,
-  });
-  await harness.service.reconcileActive(environmentId);
-  await harness.service.reconcileActive(environmentId);
-  await harness.service.reconcileActive(environmentId);
-
-  expect(harness.log.filter((entry) => entry === "workspace:reconcile")).toHaveLength(2);
-  expect(placements.get(active.sessionId)?.state).toBe("draining");
-  expect(await placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
-
-  await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
-
-  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-  expectFilesDiscarded(device);
-});
 
 it("keeps the files of an idle chat that cannot be saved until someone stops it", async () => {
   const device = await pairedDevice();

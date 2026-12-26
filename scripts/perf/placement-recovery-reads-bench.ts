@@ -176,7 +176,6 @@ try {
       failDraining: unexpected,
       reclaimActive: unexpected,
       retryFailedTeardown: unexpected,
-      startDrain: unexpected,
       teardownEnvironment: unexpected,
     },
     runnerAvailability: { read: unexpected },

@@ -8,7 +8,7 @@ import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.
 
 export type UnsavedWorkerWorkspace = {
   directory: string;
-  chat: "running" | "waiting" | "stopped";
+  chat: "running" | "stopped";
 };
 type AttachedPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>;
 
@@ -36,9 +36,6 @@ export function formatUnsavedWorkerWorkspace(
   const reason = `Reason: ${cause}${/[.!?]$/u.test(cause) ? "" : "."}`;
   if (chat === "stopped") {
     return `OpenClaw couldn’t save this chat’s latest files, so they were discarded when the chat stopped. ${reason}`;
-  }
-  if (chat === "waiting") {
-    return `This chat is waiting until its latest files are saved. ${reason} OpenClaw will try again. To stop waiting, choose “Stop session on device”. The unsaved files are then discarded. Folder on the device: ${directory}`;
   }
   return `OpenClaw couldn’t save this chat’s latest files. ${reason} Fix the cause, then send a message to save them. Until then, they stay on the device. Folder on the device: ${directory}`;
 }

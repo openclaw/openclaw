@@ -4,13 +4,11 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
-import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import {
   loadGatewayWorkerEnvironmentStartupState,
   type GatewayWorkerEnvironmentStartupState,
 } from "./server-worker-environment-startup.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
-import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 import { embeddedRunMock, writeSessionStore } from "./test-helpers.js";
 import {
   beforeResetHookMocks,
@@ -746,30 +744,4 @@ test("sessions.delete retains reclaimed placement when runtime cleanup fails bef
   ).rejects.toThrow("runtime cleanup failed");
   expect(await sessionEntry(REQUEST.sessionKey)).toMatchObject({ sessionId: REQUEST.sessionId });
   expect(placementStore.get(REQUEST.sessionId)).toEqual(reclaimed);
-});
-
-test.each([
-  { name: "internal cleanup", client: null, automatic: true },
-  { name: "a scheduled run", client: createSyntheticPluginRuntimeClient(), automatic: true },
-  { name: "a person", client: sharingPolicyClient({}), automatic: undefined },
-])("sessions.delete tells the worker stop who asked: $name", async ({ client, automatic }) => {
-  const { placementStore, harness } = await seededWorkerHarness();
-  await harness.service.dispatch(REQUEST);
-  const reclaim = vi.fn().mockRejectedValue(new Error("save failed"));
-
-  const deleted = await directSessionReq(
-    "sessions.delete",
-    { key: REQUEST.sessionKey },
-    {
-      client,
-      context: {
-        workerEnvironmentService: { ...harness.environments },
-        workerPlacementDispatchService: { reclaim },
-        workerSessionPlacementService: placementStore,
-      },
-    },
-  );
-
-  expect(deleted.ok).toBe(false);
-  expect(reclaim.mock.calls.map(([request]) => request.automatic)).toEqual([automatic]);
 });
