@@ -191,6 +191,18 @@ class ChatControllerTranscriptCacheTest {
       val saved = listOf(ChatSessionEntry(key = "main", updatedAtMs = 5, displayName = "Main"))
       val hour = 3_600_000L
       val patch = """{"key":"main","agentId":"main","unread":false}"""
+      var scope = gatewayScope
+      val choose: suspend ChatController.() -> Unit = { switchSession("main") }
+      val chooseAndShowLater: suspend ChatController.() -> Unit = {
+        setChatVisible(false)
+        switchSession("main")
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
+      }
+      val moveToOtherGateway: suspend ChatController.() -> Unit = {
+        scope = gatewayScope.copy(gatewayId = "gateway-other")
+        onGatewayScopeChanging()
+        restoreSelectedGatewayOfflineState()
+      }
       val cases =
         listOf(
           ReminderCase("before the opening", saved, markedAgo = 180_000, cleared = true),
@@ -199,9 +211,13 @@ class ChatControllerTranscriptCacheTest {
           ReminderCase("after, Gateway clock behind", saved, markedAgo = 60_000, gatewayAhead = -hour, cleared = false),
           ReminderCase("before, history first", saved, markedAgo = 180_000, historyFirst = true, cleared = true),
           ReminderCase("after, history first", saved, markedAgo = 60_000, historyFirst = true, cleared = false),
-          ReminderCase("before, already on the chat page", saved, markedAgo = 180_000, pageShownFirst = true, cleared = true),
-          ReminderCase("after, already on the chat page", saved, markedAgo = 60_000, pageShownFirst = true, cleared = false),
+          ReminderCase("before, chosen on the chat page", saved, markedAgo = 180_000, open = choose, cleared = true),
+          ReminderCase("after, chosen on the chat page", saved, markedAgo = 60_000, open = choose, cleared = false),
+          ReminderCase("before, agent chosen on the chat page", saved, markedAgo = 180_000, open = { prepareAndSelectMainSessionKey("main") }, cleared = true),
+          ReminderCase("before, chosen and shown later", saved, markedAgo = 180_000, open = chooseAndShowLater, cleared = true),
+          ReminderCase("before, moved to another Gateway by the app", saved, markedAgo = 300_000, open = moveToOtherGateway, cleared = false),
           ReminderCase("after, nothing saved", emptyList(), markedAgo = 60_000, cleared = false),
+          ReminderCase("just before, chosen, nothing saved, slow list", emptyList(), markedAgo = 119_000, open = choose, cleared = true),
         )
       for (case in cases) {
         val cache = FakeTranscriptCache()
@@ -209,10 +225,11 @@ class ChatControllerTranscriptCacheTest {
         val history = CompletableDeferred<Unit>()
         val list = CompletableDeferred<Unit>()
         val patches = mutableListOf<String?>()
+        scope = gatewayScope
         val gatewayNow = System.currentTimeMillis() + case.gatewayAhead
         val row = """{"key":"main","unread":true,"markedUnreadAt":${gatewayNow - case.markedAgo}}"""
         val controller =
-          createCachedController(cache) { method, paramsJson ->
+          createCachedController(cache, cacheScope = { scope }) { method, paramsJson ->
             when (method) {
               "chat.history" -> {
                 history.await()
@@ -234,16 +251,17 @@ class ChatControllerTranscriptCacheTest {
               }
             }
           }
-        if (case.pageShownFirst) {
+        controller.load("main")
+        case.open?.let { open ->
           controller.setChatVisible(true)
-          controller.load("another")
           runCurrent()
           ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
+          controller.open()
+          controller.refreshSessions()
         }
-        controller.load("main")
         runCurrent()
         assertEquals(case.name, case.saved.map { it.key }, controller.sessions.value.map { it.key })
-        if (!case.pageShownFirst) controller.setChatVisible(true)
+        controller.setChatVisible(true)
         runCurrent()
         ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
 
@@ -265,7 +283,7 @@ class ChatControllerTranscriptCacheTest {
     val markedAgo: Long,
     val gatewayAhead: Long = 0,
     val historyFirst: Boolean = false,
-    val pageShownFirst: Boolean = false,
+    val open: (suspend ChatController.() -> Unit)? = null,
     val cleared: Boolean,
   )
 

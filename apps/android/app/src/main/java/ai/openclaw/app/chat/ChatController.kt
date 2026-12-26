@@ -392,6 +392,12 @@ class ChatController internal constructor(
     val authoritative: Boolean,
   )
 
+  private class UnreadVisit(
+    val gatewayId: String?,
+    val sessionKey: String,
+    val shownAt: Long,
+  )
+
   private class SessionSettingsRead(
     val gatewayScope: ChatCacheScope?,
     val ownerAgentId: String,
@@ -978,7 +984,8 @@ class ChatController internal constructor(
   // server-confirmed read (unread=false) arrives, so fresh activity on the open
   // session re-acknowledges without patch loops (lastReadAt is stamped server-side).
   private var unreadActivationObserved = false
-  private var unreadVisitShownAt: Long? = null
+  private var unreadVisit: UnreadVisit? = null
+  private var unreadVisitTimed = true
   private var unreadActivationMarkedUnreadAt: Long? = null
   private var unreadPatchRequested = false
 
@@ -1356,6 +1363,7 @@ class ChatController internal constructor(
         refreshHealth = false,
       )
     }
+    synchronized(gatewayScopeApplyLock) { beginUnreadVisit() }
   }
 
   /** Clears and reloads an unscoped chat when the gateway's routing owner changes. */
@@ -3212,12 +3220,10 @@ class ChatController internal constructor(
           rememberSelectedChatSession(key, owner)
         }
         if (key == _sessionKey.value && owner == _sessionOwnerAgentId.value) {
-          unreadActivationObserved = false
-          unreadVisitShownAt = null
           null
         } else {
           beginHistoryLoad(key, ownerAgentId = owner, refreshSessions = false)
-        }
+        }.also { beginUnreadVisit() }
       }
     acknowledgeSelectedSession()
     if (generation != null) bootstrap(sessionKey = key, generation = generation)
@@ -3247,16 +3253,27 @@ class ChatController internal constructor(
 
   private fun resetUnreadActivation() {
     unreadActivationObserved = false
-    unreadVisitShownAt = null
+    unreadVisitTimed = true
     unreadActivationMarkedUnreadAt = null
     unreadPatchRequested = false
   }
 
+  private fun beginUnreadVisit() {
+    unreadActivationObserved = false
+    unreadVisit = null
+    unreadVisitTimed = _sessions.value.any { it.key == _sessionKey.value && it.unread == null }
+  }
+
+  private fun unreadVisitShownAt(): Long? {
+    val gatewayId = currentCacheScope()?.gatewayId
+    val key = _sessionKey.value
+    if (unreadVisit == null && chatVisible) unreadVisit = UnreadVisit(gatewayId, key, SystemClock.elapsedRealtime())
+    return unreadVisit?.let { if (it.gatewayId == gatewayId && it.sessionKey == key) it.shownAt else Long.MIN_VALUE }
+  }
+
   private fun acknowledgeSelectedSession() {
     _sessions.value.firstOrNull { it.key == _sessionKey.value }?.let(::acknowledgeUnreadIfNeeded)
-    synchronized(gatewayScopeApplyLock) {
-      if (chatVisible && !unreadActivationObserved && unreadVisitShownAt == null) unreadVisitShownAt = SystemClock.elapsedRealtime()
-    }
+    synchronized(gatewayScopeApplyLock) { unreadVisitShownAt() }
   }
 
   private fun beginHistoryLoad(
@@ -5341,7 +5358,6 @@ class ChatController internal constructor(
         }
       }
     }
-    acknowledgeSelectedSession()
   }
 
   // Write-through uses the scope captured before the live request. Re-resolving here could put
@@ -9273,12 +9289,12 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (entry.key != _sessionKey.value || entry.unread == null) return
       if (!unreadActivationObserved) {
-        val shownFor = unreadVisitShownAt?.let { SystemClock.elapsedRealtime() - it }
+        val shownAt = if (unreadVisitTimed) unreadVisitShownAt() else null
         val gatewayNow = gatewayClockSample?.takeIf { it.first == currentCacheScope() }?.let { System.currentTimeMillis() - it.second }
-        if (shownFor != null && entry.markedUnreadAt != null && gatewayNow == null) return
+        if (shownAt != null && entry.markedUnreadAt != null && gatewayNow == null) return
         unreadActivationObserved = true
         if (entry.markedUnreadAt != unreadActivationMarkedUnreadAt) unreadPatchRequested = false
-        unreadActivationMarkedUnreadAt = entry.markedUnreadAt?.takeIf { shownFor == null || gatewayNow == null || gatewayNow - it > shownFor }
+        unreadActivationMarkedUnreadAt = entry.markedUnreadAt?.takeIf { shownAt == null || gatewayNow == null || SystemClock.elapsedRealtime() - (gatewayNow - it) < shownAt }
       }
       if (entry.unread == false) {
         unreadActivationMarkedUnreadAt = null

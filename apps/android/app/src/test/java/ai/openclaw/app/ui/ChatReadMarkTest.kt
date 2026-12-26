@@ -13,6 +13,7 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -47,7 +48,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -102,7 +105,7 @@ class ChatReadMarkTest {
           val otherAgent = request.params["agentId"] == JsonPrimitive("beta")
           if (otherAgent) chatOpens.await()
           val chats = if (otherAgent) listOf(BETA_CHAT) else listOf(CHAT, OTHER_CHAT, NEW_CHAT, runtime.chat.sessionKey.value).distinct()
-          """{"sessions":[${chats.joinToString { row(it) }}]}"""
+          """{"ts":${gatewayNow()},"sessions":[${chats.joinToString { row(it) }}]}"""
         }
 
         "chat.history" -> {
@@ -430,6 +433,30 @@ class ChatReadMarkTest {
   @Test
   fun reminderOnTheStartupChatStaysUntilItIsOpenedAgain() = verifyReminderStaysUntilReopened(runtime.chat.sessionKey.value)
 
+  @Test
+  fun reminderOnTheStartupChatStaysWhenTheAppConnectsAgain() = verifyReminderStaysAfterConnectingAgain()
+
+  @Test
+  fun reminderOnTheStartupChatStaysWhenConnectingAgainLeadsBackToIt() = verifyReminderStaysAfterConnectingAgain { select(CHAT) }
+
+  private fun verifyReminderStaysAfterConnectingAgain(prepare: () -> Unit = {}) {
+    val startupChat = runtime.chat.sessionKey.value
+    publish(startupChat)
+    ShadowSystemClock.advanceBy(Duration.ofMinutes(1))
+    publishUnread(startupChat, markedUnreadAt = gatewayNow())
+    ShadowSystemClock.advanceBy(Duration.ofMinutes(1))
+    prepare()
+    val lists = gateway.requests.count { it.method == "sessions.list" }
+    runtime.connect(gateway.endpoint)
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      gateway.requests.count { it.method == "sessions.list" } > lists && sessions.any { it.key == startupChat && it.unread != null }
+    }
+    awaitSelected(startupChat)
+    assertNothingMarkedRead()
+    select(startupChat)
+    awaitMarkedRead(startupChat)
+  }
+
   private fun verifyReminderStaysUntilReopened(key: String) {
     publish(key)
     publishUnread(key, markedUnreadAt = 100)
@@ -538,6 +565,8 @@ class ChatReadMarkTest {
     runtime.chat.handleGatewayEvent("sessions.changed", """{"sessionKey":"$key","session":${row(key)}}""")
   }
 
+  private fun gatewayNow(): Long = GATEWAY_EPOCH + SystemClock.elapsedRealtime()
+
   private fun reminder(markedUnreadAt: Long?): String = markedUnreadAt?.let { ""","markedUnreadAt":$it""" }.orEmpty()
 
   private fun row(key: String): String = """{"key":"$key","agentId":"${key.split(":")[1]}","unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
@@ -554,6 +583,7 @@ class ChatReadMarkTest {
   }
 
   private companion object {
+    const val GATEWAY_EPOCH = 1_700_000_000_000L
     const val GONE_GATEWAY = "manual|gone.example|443"
     const val CHAT = "agent:main:work"
     const val OTHER_CHAT = "agent:main:other"
