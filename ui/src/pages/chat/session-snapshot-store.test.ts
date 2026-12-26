@@ -480,7 +480,9 @@ describe("persistent chat session snapshots", () => {
     const reads = await Promise.all(newer.map((cacheKey) => reader.read(cacheKey)));
     expect(reads.every((value) => value !== null)).toBe(true);
     expect(await readRawRecord(sessionKey)).toBeUndefined();
-    expect(reader.readReady(newer[0])).toBeUndefined();
+    for (const cacheKey of newer) {
+      expect(reader.readReady(cacheKey)).toBeUndefined();
+    }
 
     await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
     expect(reader.readReady(sessionKey)).toBeUndefined();
