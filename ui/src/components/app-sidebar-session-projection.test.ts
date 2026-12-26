@@ -406,8 +406,8 @@ describe("pages of cached rows", () => {
         projectionInput([], overrides),
         { ...NO_SIDEBAR_ROUTE_SELECTION, activeKey },
         () => 15,
-      )[0]!
-      .rows.map(({ key }) => key);
+      )
+      .sections[0]!.rows.map(({ key }) => key);
   const live = (overrides: Partial<ProjectionInput> = {}) =>
     project(rows, overrides).visibleRows.map(({ key }) => key);
   const visit = () => {

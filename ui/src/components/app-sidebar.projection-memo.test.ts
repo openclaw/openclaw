@@ -1347,6 +1347,39 @@ describe("sidebar projection memo", () => {
     expect(shown()).toEqual(visited);
   });
 
+  it.each([
+    { opened: [19, 0], collapse: false },
+    { opened: [19, null, 0], collapse: false },
+    { opened: [19, 0, null], collapse: false },
+    { opened: [0, 19, 0], collapse: true },
+  ])(
+    "keeps the off-page chat just left when live rows arrive (opened: $opened, Collapse: $collapse)",
+    async ({ opened, collapse }) => {
+      const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+        selected: opened[0]!,
+      });
+      for (const index of opened.slice(1)) {
+        if (collapse && index === 0) {
+          owner.resetVisibleSessionLimit("category:Alpha");
+          await settleLitElement(sidebar);
+        }
+        await update(
+          sidebar,
+          index === null
+            ? { activeRouteId: undefined }
+            : { activeRouteId: "chat", sessionKey: keys[index]! },
+        );
+      }
+      const cached = [...keys.slice(0, 15), keys[19]];
+      expect(shown()).toEqual(cached);
+
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await settleLitElement(sidebar);
+      expect(shown()).toEqual(cached);
+    },
+  );
+
   it("shows a cached chat that an off-page chat displaced on load", async () => {
     const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
       selected: 19,

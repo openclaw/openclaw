@@ -790,25 +790,30 @@ export class SidebarSessionProjection {
     route: SidebarRouteSelection,
     /** Null leaves a section as it was saved. */
     limitOf: (section: T) => number | null,
-  ): T[] {
+  ): { sections: T[]; routeShapedWindow: boolean } {
+    let routeShapedWindow = false;
     const previousVisited = this.#visitedPages;
     const visitedPages = new Set<string>();
     this.#visitedPages = visitedPages;
     this.#enterWindowScope(scope);
     const previousWindows = this.#stickySections;
     this.#stickySections = new Map();
-    return sections.map((section) => {
+    const pages = sections.map((section) => {
       const visibleLimit = limitOf(section);
       if (visibleLimit === null) {
         return section;
       }
       const page = (window?: ReadonlySet<string>) =>
-        limitSectionRows(section.rows, visibleLimit, window, requiredBy(route)).rows;
-      const rows = page(previousWindows.get(section.id));
+        limitSectionRows(section.rows, visibleLimit, window, requiredBy(route));
+      const { rows, routeShaped } = page(previousWindows.get(section.id));
       const visited =
-        route.activeKey === null ? previousVisited?.has(section.id) : rows.length > page().length;
+        route.activeKey === null
+          ? previousVisited?.has(section.id)
+          : rows.length > page().rows.length;
       if (visited) {
         visitedPages.add(section.id);
+      } else {
+        routeShapedWindow ||= routeShaped;
       }
       // A draw before the route is known, at startup or in a chat switch, changes no window.
       const window =
@@ -820,6 +825,7 @@ export class SidebarSessionProjection {
       }
       return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
     });
+    return { sections: pages, routeShapedWindow };
   }
 
   #enterWindowScope(scope: SidebarWindowScope): void {
