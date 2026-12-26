@@ -316,6 +316,67 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
+  it.each(["", "Review the agenda."])(
+    "keeps pickers hidden during narrow dictation with %j",
+    async (draft) => {
+      await suite.withPage(
+        { ...phone, viewport: { width: 187, height: 406 }, permissions: ["microphone"] },
+        async ({ page }) => {
+          const thinkingLevels = [
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High" },
+          ];
+          const { textarea, admit } = await openDictation(page, {
+            historyMessages: [TALK_READY_HISTORY_MESSAGE],
+            agentModel: "demo/voice",
+            models: [
+              runtimeModel("voice", "demo", "Voice", [], {
+                reasoning: true,
+                thinkingLevels,
+                thinkingDefault: "medium",
+              }),
+            ],
+            sessions: [
+              {
+                key: "agent:main:main",
+                model: "voice",
+                modelProvider: "demo",
+                thinkingLevel: "medium",
+                thinkingLevels,
+              },
+            ],
+          });
+          const pickers = page.locator(
+            ".chat-footer :is(.chat-controls__model-trigger, .chat-controls__effort-trigger):visible",
+          );
+          if (draft) {
+            await textarea.fill(draft);
+            await expect.poll(() => pickers.count()).toBe(2);
+          }
+          await button(page, "Dictation", true).tap({ timeout: 5000 });
+          await admit();
+          const stop = button(page, "Stop and keep text", true);
+          await stop.waitFor({ timeout: 5000 });
+          await captureComposer(page, draft ? "narrow-draft.png" : "narrow-empty.png");
+          expect(await pickers.count()).toBe(0);
+          expect(
+            await stop.evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              return (
+                r.left >= 0 &&
+                r.top >= 0 &&
+                r.right <= innerWidth &&
+                r.bottom <= innerHeight &&
+                el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+              );
+            }),
+          ).toBe(true);
+          await stop.tap({ timeout: 5000 });
+        },
+      );
+    },
+  );
+
   it("keeps the mic-start revision and playable clip when Chat rejects a changed recording route", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway } = await openDictation(page, {

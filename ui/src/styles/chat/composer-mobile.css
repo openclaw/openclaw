@@ -248,3 +248,43 @@
     height: var(--chat-composer-plus-icon-size);
   }
 }
+
+@media (width < 240px) {
+  .chat-split-container .chat-main {
+    min-width: 0;
+  }
+  .agent-chat__composer-shell:not([data-composer-resting="true"])
+    .agent-chat__input--chat:not(.agent-chat__input--dictating) {
+    .agent-chat__composer-footer {
+      flex-wrap: wrap;
+      padding-inline: 2px;
+    }
+    .agent-chat__composer-controls,
+    .chat-composer-model-control,
+    .chat-controls__model-settings {
+      display: contents;
+    }
+    .chat-controls__model-picker,
+    .chat-controls__effort-picker {
+      order: 3;
+      flex: 0 0 44px;
+    }
+    .agent-chat__composer-actions {
+      margin-inline-start: auto;
+    }
+  }
+  .agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+    .agent-chat__input--chat:not(:has(.agent-chat__dictation-status)) {
+    --chat-composer-action-row: 3;
+    grid-template-rows: max-content max-content 36px;
+    .agent-chat__composer-input-row {
+      grid-column: 1/-1;
+      grid-row: 2;
+      padding-inline: 6px;
+    }
+  }
+  .chat-main .chat-group-footer,
+  .chat-main .chat-group-footer__meta {
+    flex-wrap: wrap;
+  }
+}
