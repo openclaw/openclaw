@@ -194,7 +194,8 @@ The button is disabled without administrator access. In that case, use the
 
 ### Pair via Telegram
 
-With the `device-pair` plugin, you can pair a device from Telegram:
+Setup codes from the `device-pair` plugin in Telegram are for the OpenClaw mobile app.
+For the Control UI, [pair your browser with a code](/web/control-ui/connect-and-pair#pair-a-browser-with-a-code).
 
 1. In Telegram, message your bot: `/pair`
 2. The bot replies with two messages: instructions, and a separate **setup code** to copy.
