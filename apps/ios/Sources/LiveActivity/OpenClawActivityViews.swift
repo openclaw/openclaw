@@ -302,36 +302,45 @@ struct OpenClawActivityLinesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(self.lines) { line in
-                HStack(spacing: self.surface.indicatorGap) {
-                    OpenClawActivityIndicatorView(indicator: line.indicator, samples: self.samples, spins: self.spins)
-                        .frame(width: self.surface.indicatorColumn)
-                    Text(verbatim: line.text)
-                        .font(line.style == .command ? OpenClawActivityType.command : OpenClawActivityType.line)
-                        .foregroundStyle(line.style == .secondary ? OpenClawActivityPalette
-                            .ink2 : OpenClawActivityPalette.ink)
-                        .activityEdgeFade()
+                if line.style == .question {
+                    OpenClawActivityMessageView(text: line.text, surface: self.surface, indicator: line.indicator)
+                } else {
+                    self.singleLine(line)
                 }
-                .frame(height: OpenClawActivityMetrics.lineHeight)
-                .opacity(line.style == .context ? 0.4 : 1)
             }
         }
         .id(self.stepID)
         .transition(.push(from: .bottom))
     }
+
+    private func singleLine(_ line: OpenClawActivityPresentation.Line) -> some View {
+        HStack(spacing: self.surface.indicatorGap) {
+            OpenClawActivityIndicatorView(indicator: line.indicator, samples: self.samples, spins: self.spins)
+                .frame(width: self.surface.indicatorColumn)
+            Text(verbatim: line.text)
+                .font(line.style == .command ? OpenClawActivityType.command : OpenClawActivityType.line)
+                .foregroundStyle(line.style == .secondary ? OpenClawActivityPalette
+                    .ink2 : OpenClawActivityPalette.ink)
+                .activityEdgeFade()
+        }
+        .frame(height: OpenClawActivityMetrics.lineHeight)
+        .opacity(line.style == .context ? 0.4 : 1)
+    }
 }
 
-struct OpenClawActivityReplyView: View {
+struct OpenClawActivityMessageView: View {
     var text: String
     var surface: OpenClawActivitySurface
+    var indicator: OpenClawActivityPresentation.Indicator
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: self.surface.indicatorGap) {
-            OpenClawActivityIndicatorView(indicator: .finished)
+            OpenClawActivityIndicatorView(indicator: self.indicator)
                 .frame(width: self.surface.indicatorColumn)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
             Text(verbatim: self.text)
-                .font(OpenClawActivityType.reply)
-                .foregroundStyle(OpenClawActivityPalette.ink.opacity(0.9))
+                .font(self.indicator == .need ? OpenClawActivityType.line : OpenClawActivityType.reply)
+                .foregroundStyle(OpenClawActivityPalette.ink.opacity(self.indicator == .need ? 1 : 0.9))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -472,7 +481,7 @@ struct OpenClawActivityContentView<A: View, M: View, E: View, S: View>: View {
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 if let reply = self.presentation.reply {
-                    OpenClawActivityReplyView(text: reply, surface: self.surface)
+                    OpenClawActivityMessageView(text: reply, surface: self.surface, indicator: .finished)
                 } else {
                     self.linesView
                 }
