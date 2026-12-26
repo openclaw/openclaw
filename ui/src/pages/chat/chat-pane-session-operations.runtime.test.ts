@@ -36,7 +36,7 @@ function resetBoardChat(newCommandText: string) {
     preservesBoard: true,
     createParams: { agentId: "main" },
     newCommandText,
-    readCreateAccess: () => ({ allowed: true }),
+    readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
     confirmReset: async () => true,
     signal: new AbortController().signal,
   });
