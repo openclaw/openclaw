@@ -363,7 +363,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         db.exec("WITH session_nodes AS (SELECT 1 AS id) SELECT * FROM pg_temp.session_nodes");
         db.exec("SELECT * FROM private_123");
         db.exec(
-          "SELECT $$FROM session_nodes$$; /* FROM session_nodes */ UPDATE session_nodes SET id = 2",
+          "SELECT $$FROM session_nodes$$, $é$ FROM session_nodes $é$; /* FROM session_nodes */ UPDATE session_nodes SET id = 2",
         );
         db.exec(
           "CREATE FUNCTION pg_temp.probe() RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT 1; END; SELECT * FROM session_nodes; COMMIT",

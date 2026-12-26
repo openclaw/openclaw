@@ -158,7 +158,7 @@ export function preparePostgresQuery(sql: string): {
       /^(?:[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\r\n]*)/.exec(
         rest,
       );
-    const dollar = /^\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/.exec(rest)?.[0];
+    const dollar = /^\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z_0-9\u0080-\uFFFF]*)?\$/.exec(rest)?.[0];
     if (rest.startsWith("/*")) {
       let end = i + 2;
       let depth = 1;
