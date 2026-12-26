@@ -1,3 +1,4 @@
+import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
 import type { SessionsListResult } from "../api/types.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
 import { sessionSelfOwner, type SessionOwnerOption } from "../lib/session-owner.ts";
@@ -129,8 +130,10 @@ export function applySidebarSessionOwnerFilter(input: {
     input.ownerFacet?.every((owner) => owner.type === "human" && owner.id === selfId) === true &&
     !findSidebarSessionInTree(input.projected, (row) => {
       const known = row.expandedParticipants ?? row.participants ?? [];
+      const count = row.participantCount ?? known.length;
       return (
-        (row.participantCount ?? known.length) > known.length ||
+        count > known.length ||
+        count >= SESSION_EXPANDED_PARTICIPANT_LIMIT - 1 ||
         known.some(({ identity }) => identity.type === "profile" && identity.id !== selfId)
       );
     });

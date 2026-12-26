@@ -69,8 +69,18 @@ it.each<
 >([
   ["a plain title to a single user who also writes on Telegram", { participants: senders }, false],
   [
+    "a plain title to a single user in a large Telegram group",
+    {
+      participants: senders,
+      expandedParticipants: Array.from({ length: 30 }, (_, index) =>
+        telegramSender(`${2001 + index}`),
+      ),
+    },
+    false,
+  ],
+  [
     "the owner menu when another signed-in person took part",
-    { participants: [...senders, otherProfile] },
+    { participants: [...senders.slice(0, 3), otherProfile] },
     true,
   ],
   [
@@ -81,6 +91,16 @@ it.each<
   [
     "the owner menu when the participant list is incomplete",
     { participants: senders, participantCount: 40 },
+    true,
+  ],
+  [
+    "the owner menu when the participant list may be full",
+    {
+      participants: senders,
+      expandedParticipants: Array.from({ length: 31 }, (_, index) =>
+        telegramSender(`${2001 + index}`),
+      ),
+    },
     true,
   ],
 ])("shows %s", async (_case, participantFields, menu) => {
