@@ -4,7 +4,10 @@ import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
-import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import {
+  promptCacheKeepWarmState,
+  type PromptCacheIdleCompaction,
+} from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -342,4 +345,33 @@ it("keeps the normal notes timing when no early summary can be written", async (
   await new Promise((resolve) => setTimeout(resolve, 2_000));
   expect(requests).toEqual(["answer", "answer"]);
   expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
+}, 180_000);
+
+it("applies the summary when the chat returns after the cache expired", async () => {
+  await start();
+  const key = "agent:main:cold";
+  const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await settled();
+  const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
+    | PromptCacheIdleCompaction
+    | undefined;
+  idle!.expiresAt = Date.now() - 1;
+  await send(key, "Back after a long break", 5_000);
+  expect(requests).toEqual(["answer", "summary", "answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("starts at the limit that a larger reply reserve sets", async () => {
+  await start();
+  const key = "agent:main:reserve";
+  await fs.writeFile(
+    path.join(resolveAgentDir({}, "main"), "settings.json"),
+    JSON.stringify({ compaction: { keepRecentTokens: 1_000, reserveTokens: 100_000 } }),
+  );
+  await fill(key, 85_000);
+  await until(() => expect(held).toHaveLength(1));
 }, 180_000);

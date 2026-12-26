@@ -95,10 +95,11 @@ When a reply leaves a session within 60,000 tokens of its [compaction limit](/co
 - **Below the limit:** requests keep sending the full history, so the cache stays useful.
 - **At the limit:** OpenClaw compacts with that summary and keeps the messages sent after it. If the summary is still being written, the request waits for it. If it failed, OpenClaw compacts as usual.
 - **Keep-warm requests** for that session pause while the summary is written.
+- **After the cache expires:** the session uses the summary when you return, unless it had another reply since. Then the summary waits for the limit.
 
 ### When background summaries are off
 
-Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used when you return, after the plugin saves its notes.
+Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used, after the plugin saves its notes.
 
 <a id="worker-turns" />
 

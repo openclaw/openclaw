@@ -233,6 +233,22 @@ export function readStoredPromptCacheKeepWarm(
   };
 }
 
+function readCompactionSettings(
+  cfg: OpenClawConfig,
+  { agentId }: Pick<Candidate, "agentId">,
+  sessionId: string,
+  contextTokenBudget: number,
+): CompactionSettings {
+  return createPreparedEmbeddedAgentSettingsManager({
+    agentId,
+    sessionId,
+    cwd: resolveAgentWorkspaceDir(cfg, agentId),
+    agentDir: resolveAgentDir(cfg, agentId),
+    cfg,
+    contextTokenBudget,
+  }).getCompactionSettings();
+}
+
 async function readPlan(
   cfg: OpenClawConfig,
   candidate: Candidate,
@@ -539,14 +555,7 @@ async function readPlan(
     (await windowCovers(contextMessages)) &&
     (sourceMessages === undefined || (await windowCovers(sourceMessages)))
   ) {
-    const settings = createPreparedEmbeddedAgentSettingsManager({
-      agentId: candidate.agentId,
-      sessionId: entry.sessionId,
-      cwd: resolveAgentWorkspaceDir(cfg, candidate.agentId),
-      agentDir: resolveAgentDir(cfg, candidate.agentId),
-      cfg,
-      contextTokenBudget: contextWindow,
-    }).getCompactionSettings();
+    const settings = readCompactionSettings(cfg, candidate, entry.sessionId, contextWindow);
     compaction = settings.enabled ? { settings, contextWindow } : undefined;
   }
   if (!compaction && !interactive) {
@@ -759,6 +768,7 @@ async function summarizeIdleSession(params: {
   expiresAt: number;
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
+  onRequest?: () => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, {
@@ -847,6 +857,7 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
+      params.onRequest?.();
       const guard = guardWarmRequest(expiresAt, "idle summary");
       const outcome = await runSessionFork(
         {
@@ -1399,7 +1410,6 @@ async function writeEarlySummary(
       return;
     }
   }
-  started();
   using preparation = state.held.prepare(key, target, source.storePath);
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({
@@ -1435,6 +1445,7 @@ async function writeEarlySummary(
     series,
     expiresAt: touchAt + series.ttlMs,
     signal,
+    onRequest: started,
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1494,8 +1505,8 @@ async function writeEarlySummary(
 
 /**
  * Starts the summary in the background once a settled reply nears the compaction trigger, so the
- * request that reaches the trigger applies it instead of waiting for one. Resolves once planned:
- * true when a summary is being written or already held.
+ * request that reaches the trigger applies it instead of waiting for one. Resolves
+ * true once a summary is being written or is already held.
  */
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
@@ -1503,8 +1514,9 @@ export async function startEarlySummary(
 ): Promise<boolean> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (state.early.has(key)) {
-    return true;
+  const running = state.early.get(key);
+  if (running) {
+    return running.started;
   }
   if (
     isIdleSummaryDisabled(cfg) ||
@@ -1520,12 +1532,24 @@ export async function startEarlySummary(
     !session ||
     !contextWindow ||
     !promptTokens ||
-    promptTokens <
-      resolveCompactionTrigger(contextWindow) - 2 * resolveEarlySummaryLead(contextWindow) ||
+    promptTokens < MIN_PROMPT_TOKENS ||
     state.early.has(key) ||
     state.early.size >= MAX_EARLY_SUMMARIES
   ) {
-    return state.early.has(key);
+    return (await state.early.get(key)?.started) ?? false;
+  }
+  const { reserveTokens } = readCompactionSettings(
+    cfg,
+    candidate,
+    session.entry.sessionId,
+    contextWindow,
+  );
+  if (
+    promptTokens <
+    resolveCompactionTrigger(contextWindow, reserveTokens) -
+      2 * resolveEarlySummaryLead(contextWindow)
+  ) {
+    return false;
   }
   const { model } = resolveSessionForkModel({
     cfg,
@@ -1555,7 +1579,12 @@ export async function startEarlySummary(
       state.early.delete(key);
       planned.resolve(false);
     });
-  state.early.set(key, { sessionId: session.entry.sessionId, route: model, done });
+  state.early.set(key, {
+    sessionId: session.entry.sessionId,
+    route: model,
+    started: planned.promise,
+    done,
+  });
   return planned.promise;
 }
 

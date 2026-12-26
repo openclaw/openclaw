@@ -106,8 +106,10 @@ const readUsage = async (response: Response, record: Sent) => {
   }
 };
 const recorded = new WeakSet<Request>();
+let transportHost: ReturnType<typeof getAiTransportHost> | undefined;
 const observe = () => {
-  const host = getAiTransportHost();
+  transportHost ??= getAiTransportHost();
+  const host = transportHost;
   configureAiTransportHost({
     ...host,
     buildModelFetch: (...args) => {
@@ -270,6 +272,10 @@ describeLive("background compaction with a real model", () => {
   afterEach(async () => {
     promptCacheKeepWarmState.providerBackoffUntil.clear();
     await chat.close();
+    if (transportHost) {
+      configureAiTransportHost(transportHost);
+      transportHost = undefined;
+    }
     sent.length = 0;
     firstText.clear();
   }, 120_000);
@@ -491,7 +497,7 @@ describeLive("background compaction with a real model", () => {
   }, 1_500_000);
 
   it.runIf(process.env.OPENCLAW_LIVE_BACKGROUND_IDLE === "1")(
-    "keeps the cache warm beside a ready summary and applies it after a long break",
+    "keeps the cache warm beside a ready summary and keeps later replies after a long break",
     async () => {
       await start(true);
       const key = "agent:main:idle";
@@ -520,6 +526,8 @@ describeLive("background compaction with a real model", () => {
         key,
         "What is the catalogue number of the blue map? Answer in one line.",
       );
+      expect(cold.compactions).toBe(0);
+      expect(cold.requests.map(({ kind }) => kind)).toEqual(["answer"]);
       report("cold return", { ...cold, knows: (await reply(key)).includes(OLD_FACT) });
       expect(await reply(key)).toContain(OLD_FACT);
     },

@@ -37,6 +37,7 @@ export type PromptCacheIdleCompaction = {
 export type EarlySummary = {
   sessionId: string;
   route: { provider: string; model: string };
+  started: Promise<boolean>;
   done: Promise<void>;
 };
 
