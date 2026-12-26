@@ -728,6 +728,31 @@ describe("updateSessionStoreAfterAgentRun", () => {
     s.check(visible);
   });
 
+  it.for([
+    { scenario: "first native run", recorded: undefined, expected: "openclaw" },
+    { scenario: "run on another recorded runtime", recorded: "codex", expected: "codex" },
+  ])(
+    "keeps the selected model but records the native runtime of a fallback: $scenario",
+    async ({ recorded, expected }, { s }) => {
+      const selected = {
+        modelProvider: "anthropic",
+        model: "claude-opus-4-6",
+        contextTokens: 1_000_000,
+      };
+      await s.seed({ ...selected, agentHarnessId: recorded });
+      await s.update({
+        defaultProvider: "anthropic",
+        defaultModel: "claude-opus-4-6",
+        fallbackProvider: "openai",
+        fallbackModel: "gpt-5.5",
+        preserveRuntimeModel: true,
+        recordFallbackRuntime: true,
+        result: runResult({ agentHarnessId: "openclaw", contextTokens: 128_000 }),
+      });
+      s.check({ ...selected, agentHarnessId: expected });
+    },
+  );
+
   it("preserves current accounting during session touch", async ({ s }) => {
     await s.seed(accountingState(1));
     const visible = accountingState(2);

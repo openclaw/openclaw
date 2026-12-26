@@ -75,7 +75,7 @@ If the agent sets `agents.entries.<id>.runtime.type: "acp"`, the Gateway runs it
 These sessions use the built-in runtime instead:
 
 - sandboxed sessions, and sessions with `read-only`, `guarded`, or `workspace` permissions
-- sessions with a different model, or that already ran on the built-in runtime
+- sessions with a different model, or that already ran on the built-in runtime, including on a fallback model
 - new sessions started with `--local` or `--model`
 
 To move a session that already ran, use a new `--session-id` or `/acp spawn`.

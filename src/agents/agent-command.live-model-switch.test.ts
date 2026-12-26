@@ -2410,6 +2410,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     );
     expectRecordFields(mockCallArg(state.updateSessionStoreAfterAgentRunMock), {
       preserveRuntimeModel: true,
+      recordFallbackRuntime: true,
     });
   });
 
@@ -3427,6 +3428,39 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     });
     expect(terminalErrors[0]?.data).not.toHaveProperty("errorObservation");
   });
+
+  it.each([
+    { served: "a fallback model", provider: "openai", recorded: true },
+    { served: "the selected model", provider: "anthropic", recorded: false },
+    { served: "no model", provider: "openai", outcome: "exhausted", recorded: false },
+    { served: "a run that never started", provider: "openai", started: false, recorded: false },
+  ])(
+    "records the fallback runtime ($recorded) when $served answers",
+    async ({ provider, outcome = "completed", started, recorded }) => {
+      setupStoredSession();
+      const model = provider === "openai" ? "gpt-5.4" : "claude";
+      const success = makeSuccessResult(provider, model);
+      state.runAgentAttemptMock.mockResolvedValueOnce({
+        ...success,
+        meta: { ...success.meta, providerStarted: started },
+      });
+      state.runWithModelFallbackMock.mockImplementationOnce(
+        async (params: FallbackRunnerParams) => ({
+          outcome,
+          result: await runInitialFallbackAttempt(params, provider, model),
+          provider,
+          model,
+          attempts: [],
+        }),
+      );
+
+      await runBasicAgentCommand();
+
+      expectRecordFields(mockCallArg(state.updateSessionStoreAfterAgentRunMock), {
+        recordFallbackRuntime: recorded,
+      });
+    },
+  );
 
   it.each(["exhausted", "completed"] as const)(
     "delivers %s error results with a failure lifecycle",
