@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSettings } from "../../app/settings.ts";
 import { transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
@@ -219,4 +219,99 @@ describe("chat pane warm reload", () => {
       }
     },
   );
+
+  it("adopts an unchanged stored snapshot without scheduling another save", async () => {
+    installTranscriptDomMocks();
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const sessionKey = "agent:main:unchanged-adoption";
+    const messages = [
+      nativeHistoryMessage(1, "The browser remembers this conversation."),
+      nativeHistoryMessage(2, "A second saved answer."),
+    ];
+    const snapshot = {
+      deltaCursor: "unchanged-cursor",
+      messages,
+      pagination: { hasMore: false, completeSnapshot: true } as const,
+      sessionId: "unchanged-session",
+    };
+    const snapshotKey = resolveChatSnapshotKey(
+      { settings: loadSettings(), client: { offlineRecoveryScope: "test-recovery-scope" } },
+      { sessionKey },
+    );
+    const writer = new SessionSnapshotStore();
+    writeSnapshotFixture(writer, snapshotKey, snapshot);
+    await writer.flush();
+    const original = await new SessionSnapshotStore().read(snapshotKey);
+
+    const memory: ChatMessageCache = new Map();
+    const store = new SessionSnapshotStore(memory);
+    observeChatCache(memory, store);
+    const schedule = vi.spyOn(store, "write");
+    const put = vi.spyOn(IDBObjectStore.prototype, "put");
+    // SAFETY: The fixture uses the real pane runtime and its forwarded test surface.
+    const pane = createPaneTestHost(
+      "openclaw-chat-runtime-test",
+      ChatPaneRuntime,
+    ) as unknown as TestChatPane;
+    const context = createInitializationContext(
+      createGatewayBrowserClientFixture({
+        offlineRecoveryScope: "test-recovery-scope",
+        recoveryScopeReady: false,
+      }),
+    );
+    context.gateway.snapshot.phase = "connecting";
+    pane.context = { ...context, sessions: createTestSessionCapability(context.gateway) };
+    pane.sessionKey = sessionKey;
+    pane.chatMessagesBySession = memory;
+    pane.sessionSnapshotStore = store;
+    const attached = new Error("pane state attached");
+    vi.spyOn(pane.chatState, "attach").mockImplementation(() => {
+      throw attached;
+    });
+    const sessionInfo = {
+      key: sessionKey,
+      kind: "direct",
+      sessionId: snapshot.sessionId,
+      updatedAt: 1,
+    };
+    const changedMessages = [
+      nativeHistoryMessage(1, "The browser remembers this conversation."),
+      nativeHistoryMessage(2, "A newer answer is present on the Gateway."),
+    ];
+    const request = createGatewayRequestMock(async () => ({
+      messages: changedMessages,
+      sessionId: snapshot.sessionId,
+      hasMore: false,
+      deltaCursor: "changed-cursor",
+      sessionInfo,
+    }));
+    const client = createGatewayBrowserClientFixture({ request });
+
+    try {
+      expect(() => getPaneTestRuntime(pane).start()).toThrow(attached);
+      await loadChatHistory(pane.state, { startup: true });
+      await chatHistoryRequests(pane.state).initialSnapshotHydration?.promise;
+      await store.flush();
+      expect(pane.state.chatMessages).toEqual(messages);
+      expect(schedule).toHaveBeenCalled();
+      expect(put).not.toHaveBeenCalled();
+      expect(await new SessionSnapshotStore().read(snapshotKey)).toEqual(original);
+
+      Object.assign(pane.state, { client, connected: true, connectionEpoch: 1 });
+      await resumePendingChatHistoryLoad(pane.state);
+      await store.flush();
+      expect(put).toHaveBeenCalled();
+      expect(await new SessionSnapshotStore().read(snapshotKey)).toMatchObject({
+        messages: changedMessages,
+        deltaCursor: "changed-cursor",
+      });
+    } finally {
+      pane.disconnectedCallback();
+      pane.context.sessions.dispose();
+      await store.flush();
+      await clearStoredChatSnapshots();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
 });

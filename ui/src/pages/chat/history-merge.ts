@@ -559,6 +559,7 @@ export function publishChatSessionProjection(
   owner: ChatSessionProjectionOwner,
   incomingProjection: SessionProjectionState,
   retainPrivateDisplay = true,
+  reusableMessages?: readonly unknown[],
 ): void {
   let projection = incomingProjection;
   const current = chatSessionProjections.get(owner);
@@ -610,6 +611,16 @@ export function publishChatSessionProjection(
   });
   reconcileChatReasoning(owner, projection, current?.projection?.messages);
   if (current?.projection?.messages === projection.messages) {
+    return;
+  }
+  // A restored transcript that reconciliation left unchanged keeps the array it was
+  // stored with, so the snapshot store's identity check can skip a redundant write.
+  if (
+    reusableMessages &&
+    reusableMessages.length === projection.messages.length &&
+    reusableMessages.every((message, index) => message === projection.messages[index])
+  ) {
+    owner.chatMessages = reusableMessages as unknown[];
     return;
   }
   if (
@@ -953,6 +964,7 @@ export function reduceChatSessionProjection(
   options: {
     scope?: SessionProjectionScope;
     runActive?: boolean;
+    reusableMessages?: readonly unknown[];
   } = {},
 ): SessionProjectionState {
   const scope = options.scope ?? readChatSessionProjectionScope(owner);
@@ -1048,6 +1060,6 @@ export function reduceChatSessionProjection(
       preparedEvent,
     );
   }
-  publishChatSessionProjection(owner, projection);
+  publishChatSessionProjection(owner, projection, true, options.reusableMessages);
   return projection;
 }
