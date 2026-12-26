@@ -2,9 +2,11 @@ import { Type } from "typebox";
 import {
   bindAgentToolAvailability,
   getAgentToolAvailabilityBinding,
+  isAgentToolExecutionAvailable,
   type AgentToolAvailabilityBinding,
 } from "../agent-tool-availability.js";
 import {
+  hasFileReadableSkillCompanions,
   readInstalledSkill,
   searchInstalledSkills,
   type InstalledSkill,
@@ -66,6 +68,16 @@ export function formatSkillInstructionsForModel(
   return { text: render(low), whole: false };
 }
 
+const skillReadCapabilities = new WeakMap<
+  AgentToolAvailabilityBinding,
+  { supportsRelativePath: boolean; hasFileReadableCompanions: boolean }
+>();
+
+export function getInstalledSkillCompanionCapabilities(tool: object) {
+  const binding = getAgentToolAvailabilityBinding(tool);
+  return binding ? skillReadCapabilities.get(binding) : undefined;
+}
+
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
   options?: { modelContextWindowTokens?: number },
@@ -74,12 +86,19 @@ export function createInstalledSkillTools(
     return [];
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
-  let readCallable = false;
+  let readTool: object | undefined;
+  const isReadCallable = () => readTool !== undefined && isAgentToolExecutionAvailable(readTool);
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
-      readCallable = callableTools.has("read");
+      readTool = callableTools.get("read");
     },
   };
+  skillReadCapabilities.set(readerBinding, {
+    supportsRelativePath: skills.some((skill) => skill.resourceRoot !== undefined),
+    hasFileReadableCompanions: skills.some(
+      (skill) => skill.resourceRoot === undefined && hasFileReadableSkillCompanions(skill),
+    ),
+  });
   let readAuthority: object | undefined;
   return [
     bindAgentToolAvailability<AnyAgentTool>(
@@ -129,7 +148,10 @@ export function createInstalledSkillTools(
             required: params.relativePath !== undefined || params.relative_path !== undefined,
             trim: false,
           });
-          const instructions = await readInstalledSkill(skills, name, signal, relativePath);
+          const readCallable = isReadCallable();
+          const instructions = await readInstalledSkill(skills, name, signal, relativePath, {
+            readCallable,
+          });
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
             budget,
