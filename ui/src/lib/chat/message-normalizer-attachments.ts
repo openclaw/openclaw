@@ -36,6 +36,7 @@ export function normalizeAttachmentContentBlock(
           kind: attachment.kind,
           label: attachment.label,
           ...(mimeType !== undefined ? { mimeType } : {}),
+          ...(attachment.code === "file-too-large" ? readSizeFacts(attachment) : {}),
         },
       },
     ];
@@ -71,4 +72,18 @@ export function normalizeAttachmentContentBlock(
       ...(normalized.kind === "audio" && item.nativeAudio === true ? { nativeAudio: true } : {}),
     },
   ];
+}
+
+function readSizeFacts(attachment: Record<string, unknown>): {
+  sizeBytes?: number;
+  maxBytes?: number;
+} {
+  const read = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const sizeBytes = read(attachment.sizeBytes);
+  const maxBytes = read(attachment.maxBytes);
+  return {
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+  };
 }
