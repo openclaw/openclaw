@@ -451,7 +451,7 @@ export async function captureCronCreatorSession(
                   );
                   if (!selected) {
                     throw new TypeError(
-                      "The automation has no effective agent for its authenticated source.",
+                      "The automation has no effective agent. Choose an agent for it (CLI: --agent <id>), or set agents.defaults.systemAgent.agentId.",
                     );
                   }
                   return selected;

@@ -3,7 +3,6 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
-import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
@@ -362,18 +361,6 @@ export function registerCronAddCommand(cron: Command) {
               script: await readCronTriggerScript(triggerScriptPath),
               ...(opts.triggerOnce ? { once: true } : {}),
             };
-
-            if (
-              (resolvedPayload.kind === "agentTurn" || resolvedPayload.kind === "script") &&
-              !agentId
-            ) {
-              defaultRuntime.error(
-                theme.warn(
-                  "No --agent specified; the job will run with the configured default agent. " +
-                    "Specify --agent to choose a specific agent, or set agents.defaults.systemAgent.agentId.",
-                ),
-              );
-            }
 
             const params = {
               name,
