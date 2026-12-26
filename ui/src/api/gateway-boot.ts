@@ -229,10 +229,10 @@ export class EarlyGateway {
         this.draining = this.deliverEvents();
       }
       const adoptHistory = options.opening?.onSent;
-      let deadline: number | undefined;
+      let deadline = options.opening?.deadline;
       const subscription = await pending.finally(() => {
         if (receipt.sentAt !== undefined) {
-          deadline = adoptHistory?.(receipt.sentAt) || undefined;
+          deadline = adoptHistory?.(receipt.sentAt) || deadline;
         }
       });
       const runtime = this.subscriptionRuntime;
