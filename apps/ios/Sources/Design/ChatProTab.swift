@@ -194,7 +194,7 @@ struct ChatProTab: View {
                 throw rejected
             } catch {
                 self.appModel.toasts.post(.failure(
-                    ChatSideChat.creationFailure(error, hasMentions: !turn.mentions.isEmpty)))
+                    ChatSideChat.creationFailure(error, attempt: opening.lastAttempt)))
                 throw error
             }
         }

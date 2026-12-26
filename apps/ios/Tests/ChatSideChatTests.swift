@@ -83,8 +83,16 @@ struct ChatSideChatTests {
         #expect((request.params["mentions"]?.value as? [Any])?.count == 1)
         #expect((request.params["attachments"]?.value as? [Any])?.count == 1)
         #expect(request.params["incognito"] == nil)
-        #expect(request.timeoutMs > OpenClawChatGatewayRequests.forkSession(
-            parentSessionKey: "agent:design:dashboard:review", agentID: "design").timeoutMs)
+        let forkTimeout = OpenClawChatGatewayRequests.forkSession(
+            parentSessionKey: "agent:design:dashboard:review", agentID: "design").timeoutMs
+        #expect(request.timeoutMs == forkTimeout + Double(OpenClawChatGatewayRequests.sendTimeoutMs(turn.attachments)))
+        let textOnly = ChatSideChat.request(
+            target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil),
+            running: false,
+            incognito: false,
+            key: key,
+            turn: OpenClawChatOpeningTurn(message: "hi", mentions: [], attachments: [], idempotencyKey: "run-2"))
+        #expect(textOnly.timeoutMs == forkTimeout + 30000)
     }
 
     @Test func `the create response gives the first run or hands the message back`() throws {
@@ -249,7 +257,11 @@ struct ChatSideChatTests {
         // The Gateway refusing the repeated request (no side chat under the key) settles it: the corrected draft
         // goes out as a new create.
         let refusedReplay = ChatSideChatOpening(key: opening.key)
-        let withMention = turn("@Ana what changed?")
+        let withMention = OpenClawChatOpeningTurn(
+            message: "@Ana what changed?",
+            mentions: [OpenClawChatHumanMention(profileId: "ana", start: 0, end: 4)],
+            attachments: [],
+            idempotencyKey: UUID().uuidString)
         await #expect(throws: URLError.self) {
             try await refusedReplay.open(withMention) { request(withMention) } exists: {
                 try await noLookup($0)
@@ -261,8 +273,10 @@ struct ChatSideChatTests {
         let refusal = GatewayResponseError(
             method: "sessions.create", code: "INVALID_REQUEST", message: "Pick the people to mention again.",
             details: nil)
+        // The person removed the mention before sending again; the repeated request still carries it.
+        let editedDraft = turn("What changed?")
         await #expect(throws: GatewayResponseError.self) {
-            try await refusedReplay.open(withMention) { request(withMention) } exists: {
+            try await refusedReplay.open(editedDraft) { request(editedDraft) } exists: {
                 try await noLookup($0)
             } send: {
                 _ = record($0)
@@ -277,8 +291,15 @@ struct ChatSideChatTests {
         #expect(Array(sent.suffix(3)) == [
             withMention.idempotencyKey, withMention.idempotencyKey, corrected.idempotencyKey,
         ])
-        #expect(ChatSideChat.creationFailure(refusal, hasMentions: true) == "Pick the people to mention again.")
-        #expect(ChatSideChat.creationFailure(refusal, hasMentions: false) != refusal.message)
+        #expect(refusedReplay.lastAttempt?.turn.message == "What changed?")
+        // The refusal is explained by the turn that was sent, not the edited draft.
+        let refusedAttempt = ChatSideChatOpening.Attempt(turn: withMention, isReplay: true)
+        #expect(ChatSideChat.creationFailure(refusal, attempt: refusedAttempt) == "Pick the people to mention again.")
+        let otherRefusal = GatewayResponseError(
+            method: "sessions.create", code: "INVALID_REQUEST", message: "internal detail", details: nil)
+        #expect(ChatSideChat.creationFailure(otherRefusal, attempt: refusedAttempt) == String(
+            localized: "Side chat couldn’t start with your earlier message. Send your message again."))
+        #expect(ChatSideChat.creationFailure(refusal, attempt: nil) != refusal.message)
     }
 
     @Test @MainActor func `an unconfirmed create is looked up before it is repeated`() async throws {

@@ -24,11 +24,17 @@ enum ChatSideChat {
         return route
     }
 
-    static func creationFailure(_ error: Error, hasMentions: Bool = false) -> String {
+    /// `attempt` is the turn the failed request carried, which a repeated create keeps even after the draft changed.
+    static func creationFailure(_ error: Error, attempt: ChatSideChatOpening.Attempt? = nil) -> String {
         if let refusal = error as? GatewayResponseError {
             // The Gateway's mention refusals tell the person what to change, e.g. pick the people again.
-            if hasMentions, refusal.message.localizedCaseInsensitiveContains("mention") {
+            if attempt?.turn.mentions.isEmpty == false, refusal.message.localizedCaseInsensitiveContains("mention") {
                 return refusal.message
+            }
+            if attempt?.isReplay == true, !refusal.isAuthorizationFailure, refusal.code != "FORBIDDEN",
+               refusal.code != "UNAVAILABLE", refusal.retryable != true
+            {
+                return String(localized: "Side chat couldn’t start with your earlier message. Send your message again.")
             }
             if refusal.isAuthorizationFailure || refusal.code == "FORBIDDEN" {
                 return String(localized: "Side chat needs write access. Ask the session owner for permission.")
@@ -75,10 +81,9 @@ enum ChatSideChat {
                 mentions: turn.mentions,
                 attachments: turn.attachments,
                 to: &params)
-            if !turn.attachments.isEmpty {
-                let upload = OpenClawChatGatewayRequests.sendTimeoutMs(turn.attachments)
-                timeoutMs = upload == 0 ? 0 : fork.timeoutMs + Double(upload)
-            }
+            // The reply waits for the copy and then for the first turn's admission, as `chat.send` would.
+            let send = OpenClawChatGatewayRequests.sendTimeoutMs(turn.attachments)
+            timeoutMs = send == 0 ? 0 : fork.timeoutMs + Double(send)
         }
         return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: timeoutMs)
     }
@@ -156,8 +161,16 @@ extension ChatSideChat {
 /// chat abandons the request with its reserved key.
 @MainActor
 final class ChatSideChatOpening {
+    /// The turn a create request carried, and whether it repeated an earlier unconfirmed one.
+    struct Attempt {
+        let turn: OpenClawChatOpeningTurn
+        let isReplay: Bool
+    }
+
     let key: String
     private var unconfirmed: (request: OpenClawChatGatewayRequest, turn: OpenClawChatOpeningTurn)?
+    /// The last request sent, for explaining its failure.
+    private(set) var lastAttempt: Attempt?
 
     init(key: String) {
         self.key = key
@@ -170,6 +183,7 @@ final class ChatSideChatOpening {
         exists: (String) async throws -> Bool,
         send: (OpenClawChatGatewayRequest) async throws -> Data) async throws -> OpenClawChatSendResponse
     {
+        self.lastAttempt = nil
         // A failed lookup sends nothing and keeps the request and the draft.
         if self.unconfirmed != nil, try await exists(self.key) {
             self.unconfirmed = nil
@@ -179,6 +193,7 @@ final class ChatSideChatOpening {
         let replay = self.unconfirmed
         let request = replay?.request ?? makeRequest()
         let sent = replay?.turn ?? turn
+        self.lastAttempt = Attempt(turn: sent, isReplay: replay != nil)
         let response: OpenClawChatSendResponse
         do {
             let data = try await send(request)
