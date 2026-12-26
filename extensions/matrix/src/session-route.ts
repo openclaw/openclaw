@@ -12,6 +12,7 @@ import { resolveMatrixStoredSessionMeta } from "./matrix/session-store-metadata.
 import {
   isMatrixQualifiedUserId,
   isMatrixRoomId,
+  normalizeMatrixEventId,
   resolveMatrixTargetIdentity,
 } from "./matrix/target-ids.js";
 
@@ -91,8 +92,8 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
   });
   return buildThreadAwareOutboundSessionRoute({
     route: baseRoute,
-    replyToId: params.replyToId,
-    threadId: params.threadId,
+    replyToId: normalizeMatrixEventId(params.replyToId),
+    threadId: normalizeMatrixEventId(params.threadId),
     currentSessionKey: params.currentSessionKey,
     precedence: ["threadId", "replyToId", "currentSession"],
     normalizeThreadId: (threadId) => threadId,
