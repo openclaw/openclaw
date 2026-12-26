@@ -9,7 +9,8 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
-import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { copyOwnedBuffer } from "../../shared/owned-buffer.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -44,6 +45,10 @@ import {
   selectSessionColdBatch,
 } from "./session-cold-storage-selection.js";
 import { selectSessionTranscriptFtsRows } from "./session-transcript-fts.js";
+import {
+  transcriptEventHeaderReadBytesSql,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 async function prepareExternalization(
@@ -235,26 +240,39 @@ export async function prepareSessionColdBatchInWorker(
   return result;
 }
 
+function coldEventHeaderBytesSql(database: EngineConnection) {
+  return getAdmittedSqliteSchemaFacts(database)?.textEncoding === "UTF-8"
+    ? transcriptEventHeaderReadBytesSql()
+    : undefined;
+}
+
 function readLargestSessionColdEvent(plan: SessionColdPlan): number {
   const opened = withOpenClawAgentDatabaseReadOnly((database) => {
-    const db = getNodeSqliteKysely<DB>(database.db);
+    const events = getNodeSqliteKysely<DB>(database.db)
+      .selectFrom("transcript_events")
+      .where("session_id", "=", plan.sessionId);
+    const headerBytes = coldEventHeaderBytesSql(database.db);
+    if (headerBytes) {
+      const row = executeSqliteQueryTakeFirstSync(
+        database.db,
+        events.select((eb) => eb.fn.max<number>(headerBytes).as("largest")),
+      );
+      return row?.largest ?? 0;
+    }
     const sizes = executeSqliteQueryTakeFirstSync(
       database.db,
-      db
-        .selectFrom("transcript_events")
-        .select((eb) => [
-          eb.fn.max<number>("event_utf8_bytes").as("known"),
-          eb.fn
-            .max<number>(
-              eb
-                .case()
-                .when("event_utf8_bytes", "is", null)
-                .then(eb.fn<number>("octet_length", ["event_json"]))
-                .end(),
-            )
-            .as("stored"),
-        ])
-        .where("session_id", "=", plan.sessionId),
+      events.select((eb) => [
+        eb.fn.max<number>("event_utf8_bytes").as("known"),
+        eb.fn
+          .max<number>(
+            eb
+              .case()
+              .when("event_utf8_bytes", "is", null)
+              .then(eb.fn<number>("octet_length", ["event_json"]))
+              .end(),
+          )
+          .as("stored"),
+      ]),
     );
     const stored = sizes?.stored ?? 0;
     const utf16Storage =
@@ -478,16 +496,12 @@ function prepareSessionColdArchiveInWorker(
           };
           let sequences: number[] = [];
           let estimatedBytes = 0;
+          const bytes = coldEventHeaderBytesSql(database.db) ?? transcriptEventReadBytesSql();
           for (const row of iterateSqliteQuerySync(
             database.db,
             db
               .selectFrom("transcript_events")
-              .select(["seq"])
-              .select((eb) =>
-                eb.fn
-                  .coalesce("event_utf8_bytes", eb.fn<number>("octet_length", ["event_json"]))
-                  .as("bytes"),
-              )
+              .select(["seq", bytes.as("bytes")])
               .where("session_id", "=", plan.sessionId)
               .orderBy("seq"),
           )) {

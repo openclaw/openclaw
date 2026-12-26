@@ -25,6 +25,7 @@ const { values } = parseArgs({
     "restore-flow": { type: "boolean" },
     appends: { type: "string", default: "200" },
     events: { type: "string", default: "50000" },
+    "identity-bytes": { type: "string", default: "0" },
     sessions: { type: "string", default: "1" },
   },
 });
@@ -77,6 +78,9 @@ async function prepare() {
   assert(
     Number.isSafeInteger(count) && count > 0 && Number.isSafeInteger(sessions) && sessions > 0,
   );
+  const identityBytes = Number(values["identity-bytes"]);
+  assert(Number.isSafeInteger(identityBytes) && identityBytes >= 0);
+  const identityData = identityBytes ? "\u001b".padEnd(identityBytes, "x") : undefined;
   let rawBytes = 0;
   for (let session = 0; session < sessions; session++) {
     const sessionId = `synthetic-${session}`;
@@ -97,6 +101,7 @@ async function prepare() {
           id: `event-${seq}`,
           parentId: seq ? `event-${seq - 1}` : null,
           message: { role, content: [{ type: "text", text }] },
+          data: identityData,
         });
         rawBytes += Buffer.byteLength(event);
         events.push({ kind: "event", row: { seq, event_json: event, created_at: 1 } });
@@ -141,7 +146,12 @@ async function prepare() {
       ).run(sessionId);
     }, options);
   }
-  const manifest = { sessions, eventsPerSession: count, rawBytes };
+  const manifest = {
+    sessions,
+    eventsPerSession: count,
+    rawBytes,
+    ...(identityBytes ? { identityBytes } : {}),
+  };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   console.log(JSON.stringify({ prepared: manifest, environment: environment() }));
 }
@@ -273,6 +283,7 @@ async function measureOwners() {
     }
     const rssBefore = process.memoryUsage().rss;
     const peakRssBefore = process.resourceUsage().maxRSS * 1024;
+    const cpuStart = process.cpuUsage();
     const start = performance.now();
     const prepared = await prepareSessionColdBatchInWorker({
       databaseOptions: options,
@@ -285,6 +296,7 @@ async function measureOwners() {
     });
     assert.equal(prepared.prepared.length, fixture.sessions);
     const preparationMs = performance.now() - start;
+    const preparationCpu = process.cpuUsage(cpuStart);
     const snapshots = transactions.splice(0);
     if (values["snapshot-only"]) {
       console.log(
@@ -293,6 +305,7 @@ async function measureOwners() {
           environment: host,
           source,
           preparationMs,
+          preparationCpuMs: (preparationCpu.user + preparationCpu.system) / 1000,
           snapshots,
           profile: snapshotProfile?.result(),
           rssBefore,

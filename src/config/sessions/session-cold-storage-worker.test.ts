@@ -578,6 +578,32 @@ it("defers event size reads until preparation and rejects oversized bytes before
     });
   }));
 
+it("sizes identity events from their headers during cold preparation", () =>
+  withFixture(async (fixture) => {
+    const db = fixture.database();
+    db.prepare(
+      "UPDATE session_windows SET updated_at = 2, transcript_updated_at = 2 WHERE session_id = ?",
+    ).run(currentId);
+    let identitySizeReads = 0;
+    db.function("observe_event_size", (seq, bytes) => {
+      if (seq === 0) {
+        identitySizeReads++;
+      }
+      return bytes;
+    });
+    db.exec(`CREATE TEMP VIEW transcript_events AS
+      SELECT session_id, seq, created_at, event_json, event_zstd, navigation_json,
+        observe_event_size(seq, event_utf8_bytes) AS event_utf8_bytes
+      FROM main.transcript_events`);
+
+    const batch = await prepare(fixture.options);
+    expect(batch.oversizedTranscripts).toEqual([
+      { sessionId: historicalId, lowerBoundBytes: largestEventBytes(fixture.original.events) },
+    ]);
+    expect(batch.prepared.map(({ plan }) => plan.sessionId)).toEqual([currentId]);
+    expect(identitySizeReads).toBe(0);
+  }));
+
 it("bounds UTF-16 stores by UTF-8 bytes instead of stored UTF-16 bytes", () =>
   withFixture(async (fixture) => {
     const batch = await prepare(fixture.options);
