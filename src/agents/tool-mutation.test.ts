@@ -3,6 +3,7 @@ import {
   buildToolMutationState,
   isMutatingToolCall,
   isReplaySafeToolCall,
+  isToolMutationRefusal,
 } from "./tool-mutation.js";
 
 const words = (value: string) => value.trim().split(/\s+/);
@@ -145,3 +146,14 @@ it("preserves declared side effects for a computer observation", () => {
     buildToolMutationState("computer", { action: "list_windows" }, { ownerKey: "plugin-owner" }),
   ).toEqual({ mutatingAction: true, replaySafe: false });
 });
+  it("recognizes refusals so a rejected write is not a mutating failure", () => {
+    expect(isToolMutationRefusal("Path escapes sandbox root (/workspace): /workspace/ops/x")).toBe(
+      true,
+    );
+    expect(isToolMutationRefusal("Symlink escapes sandbox root (/workspace)")).toBe(true);
+    expect(isToolMutationRefusal("ENOSPC: no space left on device")).toBe(false);
+    expect(isToolMutationRefusal("EACCES: permission denied, open '/tmp/x'")).toBe(false);
+    expect(isToolMutationRefusal(undefined)).toBe(false);
+    expect(isToolMutationRefusal("   ")).toBe(false);
+  });
+

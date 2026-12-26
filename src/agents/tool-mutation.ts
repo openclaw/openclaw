@@ -361,6 +361,31 @@ function classifyToolCall(toolName: string, args: unknown): ToolMutationState {
   return { mutatingAction, replaySafe };
 }
 
+// A refused mutating call never reaches the filesystem or the network. The
+// tool name alone cannot prove that: "write" is unconditionally classified as
+// mutating, and a sandbox path guard rejects the call before any bytes are
+// written. Treat those refusals as non-mutating so a productive run is not
+// scored as an unresolved mutating failure.
+const MUTATION_REFUSAL_PATTERNS: readonly RegExp[] = [
+  /escapes (?:the )?(?:sandbox|workspace)(?: root)?/,
+  /symlink escapes/,
+  /path escapes/,
+  /outside[- ](?:the )?(?:sandbox|workspace)(?: root)?/,
+  /approval (?:was )?denied/,
+  /(?:refused|blocked|denied|rejected) by (?:the )?(?:sandbox|policy|host|operator|guard)/,
+];
+
+export function isToolMutationRefusal(errorText: unknown): boolean {
+  if (typeof errorText !== "string") {
+    return false;
+  }
+  const normalized = normalizeLowercaseStringOrEmpty(errorText.trim());
+  if (!normalized) {
+    return false;
+  }
+  return MUTATION_REFUSAL_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 export function isMutatingToolCall(toolName: string, args: unknown): boolean {
   return classifyToolCall(toolName, args).mutatingAction;
 }
