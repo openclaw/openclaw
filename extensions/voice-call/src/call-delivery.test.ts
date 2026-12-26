@@ -196,6 +196,40 @@ describe("requester call delivery", () => {
     },
   );
 
+  it.each(["rejected", "ended-first"] as const)("settles a %s dial only once", async (outcome) => {
+    const { manager, provider } = await createManagerHarness({ agentId: "owner" });
+    const runtime = createPluginRuntimeMock();
+    const delivery = createDelivery(
+      manager,
+      normalizeVoiceCallConfig({ reports: { enabled: false } }),
+      [],
+      undefined,
+      runtime,
+    );
+    const resultTarget = await runtime.system.captureSessionEventTarget("owner", requester);
+    vi.spyOn(provider, "initiateCall").mockImplementationOnce(async ({ callId }) => {
+      if (outcome === "rejected") {
+        throw new Error("carrier declined");
+      }
+      await end(manager, expectDefined(manager.getCall(callId), "bound call"));
+      return { providerCallId: "early", status: "initiated" };
+    });
+    const result = await manager.initiateCall("+15550000001", undefined, {
+      requesterSessionKey: requester,
+      resultTarget,
+    });
+    await delivery.stop();
+    if (outcome === "rejected") {
+      expect(result).toMatchObject({ success: false, error: "carrier declined" });
+      expect(runtime.system.enqueueSessionEvent).not.toHaveBeenCalled();
+      const saved = await manager.getCallFromMemoryOrStore(result.callId);
+      expect(saved?.metadata?.requesterContinuation).toMatchObject({ status: "failed" });
+    } else {
+      expect(result.success).toBe(true);
+      expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();
+    }
+  });
+
   function setupLive() {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     return setup({ live: { transcript: true, minIntervalMs: 1000 } });

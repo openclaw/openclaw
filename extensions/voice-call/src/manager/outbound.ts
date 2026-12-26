@@ -257,13 +257,15 @@ export async function initiateCall(
 
     return { callId, success: true };
   } catch (err) {
-    await ctx.mutationQueue.enqueue("state", () =>
-      finalizeCall({
-        ctx,
-        call: callRecord,
-        endReason: "failed",
-      }),
-    );
+    await ctx.mutationQueue.enqueue("state", () => {
+      if (isCurrentCall(ctx, callRecord) && callResultTargets.delete(callRecord)) {
+        callRecord.metadata = {
+          ...callRecord.metadata,
+          requesterContinuation: { status: "failed", at: Date.now() },
+        };
+      }
+      return finalizeCall({ ctx, call: callRecord, endReason: "failed" });
+    });
 
     return {
       callId,

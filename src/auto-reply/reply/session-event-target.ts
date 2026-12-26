@@ -574,7 +574,7 @@ export async function prepareSessionEventTargetForHost(
   }
   let lease: Awaited<ReturnType<typeof prepareChatLease>> | undefined;
   let restored: RestoredGatewayOperatorAuthority | undefined;
-  let sessionWrite: { assertCurrent: () => void; release: () => void } | undefined;
+  let assertSessionWrite: (() => void) | undefined;
   try {
     try {
       const prepared = await preparation?.preparations[0];
@@ -633,13 +633,24 @@ export async function prepareSessionEventTargetForHost(
         assertCurrent: assertAcceptance,
       });
       if (options.transcriptPin && scope.queuedRequester) {
-        const { prepareQueuedSessionWrite } = await import("../../gateway/operator-session-run.js");
-        sessionWrite = await prepareQueuedSessionWrite({
-          authority: restored.authority,
-          getConfig: getSessionEventRuntimeConfig,
+        const { prepareSessionPrincipalRunAuthority } =
+          await import("../../gateway/session-sharing-authorization-async.js");
+        const admitted = restored;
+        restored = undefined;
+        const authorized = await prepareSessionPrincipalRunAuthority({
+          context,
           agentId: target.agentId,
           sessionKey: target.sessionKey,
+          sessionId: options.transcriptPin.sessionId,
+          storePath: target.storePath,
+          profileId: admitted.authority.profileId,
+          preserveRecordedSource: true,
+          participationCeiling: admitted.authority.participationCeiling,
+          restored: admitted,
+          assertCurrent: assertAcceptance,
         });
+        restored = authorized;
+        assertSessionWrite = authorized.assertCurrent;
       }
       scope.operatorAuthority = restored.authority;
     }
@@ -690,7 +701,7 @@ export async function prepareSessionEventTargetForHost(
     const retained = lease;
     const assertTargetCurrent = () => {
       assertSessionEventTargetCurrent(target);
-      sessionWrite?.assertCurrent();
+      assertSessionWrite?.();
     };
     const assertCurrent = () => {
       assertTargetCurrent();
@@ -715,7 +726,6 @@ export async function prepareSessionEventTargetForHost(
         if (scope && restored && scope.operatorAuthority === restored.authority) {
           scope.operatorAuthority = undefined;
         }
-        sessionWrite?.release();
         restored?.release();
         retained.release();
       },
@@ -750,7 +760,6 @@ export async function prepareSessionEventTargetForHost(
     };
   } catch (error) {
     lease?.release();
-    sessionWrite?.release();
     if (scope && restored && scope.operatorAuthority === restored.authority) {
       scope.operatorAuthority = undefined;
     }

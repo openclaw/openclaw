@@ -9,10 +9,9 @@ import {
 } from "../config/sessions/session-sharing-store.native.js";
 import { prepareSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import {
-  prepareGatewayOperatorSessionRun,
-  prepareQueuedSessionWrite,
-} from "./operator-session-run.js";
+import { prepareGatewayOperatorSessionRun } from "./operator-session-run.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 
 it("follows newly installed command sources while refusing an obsolete prepared source", async () => {
@@ -75,18 +74,22 @@ it("denies a queued result after send access becomes read-only on the same trans
       scopes: ["operator.sessions.read", "operator.sessions.write"],
       readCurrentRoleFacts: () => ({ assignedRole: "invited", policy }),
     });
-    const prepare = () => prepareQueuedSessionWrite({ ...scope, authority, getConfig: () => cfg });
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+    const prepare = () =>
+      prepareSessionPrincipalRunAuthority({
+        ...scope,
+        sessionId: "same-transcript",
+        profileId,
+        context,
+        preserveRecordedSource: true,
+        restored: { authority, release: () => {} },
+      });
     const queued = await prepare();
     try {
       queued.assertCurrent();
       setSessionMemberAccess(scope, { identityId: profileId, access: "read" });
       expect(() => queued.assertCurrent()).toThrow();
-      const fresh = await prepare();
-      try {
-        expect(() => fresh.assertCurrent()).toThrow("write access");
-      } finally {
-        fresh.release();
-      }
+      await expect(prepare()).rejects.toThrow();
     } finally {
       queued.release();
     }
