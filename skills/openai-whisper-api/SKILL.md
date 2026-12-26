@@ -35,7 +35,7 @@ Transcribe audio through `/v1/audio/transcriptions`. For a trusted compatible en
 
 Defaults:
 
-- Model: `gpt-transcribe`
+- Model: `gpt-transcribe` on hosted OpenAI (`gpt-4o-transcribe` when `OPENAI_BASE_URL` targets a custom compatible endpoint; pass `--model` to override).
 - Output: replaces the input filename extension with `.txt` (e.g. `audio.m4a` → `audio.txt`). Use `--out` to select another path.
 
 ## Useful flags
