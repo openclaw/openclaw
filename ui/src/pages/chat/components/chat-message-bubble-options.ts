@@ -44,6 +44,7 @@ export type MessageRenderOptions = {
   onOpenReply?: (replyToId: string) => void;
   replyNavigationId?: string | null;
   sessionKey?: string;
+  hideAttachedContext?: boolean;
   presented?: boolean;
   boardProvider?: BoardProvider;
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;
