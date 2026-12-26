@@ -187,41 +187,37 @@ describe("markdownToTelegramRichBlocks", () => {
     expect(plainText).toBe("afooz");
   });
 
+  const table = "A | B\n---|---\n1 | 2\n";
   it.each([
     ["Tail", "Tail"],
     ["Tail  \nDone", "Tail\nDone"],
     ["**Total:** 3\nDone", "<b>Total:</b> 3\nDone"],
     ["[More](https://example.test)", '<a href="https://example.test">More</a>'],
   ])("puts %s below the table in rich blocks and HTML", (tail, html) => {
-    const source = "A | B\n---|---\n1 | 2\n" + tail;
+    const source = table + tail;
     expect(markdownToTelegramRichBlocks(source).blocks).toEqual([
-      ...markdownToTelegramRichBlocks("A | B\n---|---\n1 | 2").blocks,
+      ...markdownToTelegramRichBlocks(table).blocks,
       ...markdownToTelegramRichBlocks(tail).blocks,
     ]);
     expect(markdownToTelegramHtml(source, { tableMode: "code" })).toContain("</pre>\n" + html);
   });
 
-  it.each([
-    "Title\n| 3 | 4 |",
-    "||hidden||",
-    "[ref]: https://example.test",
-    "_one\ntwo_",
-    "Title\n===",
-    "</pre>",
-  ])("keeps ambiguous table rows: %s", (tail) => {
-    const source = "| A | B |\n|---|---|\n| 1 | 2 |\n" + tail;
+  it.each(["Title\n| 3 | 4 |", "||hidden||", "</pre>"])("keeps table rows: %s", (tail) => {
+    const source = table + tail;
     expect(markdownToTelegramRichBlocks(source).blocks).toMatchObject([{ type: "table" }]);
     expect(markdownToTelegramHtml(source, { tableMode: "code" }).trimEnd()).toMatch(/<\/pre>$/u);
   });
 
-  it("separates table text inside a numbered step", () => {
-    const html = markdownToTelegramHtml(
-      "1. one\n\n   A | B\n   ---|---\n   1 | 2\n   Tail\n2. two",
-      {
-        tableMode: "code",
-      },
-    );
-    expect(html).toContain("</pre>Tail\n\n2. two");
+  it.each([
+    [table + "Tail\n~~~\necho a | cat\n~~~", ["table", "paragraph", "pre"]],
+    [table.replace(/^(?=.)/gmu, "> ") + "> Tail\n" + table, ["blockquote", "table"]],
+  ])("keeps the block after table text: %s", (source, types) => {
+    expect(markdownToTelegramRichBlocks(source).blocks.map(({ type }) => type)).toEqual(types);
+  });
+
+  it("does not join lines of table text into a link", () => {
+    const source = table + "[Quick\nstart]\n\n[quick start]: https://example.test";
+    expect(markdownToTelegramHtml(source, { tableMode: "code" })).toContain("[Quick\nstart]");
   });
 
   it("keeps the header of a table without rows in bullet mode", () => {

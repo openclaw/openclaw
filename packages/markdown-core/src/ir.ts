@@ -1,6 +1,5 @@
 import MarkdownIt, {
   type MarkdownIt as MarkdownItParser,
-  type StateBlock,
   type StateCore,
   type StateInline,
 } from "markdown-it";
@@ -237,50 +236,45 @@ function appendHeadingSeparator(state: RenderState, nextBlockStart: number | und
   state.headingLineEnd = undefined;
 }
 
-// Markdown accepts trailing prose as short rows; split it only if its formatting survives.
-function endsTable(state: StateBlock, line: number, endLine: number): boolean {
-  if (state.parentType !== "table" || !state.getLines(line - 1, line, 0, false).includes("|")) {
-    return false;
-  }
-  const rows: string[] = [];
-  for (let at = line; at < endLine && !state.isEmpty(at); at++) {
-    if ((state.sCount[at] ?? 0) < state.blkIndent) {
-      break;
+// Markdown reads text right below a table as short rows. Move those last rows out as a paragraph.
+function moveTextBelowTables(state: StateCore): void {
+  const lines = state.src.split("\n");
+  const tokens: typeof state.tokens = [];
+  let table = state.tokens[0];
+  let isRow = false;
+  let textStart = Infinity;
+  for (const token of state.tokens) {
+    tokens.push(token);
+    if (token.type === "table_open") {
+      table = token;
+    } else if (token.type === "tbody_open") {
+      textStart = Infinity;
+    } else if (token.type === "tr_open") {
+      const line = lines[token.map?.[0] ?? 0] ?? "";
+      isRow = line.includes("|") || !tokenizeHtmlTags(line).next().done;
+    } else if (token.type === "tr_close" && isRow) {
+      textStart = tokens.length;
+    } else if (token.type === "table_close" && table?.map) {
+      const rows = tokens.slice(textStart, -2);
+      const cells = rows.filter((_, at) => rows[at - 2]?.type === "tr_open");
+      if (rows[0]?.map && cells.length > 0) {
+        const open = new state.Token("paragraph_open", "p", 1);
+        const close = new state.Token("paragraph_close", "p", -1);
+        open.level = close.level = table.level;
+        open.map = [rows[0].map[0], table.map[1]];
+        table.map[1] = open.map[0];
+        const text = cells.flatMap((cell) => [new state.Token("softbreak", "br", 0), cell]);
+        tokens.splice(textStart, rows.length);
+        tokens.push(open, ...text.slice(1), close);
+      }
     }
-    const row = state.getLines(at, at + 1, state.blkIndent, false);
-    if (row.includes("|")) {
-      return false;
-    }
-    rows.push(row);
   }
-  const header = state.getLines(state.line, state.line + 1, state.blkIndent, false).trim();
-  if (!header.startsWith("|") && !/[^\\]\|\s*\S/u.test(header)) {
-    return false;
-  }
-  const [paragraph, text] = state.md.parse(rows.join("\n"), {});
-  if (
-    paragraph?.type !== "paragraph_open" ||
-    text?.children?.some((token) => token.type === RAW_HTML_TOKEN_TYPE)
-  ) {
-    return false;
-  }
-  const tokens = (inline: typeof text) =>
-    inline?.children
-      ?.map(({ type, content }) =>
-        JSON.stringify([type === "hardbreak" ? "softbreak" : type, content]),
-      )
-      .join("\n");
-  const separate = rows
-    .slice(0, paragraph.map?.[1])
-    .map((row) => tokens(state.md.parse(row, {})[1]));
-  return separate.join('\n["softbreak",""]\n') === tokens(text);
+  state.tokens = tokens;
 }
 
 const markdownParsers = new Map<number, MarkdownItParser>();
 
 function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
-  // Bullet lists drop the header of a table without rows.
-  const separateTableText = options.separateTableText && options.tableMode !== "bullets";
   const key =
     ((options.linkify ?? true) ? 1 : 0) |
     (options.preserveDunderIdentifiers ? 2 : 0) |
@@ -290,7 +284,7 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     (options.tableMode && options.tableMode !== "off" ? 32 : 0) |
     (options.autolink === false ? 64 : 0) |
     (options.allowAllLinkSchemes ? 128 : 0) |
-    (separateTableText ? 256 : 0);
+    (options.separateTableText ? 256 : 0);
   const prepared = markdownParsers.get(key);
   if (prepared) {
     return prepared;
@@ -326,8 +320,8 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
   md.enable("strikethrough");
   if (options.tableMode && options.tableMode !== "off") {
     md.enable("table");
-    if (separateTableText) {
-      md.block.ruler.push("end_table", endsTable, { alt: ["blockquote"] });
+    if (options.separateTableText) {
+      md.core.ruler.after("block", "markdown_core_table_text", moveTextBelowTables);
     }
     md.block.ruler.before("table", "markdown_core_table_source", (state, line, _end, silent) => {
       // SAFETY: markdownToIRWithMeta creates and passes this parser's RenderEnv.
