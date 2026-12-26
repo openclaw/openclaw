@@ -112,6 +112,10 @@ extension RootTabs {
     enum SidebarScreen: Equatable {
         case dashboard(String)
         case chat, sessions, files, desktop, terminal, automations, usage
+
+        var drawsOwnHeader: Bool {
+            self == .sessions || self == .files
+        }
     }
 
     enum SidebarLayoutMode: Equatable {
@@ -137,8 +141,13 @@ extension RootTabs {
         layoutMode == .split ? (splitPreference ?? true) : false
     }
 
-    static func sidebarWidth(containerWidth: CGFloat, isDrawerLayout: Bool) -> CGFloat {
+    static func sidebarWidth(
+        containerWidth: CGFloat,
+        isDrawerLayout: Bool,
+        fillsWindow: Bool = false) -> CGFloat
+    {
         if isDrawerLayout {
+            if fillsWindow { return containerWidth }
             return min(self.sidebarDrawerMaximumWidth, containerWidth * 0.86)
         }
         return min(
