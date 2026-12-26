@@ -39,6 +39,7 @@ public struct OpenClawChatView: View {
     @Environment(\.openClawChatComposerAccessory) private var composerAccessory
     @Environment(\.openClawChatDraftIdentity) private var draftIdentity
     @Environment(\.openClawChatShowsDisconnectNotice) private var showsDisconnectNotice
+    @Environment(\.openClawChatWallpaper) private var chatWallpaper
     @Environment(\.openClawToastPresenter) private var toastPresenter
     @Environment(\.openClawChatStatusBarInset) private var statusBarInset
     @Environment(\.openClawChatInteractionsDisabled) private var interactionsDisabled
@@ -188,8 +189,13 @@ public struct OpenClawChatView: View {
     public var body: some View {
         ZStack {
             if self.drawsBackground, self.style == .standard {
-                OpenClawChatTheme.background
-                    .ignoresSafeArea()
+                if let chatWallpaper = self.chatWallpaper {
+                    ChatWallpaperBackgroundView(wallpaper: chatWallpaper)
+                        .ignoresSafeArea()
+                } else {
+                    OpenClawChatTheme.background
+                        .ignoresSafeArea()
+                }
             }
 
             // PR links in the transcript and composer follow Settings › Coding; the chat's other sheets don't.
