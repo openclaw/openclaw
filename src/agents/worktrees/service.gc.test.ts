@@ -1616,7 +1616,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.readdir(parent)).toEqual([]);
   });
 
-  const layouts = ["ancestor", "nested", "symlink"];
+  const layouts = ["ancestor", "nested", "symlink", "relocated"];
   if (process.platform !== "win32") {
     layouts.push("unavailable", "unavailable slash-suffixed", "file above configured");
   }
@@ -1682,6 +1682,9 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.writeFile(file, "");
       worktreeRoot = path.join(file, "new");
     }
+    if (layout === "relocated") {
+      worktreeRoot = path.join(root, "new");
+    }
     const restarted = new ManagedWorktreeService({ env, getConfig });
     if (layout === "symlink") {
       const offline = await restarted.gc();
@@ -1716,9 +1719,16 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     try {
       const result = await restarted.gc(
-        brokenParent || withSeparator ? { retryDeferred: true } : undefined,
+        brokenParent || withSeparator || layout === "relocated"
+          ? { retryDeferred: true }
+          : undefined,
       );
       expect(result.orphansDeleted).toBe(1);
+      if (layout === "relocated") {
+        expect(result.snapshotsPruned).toBe(0);
+        expect(getRegistryWorktree(env, record.id)?.snapshotRef).toBeTruthy();
+        expect(result.retiredCheckoutPaths).toEqual([unrelated]);
+      }
       if (withSeparator) {
         expect(result.failedCount).toBe(1);
       }

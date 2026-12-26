@@ -138,6 +138,7 @@ export async function collectRetiredWorktreeArtifacts({
   const context = captureWorktreeRunEndContext(env);
   let orphansDeleted = 0;
   let snapshotsPruned = 0;
+  const inspectionPaths = new Set<string>();
   const pending = await readPendingWorktrees(context.environment);
   const expired = records.filter(
     (record) => record.removedAt !== undefined && record.removedAt < expiresBefore,
@@ -269,7 +270,7 @@ export async function collectRetiredWorktreeArtifacts({
             "retained-creation",
           );
         }
-        const inspectionPaths = new Set<string>();
+        const recoveredOnFormerStorage = new Set<string>();
         if (hasOrphanCandidates && (!reserveForSnapshots || expired.length === 0)) {
           try {
             const pendingRecords = slots.map(({ record }) => record);
@@ -284,6 +285,7 @@ export async function collectRetiredWorktreeArtifacts({
                 defaultRoot,
                 customRoot,
                 inspectionPaths,
+                recoveredOnFormerStorage,
                 listed: [...defaultParents, ...customParents],
                 complete: !errors.size,
                 reportOnly,
@@ -327,11 +329,6 @@ export async function collectRetiredWorktreeArtifacts({
           }
         }
         const recoveryPaths = new Set(progress.result.retiredCheckoutPaths);
-        for (const directory of inspectionPaths) {
-          if (!recoveryPaths.has(directory)) {
-            progress.result.retiredCheckoutPaths.push(directory);
-          }
-        }
         const remaining = new Map<string, Map<string, string[]>>();
         const delayFailures = automatic && admitOrphanRemoval && !retryDeferred;
         const nextSnapshotId = admitOrphanRemoval && orphanCleanup.nextSnapshotId;
@@ -453,6 +450,11 @@ export async function collectRetiredWorktreeArtifacts({
               }
             } else if (outcome) {
               snapshotsPruned += 1;
+              if (recoveredOnFormerStorage.has(record.id)) {
+                for (const sibling of remaining.get(parent)?.get(record.id) ?? []) {
+                  inspectionPaths.delete(sibling);
+                }
+              }
             }
           } catch (error) {
             const outcome = progress.error("snapshots", error, record.id);
@@ -480,6 +482,12 @@ export async function collectRetiredWorktreeArtifacts({
       log.warn(`worktree cleanup deferred: ${String(error)}`);
     }
   }
+  for (const directory of progress.result.retiredCheckoutPaths) {
+    inspectionPaths.delete(directory);
+  }
+  for (const directory of inspectionPaths) {
+    progress.result.retiredCheckoutPaths.push(directory);
+  }
   return { orphansDeleted, snapshotsPruned };
 }
 
@@ -490,6 +498,7 @@ async function reconcileOrphans(
     defaultRoot,
     customRoot,
     inspectionPaths,
+    recoveredOnFormerStorage,
     listed,
     complete,
     reportOnly: unresolvedRoot,
@@ -498,6 +507,7 @@ async function reconcileOrphans(
     defaultRoot?: string;
     customRoot?: string;
     inspectionPaths: Set<string>;
+    recoveredOnFormerStorage: Set<string>;
     listed: readonly string[];
     complete: boolean;
     reportOnly: boolean;
@@ -537,7 +547,6 @@ async function reconcileOrphans(
     string,
     { directory: string; reason: string; recordedId?: string } | undefined
   >();
-  const recovered = new Set<string>();
   const candidates = new Set<string>();
   type Candidate = { path: string; customParent?: string; inventoryKey?: string };
   const retiredCheckouts: Candidate[] = [];
@@ -889,7 +898,7 @@ async function reconcileOrphans(
         deleted += 1;
         if (alreadyRetired) {
           if (retirement && custom && path.dirname(fingerprintPath) !== customRoot) {
-            recovered.add(retirement.id);
+            recoveredOnFormerStorage.add(retirement.id);
           }
           batchDeleted += 1;
           forget();
@@ -957,9 +966,7 @@ async function reconcileOrphans(
     report();
     for (const preserved of remaining.values()) {
       if (preserved) {
-        if (!preserved.recordedId || !recovered.has(preserved.recordedId)) {
-          inspectionPaths.add(preserved.directory);
-        }
+        inspectionPaths.add(preserved.directory);
         progress.record("orphans", "deferred", preserved.reason, preserved.directory);
       }
     }
