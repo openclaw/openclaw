@@ -39,7 +39,6 @@ import {
   type ReplyToolAuthorityPreparation,
 } from "./session-controller.contracts.js";
 import { resolveReplyBackendMessageInjectionRejection } from "./session-controller.message-injection-backend.js";
-import type { ChatWindowSteeringOptions } from "./session-controller.message-injection-failure.js";
 import { resolveReplyMessageInjectionFailure } from "./session-controller.message-injection-failure.js";
 import {
   getSessionControllerOperation,
@@ -336,7 +335,7 @@ function resolveReplyMessageInjectionRejection(params: {
 export function beginReplyMessageInjectionTarget(
   target: ReplyMessageInjectionTarget,
   text: string,
-  options?: ReplyMessageInjectionOptions & ChatWindowSteeringOptions,
+  options?: ReplyMessageInjectionOptions,
 ): Promise<ReplyMessageInjectionAttempt> {
   return enqueueMessageInjection(target[replyMessageInjectionTargetOwner].backendIdentity, () =>
     beginPreparedReplyMessageInjectionTarget(target, text, options),
@@ -346,7 +345,7 @@ export function beginReplyMessageInjectionTarget(
 async function beginPreparedReplyMessageInjectionTarget(
   target: ReplyMessageInjectionTarget,
   text: string,
-  options?: ReplyMessageInjectionOptions & ChatWindowSteeringOptions,
+  options?: ReplyMessageInjectionOptions,
 ): Promise<ReplyMessageInjectionAttempt> {
   const owner = target[replyMessageInjectionTargetOwner];
   const assertSourceCurrent =

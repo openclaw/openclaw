@@ -31,7 +31,6 @@ import {
   waitForReplyOperationOwnerSettlement,
   getSessionControllerOperation as getOperation,
 } from "../../sessions/session-controller.js";
-import type { ChatWindowSteeringOptions } from "../../sessions/session-controller.message-injection-failure.js";
 import { captureCurrentReplyMessageInjectionTarget as captureInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { ownerContext } from "../../sessions/session-controller.owner-context.js";
 import * as controllerQueries from "../../sessions/session-controller.queries.js";
@@ -901,7 +900,7 @@ it("keeps messages from outside the chat window out of a reply offering reminder
     { sessionKey: "agent:main:offers-off" },
   );
   const inbound = { isInboundUserMessage: true, toolAuthorityFingerprint: "owner" };
-  const fromChatWindow: ReplyMessageInjectionOptions & ChatWindowSteeringOptions = {
+  const fromChatWindow: ReplyMessageInjectionOptions = {
     ...inbound,
     fromChatWindow: true,
   };

@@ -26,8 +26,6 @@ import type {
   ReplyMessageInjectionOutcome,
 } from "./session-controller.contracts.js";
 
-export type ChatWindowSteeringOptions = { fromChatWindow?: true };
-
 export function resolveReplyBackendQueueMessageMismatch(
   backend: Pick<
     ReplyBackendHandle,
