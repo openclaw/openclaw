@@ -262,7 +262,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       await bounded<unknown>(blocking.catch(() => undefined));
     }
 
-    const interrupted = entry.repair && (entry.handles.size || waiter.deadline !== undefined);
+    const interrupted = entry.repair && (opening || waiter.deadline !== undefined);
     entry.pending.add(waiter);
     try {
       if (needsAdmission) {
@@ -322,9 +322,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     } finally {
       entry.pending.delete(waiter);
       const cleanup = entry.cleanupRequired;
+      const cleanupByCaller = entry.handles.size && cleanup?.opening?.cleanupByCaller;
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
         await this.#cleanup(entry, waiter.retainFailedCleanup, Boolean(opening));
-      } else if (cleanup && !cleanup.opening?.cleanupByCaller && !entry.pending.size) {
+      } else if (cleanup && !cleanupByCaller && !entry.pending.size) {
         void this.#cleanup(entry, cleanup.retainFailedCleanup).catch(() => undefined);
       } else if (
         entry.admission === "pending" &&
@@ -718,6 +719,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     if (
       early?.request &&
       signal === early.signal &&
+      !opening &&
       !initialHistory &&
       owner?.includeApprovals &&
       entry.mode === subscription?.mode &&
@@ -765,8 +767,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         }
       }
     };
-    const bounded =
-      opening && Number.isFinite(timeoutMs) && (initialHistory || includeLiveToolOutput);
+    const bounded = opening && Number.isFinite(timeoutMs);
     if (owner && bounded && initialHistory) {
       owner.shareUntil = performance.now() + timeoutMs;
     }
