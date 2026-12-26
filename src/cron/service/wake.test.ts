@@ -222,10 +222,23 @@ describe("wake (cron timer)", () => {
     const { state, deferSessionEvent } = createState([job]);
     state.deps.nowMs = () => nextRunAtMs - 60_000;
     const formatter: { readonly format: unknown } = Intl.DateTimeFormat.prototype;
-    using formats = vi.spyOn(formatter, "format", "get");
+    const getFormat = Object.getOwnPropertyDescriptor(formatter, "format")?.get;
+    if (!getFormat) {
+      throw new Error("Expected the Intl.DateTimeFormat format getter");
+    }
+    let calls = 0;
+    using getter = vi.spyOn(formatter, "format", "get");
+    getter.mockImplementation(function (this: Intl.DateTimeFormat) {
+      const format: Intl.DateTimeFormat["format"] = getFormat.call(this);
+      return (value?: Date | number) => {
+        calls++;
+        return format(value);
+      };
+    });
     expect(await wake(state, webhook)).toEqual({ ok: true });
     expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(Date.parse("2026-12-15T14:00:17Z"));
-    expect(formats.mock.calls.length).toBeLessThan(20);
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThan(20);
   });
 
   it("rejects a settled interval phase outside active hours despite its old anchor", async () => {
