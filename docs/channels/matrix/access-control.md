@@ -67,6 +67,8 @@ The official Matrix plugin supports message-tool reads of messages, reactions, p
 }
 ```
 
+Write `dm.allowFrom` as a list, even for one person. If it is text with one valid Matrix user ID, `openclaw doctor --fix` turns it into a list. It does the same for `"*"` when `dm.policy` is `"open"`. Doctor leaves any other text unchanged and names the setting so you can correct it.
+
 To silence DMs entirely while keeping rooms working, set `dm.enabled: false`:
 
 ```json5
