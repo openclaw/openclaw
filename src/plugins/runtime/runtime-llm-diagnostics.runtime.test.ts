@@ -1,11 +1,16 @@
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
+import { assignTransportErrorDetails } from "@openclaw/ai/transports";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as modelsConfigState from "../../agents/models-config-state.js";
 import {
   publishModelsJsonCostSource,
   MODELS_JSON_STATE,
 } from "../../agents/models-config-state.js";
+import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { createRuntimeLlmUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -15,6 +20,14 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
+import { flushDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
+import { bindModelLlmRuntime } from "../../llm/model-runtime-binding.js";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
+import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 
 const hoisted = vi.hoisted(() => ({
@@ -22,13 +35,15 @@ const hoisted = vi.hoisted(() => ({
     vi.fn<
       typeof import("../../agents/simple-completion-runtime.js").acquireSimpleCompletionModelForAgent
     >(),
-  completeWithPreparedSimpleCompletionModel: vi.fn(),
+  completeWithHostAttributedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
 }));
 
+// mock-isolation: Control model acquisition and provider completion without initializing the real runtime.
 vi.mock("../../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: hoisted.acquireSimpleCompletionModelForAgent,
-  completeWithPreparedSimpleCompletionModel: hoisted.completeWithPreparedSimpleCompletionModel,
+  completeWithHostAttributedSimpleCompletionModel:
+    hoisted.completeWithHostAttributedSimpleCompletionModel,
   resolveSimpleCompletionSelectionForAgent: hoisted.resolveSimpleCompletionSelectionForAgent,
 }));
 
@@ -39,6 +54,8 @@ const cfg = {
     },
   },
 } satisfies OpenClawConfig;
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const preparedModel = {
   async [Symbol.asyncDispose]() {},
@@ -91,11 +108,11 @@ describe("runtime.llm.complete diagnostics", () => {
   beforeEach(() => {
     resetDiagnosticEventsForTest();
     hoisted.acquireSimpleCompletionModelForAgent.mockReset();
-    hoisted.completeWithPreparedSimpleCompletionModel.mockReset();
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockReset();
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReset();
     hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValue(preparedModel);
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReturnValue(preparedModel.selection);
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
       content: [{ type: "text", text: "done" }],
       usage: createRuntimeLlmUsageFixture(),
       stopReason: "stop",
@@ -180,7 +197,7 @@ describe("runtime.llm.complete diagnostics", () => {
       publish(7);
       return preparedModel;
     });
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
       content: [{ type: "text", text: "done" }],
       usage: { input: 1_000, output: 0 },
       stopReason: "stop",
@@ -218,7 +235,7 @@ describe("runtime.llm.complete diagnostics", () => {
       };
       hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValue(prepared);
       hoisted.resolveSimpleCompletionSelectionForAgent.mockReturnValue(prepared.selection);
-      hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
         content: [{ type: "text", text: "done" }],
         stopReason: "stop",
         usage: { input: 1_000, output: 500, cost },
@@ -304,7 +321,7 @@ describe("runtime.llm.complete diagnostics", () => {
       if (needsNoPricing) {
         pricing.mockRejectedValue(new Error("Unavailable usage must not prepare pricing"));
       }
-      hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce({
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce({
         content: [{ type: "text", text: "done" }],
         usage: rawUsage,
         stopReason: "stop",
@@ -343,7 +360,7 @@ describe("runtime.llm.complete diagnostics", () => {
     ["resolved provider error", "error", [{ type: "text", text: "partial" }], "partial"],
     ["thinking-only completion", "stop", [{ type: "thinking", thinking: "hidden" }], ""],
   ] as const)("keeps %s usage silent", async (_name, stopReason, content, expectedText) => {
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce({
       content,
       stopReason,
       usage: { input: 11, output: 7, totalTokens: 18 },
@@ -356,15 +373,185 @@ describe("runtime.llm.complete diagnostics", () => {
 
     await expect(
       llm.complete({ messages: [{ role: "user", content: "Ping" }] }),
-    ).resolves.toMatchObject({ text: expectedText });
+    ).resolves.toMatchObject({ text: expectedText, stopReason });
     usageEvents.stop();
 
     expect(usageEvents.events).toEqual([]);
   });
 
+  it.each([false, true])(
+    "correlates the real transport warning with completion logs with timeline enabled=%s",
+    async (timeline) => {
+      const { completeWithHostAttributedSimpleCompletionModel } =
+        await import("../../agents/simple-completion-execution.js");
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockImplementationOnce(
+        completeWithHostAttributedSimpleCompletionModel,
+      );
+      const model = preparedModel.model;
+      hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValueOnce({
+        ...preparedModel,
+        model: bindModelLlmRuntime(
+          model,
+          {
+            ...defaultLlmRuntime,
+            completeSimple: async (current) => {
+              const output = makeAssistantMessageFixture({
+                api: current.api,
+                provider: current.provider,
+                model: current.id,
+                content: [],
+              });
+              assignTransportErrorDetails(
+                output,
+                Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+              );
+              return output;
+            },
+          },
+          model,
+        ),
+      });
+
+      const sessionKey = "agent:main:transport-session";
+      const llm = createRuntimeLlm({
+        getConfig: () => cfg,
+        authority: {
+          caller: { kind: "host", id: "runtime-test" },
+          allowComplete: true,
+          sessionKey,
+        },
+      });
+      const dir = tempDirs.make("runtime-llm-transport-");
+      const logFile = path.join(dir, "openclaw.log");
+      setLoggerOverride({ level: "info", consoleLevel: "silent", file: logFile });
+      try {
+        await withEnvAsync(
+          {
+            OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+            OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline
+              ? path.join(dir, "timeline.jsonl")
+              : undefined,
+          },
+          async () => {
+            await expect(
+              llm.complete({ messages: [{ role: "user", content: "Ping" }] }),
+            ).resolves.toMatchObject({ stopReason: "error", audit: { sessionKey } });
+          },
+        );
+      } finally {
+        flushDiagnosticsTimeline();
+        await flushLogger();
+        setLoggerOverride(null);
+      }
+      const logs: Array<{ message?: string; "1"?: unknown }> = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const terminal = logs
+        .filter(({ message }) => message === "plugin llm completion")
+        .map((record) => record["1"]);
+      expect(terminal).toEqual([
+        expect.objectContaining({ sessionKey, runId: expect.any(String), stopReason: "error" }),
+      ]);
+      const runId = expect.stringMatching(
+        /^Model request failed sessionKey="agent:main:transport-session" runId="([^"]+)" requestId="\1:1" requestNumber=1$/u,
+      );
+      const warnings = logs.filter(({ message }) => message?.startsWith("Model request failed"));
+      expect(warnings).toEqual([expect.objectContaining({ message: runId })]);
+      const warningRunId = warnings[0]?.message?.match(/runId="([^"]+)"/u)?.[1];
+      expect(terminal[0]).toMatchObject({ runId: warningRunId });
+    },
+  );
+
+  it.each([false, true])(
+    "inherits transport priority while isolating completion identity with timeline enabled=%s",
+    async (timeline) => {
+      const { completeWithHostAttributedSimpleCompletionModel } =
+        await import("../../agents/simple-completion-execution.js");
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockImplementation(
+        completeWithHostAttributedSimpleCompletionModel,
+      );
+      const contexts: ReturnType<typeof getModelTransportContext>[] = [];
+      const model = preparedModel.model;
+      hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValue({
+        ...preparedModel,
+        model: bindModelLlmRuntime(
+          model,
+          {
+            ...defaultLlmRuntime,
+            completeSimple: async (current) => {
+              contexts.push(getModelTransportContext());
+              return makeAssistantMessageFixture({
+                api: current.api,
+                provider: current.provider,
+                model: current.id,
+                content: [{ type: "text", text: "done" }],
+                stopReason: "stop",
+              });
+            },
+          },
+          model,
+        ),
+      });
+      const outerContext = {
+        sessionKey: "foreground-session",
+        runId: "foreground-run",
+        requestId: "foreground-call",
+        priority: "interactive" as const,
+        maxRetryDelayMs: 1_000,
+        timeoutMs: 2_500,
+        onRateLimitWait: vi.fn(),
+      };
+      const sessionKey = "agent:main:transport-session";
+      const llm = createRuntimeLlm({
+        getConfig: () => cfg,
+        authority: { allowComplete: true, sessionKey },
+      });
+      const file = path.join(tempDirs.make("runtime-llm-priority-"), "timeline.jsonl");
+      const complete = () => llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+      try {
+        await withEnvAsync(
+          {
+            OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+            OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline ? file : undefined,
+          },
+          async () => {
+            await withModelTransportContext(outerContext, async () => {
+              await expect(complete()).resolves.toMatchObject({ text: "done", stopReason: "stop" });
+              expect(getModelTransportContext()).toBe(outerContext);
+            });
+            expect(getModelTransportContext()).toBeUndefined();
+            await expect(complete()).resolves.toMatchObject({ text: "done", stopReason: "stop" });
+            expect(getModelTransportContext()).toBeUndefined();
+          },
+        );
+      } finally {
+        flushDiagnosticsTimeline();
+      }
+
+      expect(contexts).toHaveLength(2);
+      for (const context of contexts) {
+        expect(context).toMatchObject({
+          sessionKey,
+          runId: expect.any(String),
+          requestId: `${context?.runId}:1`,
+        });
+        expect(context?.runId).not.toBe(outerContext.runId);
+        expect(context?.requestId).not.toBe(outerContext.requestId);
+        expect(context?.onRateLimitWait).toBeUndefined();
+      }
+      expect(contexts[0]?.priority).toBe("interactive");
+      expect(contexts[1]?.priority).toBeUndefined();
+      expect(contexts[0]).toMatchObject({ maxRetryDelayMs: 1_000, timeoutMs: 2_500 });
+      expect(contexts[1]?.maxRetryDelayMs).toBeUndefined();
+      expect(contexts[1]?.timeoutMs).toBeUndefined();
+      expect(outerContext.onRateLimitWait).not.toHaveBeenCalled();
+    },
+  );
+
   it("emits no usage when the provider fails", async () => {
     const usageEvents = captureUsageEvents();
-    hoisted.completeWithPreparedSimpleCompletionModel.mockRejectedValueOnce(
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockRejectedValueOnce(
       new Error("provider failed"),
     );
     const llm = createRuntimeLlm({

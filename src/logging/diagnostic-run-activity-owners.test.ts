@@ -2,6 +2,7 @@ import { emitTrustedDiagnosticEvent as emitPluginTrustedDiagnosticEvent } from "
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   emitDiagnosticEvent,
+  emitTrustedDiagnosticEvent,
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   waitForDiagnosticEventsDrained,
@@ -16,6 +17,7 @@ import {
   closeDiagnosticEmbeddedRunOwner,
   createDiagnosticEmbeddedRunOwner,
   getDiagnosticSessionActivitySnapshot,
+  markDiagnosticEmbeddedRunEnded,
   markDiagnosticEmbeddedRunStarted,
   markDiagnosticRunProgress,
   resetDiagnosticRunActivityForTest,
@@ -26,6 +28,83 @@ afterEach(() => {
   vi.useRealTimers();
   resetDiagnosticRunActivityForTest();
   resetDiagnosticEventsForTest();
+});
+
+describe("auxiliary model call run indexes", () => {
+  const ref = { sessionKey: "agent:main:auxiliary" };
+  const foreground = { ...ref, sessionId: "foreground-session", runId: "foreground-run" };
+
+  async function startCall(runId: string) {
+    const call = { ...ref, runId, callId: `call-${runId}`, provider: "mock", model: "auxiliary" };
+    emitTrustedDiagnosticEvent({ type: "model.call.started", ...call });
+    await waitForDiagnosticEventsDrained();
+    return call;
+  }
+
+  async function endCall(call: Awaited<ReturnType<typeof startCall>>, error = false) {
+    emitTrustedDiagnosticEvent(
+      error
+        ? { type: "model.call.error", ...call, durationMs: 1, errorCategory: "test" }
+        : { type: "model.call.completed", ...call, durationMs: 1 },
+    );
+    await waitForDiagnosticEventsDrained();
+  }
+
+  it.each([false, true])(
+    "keeps auxiliary run indexes bounded (foreground owner: %s)",
+    async (owned) => {
+      startDiagnosticRunActivityTracking();
+      const owner = owned ? createDiagnosticEmbeddedRunOwner(foreground) : undefined;
+      if (owner) {
+        markDiagnosticEmbeddedRunStarted({ ...foreground, owner });
+      }
+      for (let index = 0; index < 16; index++) {
+        const runId = `auxiliary-${index}`;
+        const call = await startCall(runId);
+        expect([...activityByRunId.keys()]).toEqual([owned ? foreground.runId : runId]);
+        expect(getDiagnosticSessionActivitySnapshot(ref).activeWorkKind).toBe(
+          owned ? "embedded_run" : "model_call",
+        );
+        await endCall(call, index % 2 === 1);
+        expect([...activityByRunId.keys()]).toEqual(owned ? [foreground.runId] : []);
+        expect(getDiagnosticSessionActivitySnapshot(ref).activeWorkKind).toBe(
+          owned ? "embedded_run" : undefined,
+        );
+      }
+      if (owner) {
+        closeDiagnosticEmbeddedRunOwner(owner);
+      }
+      expect(activityByRunId.size).toBe(0);
+      expect(getDiagnosticSessionActivitySnapshot(ref).activeWorkKind).toBeUndefined();
+    },
+  );
+
+  it("releases an earlier auxiliary call that ends during a foreground owner", async () => {
+    startDiagnosticRunActivityTracking();
+    const call = await startCall("earlier-auxiliary");
+    const owner = createDiagnosticEmbeddedRunOwner(foreground);
+    markDiagnosticEmbeddedRunStarted({ ...foreground, owner });
+    expect([...activityByRunId.keys()]).toEqual([call.runId, foreground.runId]);
+
+    await endCall(call);
+    expect([...activityByRunId.keys()]).toEqual([foreground.runId]);
+    expect(getDiagnosticSessionActivitySnapshot(ref).activeWorkKind).toBe("embedded_run");
+    closeDiagnosticEmbeddedRunOwner(owner);
+    expect(activityByRunId.size).toBe(0);
+  });
+
+  it("preserves a legacy embedded run index when model calls settle", async () => {
+    startDiagnosticRunActivityTracking();
+    markDiagnosticEmbeddedRunStarted(foreground);
+    await endCall(await startCall(foreground.runId));
+    expect([...activityByRunId.keys()]).toEqual([foreground.runId]);
+
+    await endCall(await startCall("legacy-auxiliary"), true);
+    expect([...activityByRunId.keys()]).toEqual([foreground.runId]);
+    expect(getDiagnosticSessionActivitySnapshot(ref).activeWorkKind).toBe("embedded_run");
+    markDiagnosticEmbeddedRunEnded(foreground);
+    expect(activityByRunId.size).toBe(0);
+  });
 });
 
 describe("core model owner generations", () => {

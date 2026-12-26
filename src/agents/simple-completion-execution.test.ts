@@ -5,14 +5,31 @@ import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { onAgentEvent } from "../infra/agent-events.js";
 import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-listener-presence.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  onInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+} from "../infra/diagnostic-events.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
 import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
-import type { Model } from "../llm/types.js";
+import type { Model, SimpleStreamOptions } from "../llm/types.js";
+import { activityByRunId } from "../logging/diagnostic-run-activity-state.js";
+import {
+  closeDiagnosticEmbeddedRunOwner,
+  createDiagnosticEmbeddedRunOwner,
+  getDiagnosticSessionActivitySnapshot,
+  markDiagnosticEmbeddedRunStarted,
+  resetDiagnosticRunActivityForTest,
+  startDiagnosticRunActivityTracking,
+} from "../logging/diagnostic-run-activity.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { completionContext, completionModel } from "./simple-completion.test-support.js";
@@ -31,7 +48,10 @@ vi.mock("@openclaw/ai/transports", async (importOriginal) => ({
   prepareModelForSimpleCompletion: mocks.prepareModel,
 }));
 
-import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
+import {
+  completeWithHostAttributedSimpleCompletionModel,
+  completeWithPreparedSimpleCompletionModel,
+} from "./simple-completion-execution.js";
 
 type CompletionParams = Parameters<typeof completeWithPreparedSimpleCompletionModel>[0];
 type Options = NonNullable<CompletionParams["options"]>;
@@ -98,15 +118,13 @@ it.each(["success", "returned-error", "thrown"])(
         runId: expect.any(String),
         requestId: expect.any(String),
         priority: "background",
-        onRateLimitWait: expect.any(Function),
       });
       expect(observed?.runId).not.toBe(outerContext.runId);
       expect(observed?.requestId).not.toBe(outerContext.requestId);
       expect(observed?.sessionKey).toBeUndefined();
-      expect(observed?.onRateLimitWait).not.toBe(outerWait);
+      expect(observed?.onRateLimitWait).toBeUndefined();
       await Promise.resolve();
       expect(getModelTransportContext()).toBe(observed);
-      observed?.onRateLimitWait?.(Date.now())?.();
       if (outcome === "thrown") {
         throw new Error("before usage");
       }
@@ -201,6 +219,267 @@ it("preserves the caller's transport context when diagnostics are disabled", asy
     () => withModelTransportContext(outerContext, () => complete({ model: baseModel })),
   );
   expect(completionOptions()[0]).not.toHaveProperty("requestId");
+});
+
+it.each([false, true])(
+  "keeps SDK completion attribution host-owned with timeline enabled=%s",
+  async (timeline) => {
+    const sdk = await import("../plugin-sdk/simple-completion-runtime.js");
+    expect(Object.keys(sdk).toSorted()).toEqual([
+      "completeWithPreparedSimpleCompletionModel",
+      "extractAssistantText",
+      "prepareSimpleCompletionModelForAgent",
+      "runHostPreparedIsolatedCompletion",
+    ]);
+    const file = path.join(tempDirs.make("simple-completion-sdk-context-"), "timeline.jsonl");
+    const outer = {
+      requestId: "outer-call",
+      priority: "interactive" as const,
+      maxRetryDelayMs: 1_000,
+      timeoutMs: 2_500,
+    };
+    const transportContext = {
+      sessionKey: "sdk-session",
+      runId: "sdk-run",
+      requestId: "sdk-call",
+      priority: "background" as const,
+    };
+    const params = { model: baseModel, context, auth, transportContext };
+    const started = vi.fn();
+    const stop = timeline
+      ? onInternalDiagnosticEvent(started, { include: ["model.call.started"] })
+      : undefined;
+    let observed: ReturnType<typeof getModelTransportContext>;
+    mocks.complete.mockImplementationOnce(async () => {
+      observed = getModelTransportContext();
+      if (timeline) {
+        expect(observed).toMatchObject({
+          runId: expect.any(String),
+          requestId: observed?.runId,
+          priority: outer.priority,
+          maxRetryDelayMs: 1_000,
+          timeoutMs: 2_500,
+        });
+        expect(observed?.sessionKey).toBeUndefined();
+        expect(observed?.runId).not.toBe(transportContext.runId);
+        expect(observed?.requestId).not.toBe(transportContext.requestId);
+      } else {
+        expect(observed).toBe(outer);
+      }
+      return makeAssistantMessageFixture();
+    });
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+          OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline ? file : undefined,
+        },
+        () =>
+          withModelTransportContext(outer, async () => {
+            await sdk.completeWithPreparedSimpleCompletionModel(params);
+            expect(getModelTransportContext()).toBe(outer);
+          }),
+      );
+      await waitForDiagnosticEventsDrained();
+    } finally {
+      stop?.();
+      flushDiagnosticsTimeline();
+    }
+    if (timeline) {
+      expect(started).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "model.call.started",
+          runId: observed?.runId,
+          callId: observed?.requestId,
+        }),
+        expect.anything(),
+      );
+      expect(started.mock.calls[0]?.[0]?.sessionKey).toBeUndefined();
+      const contents = readFileSync(file, "utf8");
+      const events = contents
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(events.filter((event) => event.type === "provider.request")).toEqual([
+        expect.objectContaining({ runId: observed?.runId, spanId: observed?.requestId }),
+      ]);
+      for (const identity of [
+        transportContext.sessionKey,
+        transportContext.runId,
+        transportContext.requestId,
+      ]) {
+        expect(contents).not.toContain(identity);
+      }
+    } else {
+      expect(existsSync(file)).toBe(false);
+    }
+  },
+);
+
+it.each([false, true])(
+  "isolates concurrent explicit transport identities with timeline enabled=%s",
+  async (timeline) => {
+    const file = path.join(tempDirs.make("simple-completion-explicit-context-"), "timeline.jsonl");
+    const outerWait = vi.fn();
+    const outer = {
+      sessionKey: "foreground-session",
+      runId: "foreground-run",
+      requestId: "foreground-call",
+      priority: "interactive" as const,
+      maxRetryDelayMs: 1_000,
+      timeoutMs: 2_500,
+      onRateLimitWait: outerWait,
+    };
+    const identities = [
+      { sessionKey: "completion-a", runId: "run-a", requestId: "call-a", priority: "background" },
+      { sessionKey: "completion-b", runId: "run-b", requestId: "call-b", priority: "background" },
+    ] as const;
+    const started = vi.fn();
+    const stop = timeline
+      ? onInternalDiagnosticEvent(started, { include: ["model.call.started"] })
+      : undefined;
+    const runStatus = vi.fn();
+    const stopAgentEvents = onAgentEvent((event) => {
+      if (event.stream === "run_status") {
+        runStatus(event);
+      }
+    });
+    for (const identity of identities) {
+      mocks.complete.mockImplementationOnce(
+        async (_model, _context, options?: SimpleStreamOptions) => {
+          const transport = getModelTransportContext();
+          expect(transport).toMatchObject(identity);
+          expect(transport).toMatchObject({ maxRetryDelayMs: 1_000, timeoutMs: 2_500 });
+          await Promise.resolve();
+          expect(getModelTransportContext()).toBe(transport);
+          transport?.onRateLimitWait?.(Date.now())?.();
+          options?.onProviderWait?.("response");
+          options?.onProviderWait?.(null);
+          expect(transport?.onRateLimitWait).toBeUndefined();
+          expect(options?.onProviderWait).toBeUndefined();
+          return makeAssistantMessageFixture({ stopReason: "stop" });
+        },
+      );
+    }
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+          OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline ? file : undefined,
+        },
+        () =>
+          withModelTransportContext(outer, async () => {
+            await Promise.all(
+              identities.map((transportContext) =>
+                completeWithHostAttributedSimpleCompletionModel(
+                  { model: baseModel, context, auth },
+                  transportContext,
+                ),
+              ),
+            );
+            expect(getModelTransportContext()).toBe(outer);
+          }),
+      );
+      await waitForDiagnosticEventsDrained();
+    } finally {
+      stop?.();
+      stopAgentEvents();
+      flushDiagnosticsTimeline();
+    }
+    expect(outerWait).not.toHaveBeenCalled();
+    expect(runStatus).not.toHaveBeenCalled();
+    if (timeline) {
+      const events = readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const requests = events.filter((event) => event.type === "provider.request");
+      expect(requests).toHaveLength(2);
+      for (const { sessionKey, runId, requestId } of identities) {
+        expect(requests).toContainEqual(expect.objectContaining({ runId, spanId: requestId }));
+        expect(started).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "model.call.started",
+            sessionKey,
+            runId,
+            callId: requestId,
+          }),
+          expect.anything(),
+        );
+      }
+    }
+  },
+);
+
+it("bounds host-attributed auxiliary run indexes while preserving lifecycle telemetry", async () => {
+  const sessionKey = "agent:main:completion";
+  const foreground = { sessionKey, sessionId: "foreground-session", runId: "foreground-run" };
+  const owner = createDiagnosticEmbeddedRunOwner(foreground);
+  const events: DiagnosticEventPayload[] = [];
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  resetDiagnosticRunActivityForTest();
+  setDiagnosticsEnabledForProcess(true);
+  startDiagnosticRunActivityTracking();
+  const stop = onInternalDiagnosticEvent((event) => events.push(event), {
+    include: ["model.call.started", "model.call.completed", "model.call.error", "run.completed"],
+  });
+  const assistant = makeAssistantMessageFixture({ stopReason: "stop" });
+  const error = new Error("auxiliary completion failed");
+  try {
+    for (const owned of [false, true]) {
+      if (owned) {
+        markDiagnosticEmbeddedRunStarted({ ...foreground, owner });
+      }
+      for (let index = 0; index < 4; index++) {
+        const runId = `auxiliary-${owned}-${index}`;
+        const requestId = `call-${runId}`;
+        const fails = index % 2 === 1;
+        mocks.complete.mockImplementationOnce(async () => {
+          await waitForDiagnosticEventsDrained();
+          expect([...activityByRunId.keys()]).toEqual([owned ? foreground.runId : runId]);
+          expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBe(
+            owned ? "embedded_run" : "model_call",
+          );
+          if (fails) {
+            throw error;
+          }
+          return assistant;
+        });
+        events.length = 0;
+        const pending = completeWithHostAttributedSimpleCompletionModel(
+          { model: baseModel, context, auth },
+          { sessionKey, runId, requestId, priority: "background" },
+        );
+        if (fails) {
+          await expect(pending).rejects.toBe(error);
+        } else {
+          await expect(pending).resolves.toBe(assistant);
+        }
+        await waitForDiagnosticEventsDrained();
+        expect(events).toMatchObject([
+          { type: "model.call.started", sessionKey, runId, callId: requestId },
+          {
+            type: fails ? "model.call.error" : "model.call.completed",
+            sessionKey,
+            runId,
+            callId: requestId,
+          },
+        ]);
+        expect([...activityByRunId.keys()]).toEqual(owned ? [foreground.runId] : []);
+        expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBe(
+          owned ? "embedded_run" : undefined,
+        );
+      }
+    }
+    closeDiagnosticEmbeddedRunOwner(owner);
+    await waitForDiagnosticEventsDrained();
+    expect(activityByRunId.size).toBe(0);
+    expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBeUndefined();
+  } finally {
+    stop();
+    resetDiagnosticRunActivityForTest();
+    setDiagnosticsEnabledForProcess(diagnosticsEnabled);
+  }
 });
 
 it.each([

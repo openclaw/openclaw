@@ -27,13 +27,17 @@ const completionMocks = vi.hoisted(() => ({
       typeof import("../agents/simple-completion-runtime.js").acquireSimpleCompletionModelForAgent
     >(),
   completeWithPreparedSimpleCompletionModel: vi.fn(),
+  completeWithHostAttributedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
 }));
 
+// mock-isolation: Exercise command runtime binding without real model acquisition or provider initialization.
 vi.mock("../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: completionMocks.acquireSimpleCompletionModelForAgent,
   completeWithPreparedSimpleCompletionModel:
     completionMocks.completeWithPreparedSimpleCompletionModel,
+  completeWithHostAttributedSimpleCompletionModel:
+    completionMocks.completeWithHostAttributedSimpleCompletionModel,
   resolveSimpleCompletionSelectionForAgent:
     completionMocks.resolveSimpleCompletionSelectionForAgent,
 }));
@@ -199,6 +203,11 @@ beforeEach(() => {
   });
   completionMocks.completeWithPreparedSimpleCompletionModel.mockReset();
   completionMocks.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+    content: [{ type: "text", text: "done" }],
+    usage: {},
+  });
+  completionMocks.completeWithHostAttributedSimpleCompletionModel.mockReset();
+  completionMocks.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
     content: [{ type: "text", text: "done" }],
     usage: {},
   });

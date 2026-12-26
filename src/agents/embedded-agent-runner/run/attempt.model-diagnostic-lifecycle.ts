@@ -82,9 +82,12 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   onSucceeded?: (startedAt: number) => void;
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
   suppressPluginHooks?: boolean;
+  suppressRunStatusEvents?: boolean;
   requestTimeoutMs?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
+  maxRetryDelayMs?: number;
+  timeoutMs?: number;
 };
 
 type ModelCallErrorFields = Pick<
@@ -206,15 +209,18 @@ export function createModelLifecycle(params: {
   createObserver: (capturePromptStats: boolean, captureByteStats: boolean) => ModelCallObserver;
 }) {
   const callId = params.ctx.nextCallId();
+  const { suppressRunStatusEvents } = params.ctx;
   const runContext = getAgentRunContext(params.ctx.runId);
   const transportContext: Parameters<typeof withModelTransportContext>[0] = {
     sessionKey: params.ctx.sessionKey,
     runId: params.ctx.runId,
     requestId: callId,
     priority: params.ctx.priority,
-    maxRetryDelayMs: params.options?.maxRetryDelayMs,
-    timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
-    onRateLimitWait: (retryAt: number) => {
+    maxRetryDelayMs: params.options?.maxRetryDelayMs ?? params.ctx.maxRetryDelayMs,
+    timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.timeoutMs),
+  };
+  if (!suppressRunStatusEvents) {
+    transportContext.onRateLimitWait = (retryAt) => {
       const delayMs = Math.max(0, retryAt - Date.now());
       reportStatus({
         phase: "retrying",
@@ -224,8 +230,8 @@ export function createModelLifecycle(params: {
         retryAt,
       });
       return () => reportStatus({ phase: "starting_model" });
-    },
-  };
+    };
+  }
   const trace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace));
   const observer = params.createObserver(
     areDiagnosticsEnabledForProcess() && hasModelCallPromptStatsInterest(),
@@ -354,6 +360,9 @@ export function createModelLifecycle(params: {
   const trackStatusDelivery = captureAsyncWorkTracker();
   const signal = params.options?.signal;
   function reportStatus(data: Record<string, unknown>) {
+    if (suppressRunStatusEvents) {
+      return;
+    }
     const event = { stream: "run_status" as const, data };
     emitAgentEvent({ runId: params.ctx.runId, sessionKey: params.ctx.sessionKey, ...event });
     if (params.ctx.onAgentEvent) {
@@ -387,9 +396,11 @@ export function createModelLifecycle(params: {
     reportStatus(reason ? { phase: "waiting_for_model", reason } : { phase: "starting_model" });
     params.options?.onProviderWait?.(reason);
   };
-  const clearWait = () => reportWait(null);
-  propagatedOptions.onProviderWait = reportWait;
-  signal?.addEventListener("abort", clearWait, { once: true });
+  const clearWait = suppressRunStatusEvents ? undefined : () => reportWait(null);
+  if (clearWait) {
+    propagatedOptions.onProviderWait = reportWait;
+    signal?.addEventListener("abort", clearWait, { once: true });
+  }
   function emitModelCallEnded(failure: { error: unknown } | undefined): void {
     const { ownerGeneration, config } = params.ctx;
     if (observer.state.reasoningSuppressed && !params.modelReasoning) {
@@ -408,8 +419,10 @@ export function createModelLifecycle(params: {
     if (observer.state.terminalEventEmitted) {
       return;
     }
-    clearWait();
-    signal?.removeEventListener("abort", clearWait);
+    if (clearWait) {
+      clearWait();
+      signal?.removeEventListener("abort", clearWait);
+    }
     observer.state.terminalEventEmitted = true;
     const terminalAtMs = Date.now();
     const durationMs = terminalAtMs - startedAt;
@@ -499,8 +512,10 @@ export function createModelLifecycle(params: {
     if (!finishedNotified) {
       finishedNotified = true;
       transportContext.onRateLimitWait = undefined;
-      clearWait();
-      signal?.removeEventListener("abort", clearWait);
+      if (clearWait) {
+        clearWait();
+        signal?.removeEventListener("abort", clearWait);
+      }
       params.ctx.onFinished?.(callId);
     }
   };
@@ -520,7 +535,7 @@ export function createModelLifecycle(params: {
     startedAt,
     observeChunk(chunk: unknown) {
       firstEventObserved = true;
-      clearWait();
+      clearWait?.();
       if (
         !reportedToolPreparation &&
         !signal?.aborted &&

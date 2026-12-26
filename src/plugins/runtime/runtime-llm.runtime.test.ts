@@ -11,8 +11,12 @@ import {
 } from "../../agents/prepared-model-runtime.errors.js";
 import * as preparedRuntime from "../../agents/prepared-model-runtime.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
+import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
-import { createRuntimeLlmUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
+import {
+  createRuntimeLlmUsageFixture,
+  createUsageFixture,
+} from "../../agents/test-helpers/usage-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../../config/types.plugins.js";
 import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
@@ -27,7 +31,7 @@ const hoisted = vi.hoisted(() => ({
     vi.fn<
       typeof import("../../agents/simple-completion-runtime.js").acquireSimpleCompletionModelForAgent
     >(),
-  completeWithPreparedSimpleCompletionModel: vi.fn(),
+  completeWithHostAttributedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
   logger: {
     debug: vi.fn(),
@@ -37,9 +41,11 @@ const hoisted = vi.hoisted(() => ({
   },
 }));
 
+// mock-isolation: Keep real model acquisition and provider runtime initialization outside this fixture.
 vi.mock("../../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: hoisted.acquireSimpleCompletionModelForAgent,
-  completeWithPreparedSimpleCompletionModel: hoisted.completeWithPreparedSimpleCompletionModel,
+  completeWithHostAttributedSimpleCompletionModel:
+    hoisted.completeWithHostAttributedSimpleCompletionModel,
   resolveSimpleCompletionSelectionForAgent: hoisted.resolveSimpleCompletionSelectionForAgent,
 }));
 
@@ -150,7 +156,7 @@ function primeCompletionMocks(usage = createRuntimeLlmUsageFixture()) {
       };
     },
   );
-  hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+  hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
     content: [{ type: "text", text: "done" }],
     responseModel: "gpt-5.5-2026-08-01",
     stopReason: "stop",
@@ -161,7 +167,7 @@ function primeCompletionMocks(usage = createRuntimeLlmUsageFixture()) {
 describe("runtime.llm.complete", () => {
   beforeEach(() => {
     hoisted.acquireSimpleCompletionModelForAgent.mockReset();
-    hoisted.completeWithPreparedSimpleCompletionModel.mockReset();
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockReset();
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReset();
     Object.values(hoisted.logger).forEach((method) => method.mockClear());
     primeCompletionMocks();
@@ -193,8 +199,9 @@ describe("runtime.llm.complete", () => {
         }),
       );
 
-      expect(hoisted.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledWith(
+      expect(hoisted.completeWithHostAttributedSimpleCompletionModel).toHaveBeenCalledWith(
         expect.objectContaining({ model: expect.objectContaining({ id: model }) }),
+        { runId: expect.any(String), requestId: expect.stringMatching(/:1$/u) },
       );
     },
   );
@@ -252,7 +259,7 @@ describe("runtime.llm.complete", () => {
         await expect(result).rejects.toMatchObject({ code: "LLM_COMPLETION_NOT_AUTHORIZED" });
         expect(lease).not.toHaveBeenCalled();
       }
-      expect(hoisted.completeWithPreparedSimpleCompletionModel).not.toHaveBeenCalled();
+      expect(hoisted.completeWithHostAttributedSimpleCompletionModel).not.toHaveBeenCalled();
       expect(snapshot).toHaveBeenCalled();
     },
   );
@@ -610,7 +617,7 @@ describe("runtime.llm.complete", () => {
         agentId: "main",
       });
       const completionArg = expectSingleCallFirstArg(
-        hoisted.completeWithPreparedSimpleCompletionModel,
+        hoisted.completeWithHostAttributedSimpleCompletionModel,
         {
           cfg,
         },
@@ -658,6 +665,7 @@ describe("runtime.llm.complete", () => {
       getConfig: () => cfg,
       authority: {
         caller: { kind: "host", id: "ignored-host" },
+        sessionKey: "agent:main:trusted-session",
         allowComplete: true,
       },
     });
@@ -667,14 +675,205 @@ describe("runtime.llm.complete", () => {
         messages: [{ role: "user", content: "Ping" }],
         purpose: "identity-test",
         caller: { kind: "plugin", id: "spoofed-plugin" },
-      } as Parameters<typeof llm.complete>[0] & { caller: unknown }),
+        sessionKey: "spoofed-session",
+      } as Parameters<typeof llm.complete>[0] & { caller: unknown; sessionKey: string }),
     );
 
     expect(result.audit.caller).toEqual({ kind: "plugin", id: "trusted-plugin" });
-    expectSingleLogPayload(logger.info as unknown as MockCalls, "plugin llm completion", {
+    expect(result.audit.sessionKey).toBe("agent:main:trusted-session");
+    const { runId } = expectSingleLogPayload(logger.info, "plugin llm completion", {
       caller: { kind: "plugin", id: "trusted-plugin" },
       purpose: "identity-test",
+      sessionKey: "agent:main:trusted-session",
+      runId: expect.any(String),
+      stopReason: "stop",
     });
+    expect(hoisted.completeWithHostAttributedSimpleCompletionModel).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      {
+        sessionKey: "agent:main:trusted-session",
+        runId,
+        requestId: `${String(runId)}:1`,
+      },
+    );
+    expect(
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mock.calls[0]?.[0],
+    ).not.toHaveProperty("transportContext");
+  });
+
+  it("uses one run ID and distinct request IDs across auth profile failover", async () => {
+    const primary = createPreparedModel();
+    const backup = createPreparedModel();
+    primary.auth.profileId = "openai:primary";
+    backup.auth.profileId = "openai:backup";
+    const prepare = vi.fn().mockResolvedValue(backup);
+    hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValueOnce({
+      ...primary,
+      authProfiles: {
+        store: { version: 1, profiles: {} },
+        profileIds: ["openai:primary", "openai:backup"],
+        prepare,
+      },
+    });
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
+      makeAssistantMessageFixture({
+        content: [],
+        errorMessage: "connection reset",
+        errorCode: "ECONNRESET",
+        diagnostics: [
+          {
+            type: "provider_transport_failure",
+            timestamp: 0,
+            details: { eventsEmitted: false, phase: "before_message_stream_start" },
+          },
+        ],
+      }),
+    );
+    const llm = createRuntimeLlm({
+      getConfig: () => cfg,
+      authority: { allowComplete: true, sessionKey: "agent:main:failover-session" },
+    });
+
+    await expect(
+      llm.complete({ messages: [{ role: "user", content: "Ping" }] }),
+    ).resolves.toMatchObject({ text: "done", stopReason: "stop" });
+
+    expect(prepare).toHaveBeenCalledExactlyOnceWith("openai:backup", expect.any(Function));
+    const { runId } = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "stop",
+    });
+    expect(
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mock.calls.map(
+        ([params, transportContext]) => [params.auth.profileId, transportContext],
+      ),
+    ).toEqual(
+      ["openai:primary", "openai:backup"].map((profileId, index) => [
+        profileId,
+        {
+          sessionKey: "agent:main:failover-session",
+          runId,
+          requestId: `${String(runId)}:${index + 1}`,
+        },
+      ]),
+    );
+  });
+
+  it("logs classified failure details for a resolved provider error without leaking echoed text", async () => {
+    const credential = "sk-proj-fixtureSecret1234567890abcdef";
+    const echoedPrompt = "ECHOED_USER_PROMPT_MARKER";
+    const echoedRaw = "ECHOED_METADATA_RAW_MARKER";
+    const errorMessage = `provider error: Bearer ${credential} ${echoedPrompt} ${echoedRaw}`;
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
+      makeAssistantMessageFixture({
+        content: [{ type: "text", text: "partial response" }],
+        errorCode: "ETIMEDOUT",
+        errorType: "transport_timeout",
+        errorMessage,
+        usage: createUsageFixture(11, 7, 18),
+        diagnostics: [
+          {
+            type: "provider_transport_failure",
+            timestamp: 0,
+            details: {
+              phase: "after_message_stream_start",
+              eventsEmitted: true,
+              payload: "private diagnostic payload",
+            },
+          },
+        ],
+      }),
+    );
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    const result = await llm.complete({ messages: [{ role: "user", content: echoedPrompt }] });
+    expect(result).toStrictEqual({
+      text: "partial response",
+      provider: "openai",
+      model: "gpt-5.5",
+      responseModel: undefined,
+      stopReason: "error",
+      agentId: "main",
+      execution: { mode: "direct-provider", owner: { kind: "provider", id: "openai" } },
+      audit: { caller: { kind: "unknown" } },
+      usage: expect.objectContaining({ inputTokens: 11, outputTokens: 7 }),
+    });
+    expect(hoisted.completeWithHostAttributedSimpleCompletionModel).toHaveBeenCalledOnce();
+    const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "error",
+      failureKind: "timeout",
+      transportFailure: { phase: "after_message_stream_start", eventsEmitted: true },
+      usage: result.usage,
+    });
+    expect(payload).not.toHaveProperty("errorCode");
+    expect(payload).not.toHaveProperty("errorType");
+    expect(payload).not.toHaveProperty("errorMessage");
+    expect(payload).not.toHaveProperty("outcome");
+    const logged = JSON.stringify(payload);
+    for (const privateText of [
+      "ETIMEDOUT",
+      "transport_timeout",
+      credential,
+      echoedPrompt,
+      echoedRaw,
+      "private diagnostic payload",
+      result.text,
+    ]) {
+      expect(logged).not.toContain(privateText);
+    }
+  });
+
+  it.each([
+    ["invalid prompt ECHOED_CODE_TEXT", "bad request ECHOED_TYPE_TEXT"],
+    ["tenant-secret-123", "  tenant-secret-456  "],
+    ["  tenant-secret-123  ", "tenant-secret-456"],
+  ])(
+    "omits provider error code %j and type %j from completion logs",
+    async (errorCode, errorType) => {
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
+        makeAssistantMessageFixture({
+          content: [],
+          errorCode,
+          errorType,
+          errorMessage: "400 invalid input ECHOED_BODY_TEXT",
+        }),
+      );
+      const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+      await expect(
+        llm.complete({ messages: [{ role: "user", content: "ECHOED_BODY_TEXT" }] }),
+      ).resolves.toMatchObject({ stopReason: "error" });
+
+      const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+        runId: expect.any(String),
+        stopReason: "error",
+      });
+      expect(payload).not.toHaveProperty("errorCode");
+      expect(payload).not.toHaveProperty("errorType");
+      expect(payload).not.toHaveProperty("errorMessage");
+      const logged = JSON.stringify(payload);
+      for (const marker of [errorCode.trim(), errorType.trim(), "ECHOED_BODY_TEXT"]) {
+        expect(logged).not.toContain(marker);
+      }
+    },
+  );
+
+  it("omits an unrecognized provider stop reason from completion logs", async () => {
+    const stopReason = "tenant-private-stop-reason";
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce({
+      ...makeAssistantMessageFixture({ content: [] }),
+      stopReason,
+    });
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    await llm.complete({ messages: [{ role: "user", content: "hello" }] });
+
+    const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+    });
+    expect(payload).not.toHaveProperty("stopReason");
+    expect(JSON.stringify(payload)).not.toContain(stopReason);
   });
 
   it("denies plugin model overrides by default", async () => {

@@ -50,14 +50,15 @@ import type {
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn<typeof CompletionRuntime.acquireSimpleCompletionModelForAgent>(),
-  complete: vi.fn<typeof CompletionRuntime.completeWithPreparedSimpleCompletionModel>(),
+  complete: vi.fn<typeof CompletionRuntime.completeWithHostAttributedSimpleCompletionModel>(),
   select: vi.fn<typeof CompletionRuntime.resolveSimpleCompletionSelectionForAgent>(),
   isolated: vi.fn<typeof import("../../agents/isolated-completion.js").runIsolatedCompletion>(),
 }));
 
+// mock-isolation: Exercise operator model policy with controlled model acquisition and provider completion.
 vi.mock("../../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: mocks.acquire,
-  completeWithPreparedSimpleCompletionModel: mocks.complete,
+  completeWithHostAttributedSimpleCompletionModel: mocks.complete,
   resolveSimpleCompletionSelectionForAgent: mocks.select,
 }));
 vi.mock("../../agents/isolated-completion.js", () => ({ runIsolatedCompletion: mocks.isolated }));
@@ -286,6 +287,11 @@ describe("operator model policy on plugin completions", () => {
         expect(result.agentId).toBe(agentId);
         expect(result.audit.sessionKey).toBe(`agent:${agentId}:accepted-work`);
         expect(mocks.acquire).toHaveBeenLastCalledWith(expect.objectContaining({ agentId }));
+        expect(mocks.complete).toHaveBeenLastCalledWith(expect.objectContaining({ agentId }), {
+          sessionKey: `agent:${agentId}:accepted-work`,
+          runId: expect.any(String),
+          requestId: expect.stringMatching(/:1$/u),
+        });
       }
       mocks.acquire.mockClear();
       await expect(
@@ -568,7 +574,7 @@ describe("operator model policy on plugin completions", () => {
       if (!finishCompletion) {
         throw new Error("completion fixture is unavailable");
       }
-      mocks.complete.mockImplementation(async (params) => {
+      mocks.complete.mockImplementation(async (params, transportContext) => {
         const signal = params.options?.signal;
         if (!signal) {
           throw new Error("model execution has no cancellation signal");
@@ -581,7 +587,7 @@ describe("operator model policy on plugin completions", () => {
           started.resolve();
         }
         await (params.model.id === "model-a" ? finishA.promise : finishB.promise);
-        return finishCompletion(params);
+        return finishCompletion(params, transportContext);
       });
       const work = new AsyncWorkScope();
       const llm = completion();
