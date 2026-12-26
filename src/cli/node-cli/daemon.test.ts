@@ -357,10 +357,11 @@ describe("runNodeDaemonInstall", () => {
     ["refuses a missing launcher", "missing", {}],
     ["refuses an unidentified launcher", "bad-manifest", {}],
     ["clears an unidentified launcher", "cleared", {}],
+    ["clears a wrapper named like a runtime", "cleared-node", {}],
   ] as const)("%s from an earlier install", async (_case, kind, opts) => {
     const dir = launcherDirs.make("openclaw-node-launcher-");
-    const launcher = path.join(dir, "openclaw");
-    if (kind !== "wrapper" && kind !== "missing") {
+    const launcher = path.join(dir, kind === "cleared-node" ? "node" : "openclaw");
+    if (kind === "standalone" || kind === "bad-manifest" || kind === "cleared") {
       writeFileSync(
         path.join(dir, "manifest.json"),
         kind !== "standalone"
@@ -378,7 +379,7 @@ describe("runNodeDaemonInstall", () => {
     if (kind === "missing") {
       vi.spyOn(fs, "stat").mockRejectedValueOnce(new Error("ENOENT"));
     }
-    if (kind === "cleared") {
+    if (kind === "cleared" || kind === "cleared-node") {
       vi.stubEnv("OPENCLAW_WRAPPER", "");
     }
     mocks.service.isLoaded.mockResolvedValue(true);

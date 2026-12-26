@@ -114,24 +114,32 @@ function formatNodeStateSelectors(
   ];
 }
 
-async function resolveUnsavedNodeWrapper(
+function classifyNodeRunLauncher(
   programArguments: readonly string[] | undefined,
-): Promise<{ path?: string; refusal?: string }> {
+): { launcher: string; kind: "standalone" | "wrapper" | "unidentified" } | undefined {
   const [launcher, command, action] = programArguments ?? [];
   if (!launcher || command !== "node" || action !== "run" || !path.isAbsolute(launcher)) {
+    return undefined;
+  }
+  try {
+    return { launcher, kind: isStandaloneRuntimeExecutable(launcher) ? "standalone" : "wrapper" };
+  } catch {
+    return { launcher, kind: "unidentified" };
+  }
+}
+
+async function resolveUnsavedNodeWrapper(
+  existing: ReturnType<typeof classifyNodeRunLauncher>,
+): Promise<{ path?: string; refusal?: string }> {
+  if (!existing || existing.kind === "standalone") {
     return {};
   }
-  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value (a single space in PowerShell) to start OpenClaw directly, then run ${formatCliCommand("openclaw node install --force")} again.`;
-  let standalone: boolean;
-  try {
-    standalone = isStandaloneRuntimeExecutable(launcher);
-  } catch {
+  const { launcher } = existing;
+  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value to start OpenClaw directly (on Windows a single space, such as set "OPENCLAW_WRAPPER= " in Command Prompt), then run ${formatCliCommand("openclaw node install --force")} again.`;
+  if (existing.kind === "unidentified") {
     return {
       refusal: `Node service starts through ${launcher}, which could not be identified as a wrapper or an OpenClaw build. ${choose}`,
     };
-  }
-  if (standalone) {
-    return {};
   }
   try {
     return { path: await resolveOpenClawWrapperPath(launcher) };
@@ -187,11 +195,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
+  const existingLauncher = classifyNodeRunLauncher(existingManagedCommand?.programArguments);
   const unsaved: { path?: string; refusal?: string } =
     process.env.OPENCLAW_WRAPPER === undefined &&
     existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
     opts.restoreServiceCli === undefined
-      ? await resolveUnsavedNodeWrapper(existingManagedCommand?.programArguments)
+      ? await resolveUnsavedNodeWrapper(existingLauncher)
       : {};
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
@@ -315,16 +324,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
 
   const recordedRuntime =
-    opts.runtime === undefined && !pinnedRuntimePath && !installEnv.OPENCLAW_WRAPPER?.trim()
-      ? await resolveRecordedDaemonRuntime(
-          existingManagedCommand?.programArguments[0],
-          installEnv,
-        ).catch((error: unknown) => {
-          if (process.env.OPENCLAW_WRAPPER === undefined) {
-            throw error;
-          }
-          return undefined;
-        })
+    opts.runtime === undefined &&
+    !pinnedRuntimePath &&
+    !installEnv.OPENCLAW_WRAPPER?.trim() &&
+    (!existingLauncher || existingLauncher.kind === "standalone")
+      ? await resolveRecordedDaemonRuntime(existingManagedCommand?.programArguments[0], installEnv)
       : undefined;
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
