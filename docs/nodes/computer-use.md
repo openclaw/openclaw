@@ -32,8 +32,8 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 ## Requirements
 
-- A vision-capable agent model.
-- Tool policy that exposes `computer`. The `coding` profile excludes it; see [Authorization](#authorization).
+- An allowed agent model that accepts images and supports tools.
+- Tool policy that permits at least one available `computer` action. Gateway `take_control` requires `desktop.host.enabled`. The `coding` profile excludes it; see [Authorization](#authorization).
 - **Paired Mac:** **Allow Computer Control** enabled (the default), with **Accessibility** and **Screen Recording** granted to OpenClaw. Full control also needs [mouse and keyboard control](/platforms/mac/permissions#separate-computer-control-grants). Development builds without the CUA driver show **driver not bundled**.
 - **Windows/Linux:** the bundled `cua-computer` plugin enabled on Windows x64/ARM64 or glibc-based Linux x64/ARM64, in the intended desktop session. You do not need a separate `cua-driver`, daemon, or MCP server.
 - **Paired node:** connected, advertising both `computer.act` and `screen.snapshot`, with the pairing update approved on the Gateway.

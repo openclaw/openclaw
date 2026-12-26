@@ -51,8 +51,74 @@ async function gatewayAllowsComputer(
   const actions = checked
     ? availableComputerActions(checked.actions, true)
     : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
-  const parameters = createComputerToolSchema(actions);
+  const parameters = createComputerToolSchema(
+    actions,
+    "paired",
+    config.desktop?.host?.enabled === true,
+  );
   return applyGatewayToolPolicy([{ name: "computer", parameters }], config).length > 0;
+}
+
+async function resolveDesktopModel(cfg: OpenClawConfig, agentId: string) {
+  const { resolveDefaultModelForAgent } = await import("../agents/model-selection-config.js");
+  const primary = resolveDefaultModelForAgent({ cfg, agentId });
+  if (!primary) {
+    return { issue: terminalText`No model is configured for ${agentId}.` };
+  }
+  const { resolveAgentWorkspaceDir } = await import("../agents/agent-scope.js");
+  const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+  const { loadManifestModelCatalog } = await import("../agents/model-catalog.js");
+  const { createModelVisibilityPolicy, RUNTIME_MODEL_VISIBILITY_NORMALIZATION } =
+    await import("../agents/model-visibility-policy.js");
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    defaultProvider: primary.provider,
+    defaultModel: primary,
+    catalog: loadManifestModelCatalog({ config: cfg, workspaceDir }),
+    ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+  });
+  const { ToolAuthorizationError } = await import("../agents/tool-input-error.js");
+  let model;
+  try {
+    model = visibility.resolveSelection({ ...primary, routeResolution: "resolved" });
+  } catch (error) {
+    if (!(error instanceof ToolAuthorizationError)) {
+      throw error;
+    }
+  }
+  if (!model) {
+    return {
+      issue: terminalText`The model for ${agentId} is blocked by modelPolicy.allow and no allowed fallback was selected.`,
+    };
+  }
+  const { resolveStaticToolInventoryRuntimeModelContext } =
+    await import("../agents/tools-effective-inventory.js");
+  const { runtimeModel } = resolveStaticToolInventoryRuntimeModelContext({
+    cfg,
+    agentId,
+    workspaceDir,
+    modelProvider: model.provider,
+    modelId: model.model,
+  });
+  const { findModelInCatalog, modelSupportsInput } =
+    await import("../agents/model-catalog-lookup.js");
+  const { supportsModelTools } = await import("../agents/model-tool-support.js");
+  const capabilities =
+    runtimeModel ?? findModelInCatalog(visibility.catalog, model.provider, model.model);
+  const selected = terminalText`${agentId}’s model (${model.provider}/${model.model})`;
+  if (!capabilities || !modelSupportsInput(capabilities, "image")) {
+    return {
+      model,
+      issue: capabilities?.input
+        ? `${selected} does not support image input.`
+        : `OpenClaw could not verify image input for ${selected}.`,
+    };
+  }
+  return {
+    model,
+    issue: !supportsModelTools(capabilities) ? `${selected} does not support tools.` : undefined,
+  };
 }
 
 async function readDesktopTarget(
@@ -257,9 +323,7 @@ export async function setupGatewayDesktop(params: {
   const { isToolAllowedByPolicies } = await import("../agents/tool-policy-match.js");
   const { mergeAlsoAllowPolicy, resolveToolProfilePolicy } =
     await import("../agents/tool-policy.js");
-  const { resolveAgentWorkspaceDir, resolveSessionAgentId } =
-    await import("../agents/agent-scope.js");
-  const { resolveDefaultModelForAgent } = await import("../agents/model-selection-config.js");
+  const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
   const agentId = resolveSessionAgentId({
     config: current,
     agentId: params.agentId ?? (await params.resolveAgentId?.()),
@@ -272,7 +336,7 @@ export async function setupGatewayDesktop(params: {
     sessionScope: current.session?.scope,
   });
   const sandbox = await resolveSandboxRuntimeStatusAsync({ cfg: current, agentId, sessionKey });
-  const model = resolveDefaultModelForAgent({ cfg: current, agentId });
+  const { model, issue: modelIssue } = await resolveDesktopModel(current, agentId);
   const policyDenied =
     "The agent’s tool policy excludes computer. Review the profile, sandbox and tool restrictions before retrying. No permissions changed.";
   const policy = resolveEffectiveToolPolicy({
@@ -299,31 +363,10 @@ export async function setupGatewayDesktop(params: {
     await prompter.note(policyDenied, title);
     return config;
   }
-  let modelIssue: string | undefined;
-  if (model) {
-    const { loadManifestModelCatalog, overlayConfiguredModelCatalog } =
-      await import("../agents/model-catalog.js");
-    const { findModelInCatalog, modelSupportsInput } =
-      await import("../agents/model-catalog-lookup.js");
-    const context = { config: current, workspaceDir: resolveAgentWorkspaceDir(current, agentId) };
-    const catalog = overlayConfiguredModelCatalog({
-      ...context,
-      catalog: loadManifestModelCatalog(context),
-    });
-    const runtimeModel = findModelInCatalog(catalog, model.provider, model.model);
-    if (!modelSupportsInput(runtimeModel, "image")) {
-      const selected = terminalText`${agentId}’s model (${model.provider}/${model.model})`;
-      modelIssue = runtimeModel?.input
-        ? `${selected} does not support image input.`
-        : `OpenClaw could not verify image input for ${selected}.`;
-    }
-  } else {
-    modelIssue = terminalText`No model is configured for ${agentId}.`;
-  }
   if (modelIssue) {
     const configure = await formatUserCliCommand("configure --section model");
     await prompter.note(
-      `${modelIssue} The computer tool needs to see screenshots. Run ${configure} to choose a model that accepts images for this agent, then retry with ${resume}. No desktop settings changed.`,
+      `${modelIssue} The computer tool needs to see screenshots. Run ${configure} to choose a model that accepts images and supports tools for this agent, then retry with ${resume}. No desktop settings changed.`,
       title,
     );
     return config;

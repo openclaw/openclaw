@@ -168,12 +168,14 @@ it.each([
   { actions: ["left_mouse_down"], allowed: true, mouseDown: true },
   { actions: ["hold_key", "get_window_state"], allowed: true },
   { actions: ["wait"], allowed: true },
-  { actions: ["take_control"], allowed: true },
+  { actions: ["take_control"], allowed: true, host: true },
+  { actions: ["take_control", "screenshot"], allowed: true },
 ])(
   "checks the verified provider before saving desktop access: %j",
-  async ({ actions, allowed, mouseDown }) => {
+  async ({ actions, allowed, mouseDown, host }) => {
     const config = {
       ...vision,
+      ...(host ? { desktop: { host: { enabled: true } } } : {}),
       tools: { gatewayPolicy: { allow: ["computer"], actions: { computer: actions } } },
     };
     await fixture(config, async ({ attempt, read, check }) => {
@@ -241,6 +243,87 @@ it("accepts a provider vision default without an explicit primary", async () => 
     expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
   });
 });
+
+it.each([
+  { model: "alpha/vision", allowed: true },
+  { model: "camera", allowed: true },
+  { model: "camera", tools: false, allowed: false },
+  { model: "alpha/vision", allow: "beta/*", allowed: false },
+  { model: "alpha/vision", allow: "missing/*", fallback: "beta/text", allowed: false },
+  { model: "alpha/vision", allow: "beta/*", fallback: "beta/text", allowed: false },
+  { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", allowed: true },
+  { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", tools: false, allowed: false },
+  { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", deny: "alpha", allowed: false },
+  { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", deny: "beta", allowed: true },
+])(
+  "checks the effective desktop model without rewriting selection: %j",
+  async ({ model, allow, fallback, tools, deny, allowed }) => {
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: fallback ? { primary: model, fallbacks: [fallback] } : model,
+          models: { "alpha/vision": { alias: "camera" } },
+        },
+        entries: { main: allow ? { modelPolicy: { allow: [allow] } } : {} },
+      },
+      models: {
+        providers: {
+          alpha: {
+            baseUrl: "https://alpha.example.test/v1",
+            api: "openai-completions",
+            models: [
+              createTestModelDefinition("vision", {
+                input: ["text", "image"],
+                compat: { supportsTools: tools ?? true },
+              }),
+            ],
+          },
+          beta: {
+            baseUrl: "https://beta.example.test/v1",
+            api: "openai-completions",
+            models: [createTestModelDefinition("text")],
+          },
+        },
+      },
+      ...(deny ? { tools: { byProvider: { [deny]: { deny: ["computer"] } } } } : {}),
+    };
+    await fixture(config, async ({ attempt, read, check }) => {
+      check.mockResolvedValue(checked);
+      const prompts = await attempt(["allow"]);
+      expect(check).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(allowed);
+      if (allowed) {
+        expect(await read()).toMatchObject({ ...config, ...active });
+      } else {
+        expect(await read()).toEqual(config);
+        expect(prompts.note).toHaveBeenCalledWith(
+          expect.stringContaining(deny ? "tool policy" : "configure --section model"),
+          expect.any(String),
+        );
+      }
+    });
+  },
+);
+
+it.each([undefined, false, true])(
+  "checks Gateway takeover eligibility before proof: %s",
+  async (enabled) => {
+    const config = {
+      ...vision,
+      ...(enabled === undefined ? {} : { desktop: { host: { enabled } } }),
+      tools: { gatewayPolicy: { allow: ["computer"], actions: { computer: ["take_control"] } } },
+    };
+    await fixture(config, async ({ attempt, check, read }) => {
+      check.mockResolvedValue(checked);
+      await attempt(["allow"]);
+      expect(check).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(enabled === true);
+      if (!enabled) {
+        expect(await read()).toEqual(config);
+      }
+    });
+  },
+);
 
 it("checks image input for the selected agent before testing or approving the desktop", async () => {
   const config: OpenClawConfig = {

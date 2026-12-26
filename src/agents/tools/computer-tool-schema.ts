@@ -58,20 +58,24 @@ const cachedComputerToolSchema = createCachedToolSchema({
   key: (inputs: {
     actions: readonly ComputerUseV2ActionName[];
     targetScope: "paired" | "node" | "session";
-  }) => JSON.stringify([inputs.targetScope, inputs.actions]),
-  build: ({ actions, targetScope }) => buildComputerToolSchema(actions, targetScope),
+    allowTakeControl: boolean;
+  }) => JSON.stringify([inputs.targetScope, inputs.actions, inputs.allowTakeControl]),
+  build: ({ actions, targetScope, allowTakeControl }) =>
+    buildComputerToolSchema(actions, targetScope, allowTakeControl),
 });
 
 export function createComputerToolSchema(
   actions: readonly ComputerUseV2ActionName[],
   targetScope: "paired" | "node" | "session" = "paired",
+  allowTakeControl = true,
 ) {
-  return cachedComputerToolSchema({ actions, targetScope });
+  return cachedComputerToolSchema({ actions, targetScope, allowTakeControl });
 }
 
 function buildComputerToolSchema(
   actions: readonly ComputerUseV2ActionName[],
   targetScope: "paired" | "node" | "session",
+  allowTakeControl: boolean,
 ) {
   const supportsHold = actions.includes("hold_key");
   const accessibilityTarget = actions.includes("get_window_state")
@@ -80,7 +84,9 @@ function buildComputerToolSchema(
       ? "get_accessibility_tree"
       : "Accessibility observations";
   return Type.Object({
-    action: stringEnum(actions.includes("screenshot") ? [...actions, "take_control"] : actions),
+    action: stringEnum(
+      allowTakeControl && actions.includes("screenshot") ? [...actions, "take_control"] : actions,
+    ),
     ...(targetScope !== "session"
       ? {
           ...gatewayCallOptionSchemaProperties(),
