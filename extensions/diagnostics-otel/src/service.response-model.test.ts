@@ -30,7 +30,7 @@ function finishCall(overrides: Partial<ModelEvent> = {}) {
 
 test("separates client timing and retries on request spans without adding metric labels", async () => {
   const { reader } = installTestMeter();
-  await startOtelService({ traces: true, metrics: true });
+  await startOtelService({ traces: true, metrics: true, captureModelServerAddress: true });
   const timestamp = Date.now() - 50;
   emitTrustedDiagnosticEventWithPrivateData(
     {
@@ -64,14 +64,29 @@ test("separates client timing and retries on request spans without adding metric
     "openclaw.model_call.generation_duration_ms": 0,
   });
   expect(buffered?.attributes["openclaw.model_call.time_to_first_token_upper_bound_ms"]).toBe(50);
-  expect(buffered?.attributes).not.toHaveProperty("gen_ai.response.time_to_first_chunk");
-  expect(buffered?.attributes).not.toHaveProperty("openclaw.model_call.generation_duration_ms");
+  expect(buffered?.attributes["openclaw.model_call.time_to_first_token_ms"]).toBeUndefined();
+  expect(buffered?.attributes["openclaw.model_call.generation_duration_ms"]).toBeUndefined();
   for (const metric of await collectTestMetrics(reader)) {
     for (const { attributes } of metric.dataPoints) {
       expect(attributes).not.toHaveProperty("server.address");
     }
   }
 });
+
+test.each([false, true])(
+  "does not export private endpoints without opt-in (captureContent=%s)",
+  async (captureContent) => {
+    await startOtelService({ traces: true, captureContent });
+    emitTrustedDiagnosticEventWithPrivateData(
+      { ...MODEL_CALL_FIXTURE, type: "model.call.completed", durationMs: 5 },
+      { modelServerAddress: "inference.example.test" },
+    );
+    await waitForDiagnosticEventsDrained();
+    const [span] = sdk.exporter.getFinishedSpans();
+    expect(span?.name).toBe("openclaw.model.call");
+    expect(span?.attributes["server.address"]).toBeUndefined();
+  },
+);
 
 test("exports the provider-reported response model on model.call spans only", async () => {
   const { reader } = installTestMeter();

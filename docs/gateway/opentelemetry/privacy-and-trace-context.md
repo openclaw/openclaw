@@ -57,6 +57,8 @@ JS error messages can quote user input. They are exported only with `captureCont
 
 By default, spans, metrics and logs contain **no** prompt text, replies, tool inputs or outputs, log bodies, sender IDs, session IDs or session keys. They contain names, sizes, timings, error categories and hashed request IDs. Talk metrics never contain transcripts, audio or call IDs.
 
+Model server addresses are off by default, even with content capture on. Set `diagnostics.otel.captureModelServerAddress: true` only if trace readers may see private hostnames and IP addresses. This adds the configured model endpoint's hostname or IP to `server.address` on request spans, without credentials, port, path or query. It does not enable content capture or add metric labels.
+
 Set `diagnostics.otel.captureContent: true` only when your collector and its retention policy are approved for prompts, replies and tool data. It then exports:
 
 | Content                                                                      | Where                                                                         |

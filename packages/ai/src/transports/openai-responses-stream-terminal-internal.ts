@@ -223,7 +223,7 @@ export function createResponsesTerminalController(params: {
       if (text.startsWith(previousText)) {
         const delta = text.slice(previousText.length);
         if (delta) {
-          stream.push({ type: "text_delta", contentIndex, delta });
+          stream.push({ type: "text_delta", contentIndex, delta, buffered: true });
         }
       }
     } else {

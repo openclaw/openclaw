@@ -505,6 +505,12 @@ export function createModelLifecycle(params: {
       },
       { config },
     );
+    const otel = config?.diagnostics?.otel;
+    const captureAddress =
+      config?.diagnostics?.enabled !== false &&
+      otel?.enabled === true &&
+      otel.traces !== false &&
+      otel.captureModelServerAddress === true;
     emitCoreModelRequestEndedDiagnosticEvent(
       {
         ...terminal,
@@ -516,7 +522,10 @@ export function createModelLifecycle(params: {
         ...observer.terminalFields(startedAt),
       },
       ownerGeneration,
-      modelContentPrivateData(observer.completedContent(), params.model.baseUrl),
+      modelContentPrivateData(
+        observer.completedContent(),
+        captureAddress ? params.model.baseUrl : undefined,
+      ),
     );
     if (!observer.state.suppressPluginHooks) {
       dispatchModelCallHook(eventBase, {

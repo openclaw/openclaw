@@ -306,7 +306,7 @@ function isNormalizedToolCall(value: unknown): boolean {
   );
 }
 
-function isSemanticModelCallResult(result: unknown): boolean {
+function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | undefined {
   try {
     if (
       !isRecord(result) ||
@@ -315,11 +315,11 @@ function isSemanticModelCallResult(result: unknown): boolean {
       result.stopReason === "aborted" ||
       !Array.isArray(result.content)
     ) {
-      return false;
+      return undefined;
     }
     const hasExecutableToolCall =
       result.stopReason === "toolUse" && result.content.some(isNormalizedToolCall);
-    return (
+    if (
       hasExecutableToolCall ||
       result.content.some(
         (item) =>
@@ -328,9 +328,20 @@ function isSemanticModelCallResult(result: unknown): boolean {
           typeof item.text === "string" &&
           item.text.trim().length > 0,
       )
-    );
+    ) {
+      return "semantic";
+    }
+    return result.content.some(
+      (item) =>
+        isRecord(item) &&
+        item.type === "thinking" &&
+        typeof item.thinking === "string" &&
+        item.thinking.length > 0,
+    )
+      ? "reasoning"
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -374,7 +385,7 @@ export function createModelObserver(params: {
         return;
       }
       const elapsed = Math.max(0, (state.lastProviderActivityAtMs ?? startedAt) - startedAt);
-      if (state.bufferedResponse) {
+      if (state.bufferedResponse || (isRecord(chunk) && chunk.buffered === true)) {
         state.timeToFirstTokenUpperBoundMs = elapsed;
       } else {
         state.timeToFirstTokenMs = elapsed;
@@ -382,13 +393,14 @@ export function createModelObserver(params: {
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
       observeModelResponse(state, startedAt, result, "result", params.captureByteStats);
-      if (!state.semanticProgressEmitted && isSemanticModelCallResult(result)) {
-        if (state.timeToFirstTokenMs === undefined) {
-          state.timeToFirstTokenUpperBoundMs ??= Math.max(
-            0,
-            (state.lastProviderActivityAtMs ?? startedAt) - startedAt,
-          );
-        }
+      const output = modelCallResultOutput(result);
+      if (output && state.timeToFirstTokenMs === undefined) {
+        state.timeToFirstTokenUpperBoundMs ??= Math.max(
+          0,
+          (state.lastProviderActivityAtMs ?? startedAt) - startedAt,
+        );
+      }
+      if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(
           {

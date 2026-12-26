@@ -433,7 +433,7 @@ describe("model diagnostic lifecycle", () => {
             now += 40;
             yield { ...kind, contentIndex: 0, delta: "a", partial };
             now += 30;
-            yield { ...kind, contentIndex: 0, delta: "b", partial };
+            yield { ...kind, contentIndex: 0, delta: "b", partial, buffered: true };
             if (terminal) {
               now += 10;
               yield { type: "done", reason: "stop", message: partial } as const;
@@ -464,32 +464,58 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each([
-    ["https://example.test:8443/private?token=synthetic", "example.test"],
-    ["not a URL", undefined],
-    ["file:///model", undefined],
-  ])("shares only the endpoint hostname privately: %s", async (baseUrl, expected) => {
-    const addresses: Array<string | undefined> = [];
-    const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
-      if (event.type === "model.call.completed") {
-        addresses.push(privateData.modelServerAddress);
-      }
-    });
-    try {
+  it.each(["text_delta", "toolcall_delta"] as const)(
+    "reports only a bound for a synthetic first %s",
+    async (type) => {
       const events = await collect(async () => {
-        const stream = await wrap(() => completedStream())(
-          { ...responsesModel(), baseUrl },
-          { messages: [] },
-        );
-        await stream.result();
+        const response = await wrap(() => {
+          const stream = createAssistantMessageEventStream();
+          const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+          stream.push({ type, contentIndex: 0, delta: "{}", partial, buffered: true });
+          stream.end(partial);
+          return stream;
+        })(responsesModel(), { messages: [] });
+        await drain(response);
+        await response.result();
       });
-      expect(addresses).toEqual([expected]);
-      expect(events[1]).not.toHaveProperty("modelServerAddress");
-      expect(JSON.stringify(events)).not.toContain(baseUrl);
-    } finally {
-      unsubscribe();
-    }
-  });
+      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
+  it.each([
+    ["https://example.test:8443/private?token=synthetic", true, "example.test"],
+    ["https://example.test", undefined, undefined],
+    ["http://192.168.1.2:8080", false, undefined],
+    ["not a URL", true, undefined],
+    ["file:///model", true, undefined],
+  ] as const)(
+    "shares only the endpoint hostname privately: %s (opt-in: %s)",
+    async (baseUrl, captureModelServerAddress, expected) => {
+      const addresses: Array<string | undefined> = [];
+      const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
+        if (event.type === "model.call.completed") {
+          addresses.push(privateData.modelServerAddress);
+        }
+      });
+      try {
+        const events = await collect(async () => {
+          const stream = await wrap(() => completedStream(), {
+            config: {
+              diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress } },
+            },
+          })({ ...responsesModel(), baseUrl }, { messages: [] });
+          await stream.result();
+        });
+        expect(addresses).toEqual([expected]);
+        expect(events[1]).not.toHaveProperty("modelServerAddress");
+        expect(JSON.stringify(events)).not.toContain(baseUrl);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
 
   it("bounds retry observations and retains them on failure without inventing output timing", async () => {
     const events = await collect(async () => {

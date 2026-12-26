@@ -314,6 +314,9 @@ describe("createOllamaStreamFn thinking events", () => {
         toolContext("read"),
       );
       const done = doneEvent(events);
+      expect(events.find((event) => event.type === "toolcall_delta")).toMatchObject({
+        buffered: true,
+      });
       expect(
         events.flatMap((event) => (event.type === "text_delta" ? [event.delta] : [])).join(""),
       ).toBe("Let me read README.md.");
@@ -388,6 +391,9 @@ describe("createOllamaStreamFn thinking events", () => {
       toolContext(name, { type: "object", properties: {} }),
     );
     expectEventTypes(events, "start toolcall_start toolcall_delta toolcall_end done");
+    expect(events.find((event) => event.type === "toolcall_delta")).toMatchObject({
+      buffered: true,
+    });
     expect(doneEvent(events)).toMatchObject({
       reason: "toolUse",
       message: { stopReason: "toolUse", content: [{ type: "toolCall", name, arguments: args }] },

@@ -877,6 +877,7 @@ function createRawOllamaStreamFn(
                 type: "toolcall_delta",
                 contentIndex,
                 delta: partialJson,
+                buffered: true,
                 partial: buildPartial(),
               });
               streamedToolCalls[streamedToolCalls.length - 1] = completedToolCall;

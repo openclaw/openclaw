@@ -84,7 +84,7 @@ it("does not serialize prompts for the default activity and stability listeners"
   expect(stringify.mock.calls.filter(([value]) => value === messages)).toHaveLength(0);
 });
 
-it.each(["success", "returned-error", "throw"] as const)(
+it.each(["success", "reasoning-only", "returned-error", "throw"] as const)(
   "records one %s request lifecycle without duplicate usage",
   async (outcome) => {
     const events: DiagnosticEventPayload[] = [];
@@ -92,6 +92,11 @@ it.each(["success", "returned-error", "throw"] as const)(
     const error = new Error("provider unavailable");
     if (outcome === "throw") {
       completeSimple.mockRejectedValue(error);
+    } else if (outcome === "reasoning-only") {
+      completeSimple.mockResolvedValue({
+        ...assistant,
+        content: [{ type: "thinking", thinking: "analysis" }],
+      });
     } else {
       completeSimple.mockResolvedValue(
         outcome === "success"
@@ -130,14 +135,16 @@ it.each(["success", "returned-error", "throw"] as const)(
         event.type === "model.call.completed" ||
         event.type === "model.call.error",
     );
-    if (outcome === "success") {
+    if (outcome === "success" || outcome === "reasoning-only") {
       expect(calls[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
       expect(calls[1]).not.toHaveProperty("generationDurationMs");
       expect(calls[1]).not.toHaveProperty("timeToFirstTokenMs");
     }
     expect(calls.map((event) => event.type)).toEqual([
       "model.call.started",
-      outcome === "success" ? "model.call.completed" : "model.call.error",
+      outcome === "success" || outcome === "reasoning-only"
+        ? "model.call.completed"
+        : "model.call.error",
     ]);
     expect(calls).toMatchObject([
       { provider: "test", model: "test-model", observationUnit: "request" },

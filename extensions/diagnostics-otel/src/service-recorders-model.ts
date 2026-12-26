@@ -92,7 +92,7 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
       assignPositiveNumberAttr(spanAttrs, key, value);
     }
     if (evt.observationUnit !== "turn") {
-      if (metadata.trusted && modelServerAddress) {
+      if (runtime.captureModelServerAddress && metadata.trusted && modelServerAddress) {
         spanAttrs["server.address"] = modelServerAddress;
       }
       for (const [key, value] of [

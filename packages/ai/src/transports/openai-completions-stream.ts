@@ -339,6 +339,7 @@ export async function processCompletionsStream(
       type: "toolcall_delta",
       contentIndex,
       delta: toolCall.partialJson,
+      buffered: true,
       partial: output,
     });
   };

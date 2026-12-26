@@ -98,6 +98,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "diagnostics.otel.sampleRate": "OpenTelemetry Trace Sample Rate",
   "diagnostics.otel.flushIntervalMs": "OpenTelemetry Flush Interval (ms)",
   "diagnostics.otel.captureContent": "OpenTelemetry Content Capture",
+  "diagnostics.otel.captureModelServerAddress": "OpenTelemetry Model Server Address",
   "diagnostics.otel.controlUi": "OpenTelemetry Control UI Tracing",
   "diagnostics.otel.postgresTraceComment": "PostgreSQL Trace Comments",
   "diagnostics.cacheTrace.enabled": "Cache Trace Enabled",

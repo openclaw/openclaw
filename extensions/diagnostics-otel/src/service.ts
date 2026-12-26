@@ -584,6 +584,7 @@ export function createDiagnosticsOtelService(
         ...diagnosticMetrics,
         ...diagnosticsTrace,
         captureContent,
+        captureModelServerAddress: otel.captureModelServerAddress === true,
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;

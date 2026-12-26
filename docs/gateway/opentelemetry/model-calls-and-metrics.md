@@ -25,8 +25,9 @@ For Codex, each provider response inside the turn also appears as an `openclaw.m
 
 Request spans keep the requested and returned model names in `gen_ai.request.model` and
 `gen_ai.response.model`, and reported token counts in `gen_ai.usage.input_tokens` and
-`gen_ai.usage.output_tokens`. `server.address` is the configured endpoint's hostname,
-without credentials, port, path or query. It is a span attribute, not a metric label.
+`gen_ai.usage.output_tokens`. Set `diagnostics.otel.captureModelServerAddress: true` to
+include the configured hostname or IP in `server.address` on request spans only.
+This is off by default. See [privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture).
 
 For streaming requests, `openclaw.model_call.time_to_first_token_ms` measures from
 the start of the client call to its first nonempty text, reasoning or tool-argument
@@ -41,7 +42,8 @@ TTFT includes any observed backoff, queueing and prefill; it cannot separate tho
 without server timing.
 
 A non-streaming response does not expose its first-token time. Buffered JSON
-responses, replayed context-budget output and result-only providers instead get
+responses, result-only providers and first output replayed from a complete
+response (including tool arguments and recovered text) instead get
 `openclaw.model_call.time_to_first_token_upper_bound_ms`, with no generation-duration
 estimate. When the provider reports processing time, including compatible local
 servers, `openclaw.model_call.provider_processing_ms` and
