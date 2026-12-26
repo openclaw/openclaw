@@ -144,6 +144,7 @@ export async function prepareSessionModelsList({
         catalog: { ...catalog, recording },
         restricted: Boolean(policy),
         current: runtimeOwnership?.modelRef ?? turnTarget,
+        operatorModelPolicy,
       };
     }
     return { catalog, restricted: Boolean(policy) };
@@ -170,30 +171,24 @@ export async function prepareChatComposerMetadata(
       requesterProfileId,
       readScope: scope,
       includeManualSelection: true,
-      params: {
-        agentId,
-        sessionKey,
-        view: "configured",
-        preparedOnly: true,
-        includeDefaultModels: false,
-      },
+      params: { agentId, sessionKey, view: "configured", preparedOnly: true },
     },
     publicationScope: scope,
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, current } = read(cfg);
+    const { catalog, current, operatorModelPolicy } = read(cfg);
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
     const target =
       current ?? resolveSessionConfiguredDefault(cfg, agentId, { allowPluginNormalization: false });
-    const selected = target && findSelectedCatalogEntry({ catalog: models, ...target });
     const fallback =
       !scope.sessionEntry?.modelSelectionLocked && modelSelectionPolicy?.defaultModel;
     const entry =
-      selected ??
-      (fallback && models.find((model) => modelKey(model.provider, model.id) === fallback));
+      target && operatorModelPolicy?.allows(target) !== false
+        ? findSelectedCatalogEntry({ catalog: models, ...target })
+        : fallback && models.find((model) => modelKey(model.provider, model.id) === fallback);
     let row = scope.turnModel?.unsupportedChat ? null : entry;
     if (row) {
       const runtime = resolveSessionCatalogRuntime(
