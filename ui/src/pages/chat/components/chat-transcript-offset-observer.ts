@@ -22,7 +22,7 @@ type TranscriptRevealAnchor = { messageKey: string; rowKey: string; top: number 
 export class TranscriptOffsetState {
   pendingScrollOffset: ChatTranscriptPendingScrollOffset | null = null;
   scrollCommand:
-    | { behavior: ScrollBehavior; target: "end"; offset?: number }
+    | { behavior: ScrollBehavior; target: "end"; source?: "auto" | "manual"; offset?: number }
     | {
         behavior: ScrollBehavior;
         target: "message-offset";
@@ -43,6 +43,8 @@ export class TranscriptOffsetState {
   measuringOffset = false;
   recordProgrammaticScroll: ((before: number, after: number, maintenance: boolean) => void) | null =
     null;
+  followGrowth: ((delta: number) => boolean) | null = null;
+  cancelFollowGrowth: (() => void) | null = null;
 
   get hasPendingCommand(): boolean {
     return this.pendingScrollOffset !== null || this.scrollCommand !== null;
@@ -98,13 +100,32 @@ function hasReachedIssuedEnd(
 export function scrollTranscriptToEnd(
   state: TranscriptOffsetState,
   instance: Virtualizer<HTMLDivElement, HTMLElement>,
-  { source, behavior }: Required<ChatScrollToEndOptions>,
+  { source, behavior: requested }: Required<ChatScrollToEndOptions>,
   cancelScroll: (preserveEnd?: boolean) => void,
   measureSkippedRows: () => void,
   endAnchor: TranscriptEndAnchor,
   prepareEnd: (ready: () => void, isCurrent: () => boolean, native: boolean) => void,
   preparingEnd: boolean,
 ): void {
+  const scrollElement = instance.scrollElement;
+  const maxOffset = maxTranscriptScrollOffset(scrollElement);
+  const manualSmoothStillFar =
+    scrollElement !== null &&
+    maxOffset !== null &&
+    maxOffset - scrollElement.scrollTop > Math.max(250, scrollElement.clientHeight);
+  const preservingManualSmooth =
+    source === "auto" &&
+    state.scrollCommand?.target === "end" &&
+    state.scrollCommand.source === "manual" &&
+    state.scrollCommand.behavior === "smooth" &&
+    manualSmoothStillFar;
+  const behavior = preservingManualSmooth
+    ? "smooth"
+    : source === "auto" &&
+        requested === "smooth" &&
+        scrollElement?.hasAttribute("data-preview-live")
+      ? "instant"
+      : requested;
   if (source === "auto" && preparingEnd && state.scrollCommand?.target === "end") {
     const command = state.scrollCommand;
     if (
@@ -130,6 +151,7 @@ export function scrollTranscriptToEnd(
   const command = (state.scrollCommand = {
     behavior,
     target: "end",
+    source: preservingManualSmooth ? "manual" : source,
     offset: state.scrollCommand?.target === "end" ? state.scrollCommand.offset : undefined,
   });
   const scroll = () => {
@@ -142,7 +164,7 @@ export function scrollTranscriptToEnd(
       endAnchor.capture(element);
     }
   };
-  if (source === "auto" || behavior === "smooth") {
+  if (source === "auto" || requested === "smooth") {
     prepareEnd(scroll, () => state.scrollCommand === command, source === "auto");
   } else {
     scroll();
@@ -208,6 +230,21 @@ type OffsetOwner = {
   onComposerLayout(changed: boolean): void;
 };
 
+function hasOutgoingSwitchPane(parent: Element | null | undefined): boolean {
+  if (!parent) {
+    return false;
+  }
+  for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
+    if (
+      child.classList.contains("chat-pane-cache__pane") &&
+      child.hasAttribute("data-switch-outgoing")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function observeTranscriptOffset(
   owner: OffsetOwner,
   instance: Virtualizer<HTMLDivElement, HTMLElement>,
@@ -215,6 +252,127 @@ export function observeTranscriptOffset(
 ): () => void {
   const element = owner.getScrollElement();
   let nativeOffset = element?.scrollTop ?? 0;
+  const movements = new Map<Animation, { elapsed: number; duration: number }>();
+  let motionFrame: number | undefined;
+  let previousFrame: number | undefined;
+  let previousInterval = 0;
+  const advanceMotion = (time: number) => {
+    const interval = Math.max(0, time - (previousFrame ?? time));
+    const step = Math.min(interval, Math.max(1000 / 60, previousInterval));
+    for (const [move, motion] of movements) {
+      motion.elapsed += Math.min(step, motion.duration / 5);
+      if (Math.round(motion.elapsed) >= motion.duration) {
+        move.cancel();
+        movements.delete(move);
+      } else {
+        move.currentTime = motion.elapsed;
+      }
+    }
+    previousFrame = movements.size ? time : undefined;
+    previousInterval = movements.size ? interval : 0;
+    motionFrame = movements.size ? requestAnimationFrame(advanceMotion) : undefined;
+  };
+  const stopFollowing = () => {
+    if (motionFrame !== undefined) {
+      cancelAnimationFrame(motionFrame);
+      motionFrame = undefined;
+      previousFrame = undefined;
+      previousInterval = 0;
+    }
+    for (const move of movements.keys()) {
+      move.cancel();
+    }
+    movements.clear();
+  };
+  let settledLiveAt = element?.hasAttribute("data-restoring") ? 0 : performance.now();
+  const follow = (delta: number): boolean => {
+    if (!element || !element.hasAttribute("data-preview-live")) {
+      return false;
+    }
+    if (
+      delta <= 0 ||
+      owner.state.nativeInputActive ||
+      owner.state.touchActive ||
+      (owner.state.scrollCommand?.target === "end" &&
+        owner.state.scrollCommand.source === "manual") ||
+      owner.state.scrollCommand?.behavior === "smooth" ||
+      !owner.canFollowEnd() ||
+      delta > Math.max(250, element.clientHeight) ||
+      typeof matchMedia === "undefined" ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return true;
+    }
+    const inner = element.getElementsByClassName("chat-thread-inner")[0];
+    if (!inner || typeof inner.animate !== "function") {
+      return false;
+    }
+    const pane = element.closest<HTMLElement>(".chat-pane-cache__pane");
+    const concealed =
+      element.hasAttribute("data-restoring") ||
+      (inner instanceof HTMLElement && inner.style.visibility === "hidden") ||
+      Boolean(
+        pane &&
+        (!pane.classList.contains("chat-pane-cache__pane--visible") ||
+          pane.hasAttribute("data-switch-incoming") ||
+          (!pane.hasAttribute("data-switch-outgoing") &&
+            hasOutgoingSwitchPane(pane.parentElement))),
+      );
+    if (concealed) {
+      if (element.hasAttribute("data-restoring")) {
+        settledLiveAt = 0;
+      }
+      stopFollowing();
+      return true;
+    }
+    const now = performance.now();
+    if (settledLiveAt === 0) {
+      settledLiveAt = now;
+    }
+    const sending = inner.getElementsByClassName("chat-bubble--enter").length > 0;
+    if (!sending) {
+      const revealedAt = Number(pane?.dataset.switchRevealedAt ?? "0");
+      if (
+        (Number.isFinite(revealedAt) && revealedAt > 0 && now - revealedAt < 400) ||
+        now - settledLiveAt < 400
+      ) {
+        return true;
+      }
+    }
+    let existingOffset = 0;
+    if (movements.size > 0) {
+      const currentTranslate = getComputedStyle(inner).translate;
+      const parts =
+        currentTranslate && currentTranslate !== "none" ? currentTranslate.split(" ") : [];
+      const parsedY = Number.parseFloat(parts[1] ?? "0");
+      if (Number.isFinite(parsedY) && parsedY > 0) {
+        existingOffset = parsedY;
+      }
+      for (const active of movements.keys()) {
+        active.cancel();
+      }
+      movements.clear();
+    }
+    const distance = Math.min(delta + existingOffset, element.clientHeight * 0.75);
+    if (distance < 1) {
+      return true;
+    }
+    const duration = sending
+      ? Math.min(300, Math.max(200, distance * 0.5))
+      : Math.max(220, Math.abs(distance) * 0.76);
+    const move = inner.animate([{ translate: `0 ${distance}px` }, { translate: "0 0" }], {
+      duration,
+      easing: "cubic-bezier(0.35, 0, 0.4, 1)",
+    });
+    move.playbackRate = 0;
+    movements.set(move, { elapsed: 0, duration });
+    const start = inner.ownerDocument.timeline?.currentTime;
+    if (typeof start === "number") {
+      previousFrame ??= start;
+    }
+    motionFrame ??= requestAnimationFrame(advanceMotion);
+    return true;
+  };
   let maintenanceRevision = 0;
   let maintenanceFrame: number | null = null;
   let nativeScrollEvent: Event | undefined;
@@ -228,6 +386,7 @@ export function observeTranscriptOffset(
     }
   };
   const publishInput = (event: Event) => {
+    stopFollowing();
     publish({ type: "input", event, touching: owner.state.touching });
   };
   const publishReaderIntent = (towardEnd?: boolean) => {
@@ -282,6 +441,7 @@ export function observeTranscriptOffset(
   };
   const recordVirtualizerScroll = (before: number, after: number, maintenance: boolean) => {
     if (!maintenance) {
+      follow(after - before);
       owner.state.inputTargetsStart = false;
     }
     if (maintenance && before !== after) {
@@ -296,6 +456,8 @@ export function observeTranscriptOffset(
     }
   };
   owner.state.recordProgrammaticScroll = recordVirtualizerScroll;
+  owner.state.followGrowth = follow;
+  owner.state.cancelFollowGrowth = stopFollowing;
   const stopCorrections = element
     ? subscribeTranscriptScroll(element, (observation) => {
         if (observation.type === "composer-input") {
@@ -594,6 +756,13 @@ export function observeTranscriptOffset(
       owner.state.recordProgrammaticScroll = null;
       owner.state.maintenanceScrollOffset = null;
     }
+    if (owner.state.followGrowth === follow) {
+      owner.state.followGrowth = null;
+    }
+    if (owner.state.cancelFollowGrowth === stopFollowing) {
+      owner.state.cancelFollowGrowth = null;
+    }
+    stopFollowing();
     cleanup?.();
     stopCorrections?.();
     for (const lifetime of contacts.values()) {

@@ -130,6 +130,7 @@ function PreparedMessage(props: {
         expansion?.status === "error" && expansion.revision >= FULL_MESSAGE_RETRY_REVISION_LIMIT;
       assistantMessageDisclosure = {
         expanded: expansion?.status === "loaded",
+        loading: expansion?.status === "loading",
         ...(expansion?.status === "loaded"
           ? { markdown: actionDetails?.markdown, message: expansion.message }
           : {}),

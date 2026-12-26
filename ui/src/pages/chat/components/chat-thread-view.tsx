@@ -81,6 +81,7 @@ import type { ChatTranscript } from "./chat-transcript-controller.ts";
 import { resolveTranscriptAvatarPlacement } from "./chat-transcript-identity.ts";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import type { TranscriptHeader } from "./chat-transcript-session.ts";
+import { observeTurnMotion } from "./chat-turn-motion.ts";
 import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
 import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 import "../../../styles/chat/selection-annotations.css";
@@ -500,7 +501,10 @@ function ChatThreadContent(
             const stopHistory = ["wheel", "touchstart", "touchmove"].map((type) =>
               listen(element, type, historyIntent, { passive: true }),
             );
+            const releaseMotion =
+              typeof matchMedia !== "undefined" ? observeTurnMotion(element) : undefined;
             return () => {
+              releaseMotion?.();
               stopSelectionGesture?.();
               stopHistory.forEach((stop) => stop());
               releaseViewport?.();
@@ -520,6 +524,11 @@ function ChatThreadContent(
           },
         ]}
         role="log"
+        data-preview-live={
+          input.props.runWorking || input.props.runActive || Boolean(input.props.stream)
+            ? ""
+            : undefined
+        }
         data-restoring={input.props.restoring ? "" : undefined}
         aria-label={t("chat.sidePanel.conversation")}
         aria-live="off"

@@ -250,7 +250,10 @@ export class TranscriptReadingPosition {
         const before = element.scrollTop;
         this.scrollTo("end");
         if (streaming) {
-          this.easeGrowth(element.scrollTop - before);
+          const delta = element.scrollTop - before;
+          if (!this.host.offsetState.followGrowth?.(delta)) {
+            this.easeGrowth(delta);
+          }
         }
       }
     }

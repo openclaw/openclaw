@@ -1,8 +1,10 @@
-import { createMemo, For, lazy, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Show } from "solid-js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatReplyTarget, ChatItem } from "../../../lib/chat/chat-types.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
 import "../../../components/tooltip.ts";
 import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
 import type { ChatSubagentWait } from "../chat-subagent-wait.ts";
@@ -31,6 +33,7 @@ export type StreamGroupPart = Extract<
 >;
 
 export type StreamGroupOptions = MessageRenderOptions & {
+  previewPause?: boolean;
   resolveLiveStream?: (
     part: Extract<ChatItem, { kind: "stream" }>,
   ) => Extract<ChatItem, { kind: "stream" }>;
@@ -58,6 +61,14 @@ export function StreamGroupParts(props: {
   options: StreamGroupOptions;
   presentation: "standalone" | "continuation";
 }) {
+  const pause = createPauseIndicator(
+    () => props.parts.at(-1),
+    () => props.options,
+  );
+  const parts = createMemo(() => {
+    const indicator = pause();
+    return indicator ? [...props.parts, indicator] : props.parts;
+  });
   const firstBubbleKey = createMemo(() =>
     props.options.firstBubbleKey !== undefined
       ? props.options.firstBubbleKey
@@ -65,7 +76,7 @@ export function StreamGroupParts(props: {
           ?.key ?? null),
   );
   return (
-    <For each={props.parts} keyed={(part) => `${part.kind}:${part.key}`}>
+    <For each={parts()} keyed={(part) => `${part.kind}:${part.key}`}>
       {(part) => (
         <StreamPartView
           part={part()}
@@ -151,6 +162,90 @@ export function StreamPartView(props: {
   );
 }
 
+export function createPauseIndicator(
+  tail: () => StreamGroupPart | undefined,
+  options: () => StreamGroupOptions,
+  continueWorking: () => boolean = () => true,
+) {
+  const stream = createMemo(() => {
+    if (!options().previewPause) {
+      return undefined;
+    }
+    const part = tail();
+    if (part?.kind !== "stream") {
+      return undefined;
+    }
+    const current = options().resolveLiveStream?.(part) ?? part;
+    return current.isStreaming && current.text ? current : undefined;
+  });
+  const pauseMs = (value: Update) =>
+    value.burst >= 3 || (value.fromWorking && value.burst >= 2) ? 1500 : 500;
+  type Update = {
+    key: string;
+    text: string;
+    at: number;
+    continuing: boolean;
+    fromWorking: boolean;
+    burst: number;
+  };
+  const [paused, setPaused] = createSignal<Update>();
+  const update = createMemo<Update | undefined>((previous) => {
+    const part = stream();
+    if (!part) {
+      return undefined;
+    }
+    if (previous?.key === part.key && previous.text === part.text) {
+      return previous;
+    }
+    const at = performance.now();
+    const burst =
+      previous?.key === part.key && at - previous.at < pauseMs(previous) ? previous.burst + 1 : 1;
+    return {
+      key: part.key,
+      text: part.text,
+      at,
+      burst,
+      fromWorking:
+        previous?.key === part.key
+          ? previous.fromWorking && burst > 1
+          : part.workingStartedAt !== undefined,
+      continuing: part.workingStartedAt !== undefined && burst === 1 && continueWorking(),
+    };
+  });
+  let pendingUpdate: Update | undefined;
+  const pauseTimer = createTimeout(() => {
+    if (pendingUpdate) {
+      setPaused(pendingUpdate);
+    }
+  });
+  createLayoutMeasurement(
+    () => update() ?? null,
+    (value) => {
+      pendingUpdate = value && !value.continuing ? value : undefined;
+      return () => {
+        if (pendingUpdate) {
+          pauseTimer.schedule(pauseMs(pendingUpdate));
+        } else {
+          pauseTimer.cancel();
+        }
+      };
+    },
+    { targets: () => [], measureWithoutTarget: true, changeTiming: "sync" },
+  );
+  return createMemo(() => {
+    const value = update();
+    const part = value && (value.continuing || paused() === value) && stream();
+    return part
+      ? {
+          kind: "reading-indicator" as const,
+          key: part.key,
+          runId: part.runId,
+          startedAt: part.workingStartedAt ?? part.startedAt,
+        }
+      : undefined;
+  });
+}
+
 function StreamingMessage(props: {
   part: () => Extract<StreamGroupPart, { kind: "stream" }> | undefined;
   options: StreamGroupOptions;
@@ -171,6 +266,7 @@ function StreamingMessage(props: {
     <GroupedMessage
       preparation={prepared()}
       messageKey={part().key}
+      progress={part().itemId ? { runId: part().runId, itemId: part().itemId! } : undefined}
       options={{
         ...props.options,
         isStreaming: part().isStreaming,

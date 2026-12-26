@@ -101,6 +101,7 @@ export function prepareChatStreamOnset(
       kind: "stream",
       text: "",
       startedAt: timestampAfterVisibleItems(items, props.streamStartedAt),
+      workingStartedAt: indicator.startedAt,
       isStreaming: true,
     };
   }

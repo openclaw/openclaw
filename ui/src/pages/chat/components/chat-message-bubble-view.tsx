@@ -1,3 +1,4 @@
+import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import {
@@ -94,6 +95,7 @@ const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-v
 export function GroupedMessage(props: {
   preparation: ChatMessageRenderPreparation;
   messageKey: string;
+  progress?: { runId?: string; itemId: string };
   options: GroupedMessageOptions;
   onOpenSidebar?: (content: SidebarContent) => void;
   reactions?: JSX.Element;
@@ -104,6 +106,11 @@ export function GroupedMessage(props: {
   );
   const messageElements = useContext(TranscriptMessageElementsContext);
   const initialMessageKey = untrack(() => props.messageKey);
+  const progressId = () => {
+    const identity =
+      props.progress ?? readAssistantStreamSegmentIdentity(props.preparation.message);
+    return identity ? JSON.stringify([identity.runId, identity.itemId]) : undefined;
+  };
   createEffect(
     () => [props.options.mediaOwner, props.messageKey, state().nextPairingQrExpiresAt] as const,
     ([owner, key, expiresAt]) => {
@@ -138,6 +145,10 @@ export function GroupedMessage(props: {
                     ref={[bindEntry]}
                     aria-busy={props.options.pendingDelivery ? "true" : undefined}
                     data-message-id={props.messageKey}
+                    data-progress-id={progressId()}
+                    data-full-message-loading={
+                      props.options.assistantMessageDisclosure?.loading ? "" : undefined
+                    }
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
                     data-message-text={state().actionText || undefined}

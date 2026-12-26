@@ -1,7 +1,8 @@
-import { createMemo, createSignal, For, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { resolveToolDisplayIcon } from "../../../lib/chat/tool-display-icon.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createInterval } from "../../../lib/reactive/timers.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
@@ -49,11 +50,17 @@ export function createActivityHeadlinePresentation(props: {
       previous?.scope === scope && previous.candidate === current?.key ? previous.candidateAt : now;
     const pendingAt = previous?.scope === scope ? (previous.pendingAt ?? now) : now;
     const urgent = current?.status === "failed" || current?.status === "blocked";
+    const alreadySettled =
+      current !== undefined &&
+      typeof current.startedAt === "number" &&
+      current.startedAt > 0 &&
+      now - current.startedAt >= 200;
     const initialDeadline = Math.min(candidateAt + 200, pendingAt + 1_000);
     const pending =
       active &&
       props.active &&
       !urgent &&
+      !alreadySettled &&
       !(previous?.scope === scope && previous.revealed) &&
       now < initialDeadline;
     const nextAt = Math.max(
@@ -107,6 +114,44 @@ export function createActivityHeadlinePresentation(props: {
 
 export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
   const shown = () => props.activity;
+  let labelElement: HTMLSpanElement | undefined;
+  let previousKey: string | undefined;
+  let fade: Animation | undefined;
+  createLayoutMeasurement(
+    () => shown()?.key ?? "",
+    (key) => {
+      if (key === undefined || key === previousKey) {
+        return undefined;
+      }
+      const prev = previousKey;
+      previousKey = key;
+      if (
+        !key ||
+        !prev ||
+        !labelElement?.isConnected ||
+        !labelElement.closest(
+          ":is(.chat-thread, .chat-thread--preview-turn) [data-chat-streaming]",
+        ) ||
+        labelElement.closest("[hidden]") ||
+        matchMedia("(prefers-reduced-motion: reduce)").matches
+      ) {
+        return undefined;
+      }
+      const target = labelElement;
+      return () => {
+        fade?.cancel();
+        fade = target.animate([{ opacity: 0.62 }, { opacity: 1 }], {
+          duration: 150,
+          easing: "ease-out",
+        });
+      };
+    },
+    { targets: () => [], measureWithoutTarget: true, changeTiming: "sync" },
+  );
+  onSettled(() => () => {
+    fade?.cancel();
+    fade = undefined;
+  });
   const name = () => (shown()?.compaction ? undefined : shown()?.name);
   return (
     <>
@@ -143,6 +188,7 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
       <span ref={(element) => props.contentRef?.(element)} class="chat-tool-disclosure__content">
         <Show when={Boolean(shown()?.title) || !props.bubbleMode}>
           <span
+            ref={(element) => (labelElement = element)}
             class={[
               "chat-activity-group__label",
               shown()?.title && "chat-activity-group__label--live",
