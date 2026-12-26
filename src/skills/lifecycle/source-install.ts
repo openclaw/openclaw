@@ -10,7 +10,11 @@ import { acquireGitSource } from "../../infra/git-source.js";
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { withInstallWorkspace } from "../../infra/install-source-utils.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isImmutableGitCommitRef, parseGitPluginSpec } from "../../plugins/git-source-spec.js";
+import {
+  isImmutableGitCommitRef,
+  parseGitPluginSpec,
+  resolveLocalGitSourcePath,
+} from "../../plugins/git-source-spec.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -81,6 +85,8 @@ function resolveChosenSkillName(params: {
 async function installLocalSkillDir(
   params: Omit<SkillSourceInstallParams, "spec"> & {
     sourceDir: string;
+    sourceOriginPath?: string | Buffer;
+    sourceOriginGitDir?: string | Buffer;
     sourceSpec: string;
     source: "path" | "git";
     fallbackLabel: string;
@@ -140,6 +146,8 @@ async function installLocalSkillDir(
     workspaceDir: params.workspaceDir,
     slug,
     extractedRoot: rootRealPath,
+    sourceOriginPath: params.sourceOriginPath,
+    sourceOriginGitDir: params.sourceOriginGitDir,
     mode: params.force ? "update" : "install",
     timeoutMs: params.timeoutMs,
     logger: params.logger,
@@ -213,6 +221,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
       ...parsed,
       repoDir,
       refMode: "resolve-remote",
+      resolveOriginPath: params.force ? resolveLocalGitSourcePath : undefined,
       timeoutMs: params.timeoutMs,
       commandEnv: () => ({
         baseEnv: {},
@@ -244,6 +253,8 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
     return await installLocalSkillDir({
       ...params,
       sourceDir: exportDir,
+      sourceOriginPath: acquired.originPath,
+      sourceOriginGitDir: acquired.originGitDir,
       sourceSpec: redactSensitiveUrlLikeString(parsed.normalizedSpec),
       source: "git",
       fallbackLabel: path.basename(parsed.label),

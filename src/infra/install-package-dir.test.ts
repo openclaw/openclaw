@@ -281,6 +281,52 @@ describe("installPackageDir", () => {
     await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
   });
 
+  it.runIf(process.platform !== "win32").each(["inside", "outside"])(
+    "preserves an archive link %s the target and its referent",
+    async (location) => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("archive-link");
+      const alias = path.join(fixtureRoot, "alias");
+      await fs.symlink(targetDir, alias);
+      const inside = path.join(alias, "input.tgz");
+      const outside = path.join(fixtureRoot, "archive.tgz");
+      const [link, archive] = location === "inside" ? [inside, outside] : [outside, inside];
+      await fs.writeFile(archive, "archive");
+      await fs.symlink(archive, link);
+
+      const result = await installPackageDir({
+        ...updateOptions(sourceDir, targetDir),
+        sourceArchivePath: link,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("inside the install directory"),
+      });
+      expect(await fs.readlink(link)).toBe(archive);
+      expect(await fs.readFile(archive, "utf8")).toBe("archive");
+      await expectText(targetDir, "old");
+    },
+  );
+
+  it.each(["target", "nested"])("protects a Git origin at the %s directory", async (location) => {
+    const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
+    const sourceOriginPath = location === "target" ? targetDir : path.join(targetDir, "repo");
+    await fs.mkdir(path.join(sourceOriginPath, ".git"), { recursive: true });
+    await fs.writeFile(path.join(sourceOriginPath, ".git", "HEAD"), "ref: refs/heads/main");
+
+    const result = await installPackageDir({
+      ...updateOptions(sourceDir, targetDir),
+      sourceOriginPath,
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${sourceOriginPath} overlaps the install directory ${targetDir}. Move or clone the checkout outside the install directory and retry.`,
+    });
+    await expectText(sourceOriginPath, "ref: refs/heads/main", ".git/HEAD");
+    await expectText(targetDir, "old");
+    await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
+  });
+
   it("refuses a source that contains the staging directory before creating it", async () => {
     const { sourceDir } = await createSourceFixture();
     const targetDir = path.join(sourceDir, "state", "extensions", "demo");

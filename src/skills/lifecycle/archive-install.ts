@@ -39,6 +39,13 @@ const DEFAULT_SKILL_ARCHIVE_ROOT_MARKERS = ["SKILL.md"] as const;
 const log = createSubsystemLogger("skills");
 export { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "./clawhub-store.js";
 
+// The original inputs belong to the installing host, never to a workspace provider.
+type LocalSkillInputs = {
+  sourceArchivePath?: string;
+  sourceOriginPath?: string | Buffer;
+  sourceOriginGitDir?: string | Buffer;
+};
+
 type SkillArchiveInstallPolicy = {
   config?: OpenClawConfig;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
@@ -89,10 +96,11 @@ function archiveFailureKind(error: string): SkillArchiveInstallFailureKind {
 }
 
 export async function installExtractedSkillRoot(
-  params: SkillRootInstallFiles & {
-    policy?: SkillArchiveInstallPolicy;
-    beforePersistentEffect?: () => void | Promise<void>;
-  },
+  params: SkillRootInstallFiles &
+    LocalSkillInputs & {
+      policy?: SkillArchiveInstallPolicy;
+      beforePersistentEffect?: () => void | Promise<void>;
+    },
 ): Promise<SkillArchiveInstallResult> {
   try {
     const changeSource = resolveCommittedSkillChangeSource(params.policy?.origin.type);
@@ -115,10 +123,18 @@ export async function installExtractedSkillRoot(
       );
     }
     const applyRoot = access?.applySkillRoot ?? applyExtractedSkillRoot;
-    const { policy: _policy, beforePersistentEffect, ...files } = params;
+    const {
+      policy: _policy,
+      beforePersistentEffect,
+      sourceArchivePath,
+      sourceOriginPath,
+      sourceOriginGitDir,
+      ...files
+    } = params;
     params.beforePersistentApply?.();
     const result = await applyRoot({
       ...files,
+      ...(access ? {} : { sourceArchivePath, sourceOriginPath, sourceOriginGitDir }),
       ...(beforePersistentEffect
         ? {
             authorizeMutation: async () => {
@@ -206,9 +222,10 @@ export async function installExtractedSkillRoot(
 }
 
 export async function applyExtractedSkillRoot(
-  params: Parameters<WorkspaceSkillLifecycle["applyExtractedSkillRoot"]>[0] & {
-    authorizeMutation?: () => Promise<void>;
-  },
+  params: Parameters<WorkspaceSkillLifecycle["applyExtractedSkillRoot"]>[0] &
+    LocalSkillInputs & {
+      authorizeMutation?: () => Promise<void>;
+    },
 ): Promise<SkillRootApplyResult> {
   try {
     if (params.deferCommit && !params.assertOwned) {
@@ -268,6 +285,9 @@ export async function applyExtractedSkillRoot(
     let replacementBlocked: string | undefined;
     const installParams: Parameters<typeof installPackageDir>[0] = {
       sourceDir: params.extractedRoot,
+      sourceArchivePath: params.sourceArchivePath,
+      sourceOriginPath: params.sourceOriginPath,
+      sourceOriginGitDir: params.sourceOriginGitDir,
       targetDir,
       mode: effectiveMode,
       timeoutMs: params.timeoutMs ?? 120_000,
@@ -354,6 +374,7 @@ export async function installSkillArchiveFromPath(params: {
         workspaceDir: params.workspaceDir,
         slug: params.slug,
         extractedRoot: rootDir,
+        sourceArchivePath: params.archivePath,
         mode: params.force ? "update" : "install",
         timeoutMs: params.timeoutMs,
         logger: params.logger,

@@ -11,6 +11,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { installPluginFromGitSpec } from "./git-install.js";
+import { resolvePluginGitRepoDir } from "./install-paths.js";
 import {
   requestDeferredPluginInstall,
   takePluginInstallTransaction,
@@ -115,6 +116,181 @@ describe("git install target ownership", () => {
       }
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "updates a hosted file URL at its original checkout",
+    async () => {
+      const url = pathToFileURL(sourceDir).href.replace("file://", "file://buildbox");
+      spec = `git:${url}`;
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const updated = await install({ mode: "update", expectedPluginId: "demo" });
+      expect(updated).toMatchObject({
+        targetDir: installed.targetDir,
+        version: "2.0.0",
+        git: { url, commit },
+      });
+      expect(await head(updated.targetDir)).toBe(commit);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "updates a local checkout with an embedded newline",
+    async () => {
+      const original = sourceDir;
+      sourceDir += "\nbreak.git";
+      await fs.rename(original, sourceDir);
+      const url = pathToFileURL(sourceDir).href.replace("%0A", "\n");
+      spec = `git:${url}`;
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const updated = await install({ mode: "update", expectedPluginId: "demo" });
+      expect(updated).toMatchObject({
+        targetDir: installed.targetDir,
+        version: "2.0.0",
+        git: { url, commit },
+      });
+      expect(await head(updated.targetDir)).toBe(commit);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "updates from a byte-named .git sibling ahead of an ordinary file",
+    async () => {
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const base = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+      await fs.rename(sourceDir, Buffer.concat([base, Buffer.from(".git")]));
+      await fs.writeFile(base, "ordinary file");
+      const config = state.path("gitconfig");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+      await fs.writeFile(
+        config,
+        Buffer.concat([
+          Buffer.from('[url "'),
+          base,
+          Buffer.from(`"]\n\tinsteadOf = ${pathToFileURL(sourceDir).href}\n`),
+        ]),
+      );
+
+      const updated = await install({ mode: "update", expectedPluginId: "demo" });
+      expect(updated).toMatchObject({
+        targetDir: installed.targetDir,
+        version: "2.0.0",
+        git: { commit },
+      });
+      expect(await head(updated.targetDir)).toBe(commit);
+      expect(await fs.readFile(base, "utf8")).toBe("ordinary file");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "updates through a relative rewrite from a non-ASCII working directory",
+    async () => {
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const cwd = state.path("café");
+      await fs.mkdir(cwd);
+      const config = state.path("gitconfig");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+      await fs.writeFile(
+        config,
+        `[url "../source"]\n\tinsteadOf = ${pathToFileURL(sourceDir).href}\n`,
+      );
+
+      const caller = process.cwd();
+      process.chdir(cwd);
+      try {
+        const updated = await install({ mode: "update", expectedPluginId: "demo" });
+        expect(updated).toMatchObject({
+          targetDir: installed.targetDir,
+          version: "2.0.0",
+          git: { commit },
+        });
+        expect(await head(updated.targetDir)).toBe(commit);
+      } finally {
+        process.chdir(caller);
+      }
+    },
+  );
+
+  it("updates without applying an insteadOf rule enabled only after checkout", async () => {
+    const installed = await install();
+    const commit = await commitPlugin("demo", "2.0.0");
+    const config = state.path("gitconfig");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    await fs.writeFile(
+      config,
+      '[init]\n  defaultBranch = staging\n[includeIf "onbranch:main"]\n  path = after-checkout\n',
+    );
+    await fs.writeFile(
+      state.path("after-checkout"),
+      `[url "${pathToFileURL(state.path("missing")).href}"]\n  insteadOf = ${pathToFileURL(sourceDir).href}\n`,
+    );
+
+    const updated = await install({ mode: "update", expectedPluginId: "demo" });
+    expect(updated).toMatchObject({
+      targetDir: installed.targetDir,
+      version: "2.0.0",
+      git: { commit },
+    });
+    expect(await head(updated.targetDir)).toBe(commit);
+  });
+
+  it("updates through a Git rewrite containing a literal hash", async () => {
+    const installed = await install();
+    const commit = await commitPlugin("demo", "2.0.0");
+    const checkout = state.path("team#blue", "demo.git");
+    await fs.mkdir(path.dirname(checkout));
+    await fs.rename(sourceDir, checkout);
+    const url = pathToFileURL(sourceDir).href;
+    const rewritten = pathToFileURL(checkout).href.replace("%23", "#");
+    vi.stubEnv(
+      "GIT_CONFIG_GLOBAL",
+      await state.writeText("gitconfig", `[url "${rewritten}"]\n  insteadOf = ${url}\n`),
+    );
+
+    const updated = await install({ mode: "update", expectedPluginId: "demo" });
+    expect(updated).toMatchObject({
+      targetDir: installed.targetDir,
+      version: "2.0.0",
+      git: { url, commit },
+    });
+    expect(await head(updated.targetDir)).toBe(commit);
+    expect(await git(updated.targetDir, "config", "--get", "remote.origin.url")).toBe(url);
+  });
+
+  it("preserves a local Git source reached through an alias of the managed checkout", async () => {
+    const gitDir = state.path("git");
+    const target = resolvePluginGitRepoDir(gitDir, spec);
+    const commit = await head();
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.rename(sourceDir, target);
+    await fs.symlink(target, sourceDir, "junction");
+    await fs.writeFile(path.join(target, "operator-note.txt"), operatorNote);
+
+    const result = await installPluginFromGitSpec({ spec, gitDir, mode: "update" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("overlaps the install directory"),
+    });
+    expect(await head()).toBe(commit);
+    expect(await read(sourceDir, "operator-note.txt")).toBe(operatorNote);
+  });
+
+  it("updates a plugin when the managed Git directory is inside the source checkout", async () => {
+    const gitDir = path.join(sourceDir, ".openclaw", "git");
+    await fs.appendFile(path.join(sourceDir, ".git", "info", "exclude"), "\n/.openclaw/\n");
+    const installed = await install({ gitDir });
+    const commit = await commitPlugin("demo", "2.0.0");
+    await fs.writeFile(path.join(sourceDir, "operator-note.txt"), operatorNote);
+
+    const updated = await install({ gitDir, mode: "update", expectedPluginId: "demo" });
+    expect(updated).toMatchObject({ targetDir: installed.targetDir, version: "2.0.0" });
+    expect(await head(updated.targetDir)).toBe(commit);
+    expect(await head()).toBe(commit);
+    expect(await read(sourceDir, "operator-note.txt")).toBe(operatorNote);
+  });
 
   it("installs a local-path source without sharing its Git object files", async () => {
     const commit = await head();

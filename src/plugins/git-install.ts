@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
@@ -10,6 +9,7 @@ import {
   resolveTimedInstallModeOptions,
 } from "../infra/install-mode-options.js";
 import {
+  describeInstallSourceOverlap,
   installPackageDir,
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
@@ -25,6 +25,7 @@ import {
   formatLocalGitSpecForDisplay,
   isImmutableGitCommitRef,
   parseGitPluginSpec,
+  resolveLocalGitSourcePath,
 } from "./git-source-spec.js";
 import {
   scanAndLinkInstalledPackage,
@@ -136,9 +137,23 @@ export async function installPluginFromGitSpec(
       workTimeoutMs,
       commandEnv: () => ({ env: createGitCommandEnv() }),
       cloneNoHardlinks: !params.dryRun,
+      resolveOriginPath:
+        effectiveMode === "update" && !params.dryRun ? resolveLocalGitSourcePath : undefined,
     });
     if (!acquired.ok) {
       return acquired;
+    }
+
+    if (acquired.originPath) {
+      const overlap = describeInstallSourceOverlap({
+        sourceOriginPath: acquired.originPath,
+        sourceOriginGitDir: acquired.originGitDir,
+        targetDir: persistentRepoDir,
+        stageParentDir: path.dirname(repoDir),
+      });
+      if (overlap) {
+        return { ok: false, error: overlap };
+      }
     }
 
     const installPolicyRequest = {
@@ -260,18 +275,11 @@ export async function installPluginFromGitSpec(
     );
   }
 
-  try {
-    await fs.mkdir(path.dirname(persistentRepoDir), { recursive: true, mode: 0o700 });
-  } catch (error) {
-    return {
-      ok: false,
-      error: `failed to replace managed git plugin repository: ${String(error)}`,
-    };
-  }
   let preparation: Promise<GitPluginInstallResult> | undefined;
   const transactionRequest = resolvePluginInstallTransactionRequest(params);
   const installParams: Parameters<typeof installPackageDir>[0] = {
     targetDir: persistentRepoDir,
+    installBaseMode: 0o700,
     mode: effectiveMode,
     timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
     copyErrorPrefix: "failed to replace managed git plugin repository",

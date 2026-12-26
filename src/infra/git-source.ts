@@ -1,12 +1,105 @@
+import fs from "node:fs";
+import path from "node:path";
+import { safeStatSync } from "@openclaw/fs-safe/path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import { runCommandBuffered, runCommandWithTimeout } from "../process/exec.js";
+import { removePathWithinRoot } from "./fs-safe-remove.js";
 import { isImmutableGitCommitRef } from "./git-commit-ref.js";
+import { absoluteGitStoragePath, readGitDirectoryPointerTarget } from "./git-root.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
+import { withInstallWorkspace } from "./install-source-utils.js";
+
+// A local clone tries repositories before bundles. Consult Git to identify both
+// the selected checkout and its validated Git directory without normalizing
+// symlink/.. components.
+async function selectLocalGitCheckout(
+  origin: string | Buffer,
+  isGitDir: (candidate: string) => Promise<boolean>,
+): Promise<{ originPath: string | Buffer; originGitDir?: string | Buffer }> {
+  const resolveGitDir = async (name: string) => {
+    const nested = `${name}${path.sep}.git`;
+    if (await isGitDir(nested)) {
+      return nested;
+    }
+    return (await isGitDir(name)) ? name : undefined;
+  };
+  if (typeof origin === "string") {
+    const base = origin.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
+    if (!base) {
+      return { originPath: origin };
+    }
+    const exactGitDir = await resolveGitDir(base);
+    if (exactGitDir) {
+      return { originPath: origin, originGitDir: exactGitDir };
+    }
+    const sibling = `${base}.git`;
+    if (fs.existsSync(sibling)) {
+      const siblingGitDir = await resolveGitDir(sibling);
+      if (siblingGitDir) {
+        return { originPath: sibling, originGitDir: siblingGitDir };
+      }
+    }
+    const bundle = `${base}.bundle`;
+    return { originPath: safeStatSync(bundle)?.isFile() ? bundle : origin };
+  }
+
+  const base = Buffer.from(
+    absoluteGitStoragePath(origin.toString("latin1"), "latin1").replace(/\/+$/, ""),
+    "latin1",
+  );
+  if (!base.length) {
+    return { originPath: origin };
+  }
+  const sibling = Buffer.concat([base, Buffer.from(".git")]);
+  const probeByteRepo = async (target: Buffer, aliasName: string, dir: string) => {
+    const stat = fs.statSync(target, { throwIfNoEntry: false });
+    if (!stat?.isDirectory() && !stat?.isFile()) {
+      return undefined;
+    }
+    let directory = target;
+    if (stat.isFile()) {
+      // Git resolves a relative gitdir beside the original file, not beside our alias.
+      try {
+        directory = Buffer.from(
+          readGitDirectoryPointerTarget(target.toString("latin1"), "gitdir: ", 0, "latin1"),
+          "latin1",
+        );
+      } catch {
+        return undefined;
+      }
+      if (!fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+        return undefined;
+      }
+    }
+    const alias = path.join(dir, aliasName);
+    await fs.promises.symlink(directory, alias);
+    if (stat.isDirectory() && (await isGitDir(`${alias}/.git`))) {
+      return Buffer.concat([target, Buffer.from("/.git")]);
+    }
+    return (await isGitDir(alias)) ? target : undefined;
+  };
+  // Node argv cannot carry arbitrary POSIX bytes. A temporary directory
+  // alias lets Git inspect the real repository without recoding its name.
+  return await withInstallWorkspace("openclaw-git-probe-", async (dir) => {
+    const exactGitDir = await probeByteRepo(base, "checkout", dir);
+    if (exactGitDir) {
+      return { originPath: origin, originGitDir: exactGitDir };
+    }
+    const siblingGitDir = await probeByteRepo(sibling, "sibling", dir);
+    if (siblingGitDir) {
+      return { originPath: sibling, originGitDir: siblingGitDir };
+    }
+    const bundle = Buffer.concat([base, Buffer.from(".bundle")]);
+    return {
+      originPath: fs.statSync(bundle, { throwIfNoEntry: false })?.isFile() ? bundle : origin,
+    };
+  });
+}
 
 type GitSourceFailure = {
-  action: "clone" | "checkout" | "resolve ref" | "resolve commit for";
+  action: "clone" | "checkout" | "resolve ref" | "resolve commit for" | "resolve source for";
   stdout: string;
   stderr: string;
 };
@@ -23,9 +116,13 @@ export async function acquireGitSource(params: {
   cloneSeparator?: boolean;
   cloneNoHardlinks?: boolean;
   recordCommit?: boolean;
+  resolveOriginPath?: (url: Buffer) => string | Buffer | undefined;
   formatFailure?: (failure: GitSourceFailure) => string;
   cleanupOnFailure?: () => Promise<void>;
-}): Promise<{ ok: true; commit?: string } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; commit?: string; originPath?: string | Buffer; originGitDir?: string | Buffer }
+  | { ok: false; error: string }
+> {
   const run = (argv: string[], cwd?: string, work = false) =>
     runCommandWithTimeout(argv, {
       ...params.commandEnv?.(),
@@ -51,6 +148,62 @@ export async function acquireGitSource(params: {
           : `failed to ${details.action}${details.action === "checkout" ? ` ${ref}` : ""} ${label}: ${detail}`,
     };
   };
+
+  // Clone reads conditional rewrites with the destination Git directory and its
+  // initial branch. Neither the caller's branch nor the checked-out branch is authoritative.
+  const resolveCloneUrl = async () => {
+    const probe = (args: string[]) =>
+      runCommandBuffered(["git", ...args], {
+        ...params.commandEnv?.(),
+        cwd: params.repoDir,
+        timeoutMs: params.timeoutMs ?? 120_000,
+      });
+    await fs.promises.mkdir(params.repoDir, { recursive: true });
+    // Only clean up a probe we created in the private staging directory.
+    await fs.promises.mkdir(path.join(params.repoDir, ".git"));
+    try {
+      const init = await probe(["init", "--quiet", "--template="]);
+      return init.code === 0 ? await probe(["ls-remote", "--get-url", "--", params.url]) : init;
+    } finally {
+      await removePathWithinRoot({
+        rootDir: params.repoDir,
+        relativePath: ".git",
+        recursive: true,
+      });
+    }
+  };
+
+  let originPath: string | Buffer | undefined;
+  let originGitDir: string | Buffer | undefined;
+  if (params.resolveOriginPath) {
+    const origin = await resolveCloneUrl();
+    if (origin.code !== 0) {
+      return await failure({
+        action: "resolve source for",
+        stdout: origin.stdout.toString(),
+        stderr: origin.stderr.toString(),
+      });
+    }
+    const output = origin.stdout;
+    const terminator = process.platform === "win32" && output.at(-2) === 13 ? 2 : 1;
+    const url = output.at(-1) === 10 ? output.subarray(0, -terminator) : output;
+    originPath = url.length ? params.resolveOriginPath(url) : undefined;
+    if (!url.length || (!originPath && /^file:\/\//i.test(url.toString()))) {
+      await params.cleanupOnFailure?.();
+      return {
+        ok: false,
+        error:
+          "Cannot resolve the Git source. Check the checkout path and Git URL rewrites, then retry.",
+      };
+    }
+    if (originPath) {
+      ({ originPath, originGitDir } = await selectLocalGitCheckout(
+        originPath,
+        async (candidate) =>
+          (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0,
+      ));
+    }
+  }
 
   const argv = ["git", "clone"];
   if (params.cloneNoHardlinks) {
@@ -104,9 +257,10 @@ export async function acquireGitSource(params: {
     }
   }
 
+  const source = originPath ? { originPath, ...(originGitDir ? { originGitDir } : {}) } : {};
   const pin = isImmutableGitCommitRef(params.ref) ? params.ref?.toLowerCase() : undefined;
   if (params.recordCommit === false && !pin) {
-    return { ok: true };
+    return { ok: true, ...source };
   }
   const rev = await run(["git", "rev-parse", "HEAD"], params.repoDir);
   if (rev.code !== 0) {
@@ -121,5 +275,5 @@ export async function acquireGitSource(params: {
         "HEAD does not match the requested commit. Verify the repository URL and pinned commit before retrying.",
     });
   }
-  return params.recordCommit === false ? { ok: true } : { ok: true, commit };
+  return params.recordCommit === false ? { ok: true, ...source } : { ok: true, ...source, commit };
 }

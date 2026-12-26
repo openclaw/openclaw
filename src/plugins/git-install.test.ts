@@ -25,6 +25,10 @@ const demoSpec = "git:github.com/acme/demo";
 const clonePrefix = ["git", "clone", "--no-hardlinks"];
 
 vi.mock("../process/exec.js", () => ({
+  runCommandBuffered: async (...args: unknown[]) => {
+    const result = await runCommandWithTimeoutMock(...args);
+    return { ...result, stdout: Buffer.from(result.stdout), stderr: Buffer.from(result.stderr) };
+  },
   runCommandWithTimeout: (...args: unknown[]) => runCommandWithTimeoutMock(...args),
 }));
 
@@ -54,7 +58,12 @@ vi.mock("./install-security-scan.js", async () => {
 vi.resetModules();
 
 const { installPluginFromGitSpec } = await import("./git-install.js");
-const { formatLocalGitSpecForDisplay, parseGitPluginSpec } = await import("./git-source-spec.js");
+const {
+  formatLocalGitSpecForDisplay,
+  parseGitPluginSpec,
+  resolveLocalGitSourcePath,
+  resolveWindowsGitFilePath,
+} = await import("./git-source-spec.js");
 const { onInternalDiagnosticEvent } = await import("../infra/diagnostic-events.js");
 const install = (options: Partial<Parameters<typeof installPluginFromGitSpec>[0]> = {}) =>
   installPluginFromGitSpec({ spec: demoSpec, ...options });
@@ -254,6 +263,57 @@ describe("parseGitPluginSpec", () => {
     });
   });
 
+  it.runIf(process.platform === "win32").each([
+    ["file:////server/share/skill%20files/demo.git", "//server/share"],
+    ["file:////localhost/share/skill%20files/demo.git", "//localhost/share"],
+    ["file://localhost/share/skill%20files/demo.git", "//localhost/share"],
+    ["file://LOCALHOST/C$/skill%20files/demo.git", "//LOCALHOST/C$"],
+  ])("keeps UNC Git URL %s and resolves its share", (url, share) => {
+    const parsed = expectParsedGitSpec(`git:${url}`);
+    expect(parsed).toMatchObject({ url, normalizedSpec: `git:${url}` });
+    expect(resolveLocalGitSourcePath(url)).toBe(path.join(share, "skill files", "demo.git"));
+  });
+
+  it.each(["#", "%23"])("keeps a Windows Git path component containing %s", (hash) => {
+    expect(resolveWindowsGitFilePath(`file:///C:/repos/team${hash}blue/demo.git`)).toBe(
+      String.raw`C:\repos\team#blue\demo.git`,
+    );
+  });
+
+  it("treats an encoded backslash as a Git path separator only on Windows", () => {
+    const url = pathToFileURL(path.resolve("checkouts")).href + "%5Cdemo";
+    expect(resolveLocalGitSourcePath(expectParsedGitSpec(`git:${url}`).url)).toBe(
+      path.resolve("checkouts\\demo"),
+    );
+  });
+
+  it("keeps literal percent escapes in saved Git file URLs", () => {
+    const url = `${pathToFileURL(path.resolve("a repo")).href}%ZZ`;
+    expect(parseGitPluginSpec(`git:${url}`)).toMatchObject({ url, normalizedSpec: `git:${url}` });
+    expect(resolveLocalGitSourcePath(url)).toBe(path.resolve("a repo%ZZ"));
+    expect(resolveLocalGitSourcePath(`${url}%00`)).toBe(path.resolve("a repo%ZZ%00"));
+  });
+
+  it.skipIf(process.platform === "win32")("keeps non-UTF-8 Git file URL bytes on POSIX", () => {
+    const url = "file:///checkouts/demo%FF";
+    expect(resolveLocalGitSourcePath(url)).toEqual(Buffer.from("/checkouts/demo\xff", "latin1"));
+    expect(expectParsedGitSpec(`git:${url}`).normalizedSpec).toBe(`git:${url}`);
+  });
+
+  it("treats a drive-relative Git source as local only on Windows", () => {
+    const { url } = expectParsedGitSpec("git:C:demo.git");
+    expect(resolveLocalGitSourcePath(url)).toBe(
+      process.platform === "win32" ? path.resolve("C:demo.git") : undefined,
+    );
+  });
+
+  it.each(["host:/team/demo.git", "git@host:team/demo.git"])(
+    "does not resolve SSH source %s under the install directory",
+    (url) => {
+      expect(resolveLocalGitSourcePath(expectParsedGitSpec(`git:${url}`).url)).toBeUndefined();
+    },
+  );
+
   it("keeps scp-style clone URLs without treating git@ as a ref", () => {
     expect(expectParsedGitSpec("git:git@github.com:acme/demo.git@feature/foo")).toMatchObject({
       url: "git@github.com:acme/demo.git",
@@ -377,7 +437,7 @@ describe("installPluginFromGitSpec", () => {
     {
       code: "security_scan_failed",
       reason: "install policy unavailable",
-      spec: "git:file:///Users/example/private-plugin",
+      spec: `git:${pathToFileURL(path.resolve("private-plugin")).href}`,
       expectedPluginId: undefined,
       outcome: "error",
     },
@@ -575,13 +635,39 @@ describe("installPluginFromGitSpec", () => {
     expect(validatePackagePluginInstallSourceMock).not.toHaveBeenCalled();
   });
 
+  it("reports a redacted Git origin lookup failure without replacing the checkout", async () => {
+    const gitDir = trackedTempDirs.make("openclaw-git-origin-");
+    const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "note"), "keep");
+    mockGitCommands("", { code: 1, stderr: "no remote https://token:secret@example.invalid" });
+    const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
+    expectFailure(result, "no remote");
+    expect(result.error).not.toContain("secret");
+    await expect(read(target, "note")).resolves.toBe("keep");
+  });
+
+  it("suggests how to repair an unresolved Git file URL before replacing the checkout", async () => {
+    const gitDir = trackedTempDirs.make("openclaw-git-origin-");
+    const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "note"), "keep");
+    mockGitCommands("", "file://");
+    const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
+    expectFailure(result, "Check the checkout path and Git URL rewrites, then retry.");
+    await expect(read(target, "note")).resolves.toBe("keep");
+  });
+
   it("keeps the existing managed repo when replacement install fails", async () => {
     const gitDir = trackedTempDirs.make("openclaw-git-install-preserve-");
     const existingRepoDir = expectedGitRepoDir(gitDir, normalizedDemoSpec);
     const markerPath = path.join(existingRepoDir, "existing.txt");
     await fs.mkdir(existingRepoDir, { recursive: true });
     await fs.writeFile(markerPath, "keep");
-    mockGitCommands("", "abc123\n", { code: 1, stderr: "npm failed" });
+    mockGitCommands("", "https://github.com/acme/demo.git\n", "", "abc123\n", {
+      code: 1,
+      stderr: "npm failed",
+    });
     mockSuccessfulPackageInstall();
 
     const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
