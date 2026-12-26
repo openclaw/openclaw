@@ -1,7 +1,10 @@
-import { createSignal, onSettled, Show } from "solid-js";
-import { finishBootFrame } from "../../app/boot-composer.ts";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { bootComposerElement, finishBootFrame } from "../../app/boot-composer.ts";
 import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
-import { resetChatThreadState } from "./chat-thread.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
 import { ChatThread } from "./components/chat-thread-view.tsx";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { ChatRouteData } from "./route-loader.ts";
@@ -11,6 +14,10 @@ import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-e
 const PREVIEW_PANE_ID = "saved-chat-preview";
 
 export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "preview" }> }) {
+  const gateway = projectGateway(useApplication().gateway);
+  const refused = createMemo<boolean>(
+    (previous) => previous === true || Boolean(gateway.read().snapshot.lastErrorAuthReason),
+  );
   const [retiredKey, setRetiredKey] = createSignal<string>();
   const transcript = createChatTranscript(() => PREVIEW_PANE_ID);
   onSettled(() => {
@@ -23,13 +30,18 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         setRetiredKey(cacheKey);
       }
     });
+    const composer = bootComposerElement();
+    const unqueue = () => composer?.removeAttribute("data-submit-queued");
+    unqueue();
+    const stopUnqueue = composer && listen(composer, "keydown", unqueue);
     transcript.start();
     transcript.update();
     finishBootFrame("transcript");
     return () => {
       stopInvalidation();
+      stopUnqueue?.();
       transcript.dispose();
-      resetChatThreadState(PREVIEW_PANE_ID);
+      resetThreadPresentation(PREVIEW_PANE_ID);
     };
   });
   return (
@@ -38,7 +50,7 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         composer
         header={false}
         renderContent={() => (
-          <Show when={retiredKey() !== props.data.cacheKey}>
+          <Show when={!refused() && retiredKey() !== props.data.cacheKey}>
             <div class="chat saved-chat-preview" data-saved-chat-preview="">
               <ChatThread
                 transcript={transcript}

@@ -420,10 +420,15 @@ suite.define(() => {
           shortId: id.slice(0, 8),
           slugHint: "budget-review",
         });
+        const bootComposer = page.locator("#openclaw-boot-composer");
+        await bootComposer.fill("A reply to the saved chat");
+        await bootComposer.press("Enter");
+        expect(await bootComposer.getAttribute("data-submit-queued")).toBeNull();
         await gateway.setMethodResponse("sessions.resolve", { ok: true, ...budget });
         await gateway.resolveDeferred("sessions.resolve", { ok: true, ...budget });
         const composer = page.locator(".chat-pane-cache__pane--active .agent-chat__input textarea");
-        await expect.poll(() => composer.inputValue()).toBe("Check the totals");
+        await expect.poll(() => composer.inputValue()).toContain("A reply to the saved chat");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         await preview.waitFor({ state: "detached" });
         expect(
           (await gateway.getRequests("chat.startup")).map((request) => request.params),
