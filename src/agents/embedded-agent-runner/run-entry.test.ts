@@ -126,6 +126,22 @@ function runReceipt(
 describe("runEmbeddedAgentEntry", () => {
   registerRunEntryFailureTests(state);
 
+  it("keeps backup models out of progress refresh compaction", async () => {
+    usePrimaryFallback();
+    await runEntry({
+      selection: {
+        cfg: {},
+        ...primaryRoute,
+        fallbacksOverride: ["paid/api"],
+        firstModelOnly: true,
+      },
+      runCandidate: async (provider, model, options) => {
+        expect(options.modelFallbacksOverride).toEqual([]);
+        return makeResult({ provider, model });
+      },
+    });
+  });
+
   it("keeps shared fallback and terminal behavior aligned across entry modes", async ({
     onTestFinished,
   }) => {

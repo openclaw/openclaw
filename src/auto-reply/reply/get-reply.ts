@@ -30,6 +30,7 @@ import type { ExtractedFileImage } from "../../media-understanding/extracted-fil
 import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
@@ -800,6 +801,7 @@ async function resolveReplyFromConfig(
     }
     let runAutoFallbackPrimaryProbe =
       directives.hasModelDirective ||
+      isProgressCardRefreshInputProvenance(finalized.InputProvenance) ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&
         !resolvedOpts.operatorAuthority.modelPolicy.allows(autoFallbackPrimaryProbe))

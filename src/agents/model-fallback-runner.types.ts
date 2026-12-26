@@ -21,6 +21,8 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   sessionId?: string;
   stickySessionFallback?: boolean;
   stickyRefusalFallback?: boolean;
+  /** Try only the model that is next for this session, and leave its fallback state unchanged. */
+  firstModelOnly?: boolean;
   userLockedAuthProfileId?: string;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;

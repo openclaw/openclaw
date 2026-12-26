@@ -312,6 +312,25 @@ describe("embedded run detached session metadata", () => {
     });
   });
 
+  it("does not suspend a chat after a rate-limited progress refresh", async () => {
+    const { params, scope, seed, run } = await createRun("durable");
+    await seed();
+    failAttempt("prompt", params.sessionId);
+    await expect(
+      runWithModelFallback({
+        cfg: params.config,
+        provider: params.provider,
+        model: params.model,
+        sessionId: params.sessionId,
+        firstModelOnly: true,
+        skipAuthProfileRuntime: true,
+        run: (provider, model) => run({ provider, model }),
+      }),
+    ).rejects.toMatchObject({ reason: "rate_limit" });
+    await joinSuspensionWrites();
+    expect(loadSessionEntry(scope)?.quotaSuspension).toBeUndefined();
+  });
+
   it.each(["detached", "durable"] as const)(
     "preserves %s persistence when the outer fallback exhausts after deferral",
     async (persistence) => {

@@ -29,6 +29,8 @@ const {
   buildEmbeddedRunExecutionParams,
   mintReplyMessageActionTurnCapability,
 } = await import("./agent-runner-utils.js");
+const { buildRunEntrySelection, resolveModelFallbackOptions } =
+  await import("./agent-runner-run-params.js");
 const {
   resolveCurrentPromptReaction,
   resolveMessageActionTurnAuthorization,
@@ -104,6 +106,19 @@ describe("agent-runner-utils", () => {
       expect(resolved.pinnedWidgetAuthoring).toBe(admitted);
     },
   );
+
+  it("runs a progress refresh without backup models", async () => {
+    hoisted.resolveModelFallbackAvailabilityMock.mockReturnValue({
+      kind: "active",
+      models: ["openai/backup"],
+      source: "explicit",
+    });
+    const run = makeRun({
+      inputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+    });
+    expect(buildRunEntrySelection(resolveModelFallbackOptions(run), run).firstModelOnly).toBe(true);
+    expect((await buildExecution({ run })).modelFallbacksOverride).toEqual([]);
+  });
 
   describe("message action turn capabilities", () => {
     const source = {

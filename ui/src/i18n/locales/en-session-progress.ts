@@ -15,7 +15,8 @@ const enSessionProgress = {
       label: "Refresh task progress",
       retry: "Retry progress refresh",
       pending: "Refreshing task progress…",
-      failed: "OpenClaw couldn’t confirm a progress update.",
+      failed:
+        "OpenClaw couldn’t confirm a progress update. If this keeps happening, choose another model for this chat.",
       timeout: "No new update yet. The agent may still be working.",
       updated: "Task progress updated",
     },

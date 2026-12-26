@@ -48,7 +48,10 @@ type Selection = Pick<
 
 export function planModelFallback(
   params: Selection &
-    Pick<RunWithModelFallbackParams<unknown>, "stickySessionFallback" | "stickyRefusalFallback">,
+    Pick<
+      RunWithModelFallbackParams<unknown>,
+      "stickySessionFallback" | "stickyRefusalFallback" | "firstModelOnly"
+    >,
   operatorModelPolicy?: PreparedOperatorModelPolicy,
 ) {
   const chain = resolveModelCandidateChain(params);
@@ -58,7 +61,7 @@ export function planModelFallback(
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   return {
     candidates,
-    stickyFallback,
+    stickyFallback: params.firstModelOnly ? undefined : stickyFallback,
     roleFor(candidate: ModelFallbackCandidate) {
       const isPrimary = candidate.routeOrigin === "requested";
       const requestedModel =

@@ -14,6 +14,7 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandExplicitSkillReferences,
@@ -552,18 +553,21 @@ export async function resolveReplyDirectives(params: {
     isFastTestEnv: isFastTestRuntimeEnv(),
   });
 
+  // Refresh selects like an ordinary message, on a copy, so the chat keeps its saved model.
+  const refresh = isProgressCardRefreshInputProvenance(ctx.InputProvenance);
+  const selectionEntry = refresh ? { ...targetSessionEntry } : targetSessionEntry;
   let modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   try {
     modelState = await createModelSelectionState({
       cfg,
       agentId,
       agentCfg,
-      sessionEntry: targetSessionEntry,
-      sessionStore,
+      sessionEntry: selectionEntry,
+      sessionStore: refresh ? { ...sessionStore, [sessionKey]: selectionEntry } : sessionStore,
       sessionKey,
       parentSessionKey:
         targetSessionEntry.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
-      storePath,
+      storePath: refresh ? undefined : storePath,
       defaultProvider,
       defaultModel,
       primaryProvider,
@@ -580,6 +584,14 @@ export async function resolveReplyDirectives(params: {
     typing.cleanup();
     recordReplyPreRunRejection(resolveReplyOperationRunState(opts), preRunRejection);
     return { kind: "reply" as const, reply };
+  }
+  if (refresh && modelState.resetModelOverrideReason) {
+    modelState = {
+      ...modelState,
+      resetModelOverride: false,
+      resetModelOverrideReason: undefined,
+      operatorModelOverride: true,
+    };
   }
   ({ provider, model } = modelState);
 

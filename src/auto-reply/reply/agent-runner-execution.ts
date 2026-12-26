@@ -41,6 +41,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
+  isProgressCardRefreshInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { turnInputRecorders } from "../../sessions/reply-operation-steered-input.js";
@@ -248,7 +249,9 @@ async function executeAgentTurnInternalLoop(
     modelPatch = await createAgentPatchedSessionModelRunGuard({
       cfg: runtimeConfig,
       agentId: params.followupRun.run.agentId,
-      sessionKey: params.sessionKey,
+      sessionKey: isProgressCardRefreshInputProvenance(runnableRun.inputProvenance)
+        ? undefined
+        : params.sessionKey,
       storePath: params.storePath,
       assertReadCurrent: () => {
         params.replyOperation?.abortSignal?.throwIfAborted();
