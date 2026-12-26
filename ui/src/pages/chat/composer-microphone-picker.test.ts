@@ -426,3 +426,292 @@ it("uses the latest readiness when a focus refresh overtakes a pending dictation
   first.resolve(catalog(true));
   await expect(answer).resolves.toBe(false);
 });
+
+it("coalesces a ready closed picker's pending focus refresh across blur and return", async () => {
+  const focus = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi.fn().mockResolvedValueOnce(catalog(true)).mockReturnValue(focus.promise);
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+  for (let i = 0; i < 3; i++) {
+    window.dispatchEvent(new Event("blur"));
+    window.dispatchEvent(new Event("focus"));
+  }
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "talk.catalog",
+    "talk.config",
+    "talk.catalog",
+    "talk.config",
+  ]);
+  focus.resolve(catalog(true));
+  await vi.waitFor(() => expectStatus("ready"));
+});
+
+it("coalesces repeated automatic focus events while the first focus refresh is pending", async () => {
+  const focus = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi.fn().mockResolvedValueOnce(catalog(true)).mockReturnValue(focus.promise);
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "talk.catalog",
+    "talk.config",
+    "talk.catalog",
+    "talk.config",
+  ]);
+  focus.resolve(catalog(false));
+  await vi.waitFor(() => expectStatus("unavailable"));
+});
+
+it("does not suppress a pending focus refresh after returning from login", async () => {
+  const focus = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(false))
+    .mockReturnValueOnce(focus.promise)
+    .mockResolvedValue(catalog(true));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  connect(request);
+  await vi.waitFor(() => expectStatus("unavailable"));
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("blur"));
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expectStatus("ready"));
+  focus.resolve(catalog(false));
+});
+
+it("does not suppress focus after invalidation while a focus read is pending", async () => {
+  const focus = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(true))
+    .mockReturnValueOnce(focus.promise)
+    .mockResolvedValue(catalog(false));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+  window.dispatchEvent(new Event("focus"));
+  createGatewayMetadataObserver(() => true).receive(
+    { type: "event", event: "config.changed", payload: {} },
+    { client, hello: null },
+  );
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expectStatus("unavailable"));
+  focus.resolve(catalog(true));
+});
+
+it("lets focus overtake explicit dictation started during a pending focus read", async () => {
+  const focus = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(true))
+    .mockReturnValueOnce(focus.promise)
+    .mockResolvedValue(catalog(false));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  connect(request);
+  await vi.waitFor(() => expectStatus("ready"));
+  window.dispatchEvent(new Event("focus"));
+  const answer = picker.readDictationReady();
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expectStatus("unavailable"));
+  focus.resolve(catalog(true));
+  await expect(answer).resolves.toBe(false);
+});
+
+it("retries focus after the prior focus request fails", async () => {
+  const focus = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(false))
+    .mockReturnValueOnce(focus.promise)
+    .mockResolvedValue(catalog(true));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  const updated = vi.fn();
+  connect(request, updated);
+  await vi.waitFor(() => expectStatus("unavailable"));
+  window.dispatchEvent(new Event("focus"));
+  updated.mockClear();
+  focus.reject(new Error("Offline"));
+  await vi.waitFor(() => expect(updated).toHaveBeenCalled());
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expectStatus("ready"));
+});
+
+it("does not coalesce focus while prior readiness is unavailable", async () => {
+  const pending = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(false))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(catalog(true));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  connect(request);
+  await vi.waitFor(() => expectStatus("unavailable"));
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expectStatus("ready"));
+  pending.resolve(catalog(false));
+});
+
+it("does not suppress a new focus from a failed refresh notification", async () => {
+  const pending = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(true))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(catalog(false));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  let retryOnNotification = false;
+  connect(request, () => {
+    if (retryOnNotification) {
+      retryOnNotification = false;
+      window.dispatchEvent(new Event("focus"));
+    }
+  });
+  await vi.waitFor(() => expectStatus("ready"));
+  window.dispatchEvent(new Event("focus"));
+  retryOnNotification = true;
+  pending.reject(new Error("Offline"));
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expectStatus("unavailable"));
+});
+
+it("keeps repeated focus behind the reconnect reply and sends one refresh after release", async () => {
+  const { releasePendingReconnectReply } = await import("../../app/connection-bootstrap.ts");
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? catalog(true) : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+  const host = { sessionKey: "agent:main:first" };
+  const coordinator = prioritizeChatReconnect(host, client, { replyRunId: () => "reply-1" });
+  coordinator.synchronize({ client, connected: true });
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  expect(request).toHaveBeenCalledTimes(2);
+  releasePendingReconnectReply(client, host, "reply-1");
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "talk.catalog",
+    "talk.config",
+    "talk.catalog",
+    "talk.config",
+  ]);
+});
+
+it.each(["session", "client", "dispose"] as const)(
+  "retires a held focus burst on %s replacement",
+  async (transition) => {
+    const { releasePendingReconnectReply } = await import("../../app/connection-bootstrap.ts");
+    const request = vi.fn(async (method: string) =>
+      method === "talk.catalog" ? catalog(true) : {},
+    );
+    const client = connect(request, undefined, "agent:first:main");
+    await vi.waitFor(() => expectStatus("ready"));
+    const host = { sessionKey: "agent:first:main" };
+    const coordinator = prioritizeChatReconnect(host, client, { replyRunId: () => "reply-1" });
+    coordinator.synchronize({ client, connected: true });
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    expect(request).toHaveBeenCalledTimes(2);
+    const next = vi.fn(async (method: string) => (method === "talk.catalog" ? catalog(true) : {}));
+    if (transition === "session") {
+      picker.syncCatalog(client, true, "agent:second:main");
+    } else if (transition === "client") {
+      picker.syncCatalog(
+        { request: next } as unknown as GatewayBrowserClient,
+        true,
+        "agent:first:main",
+      );
+    } else {
+      picker.dispose();
+    }
+    releasePendingReconnectReply(client, host, "reply-1");
+    if (transition === "session") {
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+      expect(request.mock.calls[2]).toEqual(["talk.catalog", { sessionKey: "agent:second:main" }]);
+    } else {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(request).toHaveBeenCalledTimes(2);
+      if (transition === "client") {
+        await vi.waitFor(() => expect(next).toHaveBeenCalledTimes(2));
+      }
+    }
+  },
+);
+
+it("does not coalesce explicit focus refreshes while the picker is open", async () => {
+  const pending = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi.fn().mockResolvedValueOnce(catalog(true)).mockReturnValue(pending.promise);
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  vi.stubGlobal("navigator", {
+    mediaDevices: {
+      enumerateDevices: async () => [],
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    },
+  });
+  connect(request);
+  await vi.waitFor(() => expectStatus("ready"));
+  picker.handleOpen(false);
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(4);
+  pending.resolve(catalog(true));
+});
+
+it("does not share in-flight focus reads between owners on the same connection", async () => {
+  const pending = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(true))
+    .mockResolvedValueOnce(catalog(true))
+    .mockReturnValue(pending.promise);
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  const other = new ComposerMicrophoneOwner();
+  try {
+    other.syncCatalog(client, true, "agent:main:second");
+    await vi.waitFor(() => expect(other.dictationStatus).toBe("ready"));
+    await vi.waitFor(() => expectStatus("ready"));
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    expect(read).toHaveBeenCalledTimes(4);
+    pending.resolve(catalog(true));
+  } finally {
+    other.dispose();
+    pending.resolve(catalog(true));
+  }
+});
+
+it("refreshes again after a successful focus read settles", async () => {
+  const focus = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(catalog(true))
+    .mockReturnValueOnce(focus.promise)
+    .mockResolvedValue(catalog(false));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  const updated = vi.fn();
+  connect(request, updated, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("blur"));
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(2);
+  updated.mockClear();
+  focus.resolve(catalog(true));
+  await vi.waitFor(() => expect(updated).toHaveBeenCalled());
+  window.dispatchEvent(new Event("blur"));
+  window.dispatchEvent(new Event("focus"));
+  expect(read).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expectStatus("unavailable"));
+});
