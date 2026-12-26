@@ -103,8 +103,53 @@ export function reserveRightDock(dock: RightDock, visible: boolean) {
   fitDocks(dock);
 }
 
-// Browser, Desktop and Link Reader unmount on session routes. Only these
-// shell docks can still need the space gained by auto-collapsing navigation.
 export function hasSessionRightDock() {
-  return [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant");
+  return (
+    chatPanelWidth() > 0 ||
+    [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant")
+  );
+}
+
+type ChatPanelFootprint = { width: number; fraction: number };
+
+const chatPanels = new Map<Element, ChatPanelFootprint>();
+const chatPanelListeners = new Set<() => void>();
+
+export function chatPanelWidth() {
+  return Math.max(0, ...[...chatPanels.values()].map(({ width }) => width));
+}
+
+export function chatPanelAvailableWidth(centerWidth: number) {
+  let available = centerWidth;
+  for (const { width, fraction } of chatPanels.values()) {
+    available = Math.min(available, centerWidth * fraction - width);
+  }
+  return available;
+}
+
+export function reserveChatPanel(chat: Element, width: number) {
+  const previous = chatPanels.get(chat);
+  if (width <= 0) {
+    if (!previous) {
+      return;
+    }
+    chatPanels.delete(chat);
+  } else {
+    const region = chat.closest(".sidebar-region");
+    const split = chat.closest(".chat-split-view");
+    const fraction =
+      region && split && split.clientWidth > 0
+        ? Math.min(1, region.clientWidth / split.clientWidth)
+        : 1;
+    if (previous?.width === width && previous.fraction === fraction) {
+      return;
+    }
+    chatPanels.set(chat, { width, fraction });
+  }
+  chatPanelListeners.forEach((listener) => listener());
+}
+
+export function onChatPanelResize(listener: () => void) {
+  chatPanelListeners.add(listener);
+  return () => void chatPanelListeners.delete(listener);
 }
