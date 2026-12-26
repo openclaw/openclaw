@@ -6,6 +6,7 @@ import { withEngineStoreAdmission } from "../infra/database-engine/admission-sco
 import { createPostgresEngineTestFixture } from "../infra/database-engine/engine-store.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
+import { STATE_CONTINUATION_LINEAGE_TABLES } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -127,4 +128,77 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
       });
     },
   );
+
+  // Continuation (karmaterminal): upstream's v43 already retired both indexes; its store takes only
+  // the continuation step, atomically, and a second open changes nothing.
+  it("migrates upstream's v43 store through the continuation step alone", () => {
+    withEngineStoreAdmission(() => {
+      const predecessor = expectDefined(
+        stateEngineSchema.postgresMigrations?.find(
+          ({ version }) => version === OPENCLAW_STATE_SCHEMA_VERSION,
+        )?.fromSchema,
+        "continuation step predecessor",
+      );
+      const source = {
+        ...stateEngineSchema,
+        ...predecessor,
+        version: 43,
+        postgresMigrations: [],
+      };
+      const refusal = new Error("continuation step commit refused");
+      let refuseCommit = false;
+      let migrationChecks = 0;
+      using fixture = createPostgresEngineTestFixture({
+        directory: directories.make("continuation-step-upgrade-"),
+        connection: connection!,
+        schemaPrefix: "continuation_step_v43_upgrade",
+        schema: source,
+        assertMigrationCurrent() {
+          if (refuseCommit && ++migrationChecks === 2) {
+            throw refusal;
+          }
+        },
+      });
+      const lineageTables = `SELECT table_name FROM information_schema.tables
+        WHERE table_schema = current_schema() AND table_name IN (${STATE_CONTINUATION_LINEAGE_TABLES.map((table) => `'${table}'`).join(", ")})
+        ORDER BY table_name`;
+      const layout = (db: ReturnType<typeof fixture.open>) => ({
+        indexes: db
+          .prepare(
+            `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()
+              ORDER BY indexname`,
+          )
+          .all()
+          .map((row) => JSON.stringify(row).replaceAll(db.schema, "fixture")),
+        version: db.prepare("SELECT schema_version FROM schema_meta").get(),
+        lineage: db.prepare(lineageTables).all(),
+        leases: db.prepare("SELECT * FROM state_leases ORDER BY lease_key").all(),
+      });
+      const old = fixture.open();
+      old.exec(`INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', 43, 1, 1);
+        INSERT INTO state_leases VALUES ('synthetic', 'retained', 'owner', 10000, 100, '{}', 100, 100);`);
+      const before = layout(old);
+      expect(before.lineage).toEqual([]);
+      expect(
+        before.indexes.filter((index) =>
+          /idx_state_leases_expiry|idx_meeting_transcript_sessions_id/u.test(index),
+        ),
+      ).toEqual([]);
+      fixture.invalidate();
+      refuseCommit = true;
+      expect(() => fixture.open(stateEngineSchema)).toThrow(refusal);
+      refuseCommit = false;
+      expect(layout(fixture.open(source))).toEqual(before);
+      fixture.invalidate();
+      const upgraded = layout(fixture.open(stateEngineSchema));
+      expect(upgraded.version).toEqual({ schema_version: OPENCLAW_STATE_SCHEMA_VERSION });
+      expect(upgraded.lineage).toHaveLength(STATE_CONTINUATION_LINEAGE_TABLES.length);
+      expect(upgraded.indexes.filter((index) => !before.indexes.includes(index))).not.toEqual([]);
+      expect(before.indexes.filter((index) => !upgraded.indexes.includes(index))).toEqual([]);
+      expect(upgraded.leases).toEqual(before.leases);
+      fixture.invalidate();
+      expect(layout(fixture.open(stateEngineSchema))).toEqual(upgraded);
+    });
+  });
 });

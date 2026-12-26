@@ -163,7 +163,9 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
     }
   });
 
-  it("paired_upgrade_preserves_custody", async () => {
+  // Upstream's state v43 retires the meeting index; a v42 store takes that step before ours, and a
+  // v43 store keeps it. A second open changes nothing.
+  it.each([42, 43])("paired_upgrade_preserves_custody_from_state_v%i", async (stateStart) => {
     const stateDir = makeTempDir("oc-tier1-upgrade-");
     const stateDbPath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
     const agentDbPath = resolveOpenClawAgentSqlitePath({
@@ -173,11 +175,27 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
     fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
     fs.mkdirSync(path.dirname(agentDbPath), { recursive: true });
 
-    // Seed real predecessor state v42 and agent v50 schemas with custody rows
+    const stateLayout = (database: DatabaseSync) => ({
+      version: database.prepare("PRAGMA user_version").get(),
+      schema: database
+        .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+        .all(),
+      records: database
+        .prepare(
+          "SELECT record_id, obligation_state, terminal_notice_pending FROM continuation_records ORDER BY record_id",
+        )
+        .all(),
+    });
+    const hasMeetingIndex = (database: DatabaseSync) =>
+      database
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'")
+        .get() !== undefined;
+    // Seed real predecessor state and agent v50 schemas with custody rows
     const statePre = new DatabaseSync(stateDbPath);
     try {
-      statePre.exec(getOpenClawStatePredecessorSchema(42));
-      statePre.exec("PRAGMA user_version = 42;");
+      statePre.exec(getOpenClawStatePredecessorSchema(stateStart));
+      statePre.exec(`PRAGMA user_version = ${stateStart};`);
+      expect(hasMeetingIndex(statePre)).toBe(stateStart < 43);
       const now = Date.now();
       statePre
         .prepare(
@@ -219,8 +237,8 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
       agentPre.close();
     }
 
-    // Open through canonical owners -> upgrades state 42->44 (upstream 43, then continuation 44) and
-    // agent 50->51 via doctor maintenance lease
+    // Open through canonical owners -> upgrades state to 44 (upstream's 43 first when it is due, then
+    // continuation 44) and agent 50->51 via doctor maintenance lease
     const upgradeEnv = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const stateHandle = openOpenClawStateDatabase({ env: upgradeEnv });
     await withAgentDatabaseMaintenanceLease({ env: upgradeEnv }, async (maintenance) => {
@@ -243,6 +261,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
         .user_version;
       expect(sVer).toBe(44);
       expect(aVer).toBe(51);
+      expect(hasMeetingIndex(sdb)).toBe(false);
 
       // Verify backfill of obligation_state and clearing of terminal_notice_pending for held_reset_released
       const resetRow = sdb
@@ -270,6 +289,14 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
       closeOpenClawAgentDatabasesForTest();
       closeOpenClawStateDatabaseForTest();
     }
+    const readLayout = () => {
+      using database = new DatabaseSync(stateDbPath, { readOnly: true });
+      return stateLayout(database);
+    };
+    const upgraded = readLayout();
+    openOpenClawStateDatabase({ env: upgradeEnv });
+    closeOpenClawStateDatabaseForTest();
+    expect(readLayout()).toEqual(upgraded);
   });
 
   it("lease_takeover_single_adopter", async () => {
