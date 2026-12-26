@@ -199,3 +199,71 @@ it("renders the real event editor, schema error, and subscription replay gap", a
     expect(container.querySelector(`#cron-error-${field}`)).not.toBeNull();
   }
 });
+
+it.each([
+  {
+    reason: "invalid_routing_argument",
+    argument: "ratio",
+    header: "Ratio",
+    shows: ["“ratio”", "(header Ratio)", "Edit the argument", "9007199254740991"],
+  },
+  {
+    reason: "invalid_routing_schema",
+    argument: "retries",
+    header: "Retries",
+    shows: ["“retries”", "(header Retries)", "x-mcp-header", "Ask the server’s owner"],
+  },
+])(
+  "renders why subscribe was refused and what to correct for $reason, without a value",
+  async ({ reason, argument, header, shows }) => {
+    const job = createCronViewJob("event-job", { schedule: buildCronSchedule(form), state: {} });
+    const container = await renderCronView({
+      form,
+      editingJob: job,
+      eventSource: {
+        ...source,
+        subscriptions: [
+          {
+            jobId: job.id,
+            sourceIdentity: "revision",
+            serverName: form.eventServer,
+            name: form.eventName,
+            status: "pending",
+            truncated: false,
+            lastError: "subscribe_failed",
+            lastErrorDetail: { reason, argument, header },
+          },
+        ],
+      },
+    });
+    const status = container.querySelector('[data-test-id="cron-event-status"]')?.textContent ?? "";
+    expect(status).toContain("subscribe_failed");
+    for (const text of shows) {
+      expect(status).toContain(text);
+    }
+  },
+);
+
+it("renders only subscribe_failed for a detail with an unknown reason", async () => {
+  const job = createCronViewJob("event-job", { schedule: buildCronSchedule(form), state: {} });
+  const container = await renderCronView({
+    form,
+    editingJob: job,
+    eventSource: {
+      ...source,
+      subscriptions: [
+        {
+          jobId: job.id,
+          sourceIdentity: "revision",
+          serverName: form.eventServer,
+          name: form.eventName,
+          status: "pending",
+          truncated: false,
+          lastError: "subscribe_failed",
+          lastErrorDetail: { reason: "something_new", argument: "x" },
+        },
+      ],
+    },
+  });
+  expect(container.querySelector('[data-test-id="cron-event-routing-failure"]')).toBeNull();
+});

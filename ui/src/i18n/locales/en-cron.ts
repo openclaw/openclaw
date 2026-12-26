@@ -472,6 +472,15 @@ const enCron = {
       paused: "Paused — events won’t start this automation.",
       gap: "The MCP server couldn’t resend every event. This automation may have missed some.",
       retryAt: "Next attempt: {at}",
+      routingArgumentRefused:
+        "Can’t subscribe: the value of the argument “{argument}” can’t be sent as a routing header.",
+      routingArgumentAction:
+        "Edit the argument so its value matches the type in the event’s input schema (an integer must be within ±9007199254740991), then save.",
+      routingSchemaRefused:
+        "Can’t subscribe: the server marks “{argument}” with x-mcp-header where MCP doesn’t allow it.",
+      routingSchemaAction:
+        "Ask the server’s owner to put x-mcp-header only on string, integer or boolean properties, with a unique header name made of letters, digits and hyphens. The event is hidden from the catalog until then.",
+      routingHeader: "(header {header})",
       agentTurnRequired:
         "Events can only start agent tasks. To keep this task, choose a time-based schedule.",
       eventServerRequired: "Choose an MCP server.",

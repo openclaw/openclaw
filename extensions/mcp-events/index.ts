@@ -48,6 +48,7 @@ export function getMcpEventsDiagnostics(service: McpEventsService) {
       nextAttemptAt: facts.nextAttemptAt,
       cleanupPending: facts.cleanupPending,
       lastError: facts.lastError,
+      lastErrorDetail: facts.lastErrorDetail,
       updatedAt: facts.updatedAt,
     })),
     ...[...service.unavailable.values()].map(({ source, attempts }) => ({
