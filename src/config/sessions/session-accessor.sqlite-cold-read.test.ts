@@ -172,7 +172,9 @@ async function prepareRace(state: OpenClawTestState) {
       const db = getNodeSqliteKysely<DB>(writer);
       executeSqliteQuerySync(
         writer,
-        db.insertInto("session_transcript_cold_archives").values(descriptor),
+        db
+          .insertInto("session_transcript_cold_archives")
+          .values({ ...descriptor, text_indexed_at: null }),
       );
       deleteSessionTranscriptIndexInTransaction(writer, scope.sessionId);
       writer.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(scope.sessionId);
