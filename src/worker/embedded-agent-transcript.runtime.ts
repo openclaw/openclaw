@@ -139,6 +139,7 @@ export function createWorkerTranscriptRuntime(
   signal?: AbortSignal,
 ) {
   let pipeliningInput = false;
+  let bufferedTranscriptMessages: WorkerTranscriptMessage[] | undefined;
   const pendingTranscriptMessages: WorkerTranscriptMessage[] = [];
   let failedCommit: { error: unknown } | undefined;
   const onMessagePersisted = (message: AgentMessage) => {
@@ -157,6 +158,10 @@ export function createWorkerTranscriptRuntime(
     }
     if (!isWorkerTranscriptMessageFrameSafe(projected.message)) {
       throw new Error("Worker transcript message exceeds the protocol payload limit.");
+    }
+    if (bufferedTranscriptMessages) {
+      bufferedTranscriptMessages.push(projected.message);
+      return;
     }
     pendingTranscriptMessages.push(projected.message);
   };
@@ -237,5 +242,28 @@ export function createWorkerTranscriptRuntime(
       throw error;
     }
   };
-  return { onMessagePersisted, withSessionWriteSettlement, withPipelinedInput, startInference };
+  const beginBufferedAttempt = () => {
+    bufferedTranscriptMessages = [];
+  };
+  const commitBufferedAttempt = async () => {
+    const buffered = bufferedTranscriptMessages;
+    bufferedTranscriptMessages = undefined;
+    if (!buffered || buffered.length === 0) {
+      return;
+    }
+    pendingTranscriptMessages.push(...buffered);
+    await flushTranscript();
+  };
+  const discardBufferedAttempt = () => {
+    bufferedTranscriptMessages = undefined;
+  };
+  return {
+    onMessagePersisted,
+    withSessionWriteSettlement,
+    withPipelinedInput,
+    startInference,
+    beginBufferedAttempt,
+    commitBufferedAttempt,
+    discardBufferedAttempt,
+  };
 }

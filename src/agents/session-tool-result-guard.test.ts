@@ -513,4 +513,33 @@ describe("installSessionToolResultGuard", () => {
       { role: "assistant", content: [{ type: "toolCall", id: "call_1" }] },
     ]);
   });
+
+  it("drops complete echoed recovery replies before persistence while preserving fragment quotes", () => {
+    const injected =
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
+    const echoed = `> "${injected}"`;
+    const diagnosticWithFragments =
+      'Diagnostics quoted "Give results, not progress" and "Give results, not progress" before reporting: Disk has 12 GB free.';
+    const sm = guardSessionManager(SessionManager.inMemory(), {
+      suppressEchoedAssistantInstruction: injected,
+    });
+    sm.appendMessage(assistant(echoed));
+    sm.appendMessage(call("call_1", "read"));
+    sm.appendMessage(result("ok"));
+    sm.appendMessage(assistant(diagnosticWithFragments));
+    expect(messages(sm).map((entry) => entry.role)).toEqual([
+      "assistant",
+      "toolResult",
+      "assistant",
+    ]);
+    expect(messages(sm)[2]).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: diagnosticWithFragments }],
+    });
+
+    // Reusing the guarded SessionManager for an ordinary attempt clears echo suppression.
+    guardSessionManager(sm, {});
+    sm.appendMessage(assistant(echoed));
+    expect(messages(sm)).toHaveLength(4);
+  });
 });

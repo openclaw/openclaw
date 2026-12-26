@@ -175,6 +175,10 @@ const TOOL_PLANS = {
   "failing-read": toolCall("read", "worker-failing-read", { path: "missing-input.txt" }),
 };
 const TEXT_PLANS = {
+  "settled-echo":
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.",
+  "read-echo":
+    "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.",
   text: "worker reply",
   length: "worker reply",
   "media-text": "MEDIA:./reply.txt",
@@ -907,6 +911,42 @@ afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+it.each(["read", "exec", "read-then-exec"] as const)(
+  "keeps a recovery echo out of worker delivery and preserves completed work after %s",
+  async (scenario) => {
+    const read = toolCall("read", "read-note", { path: "note.txt" });
+    const echoPlan = scenario === "exec" ? "settled-echo" : "read-echo";
+    const { gateway, workspaceDir, launch } = await setup({
+      inferencePlans: [
+        scenario === "exec" ? "safe-tool" : read,
+        "empty-terminal",
+        ...(scenario === "read-then-exec" ? (["safe-tool"] as const) : []),
+        echoPlan,
+        "text",
+      ],
+    });
+    await writeFile(path.join(workspaceDir, "note.txt"), "test note");
+    const result = await runWorkerDescriptor(launch);
+    const echo = TEXT_PLANS[echoPlan];
+    expect(JSON.stringify(gateway.inferenceRequests[2]?.context.messages)).toContain(echo);
+    expect(JSON.stringify(gateway.liveEventRequests)).not.toContain(echo);
+    const assistants = gateway.messages.filter((message) => message.role === "assistant");
+    expect(JSON.stringify(assistants)).not.toContain(echo);
+    const tools = gateway.messages.filter((message) => message.role === "toolResult");
+    expect(tools.map((message) => message.toolName)).toEqual(
+      scenario === "read-then-exec" ? ["read", "exec"] : [scenario],
+    );
+    expect(result.status).toBe("completed");
+    expect(gateway.inferenceRequests).toHaveLength(scenario === "read-then-exec" ? 5 : 4);
+    const retry = gateway.inferenceRequests.at(-1)?.context;
+    expect(retry?.tools ?? []).toEqual([]);
+    expect(
+      JSON.stringify(retry?.messages.filter((message) => message.role === "assistant")),
+    ).not.toContain(echo);
+    expect(assistants.at(-1)?.content).toEqual([{ type: "text", text: "worker reply" }]);
+  },
+);
 
 it("settles a real image above 64 KiB through input and a tool result", async () => {
   const { gateway, workspaceDir, launch } = await setup({

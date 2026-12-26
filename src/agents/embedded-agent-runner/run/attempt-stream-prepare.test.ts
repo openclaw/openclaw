@@ -1156,4 +1156,51 @@ describe("prepareEmbeddedAttemptStream", () => {
       operation.complete();
     }
   });
+
+  it("defers settled-tool-finalization delivery and suppresses live assistant previews on echo", async () => {
+    await useRealSubscription();
+    const injectedInstruction =
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
+    const { session, listeners } = await trackPreparedStreamSubscriptions((subscribe) => {
+      mocks.subscribe.mockImplementation(subscribe);
+    });
+    const onAgentEvent = vi.fn();
+    const prepared = prepareCatalogExecutor({
+      activeSession: session,
+      onAgentEvent,
+      attempt: {
+        operation: "settled-tool-finalization",
+        prompt: injectedInstruction,
+      },
+    });
+    try {
+      const echoed = makeAgentAssistantMessage({
+        content: [{ type: "text", text: injectedInstruction }],
+        stopReason: "stop",
+      });
+      for (const listener of listeners) {
+        await listener({ type: "agent_start" });
+        await listener({ type: "message_start", message: echoed });
+        await listener({
+          type: "message_update",
+          message: echoed,
+          assistantMessageEvent: {
+            type: "text_delta",
+            contentIndex: 0,
+            delta: injectedInstruction,
+            partial: echoed,
+          },
+        });
+        await listener({ type: "message_end", message: echoed });
+      }
+      expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
+      for (const listener of listeners) {
+        await listener({ type: "agent_end", messages: [echoed], willRetry: false });
+      }
+      await prepared.subscription.waitForPendingEvents();
+      expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
+    } finally {
+      prepared.subscription.unsubscribe();
+    }
+  });
 });

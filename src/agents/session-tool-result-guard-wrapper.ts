@@ -91,6 +91,7 @@ type GuardOptions = {
   preparedUserTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   suppressNextUserMessagePersistence?: boolean;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
+  suppressEchoedAssistantInstruction?: string;
   assistantErrorTranscript?: AssistantErrorTranscript;
   skipBeforeMessageWriteHooks?: boolean;
   onUserMessagePersisted?: (
@@ -136,6 +137,7 @@ function createTranscriptRunContext(
     preparedUserTurnTranscriptRecorder: initialPreparedUserTurnTranscriptRecorder,
     suppressNextUserMessagePersistence,
     suppressTranscriptOnlyAssistantPersistence,
+    suppressEchoedAssistantInstruction,
     assistantErrorTranscript,
     onMessagePersisted,
     onUserMessagePreparingForPersistence: initialOnUserMessagePreparingForPersistence,
@@ -282,6 +284,7 @@ function createTranscriptRunContext(
     runId,
     assistantErrorTranscript,
     suppressTranscriptOnlyAssistantPersistence,
+    suppressEchoedAssistantInstruction,
     nextUserMessagePersistence:
       suppressNextUserMessagePersistence && (!reusing || preparedUserReplayKey === undefined)
         ? "suppress"
@@ -330,6 +333,7 @@ function createTranscriptRunContext(
       context.onMessagePersisted = undefined;
       context.onUserMessageBlocked = undefined;
       context.assistantErrorTranscript = undefined;
+      context.suppressEchoedAssistantInstruction = undefined;
       onUserMessagePreparingForPersistence = undefined;
       onUserMessagePersisted = undefined;
       onUserMessagePersistenceSuppressed = undefined;

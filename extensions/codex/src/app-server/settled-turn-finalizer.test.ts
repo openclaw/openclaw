@@ -445,3 +445,29 @@ it("does not borrow host credentials to finalize a command-auth turn", async () 
   await expect(finalize(attempt)).rejects.toThrow("settled-tool fallback");
   expect(mocks.runBounded).not.toHaveBeenCalled();
 });
+
+it("rejects echoed recovery instructions before mirroring and allows retry attestation", async () => {
+  const injectedInstruction =
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
+  const attempt = { ...createAttempt(), prompt: injectedInstruction };
+  mocks.runBounded
+    .mockResolvedValueOnce({
+      ...boundedResult(),
+      text: injectedInstruction,
+    })
+    .mockResolvedValueOnce({
+      ...boundedResult(),
+      text: "The command finished cleanly.",
+    });
+
+  const first = await finalize(attempt);
+  expect(mocks.mirror).not.toHaveBeenCalled();
+  expect(first.assistantTranscriptOwned).toBeUndefined();
+  expect(first.preparedTerminalReply?.terminalReply.disposition).toBe("empty");
+  expect(first.assistant.content).toEqual([]);
+
+  const second = await finalize(attempt);
+  expect(mocks.mirror).toHaveBeenCalledOnce();
+  expect(second.assistantTranscriptOwned).toBe(true);
+  expect(second.preparedTerminalReply?.text).toBe("The command finished cleanly.");
+});

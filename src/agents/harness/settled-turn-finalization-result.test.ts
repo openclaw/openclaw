@@ -165,3 +165,71 @@ it.each<[Partial<EmbeddedRunAttemptResult>, string]>([
     error,
   );
 });
+
+const settledInstruction =
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
+
+it("strips complete recovery echoes before empty-answer handling", async () => {
+  for (const echoed of [settledInstruction, `> "${settledInstruction}"`]) {
+    const result = await runAgentHarnessLifecycleFinalization(
+      createLifecycleHarness(),
+      { ...createFinalizationParams(), prompt: settledInstruction },
+      async () => safeResult({ content: [{ type: "text", text: echoed }] }),
+    );
+    expect(result.outcome).toBe("empty");
+    expect(result.result.preparedTerminalReply.text).toBe("");
+    expect(result.result.preparedTerminalReply.terminalReply.disposition).toBe("empty");
+    expect(result.result.assistant.content).toEqual([]);
+  }
+});
+
+it("preserves answers that quote all or part of an instruction and other nudges", () => {
+  for (const validReply of [
+    "Your turn ended without a final reply because the provider stopped early. The disk has 12 GB free.",
+    'The log contains "Give results, not progress" twice. The command printed settled-ok.',
+    `The prompt says "${settledInstruction}" and the check found 12 GB free.`,
+    "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.",
+  ]) {
+    expect(
+      assertSettledTurnFinalizationResult(
+        safeResult({ content: [{ type: "text", text: validReply }] }),
+        { injectedInstruction: settledInstruction },
+      ).preparedTerminalReply.text,
+    ).toBe(validReply);
+  }
+});
+
+it("rejects only complete echoes of the injected nudge or its appended notice", () => {
+  const lengthNotice =
+    "Your previous turn reached a length limit, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
+  const toolFailureNotice =
+    "Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.";
+  const required =
+    "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
+  const readOnly =
+    "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
+  for (const [base, notice] of [
+    [settledInstruction, lengthNotice],
+    [required, toolFailureNotice],
+    [required, `${lengthNotice} ${toolFailureNotice}`],
+    [readOnly, `NO_REPLY is not allowed. ${toolFailureNotice}`],
+  ] as const) {
+    const nudge = `${base} ${notice}`;
+    const injectedInstruction = `${nudge}\n\nAdditional notice about unverified local changes.`;
+    for (const echoed of [base, notice, nudge, injectedInstruction]) {
+      expect(() =>
+        assertSettledTurnFinalizationResult(
+          safeResult({ content: [{ type: "text", text: echoed }] }),
+          { injectedInstruction },
+        ),
+      ).toThrow(EmptySettledTurnFinalizationError);
+    }
+    const answer = `The prompt says "${notice}" and the command printed settled-ok.`;
+    expect(
+      assertSettledTurnFinalizationResult(
+        safeResult({ content: [{ type: "text", text: answer }] }),
+        { injectedInstruction },
+      ).preparedTerminalReply.text,
+    ).toBe(answer);
+  }
+});

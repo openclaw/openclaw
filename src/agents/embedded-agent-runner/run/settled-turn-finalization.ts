@@ -252,6 +252,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           settledAttempt: initial.attempt,
           harness: input.finalization.harness,
           prompt,
+          finalizationAttempt,
           createAttemptControls: input.finalization.createAttemptControls,
           abortSignal: input.finalization.abortSignal,
         });
@@ -447,6 +448,7 @@ async function runPreparedSettledTurnFinalization(input: {
   settledAttempt: EmbeddedRunAttemptWithReceiptEvidence;
   harness: AgentHarnessImplementation;
   prompt: string;
+  finalizationAttempt: number;
   createAttemptControls: CreateAttemptControls;
   abortSignal: AbortSignal;
 }): Promise<{ outcome: "answered" | "empty"; attempt: EmbeddedRunAttemptWithReceiptEvidence }> {
@@ -484,6 +486,7 @@ async function runPreparedSettledTurnFinalization(input: {
         },
         input.settledAttempt,
         input.harness,
+        { finalizationAttempt: input.finalizationAttempt },
       ),
     );
     const { outcome, result } = finalization;

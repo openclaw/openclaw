@@ -324,4 +324,238 @@ describe("Copilot canonical session persistence", () => {
         .map((row) => row.message.role),
     ).toEqual(["user", "assistant", "assistant", "assistant"]);
   });
+
+  it("truncates echoed settled-tool-finalization replies from native SDK history before resuming retry", async () => {
+    const { attempt, target, params: baseParams } = await fixture();
+    const injectedInstruction =
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
+    let sessionId = baseParams.sessionId;
+    let initialReplayState = baseParams.initialReplayState;
+    emptyTools();
+
+    const nativeHistory: Array<{
+      id: string;
+      type: "user.message" | "assistant.message";
+      content: string;
+    }> = [];
+    const truncateCalls: string[] = [];
+    const historyAtRetryStart: Array<Array<{ id: string; content: string }>> = [];
+    let turns = 0;
+    const configureSession = (session: copilot.FakeSession) => {
+      (
+        session.rpc.history as {
+          truncate?: (params: { eventId: string }) => Promise<{ eventsRemoved: number }>;
+        }
+      ).truncate = vi.fn(async ({ eventId }: { eventId: string }) => {
+        truncateCalls.push(eventId);
+        const idx = nativeHistory.findIndex((entry) => entry.id === eventId);
+        if (idx < 0) {
+          return { eventsRemoved: 0 };
+        }
+        const removed = nativeHistory.splice(idx);
+        return { eventsRemoved: removed.length };
+      });
+      session.sendAndWait.mockImplementation(async (options?: unknown) => {
+        turns += 1;
+        if (turns === 3) {
+          historyAtRetryStart.push(nativeHistory.map(({ id, content }) => ({ id, content })));
+        }
+        const promptText =
+          options &&
+          typeof options === "object" &&
+          "prompt" in options &&
+          typeof options.prompt === "string"
+            ? options.prompt
+            : attempt.prompt;
+        const userEventId = `user-${turns}`;
+        nativeHistory.push({ id: userEventId, type: "user.message", content: promptText });
+        session.emit("user.message", { __eventId: userEventId, content: promptText });
+        if (turns === 1) {
+          nativeHistory.push({
+            id: "assistant-1",
+            type: "assistant.message",
+            content: "initial tool step",
+          });
+          return finish(session, "initial tool step", "assistant-1");
+        }
+        if (turns === 2) {
+          nativeHistory.push({
+            id: "assistant-echo-2",
+            type: "assistant.message",
+            content: injectedInstruction,
+          });
+          return finish(session, injectedInstruction, "assistant-echo-2");
+        }
+        const answerText = "Genuine settled final answer.";
+        nativeHistory.push({
+          id: "assistant-answer-3",
+          type: "assistant.message",
+          content: answerText,
+        });
+        return finish(session, answerText, "assistant-answer-3");
+      });
+    };
+    const sdk = copilot.makeFakeSdk({
+      onCreateSession: configureSession,
+      onResumeSession: configureSession,
+    });
+    const pool = copilot.makeFakePool(sdk);
+
+    const initialResult = (await copilot.runCopilotAttempt(
+      { ...baseParams, sessionId, initialReplayState, sessionTarget: { ...target, sessionId } },
+      { pool },
+    )) as AttemptResultWithSdkSessionId;
+    expect(initialResult.terminal).toEqual({ kind: "ok" });
+    sessionId = initialResult.sessionIdUsed;
+    initialReplayState = {
+      replayInvalid: !initialResult.replayMetadata.replaySafe,
+      hadPotentialSideEffects: initialResult.replayMetadata.hadPotentialSideEffects,
+      journalValidated: initialResult.journalValidated,
+      sdkSessionId: initialResult.sdkSessionId,
+    };
+
+    const echoAttempt = await copilot.runCopilotAttempt(
+      {
+        ...baseParams,
+        prompt: injectedInstruction,
+        sessionId,
+        initialReplayState,
+        sessionTarget: { ...target, sessionId },
+      },
+      { pool, operation: "settled-tool-finalization" },
+    );
+    expect(echoAttempt.assistantTranscriptOwned).toBeFalsy();
+    expect(truncateCalls).toEqual(["user-2"]);
+    expect(nativeHistory.map((entry) => entry.id)).toEqual(["user-1", "assistant-1"]);
+    const afterEchoRows = journal.transcriptMessages(await readSessionTranscriptEvents(target));
+    expect(
+      afterEchoRows.some((row) =>
+        JSON.stringify(row.message).includes("Give results, not progress"),
+      ),
+    ).toBe(false);
+
+    const retryAttempt = await copilot.runCopilotAttempt(
+      {
+        ...baseParams,
+        prompt: injectedInstruction,
+        sessionId,
+        initialReplayState,
+        sessionTarget: { ...target, sessionId },
+      },
+      { pool, operation: "settled-tool-finalization" },
+    );
+    expect(retryAttempt.assistantTranscriptOwned).toBe(true);
+    expect(historyAtRetryStart).toEqual([
+      [
+        { id: "user-1", content: attempt.prompt },
+        { id: "assistant-1", content: "initial tool step" },
+      ],
+    ]);
+    expect(nativeHistory.map((entry) => entry.content)).toEqual([
+      attempt.prompt,
+      "initial tool step",
+      injectedInstruction,
+      "Genuine settled final answer.",
+    ]);
+    const finalRows = journal.transcriptMessages(await readSessionTranscriptEvents(target));
+    expect(finalRows.map((row) => row.message.role)).toEqual(["user", "assistant", "assistant"]);
+    expect(finalRows.at(-1)?.message).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "Genuine settled final answer." }],
+    });
+  });
+
+  it.each([false, true])(
+    "truncates only a terminal echo when no recovery user event matched (answer follows: %s)",
+    async (answerFollows) => {
+      const { attempt, target, params: baseParams } = await fixture();
+      const injectedInstruction =
+        "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
+      let sessionId = baseParams.sessionId;
+      let initialReplayState = baseParams.initialReplayState;
+      emptyTools();
+
+      const nativeHistory: Array<{ id: string; content: string }> = [];
+      const truncateCalls: string[] = [];
+      let turns = 0;
+      const configureSession = (session: copilot.FakeSession) => {
+        (
+          session.rpc.history as {
+            truncate?: (params: { eventId: string }) => Promise<{ eventsRemoved: number }>;
+          }
+        ).truncate = vi.fn(async ({ eventId }: { eventId: string }) => {
+          truncateCalls.push(eventId);
+          const idx = nativeHistory.findIndex((entry) => entry.id === eventId);
+          if (idx < 0) {
+            return { eventsRemoved: 0 };
+          }
+          const removed = nativeHistory.splice(idx);
+          return { eventsRemoved: removed.length };
+        });
+        session.sendAndWait.mockImplementation(async () => {
+          turns += 1;
+          const userId = `user-${turns}`;
+          nativeHistory.push({ id: userId, content: attempt.prompt });
+          session.emit("user.message", { __eventId: userId, content: attempt.prompt });
+          if (turns === 1) {
+            nativeHistory.push({ id: "assistant-1", content: "initial step" });
+            return finish(session, "initial step", "assistant-1");
+          }
+          nativeHistory.push({ id: "assistant-echo-fallback", content: injectedInstruction });
+          if (answerFollows) {
+            session.emit("assistant.message", {
+              __eventId: "assistant-echo-fallback",
+              messageId: "assistant-echo-fallback",
+              content: injectedInstruction,
+            });
+            nativeHistory.push({ id: "answer", content: "Genuine final answer." });
+            return finish(session, "Genuine final answer.", "answer");
+          }
+          return finish(session, injectedInstruction, "assistant-echo-fallback");
+        });
+      };
+      const sdk = copilot.makeFakeSdk({
+        onCreateSession: configureSession,
+        onResumeSession: configureSession,
+      });
+      const pool = copilot.makeFakePool(sdk);
+
+      const initialResult = (await copilot.runCopilotAttempt(
+        { ...baseParams, sessionId, initialReplayState, sessionTarget: { ...target, sessionId } },
+        { pool },
+      )) as AttemptResultWithSdkSessionId;
+      sessionId = initialResult.sessionIdUsed;
+      initialReplayState = {
+        replayInvalid: !initialResult.replayMetadata.replaySafe,
+        hadPotentialSideEffects: initialResult.replayMetadata.hadPotentialSideEffects,
+        journalValidated: initialResult.journalValidated,
+        sdkSessionId: initialResult.sdkSessionId,
+      };
+
+      const echoAttempt = await copilot.runCopilotAttempt(
+        {
+          ...baseParams,
+          prompt: injectedInstruction,
+          sessionId,
+          initialReplayState,
+          sessionTarget: { ...target, sessionId },
+        },
+        { pool, operation: "settled-tool-finalization" },
+      );
+      if (answerFollows) {
+        expect(echoAttempt.assistantTranscriptOwned).toBe(true);
+        expect(truncateCalls).toEqual([]);
+        expect(nativeHistory.at(-1)?.content).toBe("Genuine final answer.");
+        const rows = journal.transcriptMessages(await readSessionTranscriptEvents(target));
+        expect(rows.at(-1)?.message).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "Genuine final answer." }],
+        });
+        return;
+      }
+      expect(echoAttempt.assistantTranscriptOwned).toBeFalsy();
+      expect(truncateCalls).toEqual(["assistant-echo-fallback"]);
+      expect(nativeHistory.map((entry) => entry.id)).toEqual(["user-1", "assistant-1", "user-2"]);
+    },
+  );
 });

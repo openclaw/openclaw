@@ -31,6 +31,7 @@ import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-
 import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
 import { recordingMatchesAttempt } from "../../model-input.js";
 import { fitsReadAudioTurn } from "../../read-audio.js";
+import { isEchoedAssistantMessage } from "../../recovery-nudge-text.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
@@ -109,12 +110,27 @@ function prepareStream(
     return !isRunStoppedState(state) && !state.yieldDetected;
   };
   const canRevise = attempt.operation !== "settled-tool-finalization";
+  const shouldDeferFinalizationEchoDelivery =
+    attempt.operation === "settled-tool-finalization" && Boolean(attempt.prompt?.trim());
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
   const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
   const batch = attempt.completionCheck?.conversationScribe?.batch;
   type BeforeTerminalDelivery = Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["onBeforeTerminalDelivery"];
+  const suppressEchoedFinalizationDelivery: BeforeTerminalDelivery =
+    shouldDeferFinalizationEchoDelivery
+      ? async (event): Promise<void | { suppressTerminalDelivery: true }> => {
+          if (event.willRetry || event.isError) {
+            return;
+          }
+          const lastAssistant =
+            event.lastAssistant?.role === "assistant" ? event.lastAssistant : undefined;
+          if (lastAssistant && isEchoedAssistantMessage(lastAssistant, attempt.prompt)) {
+            return { suppressTerminalDelivery: true };
+          }
+        }
+      : undefined;
   const finalizeBeforeTerminalDelivery: BeforeTerminalDelivery =
     shouldRunBeforeAgentFinalize || completionCheck
       ? async (
@@ -325,8 +341,12 @@ function prepareStream(
   const runJobScopeKey = attempt.sessionKey?.trim() || attempt.sessionId;
   let acknowledgeSentJob: (() => void) | undefined;
   const onBeforeTerminalDelivery: BeforeTerminalDelivery =
-    finalizeBeforeTerminalDelivery || attempt.oneShotCliRun
+    suppressEchoedFinalizationDelivery || finalizeBeforeTerminalDelivery || attempt.oneShotCliRun
       ? async (event) => {
+          const echoSuppression = await suppressEchoedFinalizationDelivery?.(event);
+          if (echoSuppression) {
+            return echoSuppression;
+          }
           if (!event.isError && !isRunStopped()) {
             acknowledgeSentJob?.();
           }
@@ -443,7 +463,9 @@ function prepareStream(
     onBlockReplyFlush: input.onBlockReplyFlush,
     onBeforeTerminalDelivery,
     deferTerminalDelivery:
-      shouldRunBeforeAgentFinalize === true || completionCheck?.deferTerminalDelivery === true,
+      shouldRunBeforeAgentFinalize === true ||
+      completionCheck?.deferTerminalDelivery === true ||
+      shouldDeferFinalizationEchoDelivery,
     terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
     isTerminalAborted: () => input.getRunState().aborted,
     resolveTerminalStopReason: () =>
