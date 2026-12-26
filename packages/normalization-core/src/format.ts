@@ -83,14 +83,15 @@ export function formatCompactTokenCount(
     return String(Math.round(tokens));
   }
   const trim = (value: string) => (options.trimTrailingZero ? value.replace(/\.0$/, "") : value);
-  if (options.maxUnit === "billion" && tokens >= 1_000_000_000) {
-    return `${trim((tokens / 1_000_000_000).toFixed(1))}B`;
-  }
   if (tokens < 1_000_000) {
     const thousands = (tokens / 1_000).toFixed(options.thousandsPrecision ?? 1);
     if (Number(thousands) < 1_000) {
       return `${trim(thousands)}${options.thousandsSuffix ?? "k"}`;
     }
   }
-  return `${trim((tokens / 1_000_000).toFixed(1))}${options.millionsSuffix ?? "m"}`;
+  const millions = (tokens / 1_000_000).toFixed(1);
+  if (options.maxUnit === "billion" && Number(millions) >= 1_000) {
+    return `${trim((tokens / 1_000_000_000).toFixed(1))}B`;
+  }
+  return `${trim(millions)}${options.millionsSuffix ?? "m"}`;
 }
