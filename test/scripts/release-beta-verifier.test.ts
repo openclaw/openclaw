@@ -1101,11 +1101,10 @@ describe("parseReleaseVerifyBetaArgs", () => {
 
 describe("validateClawHubBootstrapEvidence", () => {
   const clawhubToolchainIntegrity =
-    "sha512-C8iIFtKZ2s2b8lS8LL70aDkYAzZ0Q1W4P816shyFz80gm4FJe2J3Df+Y7NqooryR7N6nuL5V7uPf+3QXorKsbQ==";
-  const clawhubToolchainSha256 = sha256(
-    readFileSync(".github/release/clawhub-cli/package-lock.json"),
-  );
-  const clawhubToolchainVersion = "0.27.0";
+    "sha512-of1IHTV2ZLDJkwsnnhRvfpvoTv4uUqbCQZMkLZCKDcoOByLx5GY8vhr9rsGkQT6GQKzfU/NDeOUNOIz83ZtJaQ==";
+  const currentLock = readFileSync(".github/release/clawhub-cli/package-lock.json");
+  const clawhubToolchainSha256 = sha256(currentLock);
+  const clawhubToolchainVersion = "0.28.0";
   const releaseSha = "a".repeat(40);
   const workflowSha = "b".repeat(40);
   const packageSha = "c".repeat(64);
@@ -1188,13 +1187,14 @@ describe("validateClawHubBootstrapEvidence", () => {
       run?: unknown;
       readbackArtifact?: unknown;
       packageArtifact?: unknown;
-      readProducerLock?: (sha: string) => Buffer;
+      readProducerLock?: (sha: string, repo: string) => Buffer;
+      repo?: string;
       evidence?: unknown;
       expectedPackages?: string[];
     } = {},
   ) {
     return validateClawHubBootstrapEvidence({
-      repo: "openclaw/openclaw",
+      repo: overrides.repo ?? "openclaw/openclaw",
       runId: "34",
       releaseSha,
       expectedVersion: "2026.7.1-beta.3",
@@ -1203,7 +1203,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       readbackArtifact: overrides.readbackArtifact ?? readbackArtifact,
       readbackArchiveSha256: readbackSha,
       packageArtifact: overrides.packageArtifact ?? packageArtifact,
-      readProducerLock: overrides.readProducerLock,
+      readProducerLock: overrides.readProducerLock ?? (() => currentLock),
       evidence: overrides.evidence ?? evidence,
     });
   }
@@ -1231,6 +1231,41 @@ describe("validateClawHubBootstrapEvidence", () => {
     });
   });
 
+  it.each(["openclaw/openclaw", "example/openclaw-fork"])(
+    "accepts an ordinary readback from %s after the verifier's ClawHub pin changes",
+    (repo) => {
+      const previousVersion = "0.27.0";
+      const previousLock = Buffer.from(
+        JSON.stringify({
+          packages: {
+            "node_modules/clawhub": {
+              integrity: clawhubToolchainIntegrity,
+              version: previousVersion,
+            },
+          },
+        }),
+      );
+      const selectedRepositoryEvidence = { ...evidence, repository: repo };
+      const previousToolchain = {
+        ...selectedRepositoryEvidence,
+        clawhubToolchainSha256: sha256(previousLock),
+        clawhubToolchainVersion: previousVersion,
+      };
+      const readProducerLock = vi.fn(() => previousLock);
+
+      expect(
+        validate({ evidence: previousToolchain, readProducerLock, repo }).bootstrapEvidence,
+      ).toMatchObject({
+        clawhubToolchainSha256: previousToolchain.clawhubToolchainSha256,
+        clawhubToolchainVersion: previousVersion,
+      });
+      expect(readProducerLock).toHaveBeenCalledExactlyOnceWith(workflowSha, repo);
+      expect(() =>
+        validate({ evidence: selectedRepositoryEvidence, readProducerLock, repo }),
+      ).toThrow("clawhubToolchainSha256 mismatch");
+    },
+  );
+
   it("binds a fresh readback to the failed producer, parent and original pack", () => {
     const producerWorkflowSha = "e".repeat(40);
     const name = "plugin-clawhub-new.yml [v2026.7.1-beta.3] readback=32/1 parent=31/1";
@@ -1243,8 +1278,9 @@ describe("validateClawHubBootstrapEvidence", () => {
       }),
     );
     const recovered = {
-      readProducerLock: (sha: string) => {
+      readProducerLock: (sha: string, repo: string) => {
         expect(sha).toBe(producerWorkflowSha);
+        expect(repo).toBe("openclaw/openclaw");
         return lock;
       },
       run: { ...run, name, display_title: name, run_attempt: 1 },

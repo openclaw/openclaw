@@ -465,15 +465,19 @@ export function clawHubToolchainIdentity(lockBytes) {
   };
 }
 
-export function readClawHubProducerLock(sha) {
+export function readClawHubProducerLock(sha, repo = "openclaw/openclaw") {
   requirePattern(sha, COMMIT_PATTERN, "producer workflow SHA");
+  requirePattern(repo, REPOSITORY_PATTERN, "producer repository");
+  if (repo.split("/").some((segment) => segment === "." || segment === "..")) {
+    fail("Invalid producer repository.");
+  }
   return execFileSync(
     "gh",
     [
       "api",
       "-H",
       "Accept: application/vnd.github.raw+json",
-      `repos/openclaw/openclaw/contents/.github/release/clawhub-cli/package-lock.json?ref=${sha}`,
+      `repos/${repo}/contents/.github/release/clawhub-cli/package-lock.json?ref=${sha}`,
     ],
     { timeout: 30000, maxBuffer: 2 * 1024 * 1024 },
   );
