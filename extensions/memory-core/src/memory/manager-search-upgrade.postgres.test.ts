@@ -124,14 +124,19 @@ describe("PostgreSQL memory format upgrade", () => {
       };
       fields.sessionAgentBusy = true;
       const hit = [{ path: "memory/quartz.md" }];
+      const results: Awaited<ReturnType<typeof manager.search>>[] = [];
+      const searches = (async () => {
+        results.push(await manager.search("quartz"));
+        results.push(await manager.search("quartz"));
+      })();
       try {
-        expect(await manager.search("quartz")).toMatchObject(hit);
-        expect(await manager.search("quartz")).toMatchObject(hit);
+        await vi.waitFor(() => expect(results).toMatchObject([hit, hit]), { timeout: 10_000 });
         expect((await readMemorySearchManagerStatus(manager)).custom?.indexIdentity).toMatchObject({
           status: "mismatched",
         });
       } finally {
         embedding.resolve();
+        await searches;
       }
       await fields.awaitManagerIdle();
 
