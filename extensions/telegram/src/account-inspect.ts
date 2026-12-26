@@ -85,7 +85,7 @@ function inspectTokenValue(params: {
   return null;
 }
 
-function readTelegramAccount(params: {
+export function readTelegramAccount(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   envToken?: string | null;
