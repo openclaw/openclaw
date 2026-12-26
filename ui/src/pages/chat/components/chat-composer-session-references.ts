@@ -5,6 +5,7 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import { formatComposerSessionLink } from "../../../lib/chat/composer-session-link.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
+import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
 
 const SESSION_TOKEN =
@@ -61,7 +62,7 @@ export function createSessionReferences(
   ) {
     const current = currentKey?.();
     return rows
-      .filter((row) => row.key !== current)
+      .filter((row) => !areUiSessionKeysEquivalent(row.key, current))
       .map((row) => {
         const title = resolveSessionDisplayName(row.key, row);
         return { row, title, exact: Number(normalizeSessionSearchText(title) === search) };
