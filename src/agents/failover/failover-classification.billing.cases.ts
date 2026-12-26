@@ -68,5 +68,13 @@ export const billingCases = [
       id: "billing-periodic-limit-402",
       message: "402 Payment Required: Weekly/Monthly Limit Exhausted",
     },
+    {
+      id: "billing-payment-required-plain-402",
+      message: 'HTTP 402 {"error":{"code":"payment_required","message":"Payment required"}}',
+    },
+    {
+      id: "billing-payment-required-bare-402",
+      message: "402 payment_required",
+    },
   ]),
 ] satisfies readonly FailoverClassificationCorpusRow[];
