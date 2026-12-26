@@ -83,7 +83,6 @@ type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemor
 const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
 type Watch = {
   due: number;
-  recheckDue?: number;
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -101,6 +100,7 @@ const owner = resolveGlobalSingleton(
     timer?: NodeJS.Timeout;
     timerDue?: number;
     rankDue?: number;
+    recheckDue?: number;
     sampling: boolean;
     assessmentPending: boolean;
   } => ({
@@ -382,11 +382,13 @@ function assess() {
     owner.rankDue = undefined;
     const { total } = owner;
     if (!nearBudget(total, budget)) {
+      owner.recheckDue = undefined;
       if (rankDue !== undefined) {
         schedule();
       }
       return;
     }
+    owner.recheckDue ??= performance.now() + quietIntervalMs;
     const isApproximateWatch = (watch: Watch) => {
       for (const usage of watch.snapshot.pids.values()) {
         if (usage.exact === false) {
@@ -555,15 +557,12 @@ function sample() {
   }
   const now = performance.now();
   const due = Array.from(owner.watches).filter((watch) => watch.due <= now + 999);
-  const recheck =
-    owner.budget &&
-    nearBudget(owner.total, owner.budget) &&
-    due.some((watch) => watch.recheckDue !== undefined && watch.recheckDue <= now);
+  const recheck = owner.recheckDue !== undefined && owner.recheckDue <= now && due.length > 0;
+  if (recheck) {
+    owner.recheckDue = undefined;
+  }
   const census = createCensus(recheck);
   for (const watch of due) {
-    if (recheck || watch.recheckDue === undefined) {
-      watch.recheckDue = now + quietIntervalMs;
-    }
     watch.due = Infinity;
     void watch.sample(census).catch(() => {});
   }
@@ -640,6 +639,9 @@ export function watchHostExecMemory(
   return () => {
     if (owner.watches.delete(watch)) {
       replaceSnapshot(watch, emptySnapshot);
+      if (!owner.budget || !nearBudget(owner.total, owner.budget)) {
+        owner.recheckDue = undefined;
+      }
       if (owner.rankDue !== undefined) {
         assess();
       }

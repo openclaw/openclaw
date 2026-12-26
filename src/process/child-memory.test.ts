@@ -268,17 +268,26 @@ it.each([
   },
 );
 
-it("rechecks sustained pressure when status understates proportional memory", async () => {
-  const reads = mockFiles({
-    "/proc/100/status": "VmRSS: 127 kB\n",
-    "/proc/100/smaps_rollup": "rollup\nPss: 129 kB\n",
+it("rechecks understated RSS even when every command changes during sustained pressure", async () => {
+  const reads = procfs.readFile.mockImplementation(async (file) => {
+    if (file.endsWith("/status")) {
+      return "VmRSS: 64 kB\n";
+    }
+    return file === "/proc/300/smaps_rollup" ? "rollup\nPss: 65 kB\n" : "rollup\nPss: 64 kB\n";
   });
-  const { onLimit } = watch();
-  await vi.advanceTimersByTimeAsync(5999);
-  expect(reads).not.toHaveBeenCalledWith("/proc/100/smaps_rollup");
-  expect(onLimit).not.toHaveBeenCalled();
+  const first = watch(100);
+  const second = watch(200);
+  await vi.advanceTimersByTimeAsync(2000);
+  first.stop();
+  const large = watch(300);
+  await vi.advanceTimersByTimeAsync(2000);
+  second.stop();
+  const small = watch(400);
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
   await vi.advanceTimersByTimeAsync(1);
-  expect(onLimit).toHaveBeenCalledOnce();
+  expect(large.onLimit).toHaveBeenCalledOnce();
+  expect(small.onLimit).not.toHaveBeenCalled();
 });
 
 it("charges proportional shares of shared pages and still cancels proportional growth", async () => {
