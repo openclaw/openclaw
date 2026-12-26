@@ -41,7 +41,9 @@ Override in `~/.openclaw/openclaw.json`:
 }
 ```
 
-To set it for one agent, use `agents.entries.*.workspace`. When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
+An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`, even for a single agent. Onboarding can set this path for `main`. Check the configured paths with `openclaw --profile default agents list`. For a named Gateway profile, replace `default` with its name. If `config set` requests a Gateway restart, restart it to apply the change.
+
+When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
 
 `openclaw onboard`, `openclaw configure`, and `openclaw setup` create the workspace and any missing bootstrap files. They do not overwrite existing files.
 
@@ -230,16 +232,19 @@ Suggested `.gitignore` starter:
     Clone the repo to the desired path (default `~/.openclaw/workspace`).
   </Step>
   <Step title="Update config">
-    In `~/.openclaw/openclaw.json`, set `agents.entries.<agentId>.workspace` to the cloned path. With only one agent, you can set `agents.defaults.workspace` instead.
+    In the Gateway profile's config file, set `agents.entries.<agentId>.workspace` to the cloned path. The default profile uses `~/.openclaw/openclaw.json`.
   </Step>
   <Step title="Verify the workspace">
-    Before you start the Gateway, run `openclaw agents list` and check the path. You do not need to run onboarding again.
+    Before you start the Gateway, check the configured path with `openclaw --profile work agents list`. Replace `work` with the Gateway's profile name or use `--profile default` for the default profile. You do not need to run onboarding again.
   </Step>
   <Step title="Copy sessions (optional)">
-    Copy `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` from the old
-    machine while its Gateway is stopped. Copy
-    `~/.openclaw/agents/<agentId>/sessions/` too if you need archives. See
-    [Backups](/install/backups).
+    On the old machine, use the same profile to look up the agent directory with
+    `openclaw --profile work agents list` (replace `work` with your profile name).
+    Stop that Gateway before copying `<agentDir>/openclaw-agent.sqlite`.
+    For archives, also copy `<state-dir>/agents/<agentId>/sessions/` from that
+    profile's state directory (normally `~/.openclaw-work` for `work`).
+    If you customized `agentDir` or `session.store`, check the chat database
+    paths in [Backups](/install/backups) before copying.
   </Step>
 </Steps>
 
