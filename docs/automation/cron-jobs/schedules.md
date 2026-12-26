@@ -277,7 +277,7 @@ Return `{ fire, message?, state?, checks? }`:
 Other rules:
 
 - `once: true` disables the watcher after its first successful fired run.
-- Trigger schedules have a 30-second minimum interval. Each evaluation has a 30-second budget and up to 5 tool calls. Up to three conditions evaluate at once.
+- Trigger schedules have a 30-second minimum interval. Each evaluation has a 30-second budget and up to 5 tool calls. Up to three conditions evaluate at once. If an evaluation times out during `exec`, run history says whether the command was waiting for approval or had already started, when that is known.
 - `fire: false` adds no run history for scheduled checks. Manual runs evaluate the condition first and record a quiet result as skipped (`trigger condition not met`).
 - Saving a condition or script payload rejects code that would fail every run: a call to a tool that `toolsAllow` does not match, a `fire` value that is not `true` or `false`, or reading `.stdout`, `.stderr`, `.output`, or `.text` from an `exec()` result. Code inside branches, loops, or `try`/`catch` is not checked.
 - A new or changed `every` watcher runs its first check right after save. `cron` schedules wait for their first time.

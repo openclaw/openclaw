@@ -90,12 +90,14 @@ export function createDiagnosticToolExecutionLiveness(
     };
   };
   record.awaiting = (read) => {
+    const previous = readAwaiting;
     if (active && !signal?.aborted) {
       readAwaiting = read;
     }
     return () => {
       if (readAwaiting === read) {
-        readAwaiting = undefined;
+        // A nested wait, such as an approval inside exec, hands back to its owner.
+        readAwaiting = previous;
       }
     };
   };
