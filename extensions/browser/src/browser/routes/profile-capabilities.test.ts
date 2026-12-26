@@ -82,6 +82,54 @@ describe("browser engine route admission", () => {
   });
 
   it.each([
+    { kind: "mouseDown", x: -1, y: 0 },
+    { kind: "mouseMove", x: 0, y: Infinity },
+    { kind: "mouseUp", x: 0 },
+  ])("rejects invalid operator pointer coordinates ($kind)", async (input) => {
+    const { ctx, ensureTabAvailable, routes, request } = setup("chromium");
+    registerBrowserRoutes(routes.app, ctx);
+    const response = await request("post", "/operator/input", {
+      body: { inputs: [input] },
+      query: { profile: "selected", operatorInput: true },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toMatchObject({ code: "ACT_INVALID_REQUEST" });
+    expect(response.body).toHaveProperty("error", expect.stringMatching(/finite|non-negative/));
+    expect(ensureTabAvailable).not.toHaveBeenCalled();
+  });
+
+  it.each(["mouseDown", "mouseMove", "mouseUp"])(
+    "refuses %s without a Gateway connection to own the press",
+    async (kind) => {
+      const { ctx, ensureTabAvailable, routes, request } = setup("chromium");
+      registerBrowserRoutes(routes.app, ctx);
+      const input = {
+        body: {
+          inputs: [
+            { kind: "clickCoords", x: 1, y: 1 },
+            { kind, x: 1, y: 1 },
+          ],
+        },
+        query: { profile: "selected", operatorInput: true },
+      };
+      const signal = new AbortController().signal;
+      // Node proxies and session browsers send no requester; in-process plugin
+      // requests send one without a socket's connection id.
+      for (const requester of [undefined, { signal, isCurrent: () => true }]) {
+        const response = await request("post", "/operator/input", { ...input, requester });
+        expect(response.statusCode).toBe(400);
+        expect(response.body).toMatchObject({ code: "ACT_INVALID_REQUEST" });
+        expect(response.body).toHaveProperty("error", expect.stringContaining("direct Gateway"));
+      }
+      expect(ensureTabAvailable).not.toHaveBeenCalled();
+
+      const requester = { connId: "socket", signal, isCurrent: () => true };
+      await request("post", "/operator/input", { ...input, requester });
+      expect(ensureTabAvailable).toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ["lightpanda", "post", "/act", { body: { kind: "click", ref: "e1" } }],
     ["kitesurf", "post", "/act", { body: { kind: "click", ref: "e1" } }],
     ["kitesurf", "post", "/screenshot", {}],

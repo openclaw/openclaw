@@ -93,6 +93,27 @@ has an optional `targetId` and `inputs`, an ordered list of up to 100 entries:
 `{"kind":"press","key":...}`, `{"kind":"insertText","text":...}`, or
 `{"kind":"clickCoords","x":...,"y":...}`. Agent tools use `POST /act`.
 
+Other Gateway clients can send left-button gestures through the same endpoint.
+
+- `mouseDown`, `mouseMove`, and `mouseUp` each take finite, non-negative
+  `x` and `y` coordinates in viewport CSS pixels, just like `clickCoords`.
+  Send a down, any moves, and an up to drag with the left button. A gesture
+  may span requests from the same connection and tab. Send those requests in
+  order. The button is released after five seconds without a pointer update,
+  or when that connection disconnects: to keep a still press held longer (a
+  press-and-hold check), repeat `mouseMove` at the same point. Use
+  `clickCoords` for clicks. A release without a held button has no effect.
+- A held button belongs to the Gateway connection that pressed it. While it is
+  held, `mouseDown`, `mouseMove`, `mouseUp`, and `clickCoords` from any other
+  caller fail with HTTP `409` (through `browser.request`, an `INVALID_REQUEST`
+  error); keys and text still go through.
+- `mouseDown`, `mouseMove`, and `mouseUp` need the caller's own Gateway
+  connection to the browser host. Requests proxied to a browser node, sent
+  through a session browser, or made in-process by a plugin fail with code
+  `ACT_INVALID_REQUEST` (HTTP `400`; through `browser.request`, an
+  `INVALID_REQUEST` error with that code in its details). Use `clickCoords`
+  there.
+
 A main-frame navigation stops the remaining inputs. The response contains `sent`
 (inputs delivered) and `navigated: true` when later inputs were withheld.
 Existing-session profiles answer `501` with code `OPERATOR_INPUT_UNSUPPORTED`.
