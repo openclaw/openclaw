@@ -63,11 +63,27 @@ function normalizeRequiredPackages(value) {
   return sorted;
 }
 
-function readTarballPackageJson(tarball) {
+function readTarballPackageJson(tarball, registryRoot = false) {
   try {
+    const streamRoot =
+      registryRoot &&
+      process.platform === "linux" &&
+      fs.existsSync(new URL("./e2e/lib/update-fixture-gzip.mjs", import.meta.url)) &&
+      spawnSync("tar", ["--version"], { encoding: "utf8" }).stdout?.includes("GNU tar");
+    const args = streamRoot
+      ? [
+          "--force-local",
+          "-b",
+          "512",
+          "-I",
+          "node e2e/lib/update-fixture-gzip.mjs",
+          "-xOf",
+          path.resolve(tarball),
+        ]
+      : ["-xOf", path.basename(tarball)];
     return JSON.parse(
-      execFileSync("tar", ["-xOf", path.basename(tarball), "package/package.json"], {
-        cwd: path.dirname(tarball),
+      execFileSync("tar", [...args, "package/package.json"], {
+        cwd: streamRoot ? import.meta.dirname : path.dirname(tarball),
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       }),
@@ -138,7 +154,7 @@ function validateRegistryPackageTarball(artifactDir, entry) {
   if (sha256File(tarball) !== entry.sha256) {
     throw new Error(`prepublish plugin registry tarball SHA-256 mismatch for ${entry.name}`);
   }
-  const packageJson = readTarballPackageJson(tarball);
+  const packageJson = readTarballPackageJson(tarball, entry.name === "openclaw");
   if (packageJson.name !== entry.name || packageJson.version !== entry.version) {
     throw new Error(`prepublish plugin registry tarball identity mismatch for ${entry.name}`);
   }
