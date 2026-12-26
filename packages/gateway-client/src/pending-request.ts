@@ -269,7 +269,7 @@ export class GatewayPendingRequests {
             armTimeout(this.nowMs());
           }
         };
-      } else {
+      } else if (!deferUntilHello || options?.initialHistoryResponseWindow !== "afterHello") {
         armTimeout(pending.startedAtMs);
       }
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -312,16 +312,16 @@ export class GatewayPendingRequests {
             if (limit !== undefined && bytes > limit) {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
+            if (startInitialHistoryWindow) {
+              clearTimeout(timeout);
+              armTimeout(this.nowMs());
+            }
             inFlight = true;
             sender.send(frame);
             if (!isPending()) {
               return;
             }
             requestSent = inFlight;
-            if (startInitialHistoryWindow && requestSent && timeoutMs !== undefined) {
-              clearTimeout(timeout);
-              armTimeout(this.nowMs());
-            }
             this.#invoke("sent", () => options?.onSent?.(id));
           } catch (error) {
             failSend(error);

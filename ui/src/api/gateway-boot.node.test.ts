@@ -1,6 +1,11 @@
 /** @vitest-environment node */
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readInlineToolExpansion } from "../pages/chat/chat-activity-segments.ts";
+import { getChatHistoryLoadState } from "../pages/chat/chat-history-state.ts";
+import { syncSelectedSessionMessageSubscription } from "../pages/chat/chat-history-subscription.ts";
+import { loadChatHistory } from "../pages/chat/chat-history.ts";
+import { makeChatHost } from "../pages/chat/chat-host.test-support.ts";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -123,19 +128,21 @@ it("keeps live delivery when the pane needs a different initial history request"
   const connection = await handshake();
   const { socket } = connection;
   const subscribe = await acceptHello(connection);
+  socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
+  const onEvent = vi.fn();
+  expect(boot.adopt({ ...options, onEvent })).toBe(boot.client);
+  const pending = takeEarlyGatewaySubscription(boot.client, key, {
+    initialHistory: { ...initialHistory, inputRunIds: ["pending-input"] },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect.soft(onEvent.mock.calls.map(([event]) => event.payload)).toEqual([1]);
   socket.emitMessage(
     gatewaySuccessFrame(subscribe.id, {
       key,
       initialHistory: { ok: true, payload: { messages: ["old snapshot"] } },
     }),
   );
-  socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
-  await vi.advanceTimersByTimeAsync(0);
-  const onEvent = vi.fn();
-  expect(boot.adopt({ ...options, onEvent })).toBe(boot.client);
-  const subscription = await takeEarlyGatewaySubscription(boot.client, key, {
-    initialHistory: { ...initialHistory, inputRunIds: ["pending-input"] },
-  });
+  const subscription = await pending;
   expect(subscription).not.toHaveProperty("initialHistory");
   await vi.advanceTimersByTimeAsync(0);
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 2, seq: 2 });
@@ -189,6 +196,224 @@ it.each([false, true])(
     }
     expect(subscription).not.toHaveProperty("initialHistory");
     expect(wsInstances).toHaveLength(1);
+  },
+);
+
+type Socket = (typeof wsInstances)[number];
+const subscribeMethod = "sessions.messages.subscribe";
+const unsubscribe = "sessions.messages.unsubscribe";
+const busy = { code: "UNAVAILABLE", message: "busy", retryable: true };
+const lastFrame = (ws: Socket) => JSON.parse(ws.sent.at(-1)!);
+function expectLastRequest(ws: Socket, method: string, subscriptionId: string) {
+  const frame = lastFrame(ws);
+  expect(frame).toMatchObject({ method, params: { subscriptionId } });
+  return frame;
+}
+function historyClock(ws: Socket) {
+  vi.spyOn(performance, "now").mockImplementation(Date.now);
+  const send = ws.send.bind(ws);
+  let sentAt = 0;
+  vi.spyOn(ws, "send").mockImplementationOnce((frame) => {
+    sentAt = Date.now();
+    send(frame);
+  });
+  return (ms: number) => vi.advanceTimersByTimeAsync(sentAt + ms - Date.now());
+}
+
+async function openChat(inline: boolean, approvals = false, dispose = false, replyAt = 44_000) {
+  const connection = await handshake();
+  const { socket: ws } = connection;
+  const advanceTo = historyClock(ws);
+  const auth = { role: "operator", scopes: ["operator.approvals"] };
+  const first = await acceptHello(connection, approvals ? auth : undefined);
+  const snapshot = { key, initialHistory: { ok: true, payload: { messages: [] } } };
+  const reply = (id: string) => ws.emitMessage(gatewaySuccessFrame(id, snapshot));
+  const events: string[] = [];
+  ws.emitMessage({ type: "event", event: "first" });
+  const adopted = boot.adopt({ ...options, onEvent: (frame) => events.push(frame.event) });
+  expect(adopted).toBe(boot.client);
+  await advanceTo(5_000);
+  const host = { client: boot.client, sessionKey: key, chatMessage: "draft" };
+  const state = makeChatHost({ ...host, settings: { chatInlineCommands: inline } });
+  state.inlineCommandPresentation = { readInlineToolExpansion };
+  const request = vi.spyOn(boot.client, "request");
+  const pending = dispose
+    ? state.sessions.subscribeMessages(key, { initialHistory }).catch((error: unknown) => error)
+    : syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+  if (dispose) {
+    state.sessions.dispose();
+  }
+  for (const ms of [15_000, 30_000, 43_000].filter((time) => time <= replyAt)) {
+    await advanceTo(ms);
+    ws.emitMessage({ type: "event", event: "tick" });
+  }
+  if (inline) {
+    await advanceTo(replyAt);
+    reply(first.id);
+    await vi.advanceTimersByTimeAsync(0);
+    const upgrade = expectLastRequest(ws, subscribeMethod, first.params.subscriptionId);
+    expect(upgrade.params.includeLiveToolOutput).toBe(true);
+  }
+  return { ws, first, events, advanceTo, pending, request, state, reply };
+}
+
+it.each(["match", "match approvals", "mismatch", "mismatch approvals"])(
+  "reuses only matching inline boot history: %s",
+  async (scenario) => {
+    const approvals = scenario.endsWith("approvals");
+    const matching = scenario.startsWith("match");
+    const compact = { toolResultMaxChars: 512, knownState: {}, limit: 8, maxBytes: 262144 };
+    boot.startHistory(matching ? compact : initialHistory);
+    const { ws, pending, state, request } = await openChat(true, approvals, false, 31_000);
+    ws.emitMessage(gatewaySuccessFrame(lastFrame(ws).id, { key }));
+    await expect(pending).resolves.toBe(true);
+    expect(state.chatSessionMessageSubscription?.includeLiveToolOutput).toBe(true);
+    const read = loadChatHistory(state, { startup: true, deferBranches: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const historyMethods = new Set(["chat.history", "chat.startup"]);
+    const reads = request.mock.calls.filter(([method]) => historyMethods.has(method));
+    expect(reads).toHaveLength(matching ? 0 : 1);
+    if (!matching) {
+      ws.emitMessage(gatewaySuccessFrame(lastFrame(ws).id, { messages: [] }));
+    }
+    await read;
+  },
+);
+
+it.each(["late reply", "no reply", "held release"])(
+  "includes the observer release wait in the opening deadline: %s",
+  async (scenario) => {
+    const { ws, advanceTo, pending, request, state, reply } = await openChat(true);
+    ws.emitMessage(gatewayErrorFrame(lastFrame(ws).id, busy));
+    await advanceTo(44_501);
+    const release = lastFrame(ws);
+    expect(release.method).toBe(unsubscribe);
+    await advanceTo(48_000);
+    ws.emitMessage({ type: "event", event: "tick" });
+    if (scenario !== "held release") {
+      await advanceTo(52_000);
+      ws.emitMessage(gatewaySuccessFrame(release.id, {}));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lastFrame(ws).params.initialHistory).toBeDefined();
+      expect.soft(request.mock.lastCall?.[2]?.timeoutMs).toBe(8_000);
+    }
+    await advanceTo(56_000);
+    ws.emitMessage({ type: "event", event: "tick" });
+    if (scenario === "late reply") {
+      await advanceTo(59_100);
+      reply(lastFrame(ws).id);
+      await expect(pending).resolves.toBe(true);
+      return expect(ws.lastClose).toBeNull();
+    }
+    await advanceTo(59_999);
+    expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
+    await advanceTo(60_000);
+    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+    await expect(pending).resolves.toBe(false);
+    if (scenario === "held release") {
+      await advanceTo(61_000);
+      ws.emitMessage(gatewaySuccessFrame(release.id, {}));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ws.sent).toHaveLength(4);
+      expect(lastFrame(ws).id).toBe(release.id);
+    }
+    expect(ws.lastClose).toBeNull();
+  },
+);
+
+const inlineCases = ["inline", "inline with approvals"];
+const historyCases = ["retry succeeds", "cleanup lost", "disposed cleanup", "both replies lost"];
+it.each([...inlineCases, ...historyCases, "inline-only"])(
+  "keeps the original history deadline when the pane attaches five seconds later: %s",
+  async (scenario) => {
+    const inlineOnly = scenario === "inline-only";
+    const inline = inlineCases.includes(scenario);
+    const succeeds = scenario === "retry succeeds" || scenario === "cleanup lost" || inlineOnly;
+    const liveInterest = { includeLiveToolOutput: true };
+    const inlineSettled = vi.fn();
+    const approvals = scenario === "inline with approvals";
+    const opening = await openChat(inline, approvals, scenario === "disposed cleanup");
+    const { ws, first, events, advanceTo, pending, request, state, reply } = opening;
+    let activeId = first.params.subscriptionId;
+    if (!inline) {
+      await advanceTo(45_000);
+      const cleanup = expectLastRequest(ws, unsubscribe, activeId);
+      if (scenario === "disposed cleanup") {
+        expect(await pending).toMatchObject({ code: "CLIENT_TIMEOUT" });
+        ws.emitMessage(gatewayErrorFrame(cleanup.id, busy));
+        await vi.advanceTimersByTimeAsync(0);
+        const retry = expectLastRequest(ws, cleanup.method, activeId);
+        expect(retry.id).not.toBe(cleanup.id);
+        expect(retry.params).toEqual(cleanup.params);
+        ws.emitMessage(gatewaySuccessFrame(retry.id, {}));
+        return;
+      }
+      if (scenario !== "cleanup lost") {
+        ws.emitMessage(gatewaySuccessFrame(cleanup.id, {}));
+      }
+      await advanceTo(45_501);
+      const retry = lastFrame(ws);
+      expect(retry.method).toBe(subscribeMethod);
+      expect(retry.params.initialHistory).toBeDefined();
+      expect(retry.id).not.toBe(first.id);
+      activeId = retry.params.subscriptionId;
+      expect.soft(request.mock.lastCall?.[2]?.timeoutMs).toBe(14_500);
+      if (succeeds) {
+        reply(retry.id);
+        await expect(pending).resolves.toBe(true);
+        if (inlineOnly) {
+          const deadline = performance.now() + 14_499;
+          const live = state.sessions.subscribeMessages(key, liveInterest, { deadline });
+          void live.then(inlineSettled, inlineSettled);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(request.mock.lastCall?.[2]).toMatchObject({ timeoutMs: 14_499, background: true });
+        }
+      }
+    }
+    ws.emitMessage({ type: "event", event: "second" });
+    expect(events).toEqual(["first", "tick", "tick", "tick", "second"]);
+    await advanceTo(59_999);
+    expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
+    expect(inlineSettled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.lastClose).toBeNull();
+    if (inlineOnly) {
+      const timeout = { code: "CLIENT_TIMEOUT", requestSent: true };
+      expect(inlineSettled).toHaveBeenCalledWith(expect.objectContaining(timeout));
+      const restore = expectLastRequest(ws, subscribeMethod, activeId);
+      expect(restore.params.includeLiveToolOutput).toBeUndefined();
+      expect(request.mock.lastCall?.[2]).toMatchObject({ background: true });
+      ws.emitMessage(gatewaySuccessFrame(restore.id, { key }));
+    }
+    if (!succeeds) {
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      await expect(pending).resolves.toBe(false);
+      const release = expectLastRequest(ws, unsubscribe, activeId);
+      ws.emitMessage(
+        inline ? gatewayErrorFrame(release.id, busy) : gatewaySuccessFrame(release.id, {}),
+      );
+    }
+    for (const ms of [61_000, 76_000, 91_000, 107_000]) {
+      await advanceTo(ms);
+      ws.emitMessage({ type: "event", event: "tick" });
+    }
+    const sent = ws.sent.map((data) => JSON.parse(data).method);
+    expect(sent.filter((method) => method === subscribeMethod)).toHaveLength(inlineOnly ? 4 : 2);
+    expect(wsInstances).toHaveLength(1);
+    if (inline) {
+      const interest = { ...liveInterest, includeApprovals: approvals };
+      const reopened = state.sessions.subscribeMessages(key, interest);
+      await vi.advanceTimersByTimeAsync(0);
+      const next = expectLastRequest(ws, subscribeMethod, activeId);
+      ws.emitMessage(gatewaySuccessFrame(next.id, { key }));
+      const leave = state.sessions.unsubscribeMessages(await reopened);
+      await vi.advanceTimersByTimeAsync(0);
+      const last = expectLastRequest(ws, unsubscribe, activeId);
+      ws.emitMessage(gatewaySuccessFrame(last.id, {}));
+      await leave;
+    }
+    expect(state.chatMessage).toBe("draft");
+    expect(ws.lastClose).toBeNull();
   },
 );
 
@@ -267,13 +492,83 @@ it("counts approval replay against the retained byte bound", async () => {
   expect(socket.readyState).toBe(3);
 });
 
-it.each(["route", "timeout", "overflow"])(
+it.each(["late", "lost", "overflow", "closed", "closed after drain"])(
+  "hands an in-flight history request to its owner without losing buffered events: %s",
+  async (outcome) => {
+    const connection = await handshake();
+    const { socket } = connection;
+    const advanceTo = historyClock(socket);
+    const request = await acceptHello(connection);
+    const events: unknown[] = [];
+    const emit = (seq: number) =>
+      socket.emitMessage({ type: "event", event: "boot-proof", payload: seq, seq });
+    emit(1);
+    const adopted = boot.adopt({ ...options, onEvent: (event) => events.push(event.payload) });
+    expect(adopted).toBe(boot.client);
+    const pending = takeEarlyGatewaySubscription(boot.client, key, { initialHistory });
+    expect(pending).toBeDefined();
+    void pending?.catch(() => undefined);
+    emit(2);
+    expect(events).toEqual([]);
+    if (outcome === "overflow" || outcome === "closed") {
+      if (outcome === "overflow") {
+        for (let seq = 3; seq <= 257; seq++) {
+          emit(seq);
+        }
+        expect(socket.lastClose).not.toBeNull();
+      }
+      socket.emitClose(1006, "retired");
+      await expect(pending).rejects.toBeDefined();
+      expect(events).toEqual([]);
+    } else {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toEqual([1, 2]);
+      for (let seq = 3; seq <= 6; seq++) {
+        await vi.advanceTimersByTimeAsync(8_000);
+        emit(seq);
+      }
+      socket.emitMessage({ type: "event", event: "exec.approval.requested", payload: 7, seq: 7 });
+      expect(events).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(socket.lastClose).toBeNull();
+      const methods = socket.sent.map((frame) => JSON.parse(frame).method);
+      expect(methods).toEqual(["connect", subscribeMethod]);
+      if (outcome === "closed after drain") {
+        socket.emitClose(1006, "retired");
+        await expect(pending).rejects.toBeDefined();
+        expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+        return;
+      }
+      const history = { ok: true, payload: { messages: ["late snapshot"] } };
+      await advanceTo(44_999);
+      expect(events).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      if (outcome === "lost") {
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).rejects.toMatchObject({ code: "CLIENT_TIMEOUT", timeoutMs: 45_000 });
+      }
+      socket.emitMessage(gatewaySuccessFrame(request.id, { key, initialHistory: history }));
+      if (outcome === "late") {
+        expect((await pending)?.initialHistory).toEqual(history);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      emit(8);
+      expect(events).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(socket.lastClose).toBeNull();
+      expect(wsInstances).toHaveLength(1);
+    }
+    expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+  },
+);
+
+it.each(["route", "timeout", "unclaimed history", "overflow"])(
   "retires the early socket on %s before normal startup adopts it",
   async (reason) => {
     const { socket, connect } = await handshake();
     if (reason === "route") {
       vi.stubGlobal("location", { href: `${href}-other` });
-    } else if (reason === "timeout") {
+    } else if (reason === "timeout" || reason === "unclaimed history") {
+      if (reason === "unclaimed history") {
+        await acceptHello({ socket, connect });
+      }
       await vi.advanceTimersByTimeAsync(10_000);
     } else {
       socket.emitMessage(

@@ -122,6 +122,10 @@ export function syncSelectedSessionMessageSubscription(
     requests.openingSubscription.admit();
     return requests.subscriptionReady!;
   }
+  const failed =
+    opts?.force && !opts.initialHistory && requests.subscriptionError
+      ? getChatHistoryLoadState(state)
+      : undefined;
   const client = state.client;
   const requestedKey = state.sessionKey.trim();
   const includeLiveToolOutput = requestsLiveToolOutput(state);
@@ -144,7 +148,7 @@ export function syncSelectedSessionMessageSubscription(
     state,
     retry.signal,
     scope,
-    opts,
+    failed?.phase === "failed" && failed.startup ? { force: true, initialHistory: true } : opts,
   ).finally(() => {
     if (requests.subscriptionRetry === retry) {
       delete requests.subscriptionRetry;
@@ -193,7 +197,11 @@ async function synchronizeSelectedSessionMessageSubscription(
     return false;
   }
   const sessions = state.sessions;
-  const retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+  let retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+  const adoptHistory = (sentAt: number) => {
+    retryDeadline = sentAt + CHAT_HISTORY_RETRY_WINDOW_MS;
+    return retryDeadline;
+  };
   const previousRequestedKey = normalizeNullableString(
     state.chatSessionMessageSubscriptionRequestedKey,
   );
@@ -267,6 +275,9 @@ async function synchronizeSelectedSessionMessageSubscription(
         let observation: InitialChatHistoryReceipt["observation"] | undefined;
         const admit = () => {
           if (state.connected && opts?.initialHistory && !observation) {
+            if (opts.beforeHello && attempt === 0) {
+              retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+            }
             observation = { owner: sessions, reconcile: sessions.captureReconcile() };
             run = captureChatHistoryRun(state, isCurrent);
           }
@@ -295,7 +306,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         admit();
         const historyVersion =
           paneRequests.historyVersion +
-          (getChatHistoryLoadState(state).phase === "in-flight" ? 0 : 1);
+          (params && getChatHistoryLoadState(state).phase !== "in-flight" ? 1 : 0);
         const {
           sessionKey: _sessionKey,
           agentId: _agentId,
@@ -312,7 +323,13 @@ async function synchronizeSelectedSessionMessageSubscription(
             initialHistory: params ? initialHistory : undefined,
             signal,
           },
-          opts?.beforeHello ? { beforeHello: true } : undefined,
+          opts?.beforeHello || params || includeLiveToolOutput
+            ? {
+                beforeHello: opts?.beforeHello || undefined,
+                deadline: state.connected ? retryDeadline : undefined,
+                onSent: attempt === 0 ? adoptHistory : undefined,
+              }
+            : undefined,
         );
         if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {

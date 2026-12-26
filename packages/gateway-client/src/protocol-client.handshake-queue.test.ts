@@ -420,6 +420,24 @@ it("does not release held requests when async hello acceptance retires its socke
   expect(client.hasPendingRequests).toBe(false);
 });
 
+it("keeps the public history timeout while a longer handshake holds dispatch", async () => {
+  const { client, connection } = startProtocolHarness({ connectTimeoutMs: 65_000 });
+  receiveConnectChallenge(connection);
+  const expired = vi.fn();
+  void getGatewaySessionMessageSubscriptionCoordinator(client)
+    .acquire("main", { initialHistory: { limit: 24 } })
+    .catch(expired);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(expired).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(expired).toHaveBeenCalledWith(
+    expect.objectContaining({ timeoutMs: 30_000, requestSent: false }),
+  );
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(connection.frames.map((frame) => frame.method)).toEqual(["connect"]);
+});
+
 it("keeps a bundled subscription's response window when hello holds its dispatch", async () => {
   const { client, connection } = startProtocolHarness({
     handshake: { mode: "require-challenge", timeoutMs: 30_000 },

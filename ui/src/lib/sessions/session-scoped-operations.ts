@@ -1,5 +1,8 @@
 import type { GatewaySessionMessageSubscriptionOptions } from "@openclaw/gateway-client/browser";
-import { takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
+import {
+  CONTROL_UI_HISTORY_TIMEOUT_MS,
+  takeEarlyGatewaySubscription,
+} from "../../api/gateway-boot.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   SessionsBranchesListResult,
@@ -208,7 +211,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     async subscribeMessages(
       key: string,
       options: GatewaySessionMessageSubscriptionOptions = {},
-      startup?: { beforeHello?: true },
+      startup?: { beforeHello?: true; deadline?: number; onSent?: (sentAt: number) => number },
     ): Promise<SessionMessageSubscription> {
       const scope = host.connection.capture();
       const beforeHello =
@@ -229,11 +232,20 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
       const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
+      const opening = initialHistory
+        ? { ...startup, timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS }
+        : includeLiveToolOutput && startup?.deadline !== undefined
+          ? startup
+          : undefined;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
       }
-      const early = takeEarlyGatewaySubscription(client, normalizedKey, options);
+      const early = takeEarlyGatewaySubscription(client, normalizedKey, {
+        ...options,
+        opening,
+        retainFailedCleanup,
+      });
       const subscription =
         (early ? await early : null) ??
         (await runtime
@@ -247,6 +259,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
             mode,
             initialHistory,
             signal,
+            opening,
             retainFailedCleanup,
           }));
       ownedSubscriptions.add(subscription);
