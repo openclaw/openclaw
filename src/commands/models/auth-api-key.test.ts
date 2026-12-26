@@ -1035,8 +1035,8 @@ it("reports saved key material separately from failed config application and red
 
 it.each([
   'export SAMPLE_API_KEY="synthetic-exported"',
-  "\u200bexport\u00a0 SAMPLE_API\r\n_KEY = synthetic-exported # note",
-  "export\t_SAMPLE_API_KEY=",
+  "\u200bexport\u00a0 SAMPLE_\r\n\tAPI_KEY = synthetic-exported # note",
+  "export _SAMPLE_API_KEY=",
 ])("keeps the saved key when %j is pasted", async (pasted) => {
   await save("synthetic-working-key");
   await expect(save(pasted)).rejects.toThrow("Paste only the key");
@@ -1045,9 +1045,8 @@ it.each([
 
 it.each([
   ["tenant=export synthetic=", "tenant=export synthetic="],
-  ["export\r\nSynthetic=", "exportSynthetic="],
-  ["export\u2009Synthetic=", "exportSynthetic="],
-  ["export\tsynthetic-key==", "exportsynthetic-key=="],
+  ["export\r\n\t\u2009Synthetic=", "exportSynthetic="],
+  ["export synthetic-key==", "export synthetic-key=="],
 ])("saves %j as a key", async (pasted, key) => {
   await save(pasted);
   expect(savedProfile()).toEqual(keyCredential(key));

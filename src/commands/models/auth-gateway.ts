@@ -5,10 +5,10 @@ import { ExitError } from "../../runtime.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
-import { readPipedStdin, validateApiKeyPaste } from "./auth-manual-input.js";
+import { readPipedStdin } from "./auth-manual-input.js";
 
 export async function readGatewayApiKeyParams(
-  opts: { provider?: string; agent?: string; profileId?: string; wizard?: boolean },
+  opts: { provider?: string; agent?: string; profileId?: string },
   signal: AbortSignal,
 ): Promise<ModelsAuthSetApiKeyParams> {
   let input: string;
@@ -33,10 +33,6 @@ export async function readGatewayApiKeyParams(
     );
   }
   registerSecretValueForRedaction(apiKey);
-  const pasteError = opts.wizard ? undefined : validateApiKeyPaste(input);
-  if (pasteError) {
-    throw new Error(pasteError);
-  }
   if (!opts.provider) {
     throw new Error("Missing --provider.");
   }

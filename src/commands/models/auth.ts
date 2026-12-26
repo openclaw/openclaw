@@ -435,12 +435,13 @@ async function pasteManualAuthCredential(
     mode === "token"
       ? normalizeOptionalString(opts.profileId) || resolveDefaultTokenProfileId(provider)
       : undefined;
-  const pasted = process.stdin.isTTY
-    ? await password({
-        message: `Paste ${mode === "token" ? "token" : "API key"} for ${provider}`,
-      })
-    : await readPipedStdin();
-  const input = normalizeSecretInput(pasted);
+  const input = normalizeSecretInput(
+    process.stdin.isTTY
+      ? await password({
+          message: `Paste ${mode === "token" ? "token" : "API key"} for ${provider}`,
+        })
+      : await readPipedStdin(),
+  );
   const invalid = !input.trim()
     ? "Required"
     : mode === "api_key"
@@ -480,7 +481,7 @@ async function pasteManualAuthCredential(
     ({ profileId, warning, modelAccess } = await saveModelProviderApiKey({
       config,
       provider,
-      apiKey: pasted,
+      apiKey: input,
       agentId,
       agentDir,
       profileId: normalizeOptionalString(opts.profileId),

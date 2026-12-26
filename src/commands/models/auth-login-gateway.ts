@@ -130,7 +130,7 @@ async function answerLoginStep(
     await prompter.note(sanitizeTerminalText(step.deviceCode.code), step.title ?? "Device code");
   }
   if (step.type === "text" && !process.stdin.isTTY && step.sensitive) {
-    return (await readGatewayApiKeyParams({ provider: "login", wizard: true }, signal)).apiKey;
+    return (await readGatewayApiKeyParams({ provider: "login" }, signal)).apiKey;
   }
   if (step.type === "progress") {
     await prompter.note(message, step.title);

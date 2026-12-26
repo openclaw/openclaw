@@ -50,7 +50,6 @@ import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
-  validateApiKeyPaste,
   validateOpenAICodexApiKeyInput,
 } from "./auth-manual-input.js";
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
@@ -104,9 +103,10 @@ export async function saveModelProviderApiKey(params: {
   const provider = normalizeManualAuthProvider(params.provider);
   const key = normalizeSecretInput(params.apiKey);
   registerSecretValueForRedaction(key);
-  const pasteError = validateApiKeyPaste(params.apiKey);
-  if (pasteError) {
-    throw new ProviderKeySetInConfigError(pasteError);
+  if (/^export\s+[A-Za-z_]\w*\s*=/.test(key)) {
+    throw new ProviderKeySetInConfigError(
+      "Nothing was saved. This is an export line, not an API key. Paste only the key",
+    );
   }
   const validationError = !key
     ? "API key is required"

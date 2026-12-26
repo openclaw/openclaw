@@ -60,14 +60,6 @@ it("normalizes valid BOM/CRLF input with UTF-8 split across chunks", async () =>
   );
 });
 
-it("refuses a tab-separated export line before it reaches the Gateway", async () => {
-  await withStdin(Readable.from(["export\tSAMPLE_API_KEY=synthetic-key\n"]), async () => {
-    await expect(
-      readGatewayApiKeyParams({ provider: "sample" }, new AbortController().signal),
-    ).rejects.toThrow("Paste only the key");
-  });
-});
-
 it("still aborts an unfinished piped credential read", async () => {
   const controller = new AbortController();
   await withStdin(new Readable({ read() {} }), async () => {

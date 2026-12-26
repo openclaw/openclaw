@@ -5,7 +5,6 @@ import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core
 import { formatCliCommand } from "../../cli/command-format.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
-import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
 const MODELS_AUTH_STDIN_MAX_BYTES = 1024 * 1024;
 
@@ -17,13 +16,6 @@ export async function readPipedStdin(
     onOverflow: ({ maxBytes }) => new Error(`Piped auth input exceeds ${maxBytes} bytes.`),
   });
   return decodeUtf8Input(bytes, "Piped auth input");
-}
-
-export function validateApiKeyPaste(input: string): string | undefined {
-  const text = normalizeSecretInput(input.replaceAll("\t", " "));
-  return /^export\s+[A-Za-z_]\w*\s*=/.test(text)
-    ? "Nothing was saved. This is an export line, not an API key. Paste only the key"
-    : undefined;
 }
 
 export function resolveManualTokenExpiryMs(expiresIn: string | undefined): number | undefined {
