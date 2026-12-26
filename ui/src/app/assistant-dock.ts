@@ -2,38 +2,13 @@ import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ChatSelectionAnnotation } from "../lib/chat/chat-types.ts";
-import { focusComposerInput } from "../lib/composer-input.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
-import { chatInputOwnerForContext, type ChatInputRegion } from "./chat-input-owner.ts";
 
 type SessionParams = Parameters<NonNullable<ControlUiHost["dock"]>["openSession"]>[0];
 
 export type HomeSelectionTarget = (
   sourceNode?: Node | null,
 ) => ((annotation: ChatSelectionAnnotation) => boolean) | undefined;
-
-export function homePaneSelection(params: {
-  context: object;
-  host: Node;
-  pane: ChatPaneElement | undefined;
-  region: ChatInputRegion;
-  sourceNode?: Node | null;
-}): ReturnType<HomeSelectionTarget> {
-  const { context, host, pane, region, sourceNode } = params;
-  if (pane?.composerElement?.disabled !== false || (sourceNode && host.contains(sourceNode))) {
-    return undefined;
-  }
-  return (annotation) => {
-    if (pane.composerElement?.disabled !== false || !pane.stageSelectionComment?.(annotation)) {
-      return false;
-    }
-    chatInputOwnerForContext(context).claim(region);
-    if (pane.focusComposerInput?.() === false) {
-      focusComposerInput(pane.composerElement, { preventScroll: true });
-    }
-    return true;
-  };
-}
 
 type HomePageSelection = {
   sourceKey: string;

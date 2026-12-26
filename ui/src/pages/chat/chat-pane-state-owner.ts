@@ -272,10 +272,9 @@ export abstract class ChatPaneStateOwner {
     if (value === previous) {
       return;
     }
-    const wasConversationPresented = this.conversationPresented;
     this.presentation.visuallyPresented = value;
     this.element.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
-    this.notifyConversationPresentation(wasConversationPresented);
+    this.publishConversationPresentation();
   }
   get conversationPresented(): boolean {
     return this.presented && this.visuallyPresented && this.conversationVisible === true;
@@ -294,11 +293,6 @@ export abstract class ChatPaneStateOwner {
       new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT, { bubbles: true, composed: true }),
     );
   }
-  private notifyConversationPresentation(wasPresented: boolean): void {
-    if (wasPresented !== this.conversationPresented) {
-      this.publishConversationPresentation();
-    }
-  }
   private headerPresentationGeneration = 0;
   get presented(): boolean {
     return this.presentation.presented;
@@ -308,12 +302,11 @@ export abstract class ChatPaneStateOwner {
     if (value === previous) {
       return;
     }
-    const wasConversationPresented = this.conversationPresented;
     this.headerPresentationGeneration += 1;
     this.presentation.presented = value;
     this.element.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     this.presentedChanged(value);
-    this.notifyConversationPresentation(wasConversationPresented);
+    this.publishConversationPresentation();
     this.synchronizeForegroundTranscript();
   }
   protected presentedChanged(_presented: boolean): void {}
