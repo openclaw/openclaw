@@ -228,12 +228,19 @@ function readWorkflowSanityWorkflow() {
   return readWorkflow(".github/workflows/workflow-sanity.yml");
 }
 
-function readAndroidCompileSdk(relativePath: string): number {
-  const match = readTrackedText(relativePath).match(/^\s*compileSdk\s*=\s*(\d+)\s*$/mu);
-  if (!match) {
+function readAndroidCompileSdk(relativePath: string): string {
+  const text = readTrackedText(relativePath);
+  const integer = text.match(/^\s*compileSdk\s*=\s*(\d+)\s*$/mu);
+  if (integer) {
+    return `${integer[1]}.0`;
+  }
+  const release = text.match(
+    /^\s*compileSdk\s*\{\s*version\s*=\s*release\(\s*(\d+)\s*\)\s*\{\s*minorApiLevel\s*=\s*(\d+)\s*\}\s*\}/mu,
+  );
+  if (!release) {
     throw new Error(`Missing compileSdk in ${relativePath}`);
   }
-  return Number(match[1]);
+  return `${release[1]}.${release[2]}`;
 }
 
 function findYamlFiles(directory: string): string[] {
@@ -2718,10 +2725,11 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     const releaseWorkflow = readAndroidReleaseWorkflow();
     const action = readAndroidToolchainAction();
     const appCompileSdk = readAndroidCompileSdk("apps/android/app/build.gradle.kts");
-    const benchmarkCompileSdk = readAndroidCompileSdk("apps/android/benchmark/build.gradle.kts");
-    const packageId = `platforms;android-${appCompileSdk}.0`;
+    const packageId = `platforms;android-${appCompileSdk}`;
 
-    expect(appCompileSdk).toBe(benchmarkCompileSdk);
+    for (const module of ["benchmark", "wear-shared", "wear"]) {
+      expect(readAndroidCompileSdk(`apps/android/${module}/build.gradle.kts`)).toBe(appCompileSdk);
+    }
     expect(
       workflow.jobs.android.steps.filter(
         (step: WorkflowStep) =>
@@ -2789,7 +2797,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(action.inputs["cache-mode"].default).toBe("off");
     expect(sdkRestoreStep.if).toBe("inputs.cache-mode != 'off'");
     expect(sdkRestoreStep.uses).toBe(CACHE_V5);
-    expect(sdkRestoreStep.with?.key).toContain(`platform-${appCompileSdk}.0-`);
     expectIncludes(sdkSaveStep.if, [
       "inputs.cache-mode == 'read-write'",
       "steps.android-sdk-cache.outputs.cache-hit != 'true'",
@@ -2817,11 +2824,12 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       "Android SDK setup step",
     );
 
+    const sdkCachePrefix = `android-sdk-v2-cmdline-15859902-platform-${appCompileSdk}-build-tools-37.0.0`;
     expect(sdkRestoreStep.with?.key).toBe(
-      "${{ runner.os }}-android-sdk-v2-cmdline-15859902-platform-37.0-build-tools-37.0.0-${{ inputs.install-screenshot-emulators == 'true' && 'screenshot-emulators' || 'base' }}",
+      `\${{ runner.os }}-${sdkCachePrefix}-\${{ inputs.install-screenshot-emulators == 'true' && 'screenshot-emulators' || 'base' }}`,
     );
     expect(String(sdkRestoreStep.with?.["restore-keys"]).trim().split("\n")).toEqual([
-      "${{ inputs.install-screenshot-emulators == 'true' && format('{0}-android-sdk-v2-cmdline-15859902-platform-37.0-build-tools-37.0.0-base', runner.os) || '' }}",
+      `\${{ inputs.install-screenshot-emulators == 'true' && format('{0}-${sdkCachePrefix}-base', runner.os) || '' }}`,
     ]);
     expectIncludes(setupStep.run, [
       'CMDLINE_TOOLS_VERSION="15859902"',
