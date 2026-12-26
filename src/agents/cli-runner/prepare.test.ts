@@ -4069,6 +4069,13 @@ describe("prepareCliRunContext", () => {
       padding: "'".repeat(27_000),
     },
     {
+      name: "a long message full of file mentions",
+      singleUse: true,
+      sessionId: undefined,
+      padding: " @a".repeat(18_000),
+      note: "'".repeat(40),
+    },
+    {
       name: "a history full of apostrophes",
       singleUse: true,
       sessionId: undefined,
@@ -4133,7 +4140,8 @@ describe("prepareCliRunContext", () => {
           : "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );
       expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
-      const quoted = JSON.stringify(context.openClawHistoryPrompt).replaceAll("'", "''''");
+      const sent = context.openClawHistoryPrompt?.replaceAll(" @a", " \\@a");
+      const quoted = JSON.stringify(sent).replaceAll("'", "''''");
       expect(Buffer.byteLength(quoted)).toBeLessThan(padding || note ? 116_000 : 30_000);
     });
   });
