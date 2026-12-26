@@ -471,6 +471,8 @@ extension OpenClawSnapshotUITests {
     }
 
     func testAllModelsOpensPickerAtFullHeight() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact model picker sheet")
+        XCUIDevice.shared.orientation = .portrait
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["-openclaw.chat.modelFavorites", ""])
         let app = try XCTUnwrap(self.app)
         self.inlineModelChip(in: app).tap()
