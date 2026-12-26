@@ -50,7 +50,7 @@ export function beginDiagnosticRetryWait(params: {
   if (!registration) {
     if (ownedWait) {
       return (completed = false) => {
-        ownedWait.close();
+        ownedWait.close(completed);
         if (!completed) {
           return false;
         }
@@ -66,11 +66,11 @@ export function beginDiagnosticRetryWait(params: {
   }
   registration.retryWait?.close();
   const close = (completed = false) => {
-    ownedWait?.close();
     const resumed =
       completed &&
       registration.retryWait === wait &&
       resolveCurrentDiagnosticOwner(params.owner, assertCurrent) === registration;
+    ownedWait?.close(resumed);
     if (registration.retryWait === wait) {
       registration.retryWait = undefined;
     }
