@@ -1057,8 +1057,14 @@ it.skipIf(process.platform === "win32").for([
           rmSync(release, { force: true });
           replies.release("hold-busy-chat");
         }
-        const history = JSON.stringify(
-          await fixture.sender.request("chat.history", { sessionKey }, { signal }),
+        let history = "";
+        await vi.waitFor(
+          async () => {
+            history = JSON.stringify(
+              await fixture.sender.request("chat.history", { sessionKey }, { signal }),
+            );
+          },
+          { timeout: 10_000 },
         );
         expect(history).toContain('"sourceTool":"exec"');
         expect(history).not.toContain("OUTPUT_OF_CAROL");

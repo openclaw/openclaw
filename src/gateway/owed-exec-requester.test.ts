@@ -40,6 +40,7 @@ import { owe, withhold } from "../sessions/owed.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import * as wakeOwner from "../sessions/wake.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -881,3 +882,78 @@ it("recovers a local owner's process output only while local ownership remains c
     exec.setConfig({ gateway: { auth: { mode: "token", token: "synthetic-test-token" } } });
     expect(await exitAfterRestart(exec, source)).toEqual([]);
   }));
+
+describe("a running command's result", () => {
+  const role = (scopes: Parameters<typeof gatewayWithRole>[1]["scopes"]): OpenClawConfig => ({
+    gateway: gatewayWithRole("member", { scopes, agents: "*", sessions: { others: "none" } }),
+  });
+
+  async function runningExec(
+    stateDir: string,
+    options: { requester: boolean; toolsAllow?: string[] },
+  ) {
+    const config = role(["operator.write"]);
+    setRuntimeConfigSnapshot(config);
+    const requester = ensureProfileForEmail("running-exec@example.test");
+    setUserProfileRole(requester.id, "member");
+    const exec = await recoveryFixture(stateDir, requester.id, {
+      config,
+      device: pairedOperator(),
+      scopes: ["operator.write"],
+    });
+    const { agentId, sessionKey } = exec.target;
+    const process = createProcessSessionFixture({ id: randomUUID(), backgrounded: true });
+    Object.assign(process, {
+      agentId,
+      sessionKey,
+      notifyOnExit: true,
+      notifyOnExitEmptySuccess: true,
+      exited: true,
+      exitCode: 0,
+      notifySessionTarget: await handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
+        operatorAuthority: options.requester ? exec.sourceAuthority : undefined,
+        producerPolicy: options.toolsAllow && { toolsAllow: exactToolGrant(options.toolsAllow) },
+      }),
+    });
+    addSession(process);
+    await patchSessionEntryCore(exec.target, () => ({ lifecycleRevision: "automatic-reset" }), {
+      skipMaintenance: true,
+    });
+    return {
+      target: exec.target,
+      loseAccess: () => {
+        const readOnly = role(["operator.read"]);
+        exec.setConfig(readOnly);
+        setRuntimeConfigSnapshot(readOnly);
+      },
+      finish: () =>
+        wakesDuring(() =>
+          withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, () =>
+            execNotify.maybeNotifyOnExit(process, "completed", false),
+          ),
+        ),
+    };
+  }
+
+  it("is held back when its requester lost access before an automatic reset was checked", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester: true });
+      exec.loseAccess();
+      expect(await exec.finish()).toEqual([]);
+      const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+      expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+    }));
+
+  it.each([
+    { requester: true, name: "keeps the tool limits of the run that started it" },
+    { requester: false, name: "arrives without a saved requester" },
+  ])("$name after an automatic reset", ({ requester }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester, toolsAllow: ["read"] });
+      const [wake, ...others] = await exec.finish();
+      expect(others).toEqual([]);
+      expect(() => wake?.target?.assertCurrent?.()).not.toThrow();
+      expect(wake?.target?.toolsAllow).toEqual(exactToolGrant(["read"]));
+    }),
+  );
+});
