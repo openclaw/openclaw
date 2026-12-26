@@ -22,7 +22,8 @@ import {
   captureRuntimeConfig as capture,
   projectConfigOntoRuntimeSourceSnapshot as projectSource,
 } from "./runtime-source-projection.js";
-import type { OpenClawConfig } from "./types.js";
+import { projectSetupConfigChanges } from "./source-value-projection.js";
+import type { ModelDefinitionConfig, OpenClawConfig } from "./types.js";
 
 afterEach(() => resetConfigRuntimeState());
 
@@ -302,4 +303,199 @@ it("follows a newer source republished for the same runtime object", () => {
   setSnapshot(runtime);
   expect(pluginSource(runtime)).toEqual({ apiKey: "resolved-key" });
   expect(pluginSource(capture(runtime))).toEqual({ apiKey: "resolved-key" });
+});
+
+const modelRow = (
+  id: string,
+  overrides: Partial<ModelDefinitionConfig> = {},
+): ModelDefinitionConfig => ({
+  id,
+  name: id,
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 8192,
+  maxTokens: 1024,
+  ...overrides,
+});
+
+it("preserves independently saved provider models without mutating input or duplicating shared IDs", () => {
+  const coreSource = { id: "core", name: "Core" } as ModelDefinitionConfig;
+  const peerSource = { id: "peer", name: "Peer" } as ModelDefinitionConfig;
+  const localOnly = modelRow("local-only");
+  const sharedSaved = modelRow("shared", { name: "Saved Shared" });
+  const sharedCandidate = modelRow("shared", { name: "Candidate Shared" });
+  const setupAdded = modelRow("setup-added");
+
+  const current: OpenClawConfig = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://fixture.invalid/v1",
+          api: "openai-completions",
+          models: [coreSource, peerSource, localOnly, sharedSaved],
+        },
+      },
+    },
+  };
+  const base: OpenClawConfig = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://fixture.invalid/v1",
+          api: "openai-completions",
+          models: [
+            modelRow("core", { name: "Core", input: ["text", "image"] }),
+            modelRow("peer", { name: "Peer" }),
+          ],
+        },
+      },
+    },
+  };
+  const candidate: OpenClawConfig = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://fixture.invalid/v1",
+          api: "openai-completions",
+          models: [
+            modelRow("core", { name: "Core", input: ["text"] }),
+            modelRow("peer", { name: "Peer" }),
+            setupAdded,
+            sharedCandidate,
+          ],
+        },
+      },
+    },
+  };
+
+  const projected = projectSetupConfigChanges(current, base, candidate);
+  const projectedModels = projected.models?.providers?.fixture?.models;
+  expect(projectedModels).toEqual([
+    { id: "core", name: "Core", input: ["text"] },
+    peerSource,
+    setupAdded,
+    sharedCandidate,
+    localOnly,
+  ]);
+  // Cloned rows stay isolated from the source input.
+  projectedModels![4]!.name = "mutated";
+  expect(localOnly.name).toBe("local-only");
+});
+
+it("honors explicit baseline removals and preserves concurrent additions on new providers", () => {
+  const current: OpenClawConfig = {
+    models: {
+      providers: {
+        existing: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [modelRow("core"), modelRow("obsolete"), modelRow("local-only")],
+        },
+        created: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [modelRow("local-only")],
+        },
+      },
+    },
+  };
+  const base: OpenClawConfig = {
+    models: {
+      providers: {
+        existing: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [modelRow("core"), modelRow("obsolete")],
+        },
+      },
+    },
+  };
+  const candidate: OpenClawConfig = {
+    models: {
+      providers: {
+        existing: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [],
+        },
+        created: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [modelRow("setup-added")],
+        },
+      },
+    },
+  };
+
+  const projected = projectSetupConfigChanges(current, base, candidate);
+  expect(projected.models?.providers?.existing?.models).toEqual([modelRow("local-only")]);
+  expect(projected.models?.providers?.created?.models).toEqual([
+    modelRow("setup-added"),
+    modelRow("local-only"),
+  ]);
+});
+
+it("does not duplicate or resurrect aliased or whitespace-padded source model IDs during runtime-to-source projection", () => {
+  const source: OpenClawConfig = {
+    models: {
+      providers: {
+        anthropic: {
+          baseUrl: "https://api.anthropic.com",
+          models: [{ id: "sonnet", name: "Sonnet" } as ModelDefinitionConfig],
+        },
+        fixture: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [{ id: " core ", name: "Core" } as ModelDefinitionConfig],
+        },
+      },
+    },
+  };
+  const runtime: OpenClawConfig = {
+    models: {
+      providers: {
+        anthropic: {
+          baseUrl: "https://api.anthropic.com",
+          models: [modelRow("claude-sonnet-5-6", { name: "Sonnet" })],
+        },
+        fixture: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [modelRow("core", { name: "Core" })],
+        },
+      },
+    },
+  };
+  setSnapshot(runtime, source);
+
+  const added: OpenClawConfig = {
+    models: {
+      providers: {
+        anthropic: {
+          baseUrl: "https://api.anthropic.com",
+          models: [
+            modelRow("claude-sonnet-5-6", { name: "Sonnet" }),
+            modelRow("claude-opus-5-6", { name: "Opus" }),
+          ],
+        },
+        fixture: {
+          baseUrl: "https://fixture.invalid/v1",
+          models: [modelRow("core", { name: "Core" }), modelRow("setup-added")],
+        },
+      },
+    },
+  };
+  expect(projectSource(added).models?.providers?.anthropic?.models).toEqual([
+    { id: "sonnet", name: "Sonnet" },
+    modelRow("claude-opus-5-6", { name: "Opus" }),
+  ]);
+  expect(projectSource(added).models?.providers?.fixture?.models).toEqual([
+    { id: " core ", name: "Core" },
+    modelRow("setup-added"),
+  ]);
+
+  const removed: OpenClawConfig = {
+    models: {
+      providers: {
+        anthropic: { baseUrl: "https://api.anthropic.com", models: [] },
+        fixture: { baseUrl: "https://fixture.invalid/v1", models: [] },
+      },
+    },
+  };
+  expect(projectSource(removed).models?.providers?.anthropic?.models).toEqual([]);
+  expect(projectSource(removed).models?.providers?.fixture?.models).toEqual([]);
 });

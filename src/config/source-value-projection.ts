@@ -1,8 +1,31 @@
 import { isDeepStrictEqual } from "node:util";
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatConfigPatchPath, isMergePatchObjectKeyAllowed } from "./patch-replace-paths.js";
 import type { ModelDefinitionConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
+
+function modelRowKey(providerId: string, row: ModelDefinitionConfig): string {
+  const trimmed = typeof row?.id === "string" ? row.id.trim() : "";
+  if (!trimmed) {
+    return row?.id;
+  }
+  return normalizeConfiguredProviderCatalogModelId(providerId, trimmed) || trimmed;
+}
+
+function indexModelRows(
+  providerId: string,
+  rows: readonly ModelDefinitionConfig[],
+): Map<string, ModelDefinitionConfig> {
+  const byId = new Map<string, ModelDefinitionConfig>();
+  for (const row of rows) {
+    const key = modelRowKey(providerId, row);
+    if (!byId.has(key) || row.id === key) {
+      byId.set(key, row);
+    }
+  }
+  return byId;
+}
 
 export function projectRuntimeChangesOntoSource(
   sourceConfig: unknown,
@@ -78,18 +101,33 @@ export function projectSetupConfigChanges(
     const saved = current.models?.providers?.[id]?.models;
     const before = base.models?.providers?.[id]?.models;
     const after = candidate.models?.providers?.[id]?.models;
-    if (!saved || !before || !after || isDeepStrictEqual(before, after)) {
+    if (
+      !Array.isArray(saved) ||
+      !Array.isArray(after) ||
+      !Array.isArray(provider.models) ||
+      isDeepStrictEqual(before, after)
+    ) {
       continue;
     }
-    const savedById = new Map(saved.map((row) => [row.id, row]));
-    const baseById = new Map(before.map((row) => [row.id, row]));
+    const savedById = indexModelRows(id, saved);
+    const baseById = indexModelRows(id, Array.isArray(before) ? before : []);
+    const activeIds = new Set<string>();
     provider.models = provider.models.map((row) => {
-      const source = savedById.get(row.id);
-      const baseline = baseById.get(row.id);
+      const key = modelRowKey(id, row);
+      activeIds.add(key);
+      const source = savedById.get(key);
+      const baseline = baseById.get(key);
       return source && baseline
         ? (projectRuntimeChangesOntoSource(source, baseline, row) as ModelDefinitionConfig) // SAFETY: Same model ID and field types in all three rows.
         : row;
     });
+    for (const model of saved) {
+      const key = modelRowKey(id, model);
+      if (!baseById.has(key) && !activeIds.has(key)) {
+        provider.models.push(structuredClone(model));
+        activeIds.add(key);
+      }
+    }
   }
   return next;
 }

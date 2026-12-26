@@ -258,6 +258,131 @@ it("changing a saved model's input preserves inherited provider settings on disk
   ).toEqual([{ ...selected, input: ["text"] }, peer]);
 });
 
+it.each(["replace", "merge"] as const)(
+  "preserves concurrently saved provider models when wizard adds a different model (mode=%s)",
+  async (mode) => {
+    state = await createOpenClawTestState({ label: `wizard-concurrent-models-${mode}` });
+    const core = modelDefinition("core", {
+      reasoning: false,
+      contextWindow: 8192,
+      maxTokens: 1024,
+    });
+    const localOnly = modelDefinition("local-only", {
+      reasoning: false,
+      contextWindow: 8192,
+      maxTokens: 1024,
+    });
+    const setupAdded = modelDefinition("setup-added", {
+      reasoning: false,
+      contextWindow: 8192,
+      maxTokens: 1024,
+    });
+    const initial: OpenClawConfig = {
+      models: {
+        mode,
+        providers: {
+          fixture: {
+            auth: "none",
+            api: "openai-completions",
+            baseUrl: "https://fixture.invalid/v1",
+            models: [core],
+          },
+        },
+      },
+    };
+    await state.writeConfig(initial);
+    const { runtimeConfig: base } = await readSetupConfigFileSnapshot();
+    const next = structuredClone(base);
+    next.models?.providers?.fixture?.models.push(structuredClone(setupAdded));
+
+    // Simulate an independent CLI write saving local-only before onboarding finishes.
+    const concurrent = structuredClone(initial);
+    concurrent.models!.providers!.fixture!.models.push(structuredClone(localOnly));
+    await state.writeConfig(concurrent);
+
+    const committed = await writeWizardConfigFile(next, {
+      mergeBase: base,
+      allowConfigSizeDrop: false,
+    });
+    const afterFirstWrite = await readSetupConfigFileSnapshot();
+    expect(afterFirstWrite.sourceConfig.models?.providers?.fixture?.models).toEqual([
+      core,
+      setupAdded,
+      localOnly,
+    ]);
+    expect(
+      afterFirstWrite.runtimeConfig.models?.providers?.fixture?.models.map((row) => row.id),
+    ).toEqual(["core", "setup-added", "local-only"]);
+
+    // Subsequent wizard commits carrying committed.nextConfig must retain all three models.
+    await writeWizardConfigFile(committed.nextConfig, {
+      mergeBase: structuredClone(committed.nextConfig),
+      allowConfigSizeDrop: false,
+    });
+    expect(
+      (await readSetupConfigFileSnapshot()).sourceConfig.models?.providers?.fixture?.models,
+    ).toEqual([core, setupAdded, localOnly]);
+  },
+);
+
+it("preserves concurrently saved provider models when the provider did not exist in mergeBase", async () => {
+  state = await createOpenClawTestState({ label: "wizard-concurrent-new-provider" });
+  const localOnly = modelDefinition("local-only", { reasoning: false, maxTokens: 1024 });
+  const setupAdded = modelDefinition("setup-added", { reasoning: false, maxTokens: 1024 });
+  const initial: OpenClawConfig = { gateway: { mode: "local" } };
+  await state.writeConfig(initial);
+  const { runtimeConfig: base } = await readSetupConfigFileSnapshot();
+
+  const next: OpenClawConfig = {
+    ...structuredClone(base),
+    ...providerConfig("fixture", {
+      baseUrl: "https://fixture.invalid/v1",
+      api: "openai-completions",
+      models: [setupAdded],
+    }),
+  };
+  await state.writeConfig({
+    ...initial,
+    ...providerConfig("fixture", {
+      baseUrl: "https://fixture.invalid/v1",
+      api: "openai-completions",
+      models: [localOnly],
+    }),
+  });
+
+  await writeWizardConfigFile(next, { mergeBase: base, allowConfigSizeDrop: false });
+  expect(
+    (await readSetupConfigFileSnapshot()).sourceConfig.models?.providers?.fixture?.models,
+  ).toEqual([setupAdded, localOnly]);
+});
+
+it("honors explicit model removal while preserving concurrently saved provider models on disk", async () => {
+  state = await createOpenClawTestState({ label: "wizard-concurrent-remove-and-add" });
+  const core = modelDefinition("core");
+  const obsolete = modelDefinition("obsolete");
+  const localOnly = modelDefinition("local-only");
+  const initial = providerConfig("fixture", {
+    baseUrl: "https://fixture.invalid/v1",
+    api: "openai-completions",
+    models: [core, obsolete],
+  });
+  await state.writeConfig(initial);
+  const { runtimeConfig: base } = await readSetupConfigFileSnapshot();
+
+  const next = structuredClone(base);
+  next.models!.providers!.fixture!.models = next.models!.providers!.fixture!.models.filter(
+    (row) => row.id !== obsolete.id,
+  );
+  const concurrent = structuredClone(initial);
+  concurrent.models!.providers!.fixture!.models.push(structuredClone(localOnly));
+  await state.writeConfig(concurrent);
+
+  await writeWizardConfigFile(next, { mergeBase: base });
+  expect(
+    (await readSetupConfigFileSnapshot()).sourceConfig.models?.providers?.fixture?.models,
+  ).toEqual([core, localOnly]);
+});
+
 it("wizard recovery restores serialized model defaults after provider canonicalization", async () => {
   state = await createOpenClawTestState({ label: "wizard-serialized-recovery" });
   const provider = {
