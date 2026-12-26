@@ -32,6 +32,7 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { emitGatewayEvent } from "./chat-state.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
@@ -147,6 +148,75 @@ it.each(["live", "older", "reconnect", "hidden", "literal"] as const)(
       reconciliation.resolve({ messages: state.chatMessages });
       metadata.resolve({ commands: [] });
       retireChatMetadataRequests(state);
+    }
+  },
+);
+
+it.each(["sessions_create", "sessions_spawn", "hidden"] as const)(
+  "loads scoped labels for visible parent-agent prompts only (%s)",
+  async (mode) => {
+    const hello = gatewayHelloForMethods(["chat.startup", "chat.metadata", "commands.list"]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const prompt = {
+      role: "user",
+      content: "Review $agent_transcript now",
+      provenance: {
+        kind: "inter_session",
+        sourceTool: mode === "hidden" ? "sessions_spawn" : mode,
+        sourceSessionKey: "agent:parent:main",
+      },
+    };
+    const messages =
+      mode === "hidden"
+        ? [
+            { ...prompt, content: "[message_id: $agent_transcript]\nPlain prompt" },
+            { ...prompt, content: "Escape \\$agent_transcript and `$agent_transcript`" },
+            { ...prompt, display: false },
+            { ...prompt, role: "assistant" },
+            { ...prompt, toolCallId: "tool" },
+            { ...prompt, provenance: { kind: "internal_system", sourceTool: "restart" } },
+          ]
+        : [prompt];
+    const host = makeChatPageHost({
+      sessionKey: "agent:worker:example-child",
+      hello,
+      requestHandlers: {
+        "chat.startup": { messages, metadata: { swarmEnabled: false } },
+        "chat.metadata": {
+          commands: [
+            {
+              name: "agent_transcript",
+              description: "Review",
+              scope: "text",
+              source: "skill",
+              skillReferenceable: true,
+              skillDisplayName: "Agent Transcript",
+              acceptsArgs: false,
+            },
+          ],
+        },
+      },
+    });
+    const currentHello = vi.spyOn(host.client!, "hello", "get").mockReturnValue(hello);
+    onTestFinished(() => {
+      currentHello.mockRestore();
+      retireChatMetadataRequests(host);
+    });
+    await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
+    await vi.dynamicImportSettled();
+    expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
+    if (mode === "hidden") {
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+      return;
+    }
+    expect(requestCalls(host.request, "chat.metadata").map(([, params]) => params)).toEqual([
+      { agentId: "worker", includeModels: false },
+    ]);
+    const accepted = host.chatMessages[0];
+    const commands = readChatSessionCommands(host);
+    expect(extractText(accepted)).toBe(prompt.content);
+    for (const query of [prompt.content, "Review Agent Transcript now"]) {
+      expect(compileTranscriptSearch(query).matches?.(accepted, undefined, commands)).toBe(true);
     }
   },
 );

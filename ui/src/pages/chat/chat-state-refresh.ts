@@ -754,9 +754,7 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
         kind: "metadata",
         revalidateMetadata: isCurrent,
       }).completed;
-      if (deferred && !readChatSessionCatalog(host)?.commands) {
-        scanned = undefined;
-      }
+      scanned = undefined;
     };
     const check = () => {
       const messages = host.chatMessages;
@@ -772,7 +770,8 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       if (
         messages.some(
           (message) =>
-            isRealUserInput(message) && skillReferenceCandidates(extractTextCached(message)).length,
+            isRealUserInput(message, "transcript") &&
+            skillReferenceCandidates(extractTextCached(message)).length,
         )
       ) {
         pending = true;
@@ -791,7 +790,6 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     if (!deferred) {
       return request();
     }
-    binding.skillWatch?.stop();
     binding.skillWatch = { check, stop: chatRunPresentation(host).subscribeNonText(check) };
     check();
   };
