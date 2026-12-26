@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { AgentStreamParams, ClientToolDefinition } from "../agents/command/shared-types.js";
 import type { ImageContent } from "../agents/command/types.js";
 import { isClientToolNameConflictError } from "../agents/embedded-agent-runner/tool-name-allowlist.js";
@@ -202,7 +201,6 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         runId: params.runId,
         deliver: false,
         messageChannel: params.messageChannel,
-        clientCaps: [GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT],
         runContext: mcpRequesterProfileId ? { mcpRequesterProfileId } : undefined,
         senderIsOwner: captured?.authority.grant.owner,
         bestEffortDeliver: false,

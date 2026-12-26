@@ -119,23 +119,14 @@ export type NormalizedChatSendRequest = {
   reconnectResumeRequested: boolean;
 };
 
-type TalkChatSendFields = Pick<NormalizedChatSendRequest, "systemInputProvenance"> & {
-  p: Pick<ChatSendRequestParams, "thinking" | "useTalkSettings">;
-};
-
-function isTalkConsult({ systemInputProvenance }: TalkChatSendFields): boolean {
+function shouldNormalizeTalkThinking(
+  request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
+): boolean {
   return (
-    systemInputProvenance?.kind === "internal_system" &&
-    systemInputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+    request.p.thinking !== undefined &&
+    request.systemInputProvenance?.kind === "internal_system" &&
+    request.systemInputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
   );
-}
-
-export function isTalkChatSend(request: TalkChatSendFields): boolean {
-  return request.p.useTalkSettings === true || isTalkConsult(request);
-}
-
-function shouldNormalizeTalkThinking(request: TalkChatSendFields): boolean {
-  return request.p.thinking !== undefined && isTalkConsult(request);
 }
 
 type NormalizeChatSendRequestResult =

@@ -965,15 +965,6 @@ it("surfaces duplicate in-flight gateway runs without pretending a reply arrived
   expect(process.exitCode).toBe(1);
 });
 
-it.each([
-  { deliver: false, caps: ["chat-only-assistant-text", "no-question-input"] },
-  { deliver: true, caps: ["chat-only-assistant-text"] },
-])("can show question cards only when it delivers: $deliver", async ({ deliver, caps }) => {
-  mockConfig(testStore.store);
-  await runText({ to: "+1555", deliver });
-  expect(gatewayRequest().caps).toEqual(caps);
-});
-
 it("promotes gateway deliveryStatus to the top-level JSON response", async () => {
   const deliveryStatus = {
     requested: true,

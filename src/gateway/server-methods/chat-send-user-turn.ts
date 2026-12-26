@@ -44,11 +44,7 @@ import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js"
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { PreparedChatSendAttachments } from "./chat-send-attachments.js";
-import {
-  isChatSendTextCommand,
-  isTalkChatSend,
-  type NormalizedChatSendRequest,
-} from "./chat-send-request.js";
+import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { resolveChatSendCallerContext } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
@@ -244,8 +240,7 @@ export function prepareChatSendUserTurn(params: {
     | "systemInputProvenance"
     | "systemProvenanceReceipt"
     | "toolBindings"
-  > &
-    Parameters<typeof isTalkChatSend>[0];
+  >;
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey"> &
     Partial<Pick<PreparedChatSendSession, "cfg">>;
   admission: Pick<AdmittedChatSend, "originatingRoute"> & Partial<AdmittedChatSend>;
@@ -339,7 +334,6 @@ export function prepareChatSendUserTurn(params: {
       ? { Timestamp: userTurn.baseInput.timestamp }
       : {}),
     InputProvenance: request.systemInputProvenance,
-    ...(isTalkChatSend(request) ? { SourceModality: "voice" as const } : {}),
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
       : {}),

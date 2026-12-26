@@ -72,7 +72,9 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 
 When you mention a trip, a deadline, or a price worth watching, the agent answers you and may then offer reminders or checks that would help. Tick the ones you want and choose **Submit**. Only those are saved, and nothing is saved before you choose. **Skip** saves nothing.
 
-If you don't want these offers, tell the agent. Offers appear in the Control UI, WebChat, the TUI, and the iOS, macOS, and Android apps. They do not appear in Talk, in incognito chats, in messaging apps such as Telegram, or in reply to messages from outside the chat, such as Voice Wake or `openclaw agent`. You also won't get them from agents that run through Codex, Copilot, Muse, or a CLI such as Claude Code. In messaging apps and with those agents, you can still ask for a reminder.
+If you don't want these offers, tell the agent. Offers appear in the Control UI, WebChat, the TUI, and the iOS, macOS, and Android apps. They do not appear in incognito chats or in messaging apps such as Telegram. You also won't get them from agents that run through Codex, Copilot, Muse, or a CLI such as Claude Code. In messaging apps and with those agents, you can still ask for a reminder.
+
+The agent avoids offering reminders while you use Talk, but an offer can still appear when Talk runs in the browser. Like any question, an offer waits in the chat for your answer. A request sent into that chat from elsewhere, such as through the API or `openclaw agent`, waits for it too.
 
 ## Promoting a repeated job into an automation
 

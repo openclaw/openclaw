@@ -10,13 +10,11 @@ title: "Ask user"
 `ask_user` lets the agent ask you one to three questions and wait for the answer. It is for
 decisions that are yours to make, or for a step only you can do, such as a browser sign-in.
 
-| Surface                                                                                                      | How the agent asks               |
-| ------------------------------------------------------------------------------------------------------------ | -------------------------------- |
-| Control UI, WebChat, TUI, and the iOS, macOS, and Android apps                                               | Question panel or card           |
-| Discord, Slack, Telegram                                                                                     | Native buttons or text           |
-| ACP bridge, iMessage, Mattermost, Signal, WhatsApp, others                                                   | Ordinary text, without this tool |
-| [OpenAI-compatible API](/gateway/openai-http-api), [`openclaw agent`](/tools/agent-send) without `--deliver` | Ordinary text, without this tool |
-| Voice Wake, items shared to the agent, and `openclaw://agent` links, when the reply stays in OpenClaw        | Ordinary text, without this tool |
+| Surface                                                        | How the agent asks               |
+| -------------------------------------------------------------- | -------------------------------- |
+| Control UI, WebChat, TUI, and the iOS, macOS, and Android apps | Question panel or card           |
+| Discord, Slack, Telegram                                       | Native buttons or text           |
+| ACP bridge, iMessage, Mattermost, Signal, WhatsApp, others     | Ordinary text, without this tool |
 
 Hidden subagents and ACP sessions do not have the tool. You can deny it with the normal tool
 policy.

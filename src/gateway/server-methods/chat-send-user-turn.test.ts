@@ -181,23 +181,6 @@ describe("prepareChatSendUserTurn", () => {
     expect(prepared.ctx).not.toHaveProperty("SenderId");
   });
 
-  it.each([
-    { name: "Talk", request: { p: { useTalkSettings: true } }, voice: true },
-    {
-      name: "live Talk consult",
-      request: {
-        systemInputProvenance: { kind: "internal_system", sourceTool: "openclaw_agent_consult" },
-      },
-      voice: true,
-    },
-    { name: "typed", request: {}, voice: false },
-  ] as const)("tells the agent whether a $name message was spoken", ({ request, voice }) => {
-    const inputText = "When does my flight leave?";
-    const prepared = prepareTurn({ inputText, request, attachments: { parsedMessage: inputText } });
-    const context = buildInboundUserContext(finalizeInboundContext(prepared.ctx)).text;
-    expect(/"source_modality":\s*"voice"/u.test(context)).toBe(voice);
-  });
-
   it("includes only the live guest requester’s verified GitHub identity in turn context", () =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const email = "guest-private@example.test";

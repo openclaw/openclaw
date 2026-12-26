@@ -139,23 +139,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     }
   });
 
-  it.each([
-    { id: "openclaw-macos", mode: "ui", deliver: false, caps: ["no-question-input"] },
-    { id: "openclaw-macos", mode: "ui", deliver: true, caps: [] },
-    { id: "gateway-client", mode: "backend", deliver: false, caps: [] },
-  ])("$id with deliver $deliver runs with caps $caps", async ({ id, mode, deliver, caps }) => {
-    const execution = createExecution();
-    Object.assign(execution.params, {
-      client: { connect: { client: { id, mode } } },
-      delivery: { deliver },
-    });
-    dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
-      await dispatch.cleanupAbortController();
-    });
-    await startAgentRunExecution(execution.params);
-    expect(dispatchAgentRunFromGateway.mock.calls[0]?.[0].ingressOpts.clientCaps).toEqual(caps);
-  });
-
   beforeEach(() => {
     dispatchAgentRunFromGateway.mockReset();
     agentCommand.mockReset();

@@ -457,12 +457,7 @@ async function executeAgentRun(
         );
         params.assertGatewayLifetimeCurrent?.();
         const callerContext = resolveChatSendCallerContext(params.client);
-        const clientCaps = [
-          ...(callerContext.GatewayClientCaps ?? []),
-          ...(isNativeAppUiClient(params.client?.connect.client) && !params.delivery.deliver
-            ? [GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT]
-            : []),
-        ];
+        const clientCaps = [...(callerContext.GatewayClientCaps ?? [])];
         const gatewayUiCommandTarget = captureGatewayUiCommandTarget(params.client);
         const supportsTaskSuggestions =
           (isOperatorUiClient(params.client?.connect.client) ||
