@@ -2,7 +2,10 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { hasErrnoCode } from "../../infra/errno.js";
-import { computeSandboxBrowserRuntimeHash } from "./browser-config-hash.js";
+import {
+  computeSandboxBrowserRuntimeHash,
+  SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL,
+} from "./browser-config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import { DOCKER_SANDBOX_ENGINE, SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { isDockerDaemonUnavailable } from "./container-image.js";
@@ -134,8 +137,14 @@ export async function readSandboxBrowserObserverTarget(params: {
       binds: docker.binds,
       tmpfs: docker.tmpfs,
     });
+    const startedBy = state.labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL];
     const expectedHash = computeSandboxBrowserRuntimeHash({
       ...params,
+      // Agents can share a browser that mounts none of their workspaces, so any of them can have started it.
+      agentWorkspaceDir:
+        cfg.workspaceAccess === "none" && typeof startedBy === "string"
+          ? startedBy
+          : params.agentWorkspaceDir,
       docker,
       managedMounts: mountPlan.binds,
     });
@@ -157,7 +166,7 @@ export async function readSandboxBrowserObserverTarget(params: {
       })) !== "match"
     ) {
       throw new SandboxBrowserLookupError(
-        "The running sandbox browser was not started the way Desktop needs, and the agent keeps using it. Stop the Gateway, find the browser's session key with `openclaw sandbox list --browser`, and run `openclaw sandbox recreate --browser --session <key>`, which lists what it removes and asks first. Then start the Gateway, let the agent open a page, and reopen Desktop.",
+        `The running sandbox browser was not started the way Desktop needs, and the agent keeps using it. To replace only this browser, stop the Gateway and remove its container with \`docker rm --force ${name}\`. Then start the Gateway, let the agent open a page, and reopen Desktop.`,
       );
     }
     return {

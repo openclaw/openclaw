@@ -6,14 +6,21 @@ import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
-import { computeSandboxBrowserRuntimeHash } from "../../agents/sandbox/browser-config-hash.js";
+import {
+  computeSandboxBrowserRuntimeHash,
+  SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL,
+} from "../../agents/sandbox/browser-config-hash.js";
 import {
   resolveSandboxBrowserDockerCreateConfig,
   resolveSandboxConfigForAgent,
 } from "../../agents/sandbox/config.js";
 import * as containerEngine from "../../agents/sandbox/container-engine.js";
 import * as dockerMountSource from "../../agents/sandbox/docker-mount-source.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
+import {
+  buildSandboxContainerName,
+  resolveSandboxWorkspaceLayoutPaths,
+  slugifySessionKey,
+} from "../../agents/sandbox/shared.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   createPersonalToolParticipant as participant,
@@ -189,7 +196,7 @@ it("discovers and observes an existing sandbox browser through the session opera
       "openclaw.sessionKey": layout.scopeKey,
       "openclaw.sandboxBrowser": "1",
       "openclaw.configHash": configHash,
-    },
+    } as Record<string, string>,
     Mounts: [{ Type: "bind", Source: layout.workspaceDir, Destination: docker.workdir, RW: true }],
     Tmpfs: {},
     Env: ["OPENCLAW_BROWSER_NOVNC_PASSWORD=example1"],
@@ -317,22 +324,46 @@ it("discovers and observes an existing sandbox browser through the session opera
       await expectObserveRefused(reason);
       vi.mocked(context.logGateway.warn).mockClear();
     };
+    const browserName = buildSandboxContainerName(
+      cfg.browser.containerPrefix,
+      slugifySessionKey(layout.scopeKey),
+    );
     const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
     bindings.push({ HostIp: "0.0.0.0", HostPort: viewer.port });
-    await expectReason("openclaw sandbox recreate --browser --session <key>");
+    await expectReason(`docker rm --force ${browserName}`);
     bindings.pop();
     // The settings match, but the container publishes no viewer port.
     inspect.Ports = {};
-    await expectReason("openclaw sandbox recreate --browser --session <key>");
+    await expectReason(`docker rm --force ${browserName}`);
     inspect.Ports = { [`${cfg.browser.noVncPort}/tcp`]: bindings };
     inspect.Labels["openclaw.configHash"] = "stale";
     await expectReason("Leave every agent that shares this browser idle");
     inspect.Labels["openclaw.configHash"] = configHash;
     const [mount] = inspect.Mounts.splice(0);
-    await expectReason("openclaw sandbox recreate --browser --session <key>");
+    await expectReason(`docker rm --force ${browserName}`);
     if (mount) {
       inspect.Mounts.push(mount);
     }
+    // Another agent, with a workspace of its own, started the browser that both share.
+    const otherWorkspace = path.join(workspace, "other-agent");
+    inspect.Labels["openclaw.configHash"] = computeSandboxBrowserRuntimeHash({
+      ...layout,
+      agentWorkspaceDir: otherWorkspace,
+      cfg,
+      docker,
+      managedMounts: [`${layout.workspaceDir}:${docker.workdir}:z`],
+    });
+    await expectReason("Leave every agent that shares this browser idle");
+    inspect.Labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL] = otherWorkspace;
+    const [shared] = await invokeEnvironment(
+      "desktop.observe",
+      { source: { kind: "sandbox", sessionKey: identity.sessionKey } },
+      context,
+      client,
+    );
+    expect(shared).toBe(true);
+    delete inspect.Labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL];
+    inspect.Labels["openclaw.configHash"] = configHash;
 
     const inspectDocker = execute.getMockImplementation()!;
     let dockerFailure = "";

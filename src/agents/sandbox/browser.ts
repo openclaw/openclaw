@@ -27,7 +27,10 @@ import {
   stopCachedBrowserBridge,
   stopCachedBrowserBridgesForContainer,
 } from "./browser-bridges.js";
-import { computeSandboxBrowserRuntimeHash } from "./browser-config-hash.js";
+import {
+  computeSandboxBrowserRuntimeHash,
+  SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL,
+} from "./browser-config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxBrowserLaunch } from "./config.js";
 import {
   SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH,
@@ -379,6 +382,7 @@ async function ensureSandboxBrowserContainer(
       labels: {
         "openclaw.sandboxBrowser": "1",
         "openclaw.browserConfigEpoch": SANDBOX_BROWSER_SECURITY_HASH_EPOCH,
+        [SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL]: params.agentWorkspaceDir,
       },
       configHash: expectedHash,
       bindSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],

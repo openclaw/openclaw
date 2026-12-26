@@ -170,10 +170,11 @@ The browser opens view-only. Choose **Take control** to use the keyboard and poi
 - Taking control does not pause the agent. Stop its run first if it is still working.
 - After a change to the sandbox settings, a browser in recent use keeps running with the old ones, and
   Desktop shows the reason instead of the browser. The browser is replaced at the next agent turn that
-  uses it after every agent that shares it was idle for more than five minutes. To replace browsers at
-  once, stop the Gateway and use [`openclaw sandbox recreate --browser`](/cli/sandbox#openclaw-sandbox-recreate).
+  uses it after every agent that shares it was idle for more than five minutes. To replace all
+  browsers at once, stop the Gateway and run
+  [`openclaw sandbox recreate --browser --all`](/cli/sandbox#openclaw-sandbox-recreate).
 - A browser that matches the settings but lacks the viewer or the mounts that Desktop expects is not
-  replaced by itself. Desktop then names the command that recreates it.
+  replaced by itself. Desktop then names its container and the command that removes only that one.
 - Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. With a
   remote `DOCKER_HOST` or Docker context, or when Docker does not answer, Desktop shows the reason
   instead of the browser.
