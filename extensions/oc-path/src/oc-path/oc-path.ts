@@ -395,6 +395,20 @@ export function evaluatePredicate(actual: string | null, pred: PredicateSpec): b
     case "<=":
     case ">":
     case ">=": {
+      if (/^-?\d+$/.test(actual) && /^-?\d+$/.test(pred.value)) {
+        const a = BigInt(actual);
+        const b = BigInt(pred.value);
+        if (pred.op === "<") {
+          return a < b;
+        }
+        if (pred.op === "<=") {
+          return a <= b;
+        }
+        if (pred.op === ">") {
+          return a > b;
+        }
+        return a >= b;
+      }
       const a = Number(actual);
       const b = Number(pred.value);
       if (!Number.isFinite(a) || !Number.isFinite(b)) {
