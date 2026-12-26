@@ -388,6 +388,8 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         db.exec('WITH "session_nodes" AS (SELECT 1 AS id) SELECT * FROM session_nodes');
         db.exec("WITH session_nodes AS (SELECT 1 AS id) SELECT * FROM pg_temp.session_nodes");
         db.exec("SELECT * FROM private_123");
+        db.exec("SELECT E'prefix'\n'\\' FROM session_nodes -- suffix'");
+        db.exec('WITH U&"session\\005fnodes" AS (SELECT 1) SELECT * FROM session_nodes');
         db.exec(
           "SELECT $$FROM session_nodes$$, $é$ FROM session_nodes $é$; /* FROM session_nodes */ UPDATE session_nodes SET id = 2",
         );
@@ -404,6 +406,8 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ["DELETE", "session_nodes"],
       ["SELECT", undefined],
       ["SELECT", "session_nodes"],
+      ["SELECT", undefined],
+      ["SELECT", undefined],
       ["SELECT", undefined],
       ["SELECT", undefined],
       ["UPDATE", "session_nodes"],

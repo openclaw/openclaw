@@ -16,7 +16,12 @@ export function traceStatementTargets(sql: string, limit: number) {
     /--[^\r\n]*|\/\*|[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z_0-9\u0080-\uFFFF]*)?\$|[A-Za-z_\u0080-\uFFFF][A-Za-z_0-9$\u0080-\uFFFF]*|\S/g;
   for (let match; (match = tokens.exec(sql));) {
     const raw = match[0];
-    if (raw === "'" || raw === '"') {
+    if (
+      raw === "'" ||
+      raw === '"' ||
+      (previous.endsWith("'") && raw.startsWith("'")) ||
+      (previous === "U" && raw === "&" && sql[tokens.lastIndex] === '"')
+    ) {
       return undefined;
     }
     if (raw.startsWith("--")) {
