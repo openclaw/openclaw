@@ -66,7 +66,6 @@ public enum OpenClawChatTypography {
         static let cardPadding: CGFloat = 12
         /// Bullets, numbers and struck text step back so the rest of the line leads.
         static let quietInkOpacity = 0.62
-        static let linkUnderlineOpacity = 0.35
         /// Inline code sits on a fill that reaches this far past its glyphs, in prose ems.
         static let inlineCodeInset: CGFloat = 0.27
         static let inlineCodeRadius: CGFloat = 5
@@ -183,14 +182,6 @@ public enum OpenClawChatTypography {
     }
 
     #if os(iOS)
-    static var mentionUIFont: UIFont {
-        let body = self.bodyUIFont
-        let descriptor = body.fontDescriptor.addingAttributes([
-            kCTFontVariationAttribute as UIFontDescriptor.AttributeName: [NSNumber(value: 2_003_265_652): 600],
-        ])
-        return UIFont(descriptor: descriptor, size: body.pointSize)
-    }
-
     static var bodyUIFont: UIFont {
         let base = UIFont(name: self.bodyPostScriptName, size: self.bodySize) ??
             UIFont.systemFont(ofSize: self.bodySize)

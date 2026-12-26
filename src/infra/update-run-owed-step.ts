@@ -87,6 +87,10 @@ export function selectUpdateOwedSteps(runs: readonly UpdateRunRecord[]): UpdateO
   });
 }
 
+export function owesPluginConvergence(run: Parameters<typeof listUpdateOwedSteps>[0]): boolean {
+  return listUpdateOwedSteps(run).some(({ id }) => id === "plugin-convergence");
+}
+
 export function owesAutomaticPluginRetry(
   runs: readonly UpdateRunRecord[],
   version: string,
