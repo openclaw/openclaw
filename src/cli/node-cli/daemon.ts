@@ -1,4 +1,5 @@
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
+import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
@@ -34,6 +35,7 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
@@ -95,6 +97,16 @@ function renderNodeServiceStartHints(): string[] {
     systemdServiceName: resolveNodeSystemdServiceName(process.env.OPENCLAW_PROFILE),
     windowsTaskName: resolveNodeWindowsTaskName(process.env.OPENCLAW_PROFILE),
   });
+}
+
+function formatNodeStateSelectors(
+  env: Record<string, string | undefined>,
+  stateDir: string,
+): string[] {
+  return [
+    ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
+    ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
+  ];
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -232,15 +244,25 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
-  const serviceState = resolveStateDir(mergeGatewayServiceEnv(process.env, existingServiceCommand));
+  const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
+  const serviceState = resolveStateDir(serviceEnv);
   const shellState = resolveStateDir(process.env);
   if (
     existingManagedCommand &&
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
+    const keep = [
+      ...formatNodeStateSelectors(serviceEnv, serviceState).map((value) => `${value} set`),
+      ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
+        .filter((key) => process.env[key] && !serviceEnv[key])
+        .map((key) => `${key} unset`),
+    ];
     fail(
       `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
+        ...(keep.length
+          ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
+          : []),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
@@ -300,7 +322,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     title: "Node daemon runtime",
   });
   const environment = buildNodeServiceEnvironment({
-    env: installEnv,
+    env: {
+      ...installEnv,
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(
+        omitProcessLocalServiceEnv(process.env),
+        omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
+      ),
+    },
     execPath: restoreServiceCli?.executable,
     runtime,
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
@@ -336,11 +364,19 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installed: existingManagedCommand,
     });
   }
+  const installedCaSource =
+    existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
+  const updateSelectors =
+    process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
+  const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
+    "openclaw",
+    "npx -y openclaw@latest",
+  );
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${formatCliCommand("openclaw node install --force", installEnv).replace("openclaw", "npx -y openclaw@latest")}`,
+    `Update this node: ${[...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ")}`,
   ].join("\n");
 
   if (!json) {
@@ -381,6 +417,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
+              ...(installedCaSource !== "inline" &&
+              environment.NODE_EXTRA_CA_CERTS ===
+                existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
+                ? { NODE_EXTRA_CA_CERTS: installedCaSource }
+                : {}),
               OPENCLAW_GATEWAY_TOKEN: "file",
               OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
               CF_ACCESS_CLIENT_ID: "file",
