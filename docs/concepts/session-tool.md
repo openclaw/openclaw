@@ -76,9 +76,8 @@ Related tools:
 ### Let one agent start sessions as you
 
 <Warning>
-With this option the agent can speak as you and start workers with tools you denied it,
-even when another agent's message prompted it.
-Enable it only for an agent you trust to both start workers and message them as you.
+Reports or events can prompt the trusted agent to message writable chats under
+your name, including shared chats, or start workers with tools you denied it.
 </Warning>
 
 Start the Gateway with the ID of one existing agent, such as `research`:
@@ -104,12 +103,13 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - Without `sessions_send`, `sessions_create` offers `message` under the worker's permissions. Workers reply in their chats unless older calls wait for replies.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
-- The option is the authorization. The agent can create and message workers as you no matter what woke it.
 - For the named agent, `sessions_create` always starts a top-level worker as you. The agent cannot choose a child session instead.
-- `sessions_send` from that agent reaches the independent workers it started. OpenClaw refuses other targets, `notify` and `resume`.
-- Sandboxed turns and turns started by anyone but the Gateway owner cannot act as you.
+- `sessions_send` reaches any chat you can write to except incognito. `notify` and `resume` are refused.
+- Personal accounts need current access. For background sends, first message the coordinator from the Control UI.
+- Turning off or replacing a shared token does not stop sends as Gateway owner.
+- Sandboxed turns and messages from outside channels without a verified sign-in cannot act as you.
 
-To turn this off, restart without the option.
+This option is the only switch. To turn it off, restart without it.
 
 ## Listing and reading sessions
 

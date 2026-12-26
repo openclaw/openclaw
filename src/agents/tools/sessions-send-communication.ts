@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
-import { sessionIsolationProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSessionRun } from "../../gateway/in-process-session-run.js";
@@ -11,6 +11,7 @@ import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
 } from "../../gateway/in-process-subagent-resume.js";
+import type { RestoredGatewayOperatorAuthority } from "../../gateway/operator-run-recovery.js";
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
@@ -160,7 +161,12 @@ export async function prepareSessionsSendCommunication(params: {
         "Child is controlled by another active session; wait for that work to finish before continuing it.",
       );
     }
-    if (currentPolicyConfig() !== currentConfig) {
+    if (
+      currentPolicyConfig() !== currentConfig ||
+      (requireOwner &&
+        context?.getCommittedRuntimeConfig &&
+        context.getCommittedRuntimeConfig() !== currentConfig)
+    ) {
       throw new Error("Communication policy changed; send the message again for a new decision.");
     }
     if (
@@ -289,10 +295,12 @@ export async function prepareSessionsSendCommunication(params: {
       );
     }
   };
+  let sendAccess: (RestoredGatewayOperatorAuthority & { assertCurrent: () => void }) | undefined;
   const close = () => {
     if (!closed) {
       closed = true;
       unsubscribe();
+      sendAccess?.release();
       params.signal?.removeEventListener("abort", close);
     }
   };
@@ -413,8 +421,7 @@ export async function prepareSessionsSendCommunication(params: {
     };
     const initialPlan = plan();
     await refresh();
-    const worker = currentTarget.entry;
-    const delegatedBy = worker?.createdActor?.delegatedBy;
+    const destination = currentTarget.entry;
     const grant =
       context &&
       run &&
@@ -425,30 +432,83 @@ export async function prepareSessionsSendCommunication(params: {
       (params.source.agentId !== currentTarget.agentId ||
         params.source.sessionKey !== currentTarget.sessionKey) &&
       context.isSessionOrchestrator?.(params.source.agentId) &&
-      worker?.createdVia === "operator" &&
-      delegatedBy &&
-      (delegatedBy.type === "agent"
-        ? delegatedBy.id === params.source.agentId
-        : delegatedBy.id === caller?.operatorAuthority?.profileId) &&
-      !worker.parentSessionKey &&
-      !worker.spawnedBy &&
-      !worker.incognito &&
-      !worker.sandbox
+      destination?.sessionId &&
+      !destination.incognito
         ? captureOrchestratorGrant(
             { agentId: params.source.agentId, sessionKey: params.source.sessionKey },
             context,
           )
         : undefined;
-    const ownerRequest =
-      grant &&
-      worker &&
-      sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
-      (!worker.owner ||
-        (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
-        ? grant.commitGuard(params.signal)
-        : undefined;
+    const ownerRequest = grant?.commitGuard(params.signal);
     if (requireOwner && !ownerRequest) {
       throw new SessionCommunicationDeniedError(asUserRefusal);
+    }
+    if (ownerRequest && grant && context && destination) {
+      const [
+        { captureQueuedOperatorRecoverySource },
+        { restoreGatewayQueuedOperatorRecovery },
+        { prepareSessionPrincipalRunAuthority },
+      ] = await Promise.all([
+        import("../../gateway/operator-run-recovery-source.js"),
+        import("../../gateway/operator-run-recovery.js"),
+        import("../../gateway/session-sharing-authorization-async.js"),
+      ]);
+      const authority = caller?.operatorAuthority;
+      const live = captureQueuedOperatorRecoverySource(authority);
+      const liveAuthority =
+        authority?.authPolicy &&
+        authority.recoverySnapshotUnavailableReason &&
+        authority.recoverySnapshotUnavailableReason !== "unauthenticated"
+          ? authority
+          : undefined;
+      const saved = source[0]?.entry?.operatorSources?.[grant.profileId];
+      const signIn =
+        live && (liveAuthority || live.kind !== "unavailable") && live.kind !== "local-owner"
+          ? live
+          : saved && !saved.participationCeiling
+            ? { kind: "gateway" as const, snapshot: saved }
+            : undefined;
+      if (!signIn && grant.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+        throw new SessionCommunicationDeniedError(
+          "Cannot verify your current sign-in. Send a message in the coordinator chat while signed in, then retry.",
+        );
+      }
+      const assertCurrent = () => {
+        assertSource();
+        ownerRequest();
+      };
+      const restored =
+        signIn &&
+        (await restoreGatewayQueuedOperatorRecovery({
+          context,
+          source: signIn,
+          liveAuthority,
+          agentId: targetAgentId,
+          assertCurrent,
+        }));
+      if (
+        restored &&
+        (restored.authority.profileId !== grant.profileId || !restored.authority.grant.owner)
+      ) {
+        restored.release();
+        throw new SessionCommunicationDeniedError(asUserRefusal);
+      }
+      const access = await prepareSessionPrincipalRunAuthority({
+        context,
+        restored,
+        profileId: grant.profileId,
+        agentId: targetAgentId,
+        sessionKey: targetSessionKey,
+        sessionId: destination.sessionId,
+        storePath: currentTarget.storePath,
+        assertCurrent,
+      });
+      if (closed || access.participationCeiling || !access.authority.grant.owner) {
+        access.release();
+        throw new SessionCommunicationDeniedError(asUserRefusal);
+      }
+      sendAccess = access;
+      access.assertCurrent();
     }
     const approve = async (approval: (typeof initialPlan.approvals)[number]) => {
       ownerRequest?.();
@@ -557,6 +617,7 @@ export async function prepareSessionsSendCommunication(params: {
       dispatchMessage = `${formatSystemTurnPrompt(note)}\n\n${dispatchMessage}`;
     }
     const assertCurrent: SessionSourceAssertion = () => {
+      sendAccess?.assertCurrent();
       ownerRequest?.();
       assertSource();
       assertTask();
@@ -711,6 +772,7 @@ export async function prepareSessionsSendCommunication(params: {
       sourceSandboxed: sandboxed,
       dispatchMessage,
       workerMessageOwner: ownerRequest ? grant?.profileId : undefined,
+      workerMessageAuthority: sendAccess?.authority,
       inputProvenance,
       close,
     };
