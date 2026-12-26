@@ -21,6 +21,22 @@ export function resolveCronLegacyPinnedProfileId(
     : undefined;
 }
 
+export function resolveCronSubscriptionPin(
+  job: CronStoredJob | undefined,
+  provider: string,
+  selectedProfileId: string | undefined,
+): string | undefined {
+  const binding = job?.inferenceBinding;
+  return job?.payload.kind === "agentTurn" &&
+    !job.runtimeAuthority &&
+    binding?.provider === provider &&
+    (binding.source === "user" || (binding.source === "auto" && !selectedProfileId)) &&
+    binding.authRequirement === "subscription" &&
+    typeof binding.profileId === "string"
+    ? binding.profileId.trim() || undefined
+    : undefined;
+}
+
 export function isMissingCronPinnedProfile(error: unknown, profileId: string | undefined): boolean {
   return (
     profileId !== undefined &&

@@ -98,7 +98,7 @@ If a job needs fresh authorization, `openclaw automations status` shows a `reaut
 
 ### Inference account continuity
 
-Scheduled runs use the same account order, keys, and fallbacks as an interactive turn of that agent. Main-session system events use the main session's model. Tool and delivery accounts are separate.
+Scheduled runs normally use the agent's chat account order and fallbacks. If an older version saved a subscription for a job, the job keeps using it unless you select another account. Main-session system events use the main session's model. Tool and delivery accounts are separate.
 
 To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
 

@@ -33,6 +33,7 @@ import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
+  resolveCronSubscriptionPin,
 } from "../inference-binding.js";
 import { transferredCronAuthContext } from "../owner-transfer-account.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -597,7 +598,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             ? resolvedModelSelection.configuredProfileId
             : undefined;
         const jobProfileId =
-          resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined;
+          (resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined) ??
+          resolveCronSubscriptionPin(input.job, provider, selectedProfileId);
         const legacyProfileId = jobProfileId
           ? undefined
           : resolveCronLegacyPinnedProfileId(input.job, provider);

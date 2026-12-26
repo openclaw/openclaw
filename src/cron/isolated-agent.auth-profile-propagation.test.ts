@@ -150,15 +150,20 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  it("honors an explicit legacy account pin over changed defaults", async () => {
-    await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
+  it.each(["user", "auto", "removed"])("keeps a saved %s account", async (kind) => {
+    const source = kind === "auto" ? "auto" : "user";
+    const profileId = kind === "user" ? platformId : subscriptionId;
+    await saveProfiles({
+      [platformId]: apiKey(),
+      ...(kind === "removed" ? {} : { [subscriptionId]: oauth() }),
+    });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       expect(request).toMatchObject({
-        authProfileId: platformId,
+        authProfileId: profileId,
         authProfileIdSource: "user",
         allowAuthProfileFallback: false,
       });
@@ -166,12 +171,23 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       return { payloads: [{ text: "pinned account" }], meta: { agentMeta: {} } };
     });
 
-    const result = await runWithConfig(
-      config(`openai/gpt-4.1@${subscriptionId}`),
+    const run = runWithConfig(
+      config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined),
       makeAuthJob({
-        inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
+        inferenceBinding: {
+          source,
+          provider: "openai",
+          profileId,
+          authRequirement: kind === "user" ? "api-key" : "subscription",
+        },
       }),
     );
+    if (kind === "removed") {
+      await expect(run).rejects.toMatchObject({ refusal: "automation-account-missing" });
+      expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await run;
     expect(result.status, result.error).toBe("ok");
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(h.runCliAgentMock).not.toHaveBeenCalled();

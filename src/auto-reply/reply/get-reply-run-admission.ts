@@ -16,6 +16,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
+  resolveCronSubscriptionPin,
 } from "../../cron/inference-binding.js";
 import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
@@ -409,7 +410,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const job = opts?.scheduledAutomation?.job;
     const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
-    const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
+    const jobPin =
+      (payloadPin === params.configuredProfileId ? payloadPin : undefined) ??
+      resolveCronSubscriptionPin(job, provider, params.configuredProfileId);
     const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
     const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
