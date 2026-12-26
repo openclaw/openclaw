@@ -132,6 +132,7 @@ export async function readChatPendingInputs(
     includeQueueObservation?: boolean;
     observeTerminalCheck?: (matchesTerminal: PendingInputHistoryTerminalCheck) => void;
     cronStorePath?: string;
+    signal?: AbortSignal;
     resolveGatewayContext?: GatewayContextResolver;
     physicalPaths?: SessionRuntimeScope["physicalPaths"];
     audience?: import("../../config/sessions/session-pending-input-audience.js").PendingInputAudience;
@@ -150,6 +151,7 @@ export async function readChatPendingInputs(
           }
         : undefined,
   });
+  options.signal?.throwIfAborted();
   const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
     page.items.map((input) => input.message),
     options.cronStorePath,
