@@ -143,15 +143,17 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   ): Promise<"created" | "exists"> {
     const target = this.resolveTarget(params);
     const hostPath = target.hostPath;
-    this.ensureWritable(target, method === "create" ? "create files" : "write files");
-    await assertLocalPathSafety({
-      target,
-      allowFinalSymlinkForUnlink: false,
-    });
-    await this.assertNotMirrorExcluded(
-      target,
-      method === "create" ? "create files" : "write files",
-    );
+    const action = method === "create" ? "create files" : "write files";
+    this.ensureWritable(target, action);
+    try {
+      await assertLocalPathSafety({
+        target,
+        allowFinalSymlinkForUnlink: false,
+      });
+    } catch (err) {
+      throw toSandboxMutationError(err, action, target.containerPath);
+    }
+    await this.assertNotMirrorExcluded(target, action);
     const buffer = Buffer.isBuffer(params.data)
       ? params.data
       : Buffer.from(params.data, params.encoding ?? "utf8");
@@ -177,10 +179,14 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async mkdirp(params: { filePath: string; cwd?: string; signal?: AbortSignal }): Promise<void> {
     const target = this.resolveTarget(params);
     this.ensureWritable(target, "create directories");
-    await assertLocalPathSafety({
-      target,
-      allowFinalSymlinkForUnlink: false,
-    });
+    try {
+      await assertLocalPathSafety({
+        target,
+        allowFinalSymlinkForUnlink: false,
+      });
+    } catch (err) {
+      throw toSandboxMutationError(err, "create directories", target.containerPath);
+    }
     await this.assertNotMirrorExcluded(target, "create directories");
     await this.backend.mkdirpRemotePath(target.containerPath, params.signal);
     const relativePath = relativeToRoot(target, target.hostPath);
@@ -192,10 +198,14 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
     const target = this.resolveTarget(params);
     this.ensureWritable(target, "remove files", params.recursive);
-    await assertLocalPathSafety({
-      target,
-      allowFinalSymlinkForUnlink: true,
-    });
+    try {
+      await assertLocalPathSafety({
+        target,
+        allowFinalSymlinkForUnlink: true,
+      });
+    } catch (err) {
+      throw toSandboxMutationError(err, "remove files", target.containerPath);
+    }
     await this.assertNotMirrorExcluded(target, "remove files", params.recursive === true);
     await this.backend.removeRemotePath(target.containerPath, {
       recursive: params.recursive ?? false,
@@ -211,14 +221,22 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async rename(params: Parameters<SandboxFsBridge["rename"]>[0]): Promise<void> {
     const { from, to } = this.resolveRenameTargets(params);
-    await assertLocalPathSafety({
-      target: from,
-      allowFinalSymlinkForUnlink: true,
-    });
-    await assertLocalPathSafety({
-      target: to,
-      allowFinalSymlinkForUnlink: false,
-    });
+    try {
+      await assertLocalPathSafety({
+        target: from,
+        allowFinalSymlinkForUnlink: true,
+      });
+    } catch (err) {
+      throw toSandboxMutationError(err, "rename files", from.containerPath);
+    }
+    try {
+      await assertLocalPathSafety({
+        target: to,
+        allowFinalSymlinkForUnlink: false,
+      });
+    } catch (err) {
+      throw toSandboxMutationError(err, "rename files", to.containerPath);
+    }
     await assertRenameSupported(from, to);
     await this.assertNotMirrorExcluded(from, "rename files", true);
     await this.assertNotMirrorExcluded(to, "rename files", true);
@@ -557,6 +575,30 @@ function isNotFoundError(err: unknown): boolean {
 
 function isMirrorHostOnlyError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith(MIRROR_HOST_ONLY_PREFIX);
+}
+
+function mirrorRefusalReason(error: unknown): string {
+  if (error instanceof FsSafeError) {
+    return error.code;
+  }
+  const code = extractErrorCode(error);
+  if (code) {
+    return code;
+  }
+  if (error instanceof Error && /symlink/iu.test(error.message)) {
+    return "symlink";
+  }
+  return "error";
+}
+
+function toSandboxMutationError(error: unknown, action: string, containerPath: string): Error {
+  const reason = mirrorRefusalReason(error);
+  return Object.assign(
+    new Error(`Sandbox boundary checks failed; cannot ${action}: ${containerPath} (${reason})`, {
+      cause: error,
+    }),
+    { code: reason },
+  );
 }
 
 function toSandboxReadError(error: unknown, containerPath: string, normalizeAbsent = false): Error {

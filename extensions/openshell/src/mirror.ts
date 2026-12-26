@@ -167,7 +167,7 @@ async function matchesMirrorExcludedComponent(
         candidateStats.ino !== 0n &&
         excludedStats.dev !== 0n &&
         excludedStats.ino !== 0n);
-    if (knownIdentity) {
+    if (knownIdentity && (candidateStats.isDirectory() || candidateStats.nlink === 1n)) {
       return true;
     }
   }

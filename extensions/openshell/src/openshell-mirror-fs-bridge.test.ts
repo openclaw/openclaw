@@ -526,3 +526,31 @@ it.runIf(process.platform !== "win32")(
     expect((error as Error).message).not.toContain(workspaceDir);
   },
 );
+
+it.runIf(process.platform !== "win32")(
+  "maps write admission errors to sandbox paths without host prefixes",
+  async () => {
+    await fs.symlink(outsideDir(), local("alias"));
+    let error: unknown;
+    try {
+      await write("alias/escape.txt", "owned", true);
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      "Sandbox boundary checks failed; cannot write files: /sandbox/alias/escape.txt (symlink)",
+    );
+    expect((error as Error).message).not.toContain(workspaceDir);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "keeps hardlinked ordinary files visible and statable",
+  async () => {
+    await seedLocal("hooks", "host");
+    await fs.link(local("hooks"), local("report.txt"));
+    await expectDirectory(".", { "report.txt": false });
+    await expect(bridge.stat({ filePath: "report.txt" })).resolves.toMatchObject({ type: "file" });
+  },
+);

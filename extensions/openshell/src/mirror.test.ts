@@ -612,6 +612,16 @@ describe("mirror path exclusions", () => {
     await expect(isMirrorHostOnlyPath(source, ["hookſ"])).resolves.toBe(aliases);
   });
 
+  it.runIf(process.platform !== "win32")(
+    "treats multiply linked files as ambiguous rather than protected aliases",
+    async () => {
+      await writeFiles(source, { hooks: "host" });
+      await fs.link(path.join(source, "hooks"), path.join(source, "report.txt"));
+      await expect(isMirrorHostOnlyPath(source, ["hooks"])).resolves.toBe(true);
+      await expect(isMirrorHostOnlyPath(source, ["report.txt"])).resolves.toBe(false);
+    },
+  );
+
   it("uses bulk mirror whitespace rules at the root but literal nested names", async () => {
     await writeFiles(source, {
       " hooks /note.txt": "host",
