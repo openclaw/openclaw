@@ -177,3 +177,30 @@ test("bounds a commit decision by one five-second shared monotonic deadline", ()
     wait.mockRestore();
   }
 });
+
+test.each(["request", "wait"])(
+  "withdraws a pending commit if the worker's %s throws",
+  async (step) => {
+    const gate = createSqliteReclamationCommitGate();
+    const failure = new Error("worker stopped waiting");
+    const fail = () => {
+      throw failure;
+    };
+    const wait = vi.spyOn(Atomics, "wait").mockImplementationOnce(fail);
+    try {
+      await withSqliteReclamationAuthorization(
+        gate,
+        "proof.sqlite",
+        () => {},
+        async (authorize) => {
+          const request = step === "request" ? fail : () => {};
+          expect(() => waitForSqliteReclamationCommit(gate, request)).toThrow(failure);
+          expect(wait).toHaveBeenCalledTimes(step === "request" ? 0 : 1);
+          expect(authorize).toThrow("checkpoint expired");
+        },
+      );
+    } finally {
+      wait.mockRestore();
+    }
+  },
+);

@@ -98,13 +98,18 @@ export function waitForSqliteReclamationCommit(
   if (Atomics.compareExchange(shared, 0, WAITING, REQUESTED) !== WAITING) {
     throw new SqliteReclamationRequestRefusedError("SQLite session reclamation commit was revoked");
   }
-  request();
-  Atomics.wait(
-    shared,
-    0,
-    REQUESTED,
-    Math.max(0, Number(deadline - readProcessClockNs()) / 1_000_000),
-  );
+  try {
+    request();
+    Atomics.wait(
+      shared,
+      0,
+      REQUESTED,
+      Math.max(0, Number(deadline - readProcessClockNs()) / 1_000_000),
+    );
+  } catch (error) {
+    rejectCommit(shared);
+    throw error;
+  }
   if (Atomics.load(shared, 0) !== COMMITTING) {
     rejectCommit(shared);
     throw new SqliteReclamationRequestRefusedError(

@@ -84,14 +84,19 @@ export function requestSqliteWorkerOperationAdmission(
     },
     transferList,
   );
-  while (Atomics.load(decision, 0) === REQUESTED) {
-    const remainingMs =
-      deadlineNs === undefined ? undefined : Number(deadlineNs - readProcessClockNs()) / 1e6;
-    if (remainingMs !== undefined && remainingMs <= 0) {
-      Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT);
-    } else {
-      Atomics.wait(decision, 0, REQUESTED, remainingMs);
+  try {
+    while (Atomics.load(decision, 0) === REQUESTED) {
+      const remainingMs =
+        deadlineNs === undefined ? undefined : Number(deadlineNs - readProcessClockNs()) / 1e6;
+      if (remainingMs !== undefined && remainingMs <= 0) {
+        Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT);
+      } else {
+        Atomics.wait(decision, 0, REQUESTED, remainingMs);
+      }
     }
+  } catch (error) {
+    Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT);
+    throw error;
   }
   const timing = currentSqliteOperationTiming();
   if (timing) {
