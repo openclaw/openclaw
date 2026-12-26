@@ -114,19 +114,11 @@ async function buildCodexPluginThreadConfigWithinDeadline(
   } = params;
   signal.throwIfAborted();
   const startedAt = performance.now();
-  const budgetMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs);
-  const timeoutMs =
-    buildParams.freshInventory && startupDeadlineMs !== undefined
-      ? Math.min(
-          budgetMs,
-          Math.max(
-            0,
-            Math.floor(
-              (startupDeadlineMs - startedAt) / CODEX_PLUGIN_THREAD_CONFIG_TIMEOUT_DIVISOR,
-            ),
-          ),
-        )
-      : budgetMs;
+  let timeoutMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs);
+  if (buildParams.recoverFrom && startupDeadlineMs !== undefined) {
+    const left = Math.max(0, startupDeadlineMs - startedAt);
+    timeoutMs = Math.min(timeoutMs, Math.floor(left / CODEX_PLUGIN_THREAD_CONFIG_TIMEOUT_DIVISOR));
+  }
   const deadlineMs = startedAt + timeoutMs;
   const searchDeadlineMs = deadlineMs - timeoutMs / 2;
   let requestTimedOut = false;
@@ -227,7 +219,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
         configCwd: params.configCwd,
       }),
       build: async (buildOptions) => {
-        const inventory = buildOptions?.freshInventory
+        const inventory = buildOptions?.recoverFrom
           ? new CodexAppInventoryCache()
           : (appCache ?? defaultCodexAppInventoryCache);
         const config = await buildCodexPluginThreadConfigWithinDeadline({
@@ -236,7 +228,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
           policy,
           appCacheKey,
           threadId: buildOptions?.threadId,
-          freshInventory: buildOptions?.freshInventory,
+          recoverFrom: buildOptions?.recoverFrom,
           appCache: inventory,
           metadataCache,
           failClosedOnTimeout: Boolean(params.scheduledRuntimeAuthority),

@@ -40,7 +40,13 @@ import { CODEX_APP_SERVER_VERSION } from "./version.js";
 describe("Codex app inventory across physical process restart", () => {
   const appId = "connector_0123456789abcdef0123456789abcdef";
   const mailId = "connector_mail";
+  const legacyId = "asdk_app_0123456789abcdef0123456789abcdef";
   const pluginName = "calendar";
+  const mixedConfig = (enabled: boolean) =>
+    codexPluginConfig({
+      allow_all_plugins: true,
+      plugins: { calendar: curatedPlugin(pluginName, { enabled }) },
+    });
   const pluginConfig = codexPluginConfig({
     plugins: {
       calendar: curatedPlugin(pluginName, { enabled: true, allow_destructive_actions: false }),
@@ -83,7 +89,7 @@ describe("Codex app inventory across physical process restart", () => {
     initiallyScheduled: boolean,
     configuredPlugins: CodexPluginConfig = pluginConfig,
     nativeApps: JsonObject = {},
-    manifestId = appId,
+    manifestIds = [appId],
   ) {
     let scheduled = initiallyScheduled;
     const workspaceDir = path.join(tempDir, "workspace");
@@ -153,7 +159,7 @@ describe("Codex app inventory across physical process restart", () => {
         missingOnResume?: boolean;
         failTargetedMailRead?: boolean;
         nextConfigRead?: "rpc" | "invalid";
-        pluginApps?: string[];
+        mailListing?: "error" | "empty";
         pluginRpcFailure?: "plugin/read" | "plugin/installed";
         accountSnapshotCallable: boolean;
         beforeAccountRefresh?: () => Promise<void>;
@@ -248,19 +254,30 @@ describe("Codex app inventory across physical process restart", () => {
           if (method === "configRequirements/read") {
             return { requirements: null };
           }
-          if (faults.pluginRpcFailure && method === faults.pluginRpcFailure) {
+          const hasMail = Boolean(plugins.codexPlugins?.plugins?.mail);
+          if (
+            method === faults.pluginRpcFailure &&
+            (method !== "plugin/read" || !hasMail || requestParams.pluginName === "mail")
+          ) {
             throw new CodexAppServerRpcError(
               { code: -32603, message: "optional metadata unavailable" },
               method,
             );
           }
           if (method === "plugin/installed") {
-            return pluginInstalled([pluginSummary(pluginName, { installed: true, enabled: true })]);
+            return pluginInstalled(
+              (hasMail ? [pluginName, "mail"] : [pluginName]).map((name) =>
+                pluginSummary(name, { installed: true, enabled: true }),
+              ),
+            );
           }
           if (method === "plugin/read") {
+            if (requestParams.pluginName === "mail") {
+              return pluginDetail("mail", [appSummary(mailId)]);
+            }
             return pluginDetail(
               pluginName,
-              (faults.pluginApps ?? [manifestId]).map((id) => appSummary(id)),
+              manifestIds.map((id) => appSummary(id)),
             );
           }
           if (method === "app/installed" || method === "app/read") {
@@ -334,6 +351,9 @@ describe("Codex app inventory across physical process restart", () => {
             });
           }
           if (method === "mcpServerStatus/list") {
+            if (faults.mailListing === "error" && !threadId) {
+              throw new Error("tool listing unavailable");
+            }
             if (threadId && requestParams.limit === undefined) {
               await faults.beforeMcpAttestation?.();
             }
@@ -352,6 +372,23 @@ describe("Codex app inventory across physical process restart", () => {
                           accountRevoked || (threadId && threadToolRevocations.has(threadId))
                             ? {}
                             : {
+                                ...(hasMail && faults.mailListing !== "empty"
+                                  ? {
+                                      mail_list: {
+                                        _meta: {
+                                          connector_id: mailId,
+                                          _codex_apps: {
+                                            resource_uri: "/" + mailId + "/link/list",
+                                          },
+                                        },
+                                        annotations: {
+                                          readOnlyHint: true,
+                                          destructiveHint: false,
+                                          openWorldHint: false,
+                                        },
+                                      },
+                                    }
+                                  : {}),
                                 list: {
                                   _meta: { connector_id: appId },
                                   annotations: { destructiveHint: false, openWorldHint: false },
@@ -509,9 +546,9 @@ describe("Codex app inventory across physical process restart", () => {
     lifecycle: string,
     configuredPlugins?: CodexPluginConfig,
     nativeApps?: JsonObject,
-    manifestId?: string,
+    manifestIds?: string[],
   ) {
-    const f = await fixture(scheduled, configuredPlugins, nativeApps, manifestId);
+    const f = await fixture(scheduled, configuredPlugins, nativeApps, manifestIds);
     const firstProcess = await f.createProcess();
     const first = await firstProcess.run();
     expect(first.pluginAppPolicyContext?.apps[appId]).toBeDefined();
@@ -775,15 +812,15 @@ describe("Codex app inventory across physical process restart", () => {
     {
       lifecycle: "warm",
       account: "restored via SDK manifest",
-      manifestId: "asdk_app_0123456789abcdef0123456789abcdef",
+      manifestIds: [legacyId],
     },
     { lifecycle: "cold", account: "restored" },
     { lifecycle: "warm", account: "revoked" },
     { lifecycle: "cold", account: "revoked" },
   ])(
     "forces a fresh account snapshot on $lifecycle replacement: $account",
-    async ({ lifecycle, account, manifestId }) => {
-      const f = await continuation(false, lifecycle, pluginConfig, undefined, manifestId);
+    async ({ lifecycle, account, manifestIds }) => {
+      const f = await continuation(false, lifecycle, pluginConfig, undefined, manifestIds);
       if (account === "revoked") {
         f.revokeAccount();
       } else {
@@ -887,6 +924,8 @@ describe("Codex app inventory across physical process restart", () => {
     { source: "account", missing: "both", disconnected: true },
     { source: "plugin", missing: "both", disconnected: true },
     { source: "plugin", missing: "both", disconnected: "timeout" },
+    { source: "legacy", missing: "thread", disconnected: false },
+    { source: "legacy", missing: "both", disconnected: true },
   ])(
     "keeps the cold thread after $source app loss (missing: $missing, disconnected: $disconnected)",
     async ({ source, missing, disconnected }) => {
@@ -894,6 +933,8 @@ describe("Codex app inventory across physical process restart", () => {
         false,
         "cold",
         source === "account" ? codexPluginConfig({ allow_all_plugins: true }) : pluginConfig,
+        {},
+        source === "legacy" ? [legacyId] : undefined,
       );
       if (disconnected) {
         f.revokeAccount();
@@ -905,6 +946,14 @@ describe("Codex app inventory across physical process restart", () => {
       }
       f.process.faults.missingAccountInventory = missing === "both";
       const release = createDeferred<void>();
+      const recover = vi.fn(async () => {
+        f.process.faults.missingAccountInventory = false;
+      });
+      if (source === "legacy" && disconnected) {
+        f.process.faults.beforeInventory = async () => {
+          f.process.faults.beforeAccountRefresh = recover;
+        };
+      }
       if (disconnected === "timeout") {
         f.appServer.requestTimeoutMs = 400;
         f.process.faults.beforeInventory = async () => {
@@ -933,6 +982,20 @@ describe("Codex app inventory across physical process restart", () => {
         source === "account" ? [true] : missing === "both" ? [false, true] : [false],
       );
       expect(refreshes(calls.slice(loaded))).toEqual(disconnected ? [true] : []);
+      if (source === "legacy") {
+        if (disconnected) {
+          expect(recover).toHaveBeenCalledOnce();
+        } else {
+          expect(
+            calls
+              .filter(({ method, params }) => method === "app/installed" && params.threadId)
+              .map(({ params }) => [params.threadId, params.forceRefresh]),
+          ).toEqual([
+            [f.first.threadId, false],
+            [f.first.threadId, true],
+          ]);
+        }
+      }
     },
   );
 
@@ -986,36 +1049,6 @@ describe("Codex app inventory across physical process restart", () => {
     expect(f.calls.slice(boundary).some(({ method }) => method === "thread/start")).toBe(false);
   });
 
-  it("keeps a resumed thread when fresh noncallable metadata only adds the connector alias", async () => {
-    const f = await continuation(
-      false,
-      "cold",
-      pluginConfig,
-      {},
-      "asdk_app_0123456789abcdef0123456789abcdef",
-    );
-    f.process.faults.missingAccountInventory = true;
-    f.process.faults.missingInventoryThreadId = f.first.threadId;
-    f.revokeAccount();
-    const recovery = vi.fn(async () => {
-      f.process.faults.missingAccountInventory = false;
-    });
-    f.process.faults.beforeInventory = async () => {
-      f.process.faults.beforeAccountRefresh = recovery;
-    };
-    const boundary = f.calls.length;
-    const second = await f.process.run();
-    expect(recovery).toHaveBeenCalledOnce();
-    expect(second.threadId).toBe(f.first.threadId);
-    expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
-    expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
-    expect(
-      f.calls
-        .slice(boundary)
-        .some(({ method }) => method === "thread/start" || method === "thread/unsubscribe"),
-    ).toBe(false);
-  });
-
   it("does not recover predecessor Mail after verifying the Calendar-only scheduled policy", async () => {
     const f = await fixture(false, codexPluginConfig({ allow_all_plugins: true }), {
       [mailId]: { enabled: true },
@@ -1045,38 +1078,6 @@ describe("Codex app inventory across physical process restart", () => {
     });
   });
 
-  it("preserves a cold denial across equivalent manifest and connector ownership", async () => {
-    const f = await continuation(
-      false,
-      "cold",
-      pluginConfig,
-      {},
-      "asdk_app_0123456789abcdef0123456789abcdef",
-    );
-    expect(f.first.pluginAppPolicyContext?.apps[appId]).toBeDefined();
-    f.nativeApp.enabled = false;
-    f.process.faults.missingInventoryThreadId = f.first.threadId;
-    const boundary = f.calls.length;
-    const second = await f.process.run();
-    expect(second.threadId).toBe(f.first.threadId);
-    expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
-    expect(f.process.loadedThreads.get(second.threadId)?.["features.apps"]).toBe(false);
-    expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
-    const calls = f.calls.slice(boundary);
-    expect(
-      calls.some(({ method }) => method === "thread/start" || method === "thread/unsubscribe"),
-    ).toBe(false);
-    expect(
-      calls
-        .filter(({ method }) => method === "app/installed")
-        .map(({ params }) => [params.threadId ?? "account", params.forceRefresh]),
-    ).toEqual([
-      ["account", false],
-      [f.first.threadId, false],
-      [f.first.threadId, true],
-    ]);
-  });
-
   it("does not detach a second plugin-only lookup after a failed forced recovery", async () => {
     const f = await continuation(false, "warm", pluginConfig);
     f.process.faults.missingInventoryThreadId = f.first.threadId;
@@ -1089,24 +1090,55 @@ describe("Codex app inventory across physical process restart", () => {
     expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
   });
 
+  it.each(["error", "empty", "plugin/read"] as const)(
+    "recovers Calendar independently of a Mail lookup returning %s",
+    async (failure) => {
+      const config = codexPluginConfig({
+        plugins: {
+          calendar: curatedPlugin(pluginName, { enabled: true }),
+          mail: curatedPlugin("mail", { enabled: true, read_only: true }),
+        },
+      });
+      const f = await continuation(false, "warm", config, { [mailId]: { enabled: true } });
+      const owner = f.process;
+      expect(f.first.pluginAppPolicyContext?.apps[mailId]?.readOnlyTools?.mail_list?.enabled).toBe(
+        true,
+      );
+      owner.faults.missingInventoryThreadId = f.first.threadId;
+      owner.faults.beforeAccountRefresh = async () => {
+        if (failure === "plugin/read") {
+          owner.metadataCache.clear();
+          owner.faults.pluginRpcFailure = failure;
+        } else {
+          owner.faults.mailListing = failure;
+        }
+      };
+      const second = await owner.run();
+      expect(second.threadId).not.toBe(f.first.threadId);
+      const apps = owner.loadedThreads.get(second.threadId)?.apps;
+      expect(apps).toMatchObject({ [appId]: { enabled: true } });
+      const mail = f.readBinding()?.pluginAppPolicyContext?.apps[mailId];
+      expect(mail).toBeDefined();
+      expect(mail?.readOnlyTools?.mail_list?.enabled === true).toBe(failure !== "empty");
+      if (failure !== "empty") {
+        expect(apps).toMatchObject({
+          [mailId]: { default_tools_enabled: false, tools: { mail_list: { enabled: true } } },
+        });
+      }
+    },
+  );
+
   it.each(["plugin/read", "plugin/installed"] as const)(
     "keeps only scoped Mail when optional %s fails after the forced lookup",
     async (method) => {
-      const f = await fixture(false, pluginConfig, { [mailId]: { enabled: true } });
-      const owner = await f.createProcess();
-      owner.faults.pluginApps = [mailId, appId];
-      const first = await owner.run();
+      const f = await continuation(false, "warm", pluginConfig, { [mailId]: { enabled: true } }, [
+        mailId,
+        appId,
+      ]);
+      const { first, process: owner } = f;
       expect(Object.keys(first.pluginAppPolicyContext?.apps ?? {}).toSorted()).toEqual(
         [appId, mailId].toSorted(),
       );
-      expect(
-        await retainCodexAppServerLiveThread(
-          owner.client,
-          first.threadId,
-          undefined,
-          first.liveThreadConfigFingerprint,
-        ),
-      ).toBe(true);
       owner.faults.missingInventoryThreadId = first.threadId;
       const refresh = vi.fn(async () => {
         owner.metadataCache.clear();
@@ -1132,178 +1164,127 @@ describe("Codex app inventory across physical process restart", () => {
     },
   );
 
-  it("attests only verified Mail when optional Calendar recovery times out", async () => {
-    const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
-      [mailId]: { enabled: true },
-    });
-    expect(Object.keys(f.first.pluginAppPolicyContext?.apps ?? {}).toSorted()).toEqual(
-      [appId, mailId].toSorted(),
-    );
-    const release = createDeferred<void>();
-    const refresh = vi.fn(() => release.promise);
-    f.process.faults.missingInventoryThreadId = f.first.threadId;
-    f.process.faults.beforeAccountRefresh = refresh;
-    f.appServer.requestTimeoutMs = 400;
-    const boundary = f.calls.length;
-    try {
-      const second = await f.process.run();
+  it.each(["timeout", "error"])(
+    "attests only scoped Mail on an account %s during replacement",
+    async (failure) => {
+      const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
+        [mailId]: { enabled: true },
+      });
+      expect(Object.keys(f.first.pluginAppPolicyContext?.apps ?? {}).toSorted()).toEqual(
+        [appId, mailId].toSorted(),
+      );
+      const release = createDeferred<void>();
+      const refresh = vi.fn(async () => {
+        if (failure === "error") {
+          throw new Error("account inventory unavailable");
+        }
+        await release.promise;
+      });
+      f.process.faults.missingInventoryThreadId = f.first.threadId;
+      f.process.faults.beforeAccountRefresh = refresh;
+      if (failure === "timeout") {
+        f.appServer.requestTimeoutMs = 400;
+      }
+      const boundary = f.calls.length;
+      const second = await f.process.run().finally(() => release.resolve());
       expect(refresh).toHaveBeenCalledOnce();
       expect(second.threadId).not.toBe(f.first.threadId);
+      expect(f.readBinding()?.threadId).toBe(second.threadId);
       expect(Object.keys(second.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
       expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
       const apps = f.process.loadedThreads.get(second.threadId)?.apps;
       expect(apps).toMatchObject({ [mailId]: { enabled: true } });
       expect(apps).not.toMatchObject({ [appId]: { enabled: true } });
-      expect(
-        f.calls
-          .slice(boundary)
-          .some(
-            ({ method, params }) =>
-              method === "app/installed" && params.threadId === second.threadId,
-          ),
-      ).toBe(true);
-    } finally {
-      release.resolve();
-    }
-  });
+      expect(f.calls.slice(boundary)).toContainEqual(
+        expect.objectContaining({
+          method: "app/installed",
+          params: expect.objectContaining({ threadId: second.threadId }),
+        }),
+      );
+    },
+  );
 
-  it("keeps only verified Mail when account inventory fails during warm replacement", async () => {
-    const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
-      [mailId]: { enabled: true },
-    });
-    expect(Object.keys(f.first.pluginAppPolicyContext?.apps ?? {}).toSorted()).toEqual(
-      [appId, mailId].toSorted(),
-    );
-    f.process.faults.missingInventoryThreadId = f.first.threadId;
-    const refresh = vi.fn(async () => {
-      throw new Error("account inventory unavailable");
-    });
-    f.process.faults.beforeAccountRefresh = refresh;
-    const second = await f.process.run();
-    expect(refresh).toHaveBeenCalledOnce();
-    expect(second.threadId).not.toBe(f.first.threadId);
-    expect(Object.keys(second.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
-    expect(f.readBinding()?.threadId).toBe(second.threadId);
-    expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
-    const apps = f.process.loadedThreads.get(second.threadId)?.apps;
-    expect(apps).toMatchObject({ [mailId]: { enabled: true } });
-    expect(apps).not.toMatchObject({ [appId]: { enabled: true } });
-  });
-
-  it("keeps Mail on the verified cold resume if account recovery for Calendar fails", async () => {
-    const f = await continuation(false, "cold", codexPluginConfig({ allow_all_plugins: true }), {
+  it.each([
+    ["cold", "inventory"],
+    ["cold", "rpc"],
+    ["cold", "invalid"],
+    ["warm", "rpc"],
+    ["warm", "invalid"],
+  ] as const)("handles %s recovery with a failed %s check", async (lifecycle, fault) => {
+    const cold = lifecycle === "cold";
+    const f = await continuation(false, lifecycle, codexPluginConfig({ allow_all_plugins: true }), {
       [mailId]: { enabled: true },
     });
     expect(f.first.pluginAppPolicyContext?.apps[mailId]).toBeDefined();
-    f.process.faults.missingAccountInventory = true;
-    f.process.faults.missingInventoryThreadId = f.first.threadId;
-    f.process.faults.beforeInventory = async () => {
-      f.process.faults.beforeAccountRefresh = async () => {
+    const { faults } = f.process;
+    faults.missingAccountInventory = cold;
+    faults.missingInventoryThreadId = f.first.threadId;
+    const refresh = vi.fn(async () => {
+      if (fault === "inventory") {
         throw new Error("account inventory unavailable");
-      };
-    };
-    const boundary = f.calls.length;
-    const second = await f.process.run();
-    const calls = f.calls.slice(boundary);
-    const resume = calls.findIndex((call) => call.method === "thread/resume");
-    expect(resume).toBeGreaterThanOrEqual(0);
-    expect(
-      calls
-        .slice(resume)
-        .some(
-          ({ method, params }) =>
-            method === "app/installed" && !params.threadId && params.forceRefresh,
-        ),
-    ).toBe(true);
-    expect(second.threadId).toBe(f.first.threadId);
-    expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
-    expect(
-      calls.some(({ method }) => method === "thread/unsubscribe" || method === "thread/start"),
-    ).toBe(false);
-    expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
-    expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
-      [mailId]: { enabled: true },
+      }
+      faults.nextConfigRead = fault;
     });
-  });
-
-  it.each(["rpc", "invalid"] as const)(
-    "distinguishes a failed optional config read from an invalid policy: %s",
-    async (fault) => {
-      const f = await continuation(false, "cold", codexPluginConfig({ allow_all_plugins: true }), {
+    if (cold) {
+      faults.beforeInventory = async () => {
+        faults.beforeAccountRefresh = refresh;
+      };
+    } else {
+      faults.beforeAccountRefresh = refresh;
+    }
+    const boundary = f.calls.length;
+    if (fault === "invalid") {
+      await expect(f.process.run()).rejects.toThrow(/invalid config layer source/);
+      expect(f.calls.slice(boundary).some(({ method }) => method === "thread/start")).toBe(false);
+    } else {
+      const second = await f.process.run();
+      expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+      expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
         [mailId]: { enabled: true },
       });
-      f.process.faults.missingAccountInventory = true;
-      f.process.faults.missingInventoryThreadId = f.first.threadId;
-      const reread = vi.fn(async () => {
-        f.process.faults.nextConfigRead = fault;
-      });
-      f.process.faults.beforeInventory = async () => {
-        f.process.faults.beforeAccountRefresh = reread;
-      };
-      const boundary = f.calls.length;
-      if (fault === "invalid") {
-        await expect(f.process.run()).rejects.toThrow(/invalid config layer source/);
-        expect(f.calls.slice(boundary).some(({ method }) => method === "thread/start")).toBe(false);
-      } else {
-        const second = await f.process.run();
+      if (cold) {
         expect(second.threadId).toBe(f.first.threadId);
         expect(f.process.subscribedThreads.has(second.threadId)).toBe(true);
-        expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
-        const after = f.calls.slice(boundary);
+        const calls = f.calls.slice(boundary);
         expect(
-          after.some(({ method }) => method === "thread/unsubscribe" || method === "thread/start"),
+          calls.some(({ method }) => method === "thread/unsubscribe" || method === "thread/start"),
         ).toBe(false);
-        const configRead = after.findLastIndex(({ method }) => method === "config/read");
-        expect(configRead).toBeGreaterThan(0);
-        expect(after.slice(configRead + 1)).toContainEqual(
-          expect.objectContaining({
-            method: "app/installed",
-            loaded: true,
-            params: expect.objectContaining({ threadId: second.threadId, forceRefresh: false }),
-          }),
-        );
-      }
-      expect(reread).toHaveBeenCalledOnce();
-      expect(f.process.faults.nextConfigRead).toBeUndefined();
-    },
-  );
-
-  it.each(["rpc", "invalid"] as const)(
-    "checks an optional config reread on ordinary replacement: %s",
-    async (fault) => {
-      const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
-        [mailId]: { enabled: true },
-      });
-      f.process.faults.missingInventoryThreadId = f.first.threadId;
-      const reread = vi.fn(async () => {
-        f.process.faults.nextConfigRead = fault;
-      });
-      f.process.faults.beforeAccountRefresh = reread;
-      if (fault === "invalid") {
-        await expect(f.process.run()).rejects.toThrow(/invalid config layer source/);
+        const resume = calls.findIndex(({ method }) => method === "thread/resume");
+        expect(resume).toBeGreaterThanOrEqual(0);
+        expect(
+          calls
+            .slice(resume)
+            .some(
+              ({ method, params }) =>
+                method === "app/installed" && !params.threadId && params.forceRefresh,
+            ),
+        ).toBe(true);
+        if (fault === "rpc") {
+          const lastRead = calls.findLastIndex(({ method }) => method === "config/read");
+          expect(lastRead).toBeGreaterThan(0);
+          expect(calls.slice(lastRead + 1)).toContainEqual(
+            expect.objectContaining({
+              method: "app/installed",
+              loaded: true,
+              params: expect.objectContaining({ threadId: second.threadId, forceRefresh: false }),
+            }),
+          );
+        }
       } else {
-        const second = await f.process.run();
         expect(second.threadId).not.toBe(f.first.threadId);
-        expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
-        expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
-          [mailId]: { enabled: true },
-        });
       }
-      expect(reread).toHaveBeenCalledOnce();
-      expect(f.process.faults.nextConfigRead).toBeUndefined();
-    },
-  );
+    }
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(faults.nextConfigRead).toBeUndefined();
+  });
 
   it("recovers mixed plugin and account apps from a single complete inventory", async () => {
     const f = await continuation(
       false,
       "cold",
-      codexPluginConfig({
-        allow_all_plugins: true,
-        plugins: { calendar: curatedPlugin(pluginName, { enabled: true }) },
-      }),
+      mixedConfig(true),
       { [mailId]: { enabled: true } },
-      mailId,
+      [mailId],
     );
     expect(f.first.pluginAppPolicyContext?.apps[mailId]).toMatchObject({ configKey: "calendar" });
     expect(f.first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
@@ -1369,19 +1350,14 @@ describe("Codex app inventory across physical process restart", () => {
   });
 
   it("keeps recovered account apps when a previously admitted plugin is disabled", async () => {
-    const config = (enabled: boolean) =>
-      codexPluginConfig({
-        allow_all_plugins: true,
-        plugins: { calendar: curatedPlugin(pluginName, { enabled }) },
-      });
-    const f = await fixture(false, config(true), { [mailId]: { enabled: true } }, mailId);
+    const f = await fixture(false, mixedConfig(true), { [mailId]: { enabled: true } }, [mailId]);
     const initial = await f.createProcess();
     const first = await initial.run();
     expect(first.pluginAppPolicyContext?.apps[mailId]).toMatchObject({ configKey: "calendar" });
     expect(first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
     initial.close();
     f.restartStore();
-    const next = await f.createProcess(first.threadId, config(false));
+    const next = await f.createProcess(first.threadId, mixedConfig(false));
     next.faults.missingInventoryThreadId = first.threadId;
     next.faults.missingAccountInventory = true;
     const refresh = vi
@@ -1404,12 +1380,9 @@ describe("Codex app inventory across physical process restart", () => {
     const f = await continuation(
       false,
       "warm",
-      codexPluginConfig({
-        allow_all_plugins: true,
-        plugins: { calendar: curatedPlugin(pluginName, { enabled: true }) },
-      }),
+      mixedConfig(true),
       { [mailId]: { enabled: true } },
-      mailId,
+      [mailId],
     );
     expect(f.first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
     expect(f.first.pluginAppPolicyContext?.apps[mailId]).toMatchObject({ configKey: "calendar" });
@@ -1430,16 +1403,7 @@ describe("Codex app inventory across physical process restart", () => {
   });
 
   it("uses the recovered account app despite an unrelated disabled plugin's empty cache", async () => {
-    const f = await continuation(
-      false,
-      "cold",
-      codexPluginConfig({
-        allow_all_plugins: true,
-        plugins: { calendar: curatedPlugin(pluginName, { enabled: false }) },
-      }),
-      {},
-      mailId,
-    );
+    const f = await continuation(false, "cold", mixedConfig(false), {}, [mailId]);
     expect(f.first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
     f.process.faults.missingAccountInventory = true;
     f.process.faults.missingInventoryThreadId = f.first.threadId;

@@ -61,7 +61,7 @@ export type CodexPluginThreadConfigProvider = {
   accountAppRecoveryEnabled?: boolean;
   build: (options?: {
     threadId?: string;
-    freshInventory?: boolean;
+    recoverFrom?: CodexPluginThreadConfig;
   }) => Promise<CodexPluginThreadConfig>;
 };
 

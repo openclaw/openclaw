@@ -77,7 +77,7 @@ type BuildCodexPluginThreadConfigParams = {
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
   threadId?: string;
-  freshInventory?: boolean;
+  recoverFrom?: CodexPluginThreadConfig;
   appCache?: CodexAppInventoryCache;
   appCacheKey: string;
   metadataCache?: CodexPluginMetadataCache;
@@ -177,18 +177,18 @@ export async function buildCodexPluginThreadConfig(
     await refreshCodexPluginAppInventory(params, appCache, {
       ...options,
       targetAppIds:
-        params.freshInventory && policy.allowAllPlugins
+        params.recoverFrom && policy.allowAllPlugins
           ? []
           : collectCodexPluginOwnedAppIds(inventory),
     });
-    inventory = await readInventory(params.freshInventory ? true : undefined);
+    inventory = await readInventory(params.recoverFrom ? true : undefined);
   };
   const activationRequired = inventory.records.some((record) => record.activationRequired);
   const appInventoryMissing = shouldRefreshMissingAppInventory(params, policy, inventory);
   const appInventoryRefreshDeferredForActivation = activationRequired && appInventoryMissing;
   if (!activationRequired && appInventoryMissing) {
     await refreshInventory({
-      forceRefetch: params.freshInventory === true,
+      forceRefetch: Boolean(params.recoverFrom),
       reason: "initial_missing",
     });
   }
@@ -239,7 +239,7 @@ export async function buildCodexPluginThreadConfig(
       ? await readCodexThreadAdmissibleAccountApps(params, appCache)
       : { apps: [] };
   if (
-    params.freshInventory &&
+    params.recoverFrom &&
     policy.allowAllPlugins &&
     !accountAppsResult.diagnostic &&
     inventory.appInventory &&
@@ -256,7 +256,7 @@ export async function buildCodexPluginThreadConfig(
     ...activationDiagnostics,
     ...(accountAppsResult.diagnostic ? [accountAppsResult.diagnostic] : []),
   ];
-  let runtimeTools: ReturnType<typeof readCodexAppRuntimeTools> | undefined;
+  let runtimeTools: ReturnType<typeof readReadOnlyRuntimeTools> | undefined;
   const getRuntimeTools = () => (runtimeTools ??= readReadOnlyRuntimeTools(params, diagnostics));
   const provisionalAppIds = new Set<string>();
   const { apps } = buildDisabledAppsConfigPatch();
@@ -334,16 +334,17 @@ export async function buildCodexPluginThreadConfig(
         continue;
       }
       provisionalAppIds.add(app.id);
-      const readOnlyPolicy =
-        record.policy.readOnly || policyApps[app.id]?.readOnlyTools !== undefined
-          ? {
-              readOnlyTools: buildCodexAppReadOnlyTools(
-                admissionConfig.config,
-                app,
-                (await getRuntimeTools()).get(app.id),
-              ),
-            }
-          : {};
+      const readOnly = record.policy.readOnly || policyApps[app.id]?.readOnlyTools !== undefined;
+      const runtime = readOnly ? await getRuntimeTools() : undefined;
+      const scoped = params.recoverFrom?.policyContext.apps[app.id]?.readOnlyTools;
+      const readOnlyPolicy = readOnly
+        ? {
+            readOnlyTools:
+              !runtime && scoped
+                ? scoped
+                : buildCodexAppReadOnlyTools(admissionConfig.config, app, runtime?.get(app.id)),
+          }
+        : {};
       apps[app.id] = buildEnabledAppConfig(
         { ...record.policy, ...readOnlyPolicy },
         record.policy.destructiveApprovalMode === "ask"
@@ -363,6 +364,41 @@ export async function buildCodexPluginThreadConfig(
     }
   }
 
+  const scoped = params.recoverFrom;
+  if (scoped && isJsonObject(scoped.configPatch?.apps)) {
+    for (const { code, plugin } of inventory.diagnostics) {
+      if (
+        !plugin?.enabled ||
+        (code !== "plugin_detail_unavailable" && code !== "plugin_search_failed")
+      ) {
+        continue;
+      }
+      const key = plugin.configKey;
+      const owned = scoped.policyContext.pluginAppIds[key] ?? [];
+      for (const id of owned) {
+        pluginOwnedAppIds.add(codexAppIdentityKey(id));
+      }
+      pluginAppIds[key] = owned;
+      for (const [id, app] of Object.entries(scoped.policyContext.apps)) {
+        if (app.source === "account" || app.configKey !== key || policyApps[id]) {
+          continue;
+        }
+        const installed = inventory.appInventory?.snapshot?.installedApps.find(
+          (row) => row.id === id,
+        );
+        if (
+          !installed?.callable ||
+          !installed.enabled ||
+          resolveCodexExplicitAppEnablement((await getAdmissionConfig()).layers, id) === false
+        ) {
+          continue;
+        }
+        provisionalAppIds.add(id);
+        policyApps[id] = app;
+        apps[id] = scoped.configPatch.apps[id]!;
+      }
+    }
+  }
   for (const app of unresolvedDisabledPluginOwnership ? [] : accountAppsResult.apps) {
     if (pluginOwnedAppIds.has(codexAppIdentityKey(app.id))) {
       continue;
@@ -555,15 +591,15 @@ export function buildCodexPluginAppsConfigPatchFromPolicyContext(
 async function readReadOnlyRuntimeTools(
   params: Parameters<typeof readCodexAppRuntimeTools>[0],
   diagnostics: CodexPluginThreadConfigDiagnostic[],
-): ReturnType<typeof readCodexAppRuntimeTools> {
+): Promise<Awaited<ReturnType<typeof readCodexAppRuntimeTools>> | undefined> {
   try {
     return await readCodexAppRuntimeTools(params);
   } catch {
     diagnostics.push({
       code: "app_not_ready",
-      message: "Could not verify hosted tool identities. Read-only apps have no enabled tools.",
+      message: "Could not verify hosted tool identities. No new read-only tools were enabled.",
     });
-    return new Map();
+    return undefined;
   }
 }
 

@@ -437,51 +437,50 @@ export async function startOrResumeThread(
     );
     const recoverLostApps = async (previous: CodexAppServerThreadBinding | undefined) => {
       const provider = params.pluginThreadConfig;
+      const scoped = prebuiltPluginThreadConfig;
       if (
-        !scheduled &&
-        provider?.enabled &&
-        prebuiltPluginThreadConfig &&
-        lostAdmittedApps(
+        scheduled ||
+        !provider?.enabled ||
+        !scoped ||
+        !lostAdmittedApps(
           previous,
-          prebuiltPluginThreadConfig,
+          scoped,
           params.nativeConfig,
           provider.accountAppRecoveryEnabled ?? !provider.enabledPluginConfigKeys?.length,
         )
       ) {
-        try {
-          refreshedPluginThreadConfig ??= await lifecycleTiming.measure(
-            "plugin-config-recovery",
-            () => provider.build({ freshInventory: true }),
-          );
-        } catch (error) {
-          throwIfAborted();
-          const discoveryFailure =
-            error instanceof CodexAppServerRpcError && error.method === "plugin/installed";
-          const configFailure =
-            error instanceof Error &&
-            error.cause instanceof CodexAppServerRpcError &&
-            error.cause.method === "config/read";
-          if (!discoveryFailure && !configFailure) {
-            throw error;
-          }
-          refreshedPluginThreadConfig = prebuiltPluginThreadConfig;
-        }
-        throwIfAborted();
-        const needsPluginInventory = Object.values(
-          previous?.pluginAppPolicyContext?.apps ?? {},
-        ).some((app) => app.source !== "account");
-        const unavailable = refreshedPluginThreadConfig.diagnostics.some(
-          ({ code }) =>
-            code === "plugin_config_timeout" ||
-            code === "plugin_detail_unavailable" ||
-            code === "plugin_search_failed" ||
-            code === "account_app_inventory_unavailable" ||
-            (needsPluginInventory &&
-              (code === "app_inventory_missing" || code === "app_inventory_stale")),
-        );
-        return unavailable ? prebuiltPluginThreadConfig : refreshedPluginThreadConfig;
+        return scoped;
       }
-      return prebuiltPluginThreadConfig;
+      try {
+        refreshedPluginThreadConfig ??= await lifecycleTiming.measure(
+          "plugin-config-recovery",
+          () => provider.build({ recoverFrom: scoped }),
+        );
+      } catch (error) {
+        throwIfAborted();
+        const discoveryFailure =
+          error instanceof CodexAppServerRpcError && error.method === "plugin/installed";
+        const configFailure =
+          error instanceof Error &&
+          error.cause instanceof CodexAppServerRpcError &&
+          error.cause.method === "config/read";
+        if (!discoveryFailure && !configFailure) {
+          throw error;
+        }
+        refreshedPluginThreadConfig = scoped;
+      }
+      throwIfAborted();
+      const needsPluginInventory = Object.values(previous?.pluginAppPolicyContext?.apps ?? {}).some(
+        (app) => app.source !== "account",
+      );
+      const unavailable = refreshedPluginThreadConfig.diagnostics.some(
+        ({ code }) =>
+          code === "plugin_config_timeout" ||
+          code === "account_app_inventory_unavailable" ||
+          (needsPluginInventory &&
+            (code === "app_inventory_missing" || code === "app_inventory_stale")),
+      );
+      return unavailable ? scoped : refreshedPluginThreadConfig;
     };
     const buildLoadedPluginThreadConfig = async (
       current: CodexAppServerThreadBinding,
