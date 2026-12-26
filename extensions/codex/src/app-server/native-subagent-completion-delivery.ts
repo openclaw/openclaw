@@ -26,6 +26,7 @@ type CompletionDeliveryDependencies = {
     child: ChildState,
     assertCurrent: () => void,
   ) => Promise<boolean>;
+  readSampledFinalAnswers: (state: ParentState) => Promise<void> | undefined;
   releaseClientRetentionIfIdle: () => void;
 };
 
@@ -266,6 +267,14 @@ export class CodexNativeSubagentCompletionDelivery {
             throw new Error("Native completion acknowledgement is no longer current.");
           }
         });
+        const sampled = consumed ? undefined : this.dependencies.readSampledFinalAnswers(state);
+        if (sampled) {
+          await sampled;
+          assertCurrent();
+          if (child.deliveryReceipts.received(child.runId)) {
+            return true;
+          }
+        }
         if (!consumed) {
           assertCurrent();
           if (this.hasHistoryOwner(state, child)) {

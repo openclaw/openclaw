@@ -117,6 +117,7 @@ import {
   CodexNativeSubagentRecoveryCoordinator,
   logRecoveryFailure,
 } from "./native-subagent-recovery-coordinator.js";
+import { readCodexNativeSampledFinalAnswers } from "./native-subagent-sampled-receipt.js";
 import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission-owner.js";
 import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-observation.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
@@ -195,6 +196,7 @@ class Monitor {
   private readonly releaseChildThread?: (threadId: string) => Promise<unknown>;
   private readonly childCloses: CodexNativeSubagentCloseOwner;
   private readonly parentThreadRetentions = new Map<string, () => void>();
+  private readonly sampledFinalAnswerReads = new Map<ParentState, Promise<void>>();
   private releaseClientRetention?: () => void;
   private disposed = false;
   private disposal?: Promise<void>;
@@ -250,6 +252,7 @@ class Monitor {
         this.assignments.abandon(state, child, assertCurrent),
       settleNestedCompletion: (state, child, assertCurrent) =>
         this.assignments.settleNestedCompletion(state, child, assertCurrent),
+      readSampledFinalAnswers: (state) => this.readSampledFinalAnswers(state),
       releaseClientRetentionIfIdle: () => this.releaseClientRetentionIfIdle(),
     });
     this.turnObservation = new CodexNativeSubagentTurnObservation({
@@ -805,7 +808,14 @@ class Monitor {
       submissions: this.submissions,
       assignments: this.assignments,
       closes: this.childCloses,
-      deliverDetached: (state) => this.completionDelivery.deliverDetached(state),
+      deliverDetached: (state) => {
+        const read = this.readSampledFinalAnswers(state);
+        if (!read) {
+          this.completionDelivery.deliverDetached(state);
+          return undefined;
+        }
+        return read.then(() => this.completionDelivery.deliverDetached(state));
+      },
       drainAdmissions: (state, owner, turnId) =>
         this.drainPendingChildAdmissionEvidence(state, owner, turnId, true),
       clearAdmissions: () => this.clearUnconsumablePendingChildAdmissionEvidence(),
@@ -2963,6 +2973,68 @@ class Monitor {
   private removePendingSpawnAdmissionEvidenceForChild(childThreadId: string): void {
     this.admissionCustody.retainOnly(
       (evidence) => evidence.childThreadId !== childThreadId || evidence.kind === "interaction",
+    );
+  }
+
+  private readSampledFinalAnswers(state: ParentState): Promise<void> | undefined {
+    const inFlight = this.sampledFinalAnswerReads.get(state);
+    if (
+      inFlight ||
+      !state.localCodexHome ||
+      state.owners.size > 0 ||
+      this.parentThreadRetentions.has(state.parentThreadId)
+    ) {
+      return inFlight;
+    }
+    const children = [...this.childStates.values()].filter(
+      (child) =>
+        child.pendingCompletion &&
+        child.pendingCompletion !== child.sampledCompletion &&
+        child.nativeParentThreadId === state.parentThreadId &&
+        this.knownChildren.get(child.childThreadId)?.parent === state,
+    );
+    if (children.length === 0) {
+      return undefined;
+    }
+    for (const child of children) {
+      child.sampledCompletion = child.pendingCompletion;
+    }
+    const read = this.observeSampledFinalAnswers(state, children, state.localCodexHome)
+      .catch((error: unknown) => logRecoveryFailure(state.parentThreadId, error))
+      .finally(() => this.sampledFinalAnswerReads.delete(state));
+    this.sampledFinalAnswerReads.set(state, read);
+    return read;
+  }
+
+  private async observeSampledFinalAnswers(
+    state: ParentState,
+    children: readonly ChildState[],
+    localCodexHome: string,
+  ): Promise<void> {
+    const rolloutPath = await this.historyRecovery.readRolloutPath(state.parentThreadId);
+    if (!rolloutPath) {
+      return;
+    }
+    const agentPaths = new Set(
+      children.flatMap((child) => [
+        ...(this.knownChildren.get(child.childThreadId)?.agentPaths ?? []),
+      ]),
+    );
+    const receipts = await readCodexNativeSampledFinalAnswers({
+      rolloutPath,
+      localCodexHome,
+      threadId: state.parentThreadId,
+      agentPaths,
+      turnIds: state.ownedTurnIds ?? new Set(),
+    });
+    const received = children.filter((child) => {
+      const paths = this.knownChildren.get(child.childThreadId)?.agentPaths;
+      child.deliveryReceipts.observe(receipts.filter(({ agentPath }) => paths?.has(agentPath)));
+      return child.deliveryReceipts.received(child.runId);
+    });
+    this.completionDelivery.applyReceipts(
+      state,
+      received.map((child) => child.runId),
     );
   }
 

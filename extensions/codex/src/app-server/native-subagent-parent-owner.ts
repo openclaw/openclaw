@@ -28,6 +28,7 @@ import { isJsonObject, type CodexServerNotification } from "./protocol.js";
 export type NativeParentRegistration = Pick<
   ParentState,
   | "parentThreadId"
+  | "localCodexHome"
   | "requesterSessionKey"
   | "requesterStorePath"
   | "completionScope"
@@ -67,7 +68,7 @@ type ParentDependencies = {
     "restore" | "bind" | "drain" | "observeHookAcknowledgement" | "settleWrites"
   >;
   closes: Pick<CodexNativeSubagentCloseOwner, "bind" | "prune" | "settlements">;
-  deliverDetached: (state: ParentState) => void;
+  deliverDetached: (state: ParentState) => Promise<void> | undefined;
   drainAdmissions: (state: ParentState, owner: ParentOwner, turnId: string) => void;
   clearAdmissions: () => void;
   prune: (state: ParentState) => void;
@@ -116,6 +117,20 @@ export function isCapturedNativeReceiptCurrent(
   );
 }
 
+const OWNED_TURN_LIMIT = 32;
+
+function recordOwnedTurn(state: ParentState, turnId: string): void {
+  const owned = (state.ownedTurnIds ??= new Set());
+  owned.delete(turnId);
+  owned.add(turnId);
+  for (const oldest of owned) {
+    if (owned.size <= OWNED_TURN_LIMIT) {
+      break;
+    }
+    owned.delete(oldest);
+  }
+}
+
 export function observeNativeParentTurn(
   state: ParentState,
   notification: CodexServerNotification,
@@ -127,6 +142,7 @@ export function observeNativeParentTurn(
   }
   if (notification.method === "turn/started") {
     state.turnIds.add(turnId);
+    recordOwnedTurn(state, turnId);
   } else if (notification.method === "turn/completed") {
     const receiptOwner = nativeParentCompletionOwner(state, turnId);
     if (
@@ -280,9 +296,10 @@ export async function registerNativeSubagentParent(
     state.submissionStore ??= params.submissionStore;
     state.agentId ??= params.agentId;
     state.assignmentStore ??= params.assignmentStore;
+    state.localCodexHome = params.localCodexHome;
     state.owners.set(ownerKey, owner);
     state.preparing = undefined;
-    dependencies.deliverDetached(state);
+    void dependencies.deliverDetached(state);
   } catch (error) {
     releaseRootModelBinding();
     state.owners.delete(ownerKey);
@@ -375,6 +392,7 @@ export async function registerNativeSubagentParent(
       }
       dependencies.submissions.bind(registeredState, turnId);
       registeredState.turnIds.add(turnId);
+      recordOwnedTurn(registeredState, turnId);
       dependencies.closes.bind(registeredState, turnId);
       dependencies.drainAdmissions(registeredState, current, turnId);
       dependencies.clearAdmissions();
@@ -389,6 +407,7 @@ export async function registerNativeSubagentParent(
         return settlement ?? Promise.resolve();
       }
       registered = false;
+      let detachedDelivery: Promise<void> | undefined;
       releaseRootModelBinding();
       releaseCompletionCustody(owner);
       owner.nativeReviewRequirement = undefined;
@@ -407,12 +426,13 @@ export async function registerNativeSubagentParent(
           current.completedModelTurnsBeforeBinding = undefined;
         }
         dependencies.clearAdmissions();
-        dependencies.deliverDetached(current);
+        detachedDelivery = dependencies.deliverDetached(current);
       }
       owner.modelSource?.release();
       notifyNativeModelSourceWaiters(registeredState);
       dependencies.prune(registeredState);
       settlement = (async () => {
+        await detachedDelivery;
         await Promise.allSettled([ready, ...dependencies.closes.settlements(registeredState)]);
         await Promise.allSettled([dependencies.submissions.drain(registeredState)]);
         await Promise.allSettled([dependencies.assignments.drain(registeredState)]);
