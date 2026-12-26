@@ -99,6 +99,7 @@ export type WikiResultMetadata = {
 
 export type WikiSearchResult = WikiResultMetadata & {
   score: number;
+  fallbackOnly?: boolean;
   snippet: string;
   startLine?: number;
   endLine?: number;
@@ -134,7 +135,7 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function buildSnippet(raw: string, query: string): string {
+function buildSnippet(raw: string, query: string, fallbackOnly: boolean): string {
   const queryLower = normalizeWikiSearchText(query);
   const queryTokens = buildQueryTokens(queryLower);
   const searchable = buildSearchableBody(raw);
@@ -143,10 +144,16 @@ function buildSnippet(raw: string, query: string): string {
     lineMatchesQuery(normalizeWikiSearchText(line), queryLower, queryTokens),
   );
   if (matchingLine === undefined && queryTokens.length > 0) {
+    const terms = fallbackOnly ? splitCjkTerms(queryTokens) : queryTokens;
     let bestHits = 0;
     for (const line of lines) {
       const lineLower = normalizeWikiSearchText(line);
-      const hits = queryTokens.filter((token) => lineLower.includes(token)).length;
+      const hits = terms.reduce((sum, token) => {
+        if (lineLower.includes(token)) {
+          return sum + 1;
+        }
+        return sum + (fallbackOnly ? partialCjkScore(lineLower, [token]) : 0);
+      }, 0);
       if (hits > bestHits) {
         bestHits = hits;
         matchingLine = line;
@@ -238,6 +245,14 @@ function buildQueryTokens(queryLower: string): string[] {
         .filter((token) => token.length >= 2),
     ),
   ];
+}
+
+function splitCjkTerms(tokens: readonly string[]): string[] {
+  return tokens.flatMap((token) =>
+    token
+      .split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+)/u)
+      .filter(Boolean),
+  );
 }
 
 // Unspaced questions often share several adjacent character pairs with a page,
@@ -570,7 +585,7 @@ function scorePage(params: {
       mode === "route-question" && hasRouteQuestionMatch(buildRouteQuestionFields(page), queryLower)
     )
   ) {
-    return mode === "auto" ? partialCjkScore(combinedLower, queryTokens) : 0;
+    return mode === "auto" ? partialCjkScore(combinedLower, splitCjkTerms(queryTokens)) : 0;
   }
   score += Math.min(10, rawLower.split(queryLower).length - 1);
   for (const token of queryTokens) {
@@ -635,14 +650,24 @@ export function toWikiSearchResult(
     }),
   );
   const matchingClaim = matchingClaims[0]?.claim;
+  const score = scorePage({
+    page,
+    claims: page.claims,
+    matchingClaims,
+    queryLower,
+    queryTokens,
+    mode,
+  });
+  const fallbackOnly = mode === "auto" && score > 0 && score < 1;
   return {
     corpus: "wiki",
     path: page.relativePath,
     title: page.title,
     kind: page.kind,
-    score: scorePage({ page, claims: page.claims, matchingClaims, queryLower, queryTokens, mode }),
+    score,
+    ...(fallbackOnly ? { fallbackOnly: true } : {}),
     snippet: truncateUtf16Safe(
-      matchingClaim?.text ?? buildSnippet(page.raw, query),
+      matchingClaim?.text ?? buildSnippet(page.raw, query, fallbackOnly),
       WIKI_SNIPPET_MAX_CHARS,
     ),
     searchMode: mode,

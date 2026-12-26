@@ -318,9 +318,39 @@ describe("searchMemoryWiki", () => {
     expect(await searchPaths("定时任务没发消息为什么")).toEqual(["entities/jobs.md"]);
     expect(await searchPaths("ジョブが失敗したら管理者へ通知")).toEqual(["entities/jobs-ja.md"]);
     expect(await searchPaths("cron 定时任务没发消息")).toEqual(["entities/jobs.md"]);
+    expect(await searchPaths("cron定时任务没发消息")).toEqual(["entities/jobs.md"]);
+    expect(await searchPaths("backup定时任务没发消息")).toEqual([]);
     expect(await searchPaths("backup 定时任务没发消息")).toEqual([]);
     await writeNote("entities/exact.md", "Exact", "定时任务没发消息为什么");
     expect(await searchPaths("定时任务没发消息为什么")).toEqual(["entities/exact.md"]);
+  });
+
+  it("backfills a stale compiled alias before accepting a partial match", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "定时任务没发消息为什么";
+    await writeNote("entities/alias.md", "Cron", "Schedule", { aliases: [query] });
+    await writeNote("entities/exact.md", "Exact", query);
+    await compileMemoryWikiVault(config);
+    await writeNote("entities/alias.md", "Cron", "Schedule", { aliases: ["定时任务没有发出消息"] });
+    expect(await searchPaths(query, { maxResults: 1 })).toEqual(["entities/exact.md"]);
+  });
+
+  it("uses partial wiki matches only for spare slots in a shared search", async () => {
+    const { config, writeNote } = await createSharedVault("all");
+    await writeNote("entities/jobs.md", "Cron", "定时任务没有发出消息。");
+    useMemoryManager({
+      searchResults: [
+        memoryHit("MEMORY.md", 0.9, "memory"),
+        memoryHit("memory/jobs.md", 0.8, "memory"),
+      ],
+    });
+    const search = (maxResults: number) =>
+      searchWiki(config, "定时任务没发消息为什么", { appConfig: createAppConfig(), maxResults });
+    expect((await search(2)).map((hit) => hit.path)).toEqual(["MEMORY.md", "memory/jobs.md"]);
+    expect((await search(3)).at(-1)).toMatchObject({
+      path: "entities/jobs.md",
+      snippet: "定时任务没有发出消息。",
+    });
   });
 
   it("routes people through cards and compiled relationships and exposes claim evidence", async () => {

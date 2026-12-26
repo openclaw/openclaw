@@ -226,7 +226,12 @@ export async function searchMemoryWiki(
     const { results } = await search(
       candidatePaths.length > 0 ? { relativePaths: candidatePaths } : {},
     );
-    if (candidatePaths.length === 0 || results.length >= maxResults) {
+    // A stale alias can turn a compiled candidate into a partial match.
+    // Only live full matches can satisfy the limit without checking the body index.
+    if (
+      candidatePaths.length === 0 ||
+      results.filter((hit) => !hit.fallbackOnly).length >= maxResults
+    ) {
       return results;
     }
 
@@ -237,12 +242,7 @@ export async function searchMemoryWiki(
   const matches = shouldSearchWiki(effectiveConfig)
     ? await searchWikiCorpus(resolveWikiPageVisibility(params))
     : [];
-  // Auto-mode full matches start at 1. Decide after the entire Wiki scan so
-  // a match in another batch takes precedence over every partial CJK hit.
-  const wikiResults =
-    mode === "auto" && matches.some((result) => result.score >= 1)
-      ? matches.filter((result) => result.score >= 1)
-      : matches;
+  const wikiResults = matches.filter((hit) => !hit.fallbackOnly);
   params.signal?.throwIfAborted();
 
   const memoryResults = shouldSearchSharedMemory(effectiveConfig, params.appConfig)
@@ -252,7 +252,10 @@ export async function searchMemoryWiki(
   const balanceCorpora = effectiveConfig.search.corpus === "all";
   const sortedWiki = sortWikiSearchResults(wikiResults);
   const sortedMemory = sortWikiSearchResults(memoryResults);
-  if (!balanceCorpora || sortedWiki.length === 0 || sortedMemory.length === 0) {
+  if (sortedWiki.length === 0) {
+    return [...sortedMemory, ...sortWikiSearchResults(matches)].slice(0, maxResults);
+  }
+  if (!balanceCorpora || sortedMemory.length === 0) {
     return sortWikiSearchResults([...sortedWiki, ...sortedMemory]).slice(0, maxResults);
   }
 

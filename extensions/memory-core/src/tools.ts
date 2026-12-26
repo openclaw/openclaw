@@ -426,11 +426,18 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
               const results = searchesWiki
                 ? mergeMemorySearchCorpusResults({
                     memoryResults: memoryValue?.results ?? [],
-                    supplementResults: wikiResults,
+                    supplementResults: wikiResults.filter((hit) => !hit.fallbackOnly),
                     maxResults: maxResults ?? 10,
                     balanceCorpora: requestedCorpus === "all",
                   })
                 : (memoryValue?.results ?? []);
+              if (searchesWiki && results.length < (maxResults ?? 10)) {
+                results.push(
+                  ...wikiResults
+                    .filter((hit) => hit.fallbackOnly)
+                    .slice(0, (maxResults ?? 10) - results.length),
+                );
+              }
               const surfaced = new Set(results);
               const recalled = (memoryValue?.results ?? []).filter((result) =>
                 surfaced.has(result),

@@ -96,6 +96,22 @@ describe("memory tools", () => {
     expect(getReadAgentMemoryFileMockCalls()).toBe(0);
   });
 
+  it("keeps both memory hits before filling spare slots with partial wiki results", async () => {
+    setMemorySearchImpl(async () => [memoryHit(), memoryHit("memory/jobs.md", 0.8)]);
+    registerMemoryCorpusSupplement("memory-wiki", {
+      search: async () => [{ ...wikiHit("jobs.md", 0.45), fallbackOnly: true }],
+      get: async () => null,
+    });
+    const tool = createMemorySearchToolOrThrow({
+      config: asOpenClawConfig({ agents: { entries: { main: {} } } }),
+    });
+    const search = (maxResults: number) =>
+      tool.execute("mixed", { query: "定时任务没发消息为什么", corpus: "all", maxResults });
+    const hits = [{ path: "MEMORY.md" }, { path: "memory/jobs.md" }];
+    expect((await search(2)).details).toMatchObject({ results: hits });
+    expect((await search(3)).details).toMatchObject({ results: [...hits, { path: "jobs.md" }] });
+  });
+
   it("formats citations for surfaced memory results without changing wiki results", async () => {
     const workspaceDir = await createTempWorkspace("memory-tools-recall-");
     try {
