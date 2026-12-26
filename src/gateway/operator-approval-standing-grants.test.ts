@@ -862,8 +862,7 @@ describe("standing approvals saved by the latest stable release", () => {
   async function seedStableApproval(kind: StoredKind) {
     const databaseOptions = createDatabaseOptions();
     const { job, config } = stableRows[kind];
-    const revision = seedCronJob(databaseOptions, cronJob(job as Partial<CronStoredJob>));
-    await mintGrant({ databaseOptions, jobConfigRevision: revision });
+    await mintGrant({ databaseOptions, jobConfigRevision: seedCronJob(databaseOptions) });
     writeStoredJob(databaseOptions, kind, job);
     openOpenClawStateDatabase(databaseOptions)
       .db.prepare("UPDATE operator_approval_standing_grants SET job_config_revision = ?")
@@ -910,8 +909,9 @@ describe("standing approvals saved by the latest stable release", () => {
 
   it("refuses the old approval after an operator script changes", async () => {
     const { databaseOptions } = await seedStableApproval("operatorScript");
-    const payload = { kind: "script", script: "return 1;", toolsAllow: ["exec"] } as const;
-    const revision = saveEdit(databaseOptions, { payload: { ...payload } });
+    const revision = saveEdit(databaseOptions, {
+      payload: { kind: "script", script: "return 1;", toolsAllow: ["exec"] },
+    });
     expect((await consume({ databaseOptions, revision })).outcome).toBe("job-revision-changed");
   });
 

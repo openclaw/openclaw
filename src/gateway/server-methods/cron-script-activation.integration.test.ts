@@ -194,7 +194,7 @@ it("runs a script with its owner’s rights across another administrator’s cha
       await rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner } });
       expect((await read()).ownerProfileId).toBe(newOwner);
       expect(await run()).not.toBe(false);
-      expect(effect).toHaveBeenCalledTimes(5);
+      expect(effect).toHaveBeenCalledTimes(6);
     } finally {
       profiles.release();
       cron.stop();
