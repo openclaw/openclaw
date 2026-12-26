@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
@@ -203,6 +203,59 @@ it("keeps an explicit jump to the start when an earlier result arrives", async (
   await expect.poll(() => match.offsetHeight).toBe(180);
   await settleFrames();
   expect(thread.scrollTop).toBe(0);
+});
+
+it("anchors the reading line when locking scrolling at the end without moving", async () => {
+  const { host, row } = await mountFollowingFixture(true);
+  host.followEnabled = false;
+  host.transcript.cancelScroll();
+  const before = row.getBoundingClientRect().top;
+  host.earlierRowHeight += 120;
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+  expect(row.getBoundingClientRect().top).toBe(before);
+});
+
+it.each([false, true])("anchors after scrolling code sideways (smooth: %s)", async (smooth) => {
+  const { host, thread, row } = await mountFollowingFixture(true);
+  const code = row.firstElementChild!.appendChild(document.createElement("pre"));
+  code.style.cssText = "margin:600px 0 0;line-height:20px;overflow-x:auto";
+  code.textContent = `${"code".repeat(60)}\n`.repeat(10);
+  const line = thread.getBoundingClientRect().top + thread.clientHeight / 3;
+  const before = code.getBoundingClientRect().top;
+  expect(before).toBeLessThan(line);
+  expect(code.getBoundingClientRect().bottom).toBeGreaterThan(line);
+  if (smooth) {
+    host.transcript.scrollToEnd({ behavior: "smooth" });
+  }
+  code.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaX: 240, deltaY: 0 }));
+  code.scrollLeft = 240;
+  expect(code.scrollLeft).toBe(240);
+  host.earlierRowHeight += 120;
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+  expect(code.getBoundingClientRect().top).toBe(before);
+});
+
+it.each([false, true])("skips anchor scans during follow (smooth wheel: %s)", async (smooth) => {
+  const { host, thread, row, distance } = await mountFollowingFixture();
+  for (let index = 0; index < 8; index++) {
+    row.firstElementChild!.appendChild(document.createElement("p")).textContent = `Chunk ${index}`;
+  }
+  const matchesSpy = vi.spyOn(Element.prototype, "matches");
+  onTestFinished(() => matchesSpy.mockRestore());
+  if (smooth) {
+    host.transcript.scrollToEnd({ behavior: "smooth" });
+    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+  }
+  host.lastRowHeight += 180;
+  host.requestRender();
+  await host.settleUpdates();
+  await expect.poll(distance).toBe(0);
+  await settleFrames();
+  expect(matchesSpy).not.toHaveBeenCalled();
 });
 
 it("keeps the cached tail mounted when full history replaces the boot window", async () => {

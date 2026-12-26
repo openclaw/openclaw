@@ -37,13 +37,13 @@ function readingPosition(offset: number, presented = () => true) {
   const queued: (() => void)[] = [];
   const elements = new Map<string, HTMLElement>();
   const rowIndexes = new Map(rows.map((_, index) => [String(index), index]));
-  const position = new TranscriptReadingPosition({
+  const host = {
     virtualizer,
     layout: new TranscriptLayoutOwner(() => {}),
     offsetState: new TranscriptOffsetState(),
     renderer: {
       columnElement: column,
-      queueAfterCommit: (effect) => presented() && queued.push(effect),
+      queueAfterCommit: (effect: () => void) => presented() && queued.push(effect),
     },
     messageElements: { elements, workingIndicators: new Set() },
     initialRange: {
@@ -55,10 +55,21 @@ function readingPosition(offset: number, presented = () => true) {
     scrollElement: viewport,
     contentElement: content,
     followsEnd: false,
-  });
+  };
+  const position = new TranscriptReadingPosition(host);
   position.capture();
   const distanceFromEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-  return { viewport, rows, position, virtualizer, rowIndexes, queued, elements, distanceFromEnd };
+  return {
+    host,
+    viewport,
+    rows,
+    position,
+    virtualizer,
+    rowIndexes,
+    queued,
+    elements,
+    distanceFromEnd,
+  };
 }
 
 it("queues reconciliation again after a hidden pane dropped the last request", () => {
@@ -465,4 +476,38 @@ it("renders around the remapped message when a prepend absorbs the tall top row"
   const rendered = position.extractRange(range, rowIndexes);
   expect(rendered).toContain(50);
   expect(rendered[0]).toBe(49);
+});
+
+it("skips DOM anchor scans only while following end and anchors on no-movement handoff", () => {
+  const { host, viewport, rows, position } = readingPosition(800);
+  const row = rows[5]!;
+  row.style.height = "auto";
+  const image = row.appendChild(document.createElement("img"));
+  image.style.cssText = "display:block;width:20px;height:40px";
+  const target = row.appendChild(document.createElement("p"));
+  target.style.cssText = "margin:0;height:24px";
+  target.textContent = "Reading line";
+  viewport.scrollTop = row.offsetTop;
+  host.followsEnd = true;
+
+  const rectSpy = vi.spyOn(Element.prototype, "getBoundingClientRect");
+  onTestFinished(() => rectSpy.mockRestore());
+  position.reconcile();
+  position.onScroll();
+  expect(rectSpy).not.toHaveBeenCalled();
+
+  host.followsEnd = false;
+  host.initialRange.pending = true;
+  position.reconcile();
+  expect(rectSpy).toHaveBeenCalled();
+
+  host.initialRange.pending = false;
+  host.followsEnd = true;
+  position.reconcile();
+  host.followsEnd = false;
+  position.ensureAnchor();
+  const beforeTop = target.getBoundingClientRect().top;
+  image.style.height = "160px";
+  position.reconcile();
+  expect(target.getBoundingClientRect().top).toBe(beforeTop);
 });

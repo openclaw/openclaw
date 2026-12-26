@@ -203,6 +203,7 @@ type OffsetOwner = {
   onOffset(readerDelta: number): void;
   onWheel?(delta: number): void;
   onReaderScroll(towardEnd?: boolean): void;
+  ensureAnchor?(): void;
   onRequestEnd?(): void;
   onNativeScroll?(event: Event): void;
   onComposerLayout(changed: boolean): void;
@@ -238,6 +239,7 @@ export function observeTranscriptOffset(
     if (towardEnd && owner.canFollowEnd()) {
       owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
     }
+    owner.ensureAnchor?.();
   };
   const settleMessageReveal = () => {
     const command = owner.state.scrollCommand;
