@@ -2657,7 +2657,7 @@ describe("idle summary held by keep-warm", () => {
     const f = await idleSession({ endedAt: Date.now() });
     const held = heldFor(f.manager);
     vi.spyOn(f.modelRegistry, "getApiKeyAndHeaders").mockRejectedValue(new Error("no credentials"));
-    replies = ["fail"];
+    replies = [];
     await f.prepareRequest(7_000).catch(() => {});
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(heldFor(f.manager)).toBe(held);
