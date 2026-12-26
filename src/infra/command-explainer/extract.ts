@@ -32,6 +32,7 @@ import {
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
+import { scanShellOperatorKinds } from "./topology-scan.js";
 import {
   resolveCommandOperators,
   type CommandOperatorSource,
@@ -166,6 +167,15 @@ type SpanBase = {
 };
 
 const ROOT_SPAN_BASE: SpanBase = {};
+const UNSUPPORTED_TOPOLOGY_SHAPES = new Set<CommandShape>([
+  "background",
+  "if",
+  "for",
+  "while",
+  "case",
+  "subshell",
+  "group",
+]);
 
 function hasDirectChildType(node: TreeSitterNode, type: string): boolean {
   return node.children.some((child) => child.type === type);
@@ -1826,6 +1836,46 @@ export async function explainShellCommand(
       (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
     }
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
+    if (![...output.shapes].some((shape) => UNSUPPORTED_TOPOLOGY_SHAPES.has(shape))) {
+      const topologyMismatch = (params: {
+        commandSource: string;
+        context: "top-level" | "wrapper-payload";
+        parentCommandId?: string;
+      }) => {
+        const parsedCount = operators.filter(
+          (operator) =>
+            operator.parentCommandId === params.parentCommandId &&
+            output.commands.some(
+              (command) =>
+                command.id === operator.fromCommandId &&
+                command.context === params.context &&
+                command.parentCommandId === params.parentCommandId,
+            ),
+        ).length;
+        const scanned = scanShellOperatorKinds(params.commandSource);
+        return scanned === null || scanned.length !== parsedCount;
+      };
+      const hasMismatch =
+        topologyMismatch({
+          commandSource: source,
+          context: "top-level",
+        }) ||
+        output.operatorSources.some(
+          (entry) =>
+            entry.context === "wrapper-payload" &&
+            topologyMismatch({
+              commandSource: entry.source,
+              context: "wrapper-payload",
+              parentCommandId: entry.parentCommandId,
+            }),
+        );
+      if (hasMismatch) {
+        output.risks.push({
+          kind: "ambiguous-token-separator",
+          span: spanFromNode(tree.rootNode),
+        });
+      }
+    }
     return {
       ok: !output.hasParseError,
       shapes: [...output.shapes],

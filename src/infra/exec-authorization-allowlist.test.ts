@@ -531,6 +531,36 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it.each([
+    ["newline after ==$", "true ==$\ntouch x"],
+    ["newline after ==", "true == a\ntouch x ]"],
+    ["escaped tab after quotes", "true ''#\\\t!\ntouch x"],
+    ["escaped tab after bracket", "true ]#\\\t\ntouch x"],
+    ["semicolon after ==", "true ==;touch x ]"],
+    ["semicolon after =~", "true =~;touch x ]"],
+    ["pipe after ==", "true ==|touch x ]"],
+    ["empty backticks", "true ^ ``\ntouch x"],
+    ["ANSI-C quote", "true $'\\\\'#\ntouch x\\'"],
+    ["wrapper payload", "bash -c 'true ==$\ntouch x'"],
+  ])(
+    "requires approval when raw shell separators disagree with parsed topology: %s",
+    async (_name, command) => {
+      const result = await evaluate(command);
+      expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+      expect(result.authorizationPlan).toMatchObject({
+        ok: false,
+        reason: "ambiguous-token-separator",
+      });
+    },
+  );
+
+  it.each(["true;", "true;\n", "true &&\n true", 'true "a; b"', "true # ;\ntrue"])(
+    "keeps ordinary separator text eligible for the allowlist: %j",
+    async (command) => {
+      expect(await evaluate(command)).toMatchObject({ allowlistSatisfied: true });
+    },
+  );
+
   it("keeps ordinary separators and comments eligible for the allowlist", async () => {
     const dir = makeExecApprovalsTempDir();
     const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {
