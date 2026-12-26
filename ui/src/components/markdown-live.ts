@@ -7,6 +7,7 @@ import {
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
+import { renderStreamingRows } from "./markdown-streaming-rows.ts";
 import { streamingMarkdownState } from "./markdown-streaming-state.ts";
 import {
   hasStreamingMarkdownHtml,
@@ -137,18 +138,36 @@ export function toStreamingMarkdownDomParts(
       mathExpressions: mathBudget.rendered,
     };
   }
+  let repaired: string | undefined;
+  const tailOptions = {
+    ...renderOptions,
+    mathBudget: { rendered: mathBudget.rendered },
+    streamingOpenFence: tailRepairStart === null,
+  };
+  if (
+    state &&
+    boundary === 0 &&
+    tailRepairStart !== null &&
+    !renderOptions.progressBars &&
+    streamingTail.length >= 1024 &&
+    /^(- |\|)/u.test(streamingTail)
+  ) {
+    repaired = repairStreamingMarkdownTail(streamingTail, tailRepairStart);
+    const rows = renderStreamingRows(state, repaired, renderKey, (source) =>
+      renderSanitizedMarkdown(source, tailOptions, false, renderMarkdownTokens),
+    );
+    if (rows !== undefined) {
+      return [stableHtml, rows];
+    }
+  }
   if (!streamingTail.trim()) {
     return [stableHtml, ""];
   }
   const tailHtml = renderSanitizedMarkdown(
     tailRepairStart === null
       ? streamingTail
-      : repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary),
-    {
-      ...renderOptions,
-      mathBudget: { rendered: mathBudget.rendered },
-      streamingOpenFence: tailRepairStart === null,
-    },
+      : (repaired ?? repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary)),
+    tailOptions,
     false,
     renderMarkdownTokens,
   );
