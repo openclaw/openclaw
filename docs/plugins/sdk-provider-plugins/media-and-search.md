@@ -233,10 +233,6 @@ merge a nested value such as voice settings.
     result arrays and empty buffers count as failures, unless the video also has a
     usable URL.
 
-    An asset with `delivery: "link"` is intended to remain a hosted link rather
-    than be downloaded again. Preserve this hint through delivery. Idle-timeout
-    recovery from the helpers below sets it; ordinary URL-only assets do not.
-
     `capabilities` is required on both provider types. `edit`, `imageToVideo`, and
     `videoToVideo` always need an explicit `enabled` flag.
 
@@ -256,7 +252,7 @@ merge a nested value such as voice settings.
     | `pollProviderOperation` | `provider-http` | Poll an asynchronous job. Supply the request, completion and failure checks, and wait function. Polls until `deadline`; `maxAttempts` applies when there is no finite deadline. |
     | `pollProviderOperationJson` | `provider-http` | Same, with standard HTTP JSON requests. |
     | `createProviderOperationTimeoutError(deadline)` | `provider-http` | Report an expired deadline from a custom body reader in the standard format. |
-    | `readGeneratedVideoAsset` | `media-generation-runtime` | Read a response under a byte cap and derive its MIME type and filename. `validateBinaryResponse` rejects non-video responses. A safe `overflowUrl` is returned when the body exceeds the cap, or on a body idle timeout when `fallbackOnIdleTimeout` is enabled. Other failures and overall deadlines still reject. You release the response. |
+    | `readGeneratedVideoAsset` | `media-generation-runtime` | Read a response under a byte cap and derive its MIME type and filename. `validateBinaryResponse` rejects non-video responses. `overflowUrl` is delivered only when the body exceeds the cap. You release the response. |
     | `downloadGeneratedVideoAsset` | `media-generation-runtime` | Same, and also handles the fetch, deadline, and cleanup. `dispatcherPolicy` keeps the configured transport. Do not pass task headers or private-network trust. |
 
   </Tab>

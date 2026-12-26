@@ -8,28 +8,17 @@ export function runCapabilityCommand<T>(
   json: boolean | undefined,
   format: ((value: T) => string) | undefined,
   run: () => T | Promise<T>,
-  resultOutput?: (value: T) => { exitCode?: number; textOutput?: "stdout" },
 ): Promise<void> {
   return runCommandWithRuntime(defaultRuntime, async () => {
     const signal = getAsyncWorkSignal();
     try {
       const result = await run();
       signal?.throwIfAborted();
-      const output = resultOutput?.(result);
       if (json) {
         writeRuntimeJson(defaultRuntime, result);
-      } else {
-        const text = (format ?? ((value) => JSON.stringify(value, null, 2)))(result);
-        if (output?.textOutput === "stdout") {
-          defaultRuntime.writeStdout(text);
-        } else {
-          defaultRuntime.log(text);
-        }
+        return;
       }
-      const exitCode = output?.exitCode;
-      if (exitCode) {
-        defaultRuntime.exit(exitCode);
-      }
+      defaultRuntime.log((format ?? ((value) => JSON.stringify(value, null, 2)))(result));
     } catch (error) {
       if (signal?.aborted) {
         return;

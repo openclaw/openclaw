@@ -8,7 +8,6 @@ import type { ProviderFailure } from "./provider-failure-notice.js";
 
 export type ReplyMediaAttachment = {
   type?: "image" | "audio" | "video" | "file";
-  delivery?: "link";
   path?: string;
   url?: string;
   mediaUrl?: string;

@@ -198,10 +198,6 @@ openclaw infer video describe --file ./clip.mp4 --model openai/gpt-5.4-mini --js
   (seconds, at least 1), `--audio`, `--watermark`, and `--timeout-ms`.
 - If the file name must change to fit the result and that file already exists, the
   command stops. Choose another name.
-- When OpenClaw recovers a finished video as a link, the command prints the link
-  and any returned video ID instead of downloading it again. With `--output`, it
-  reports that the file was not saved, exits unsuccessfully, and leaves output
-  files unchanged. Use the returned link instead of requesting another video.
 - `video describe --model` has no fallback, like `audio transcribe`. Files over
   `tools.media.video.maxBytes` are skipped.
 

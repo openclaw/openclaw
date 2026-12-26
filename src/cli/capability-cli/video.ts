@@ -8,7 +8,6 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
-import { canShareVideoUrl } from "../../media-generation/video-url.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { positiveDurationError } from "../../shared/positive-duration.js";
 import { registerMediaUnderstandingCommand } from "./media-understanding-command.js";
@@ -43,228 +42,178 @@ export function registerVideoCapabilityCommands(capability: Command): void {
     )
     .option("--json", "Output JSON", false)
     .action((opts, command) =>
-      runCapabilityCommand(
-        opts.json,
-        formatEnvelopeForText,
-        async () => {
-          const {
-            parseOptionalTimeoutMs,
-            resolveCapabilityAgentOption,
-            requireProviderModelOverride,
-            resolveLocalCapabilityAgent,
-          } = await import("./shared.js");
-          const prompt = String(opts.prompt);
-          const agent = resolveCapabilityAgentOption(command, opts.agent);
-          const model = opts.model as string | undefined;
-          const output = opts.output as string | undefined;
-          const rawResolution = normalizeOptionalString(opts.resolution);
-          const resolution =
-            rawResolution && /^\d+[pk]$/i.test(rawResolution)
-              ? rawResolution.toUpperCase()
-              : rawResolution;
-          const durationSeconds = parseStrictFiniteNumber(opts.duration);
-          if (
-            opts.duration !== undefined &&
-            (durationSeconds === undefined ||
-              parseStrictPositiveInteger(Math.round(durationSeconds)) === undefined)
-          ) {
-            throw positiveDurationError("--duration", "s");
-          }
-          const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
-          const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
-          const { generateVideo } = await import("../../video-generation/runtime.js");
-          const { readResponseWithLimit } = await import("../../infra/http-body.js");
-          const { resolveGeneratedMediaMaxBytes } =
-            await import("../../media/configured-max-bytes.js");
-          const { publishOutputAssetFile, resolveOutputAssetTarget, writeOutputAsset } =
-            await import("../media-output.js");
-          requireProviderModelOverride(model);
-          const { cfg, agentDir } = await resolveLocalCapabilityAgent({
-            commandName: "infer video.generate",
-            targetIds: getModelsCommandSecretTargetIds(),
-            agent,
-          });
-          const result = await generateVideo({
-            cfg,
-            agentDir,
-            prompt,
-            modelOverride: model,
-            size: opts.size as string | undefined,
-            aspectRatio: opts.aspectRatio as string | undefined,
-            resolution,
-            durationSeconds,
-            audio: opts.audio === true ? true : undefined,
-            watermark: opts.watermark === true ? true : undefined,
-            timeoutMs,
-          });
-          const signal = getAsyncWorkSignal();
-          signal?.throwIfAborted();
-          const envelope = {
-            capability: "video.generate",
-            transport: "local" as const,
-            provider: result.provider,
-            model: result.model,
-            attempts: result.attempts,
-            normalization: result.normalization,
-            ignoredOverrides: result.ignoredOverrides,
-          };
-          const linkOutputs = result.videos.map((video, index) => {
-            if (video.buffer || video.delivery !== "link") {
-              return undefined;
+      runCapabilityCommand(opts.json, formatEnvelopeForText, async () => {
+        const {
+          parseOptionalTimeoutMs,
+          resolveCapabilityAgentOption,
+          requireProviderModelOverride,
+          resolveLocalCapabilityAgent,
+        } = await import("./shared.js");
+        const prompt = String(opts.prompt);
+        const agent = resolveCapabilityAgentOption(command, opts.agent);
+        const model = opts.model as string | undefined;
+        const output = opts.output as string | undefined;
+        const rawResolution = normalizeOptionalString(opts.resolution);
+        const resolution =
+          rawResolution && /^\d+[pk]$/i.test(rawResolution)
+            ? rawResolution.toUpperCase()
+            : rawResolution;
+        const durationSeconds = parseStrictFiniteNumber(opts.duration);
+        if (
+          opts.duration !== undefined &&
+          (durationSeconds === undefined ||
+            parseStrictPositiveInteger(Math.round(durationSeconds)) === undefined)
+        ) {
+          throw positiveDurationError("--duration", "s");
+        }
+        const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
+        const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
+        const { generateVideo } = await import("../../video-generation/runtime.js");
+        const { readResponseWithLimit } = await import("../../infra/http-body.js");
+        const { resolveGeneratedMediaMaxBytes } =
+          await import("../../media/configured-max-bytes.js");
+        const { publishOutputAssetFile, resolveOutputAssetTarget, writeOutputAsset } =
+          await import("../media-output.js");
+        requireProviderModelOverride(model);
+        const { cfg, agentDir } = await resolveLocalCapabilityAgent({
+          commandName: "infer video.generate",
+          targetIds: getModelsCommandSecretTargetIds(),
+          agent,
+        });
+        const result = await generateVideo({
+          cfg,
+          agentDir,
+          prompt,
+          modelOverride: model,
+          size: opts.size as string | undefined,
+          aspectRatio: opts.aspectRatio as string | undefined,
+          resolution,
+          durationSeconds,
+          audio: opts.audio === true ? true : undefined,
+          watermark: opts.watermark === true ? true : undefined,
+          timeoutMs,
+        });
+        const signal = getAsyncWorkSignal();
+        const outputs = await Promise.all(
+          result.videos.map(async (video, index) => {
+            if (!video.buffer && !video.url) {
+              throw new Error(`Video asset at index ${index} has neither buffer nor url`);
             }
-            if (!video.url || !canShareVideoUrl(video.url)) {
-              throw new Error(`Video asset at index ${index} has no shareable recovery URL`);
-            }
-            const taskId = normalizeOptionalString(result.metadata?.taskId);
-            const status = normalizeOptionalString(result.metadata?.status);
-            return {
-              url: video.url,
-              mimeType: video.mimeType,
-              fileName: video.fileName,
-              delivery: "link" as const,
-              metadata: {
-                ...(taskId ? { taskId } : {}),
-                ...(status ? { status } : {}),
-              },
-            };
-          });
-          const recoveryOutputs = linkOutputs.filter((entry) => entry !== undefined);
-          if (output && recoveryOutputs.length > 0) {
-            return {
-              ...envelope,
-              ok: false,
-              error:
-                "Generated video is available as a link only; --output was not written. No output files were changed.",
-              outputs: recoveryOutputs,
-            } satisfies CapabilityEnvelope;
-          }
-          const outputs = await Promise.all(
-            result.videos.map(async (video, index) => {
-              if (!video.buffer && !video.url) {
-                throw new Error(`Video asset at index ${index} has neither buffer nor url`);
-              }
 
-              signal?.throwIfAborted();
-              const linkOutput = linkOutputs[index];
-              if (linkOutput) {
-                return linkOutput;
-              }
+            signal?.throwIfAborted();
 
-              let videoBuffer = video.buffer;
-              if (!videoBuffer && video.url) {
-                const downloadProvider = result.provider;
-                const downloadUrl = video.url;
-                const { assertOkOrThrowHttpError, assertProviderBinaryResponseContent } =
-                  await import("../../agents/provider-http-errors.js");
-                const {
-                  fetchWithTimeoutGuarded,
-                  resolveProviderHttpRequestConfig,
-                  sanitizeConfiguredModelProviderRequest,
-                } = await import("../../plugin-sdk/provider-http.js");
-                const providerConfig = cfg.models?.providers?.[downloadProvider];
-                const { allowPrivateNetwork, dispatcherPolicy } = resolveProviderHttpRequestConfig({
-                  baseUrl: downloadUrl,
-                  defaultBaseUrl: downloadUrl,
-                  request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-                  provider: downloadProvider,
-                  capability: "video",
-                  transport: "http",
-                });
-                const download = await fetchWithTimeoutGuarded(
-                  downloadUrl,
-                  { method: "GET", signal },
-                  GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS,
-                  fetch,
-                  {
-                    ...(allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
-                    ...(dispatcherPolicy ? { dispatcherPolicy } : {}),
-                    auditContext: `${downloadProvider}-generated-video-download`,
-                  },
-                );
-                try {
-                  await assertOkOrThrowHttpError(
-                    download.response,
-                    `${downloadProvider} generated video download failed`,
-                  );
-                  assertProviderBinaryResponseContent(
-                    download.response,
-                    `${downloadProvider} generated video download`,
-                    "video",
-                  );
-                  const response = download.response;
-                  if (output && response.body) {
-                    const target = await resolveOutputAssetTarget({
-                      outputPath: output,
-                      mimeType: video.mimeType,
-                      originalFilename: video.fileName,
-                      outputIndex: index,
-                      outputCount: result.videos.length,
-                    });
-                    const size = await publishOutputAssetFile({
-                      outputPath: output,
-                      filePath: target.filePath,
-                      noClobber: target.isDerivedTarget,
-                      writeTemp: async (tempPath) => {
-                        await pipeline(
-                          Readable.fromWeb(
-                            response.body as import("node:stream/web").ReadableStream<Uint8Array>,
-                          ),
-                          createWriteStream(tempPath, { flags: "wx" }),
-                          { signal },
-                        );
-                        const writtenSize = (await fs.stat(tempPath)).size;
-                        if (writtenSize === 0) {
-                          throw new Error("Generated media output is empty.");
-                        }
-                        signal?.throwIfAborted();
-                        return writtenSize;
-                      },
-                    });
-                    return { path: target.filePath, mimeType: video.mimeType, size };
-                  }
-                  const videoMaxBytes = resolveGeneratedMediaMaxBytes(cfg, "video");
-                  videoBuffer = await readResponseWithLimit(response, videoMaxBytes, {
-                    onOverflow: ({ maxBytes }) =>
-                      new Error(
-                        `${result.provider} generated video download exceeds ${maxBytes} bytes; pass --output to stream large videos to disk`,
-                      ),
-                  });
-                  if (videoBuffer.byteLength === 0) {
-                    throw new Error("Generated media output is empty.");
-                  }
-                } finally {
-                  await download.release();
-                }
-              }
-
-              signal?.throwIfAborted();
-              return await writeOutputAsset({
-                buffer: videoBuffer!,
-                mimeType: video.mimeType,
-                originalFilename: video.fileName,
-                outputPath: output,
-                outputIndex: index,
-                outputCount: result.videos.length,
-                subdir: "generated",
-                noClobberDerived: true,
+            let videoBuffer = video.buffer;
+            if (!videoBuffer && video.url) {
+              const downloadProvider = result.provider;
+              const downloadUrl = video.url;
+              const { assertOkOrThrowHttpError, assertProviderBinaryResponseContent } =
+                await import("../../agents/provider-http-errors.js");
+              const {
+                fetchWithTimeoutGuarded,
+                resolveProviderHttpRequestConfig,
+                sanitizeConfiguredModelProviderRequest,
+              } = await import("../../plugin-sdk/provider-http.js");
+              const providerConfig = cfg.models?.providers?.[downloadProvider];
+              const { allowPrivateNetwork, dispatcherPolicy } = resolveProviderHttpRequestConfig({
+                baseUrl: downloadUrl,
+                defaultBaseUrl: downloadUrl,
+                request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
+                provider: downloadProvider,
+                capability: "video",
+                transport: "http",
               });
-            }),
-          );
-          return {
-            ...envelope,
-            ok: true,
-            outputs,
-          } satisfies CapabilityEnvelope;
-        },
-        (result) => ({
-          exitCode: result.ok ? 0 : 1,
-          textOutput: result.outputs.some(
-            (entry) => "delivery" in entry && entry.delivery === "link",
-          )
-            ? "stdout"
-            : undefined,
-        }),
-      ),
+              const download = await fetchWithTimeoutGuarded(
+                downloadUrl,
+                { method: "GET", signal },
+                GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS,
+                fetch,
+                {
+                  ...(allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
+                  ...(dispatcherPolicy ? { dispatcherPolicy } : {}),
+                  auditContext: `${downloadProvider}-generated-video-download`,
+                },
+              );
+              try {
+                await assertOkOrThrowHttpError(
+                  download.response,
+                  `${downloadProvider} generated video download failed`,
+                );
+                assertProviderBinaryResponseContent(
+                  download.response,
+                  `${downloadProvider} generated video download`,
+                  "video",
+                );
+                const response = download.response;
+                if (output && response.body) {
+                  const target = await resolveOutputAssetTarget({
+                    outputPath: output,
+                    mimeType: video.mimeType,
+                    originalFilename: video.fileName,
+                    outputIndex: index,
+                    outputCount: result.videos.length,
+                  });
+                  const size = await publishOutputAssetFile({
+                    outputPath: output,
+                    filePath: target.filePath,
+                    noClobber: target.isDerivedTarget,
+                    writeTemp: async (tempPath) => {
+                      await pipeline(
+                        Readable.fromWeb(
+                          response.body as import("node:stream/web").ReadableStream<Uint8Array>,
+                        ),
+                        createWriteStream(tempPath, { flags: "wx" }),
+                        { signal },
+                      );
+                      const writtenSize = (await fs.stat(tempPath)).size;
+                      if (writtenSize === 0) {
+                        throw new Error("Generated media output is empty.");
+                      }
+                      signal?.throwIfAborted();
+                      return writtenSize;
+                    },
+                  });
+                  return { path: target.filePath, mimeType: video.mimeType, size };
+                }
+                const videoMaxBytes = resolveGeneratedMediaMaxBytes(cfg, "video");
+                videoBuffer = await readResponseWithLimit(response, videoMaxBytes, {
+                  onOverflow: ({ maxBytes }) =>
+                    new Error(
+                      `${result.provider} generated video download exceeds ${maxBytes} bytes; pass --output to stream large videos to disk`,
+                    ),
+                });
+                if (videoBuffer.byteLength === 0) {
+                  throw new Error("Generated media output is empty.");
+                }
+              } finally {
+                await download.release();
+              }
+            }
+
+            signal?.throwIfAborted();
+            return await writeOutputAsset({
+              buffer: videoBuffer!,
+              mimeType: video.mimeType,
+              originalFilename: video.fileName,
+              outputPath: output,
+              outputIndex: index,
+              outputCount: result.videos.length,
+              subdir: "generated",
+              noClobberDerived: true,
+            });
+          }),
+        );
+        return {
+          ok: true,
+          capability: "video.generate",
+          transport: "local" as const,
+          provider: result.provider,
+          model: result.model,
+          attempts: result.attempts,
+          outputs,
+          normalization: result.normalization,
+          ignoredOverrides: result.ignoredOverrides,
+        } satisfies CapabilityEnvelope;
+      }),
     );
 
   registerMediaUnderstandingCommand(videoCommand, "video");

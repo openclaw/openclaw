@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Type, type TSchema } from "typebox";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -531,7 +530,6 @@ export function createVideoGenerateTool(
                       url,
                       mimeType: video.mimeType,
                       name: video.fileName,
-                      ...(video.delivery ? { delivery: video.delivery } : {}),
                     }) satisfies AgentGeneratedAttachment;
                   type PersistedVideo =
                     | ReturnType<typeof buildSavedMediaAttachment<"video">>
@@ -650,9 +648,6 @@ export function createVideoGenerateTool(
                       ];
                     },
                   );
-                  const providerTaskId = result.videos.some((video) => video.delivery === "link")
-                    ? normalizeOptionalString(result.metadata?.taskId)
-                    : undefined;
                   const executionResult = await buildMediaGenerateToolExecutionResult({
                     kind: "video",
                     result,
@@ -660,13 +655,7 @@ export function createVideoGenerateTool(
                     mediaUrls: allMediaUrls,
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
-                    messages: [
-                      duration.message,
-                      ...geometryMessages,
-                      ...(providerTaskId
-                        ? [`Video ID: ${sanitizeGeneratedMediaDisplayText(providerTaskId)}`]
-                        : []),
-                    ],
+                    messages: [duration.message, ...geometryMessages],
                     taskHandle,
                     details: {
                       ...buildMediaReferenceDetails(loadedReferenceImages, "image"),
