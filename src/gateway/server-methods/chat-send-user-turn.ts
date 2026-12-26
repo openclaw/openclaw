@@ -231,6 +231,14 @@ function buildChatSendPromptMedia(
   return media.length > 0 ? media : undefined;
 }
 
+export function isChatWindowClient(clientInfo: NormalizedChatSendRequest["clientInfo"]): boolean {
+  return (
+    isWebchatClient(clientInfo) ||
+    isControlUiClient(clientInfo) ||
+    clientInfo?.id === GATEWAY_CLIENT_IDS.TUI
+  );
+}
+
 export function prepareChatSendUserTurn(params: {
   request: Pick<
     NormalizedChatSendRequest,
@@ -329,9 +337,7 @@ export function prepareChatSendUserTurn(params: {
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
   const typedInChatWindow =
-    (isWebchatClient(request.clientInfo) ||
-      isControlUiClient(request.clientInfo) ||
-      request.clientInfo?.id === GATEWAY_CLIENT_IDS.TUI) &&
+    isChatWindowClient(request.clientInfo) &&
     request.p.useTalkSettings !== true &&
     request.p.widgetPrompt !== true &&
     !attachments.recordingRevision &&

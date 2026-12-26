@@ -26,7 +26,7 @@ import type {
   ReplyMessageInjectionOutcome,
 } from "./session-controller.contracts.js";
 
-export type TypedChatSteeringOptions = { typedInChatWindow?: true };
+export type ChatWindowSteeringOptions = { fromChatWindow?: true };
 
 export function resolveReplyBackendQueueMessageMismatch(
   backend: Pick<
@@ -41,11 +41,12 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "toolAuthorityFingerprint"
     | "runId"
   >,
-  options?: ReplyMessageInjectionOptions & TypedChatSteeringOptions,
+  options?: ReplyMessageInjectionOptions,
   authority?: {
     toolAuthorityFingerprint?: string;
     directTurn?: boolean;
     offeringReminders?: boolean;
+    fromChatWindow?: true;
   },
 ): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
   if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
@@ -101,7 +102,7 @@ export function resolveReplyBackendQueueMessageMismatch(
   if (
     authority?.offeringReminders === true &&
     options?.isInboundUserMessage === true &&
-    options.typedInChatWindow !== true
+    authority.fromChatWindow !== true
   ) {
     return "typed_input_mismatch";
   }

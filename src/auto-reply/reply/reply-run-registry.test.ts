@@ -31,7 +31,7 @@ import {
   waitForReplyOperationOwnerSettlement,
   getSessionControllerOperation as getOperation,
 } from "../../sessions/session-controller.js";
-import type { TypedChatSteeringOptions } from "../../sessions/session-controller.message-injection-failure.js";
+import type { ChatWindowSteeringOptions } from "../../sessions/session-controller.message-injection-failure.js";
 import { captureCurrentReplyMessageInjectionTarget as captureInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { ownerContext } from "../../sessions/session-controller.owner-context.js";
 import * as controllerQueries from "../../sessions/session-controller.queries.js";
@@ -887,8 +887,8 @@ it("queues messages only through the active running backend", async () => {
   );
 });
 
-it("keeps a message that wasn't typed out of a reply offering reminders, with the same tool authority", async () => {
-  const queueMessage = vi.fn(async () => {});
+it("keeps messages from outside the chat window out of a reply offering reminders", async () => {
+  const queueMessage = vi.fn(async (_text: string, _options?: object) => {});
   markReplyOperationOfferingReminders(
     createInjectableOperation("session-offers-on", queueMessage, {
       toolAuthorityFingerprint: "owner",
@@ -901,26 +901,29 @@ it("keeps a message that wasn't typed out of a reply offering reminders, with th
     { sessionKey: "agent:main:offers-off" },
   );
   const inbound = { isInboundUserMessage: true, toolAuthorityFingerprint: "owner" };
-  const typed: ReplyMessageInjectionOptions & TypedChatSteeringOptions = {
+  const fromChatWindow: ReplyMessageInjectionOptions & ChatWindowSteeringOptions = {
     ...inbound,
-    typedInChatWindow: true,
+    fromChatWindow: true,
   };
-  await expect(
-    queueCurrentMessage("session-offers-on", "spoken in Talk", inbound),
-  ).resolves.toEqual({
-    status: "rejected",
-    reason: "typed_input_mismatch",
-  });
-  await expect(queueCurrentMessage("session-offers-on", "typed", typed)).resolves.toEqual(
-    acceptedResult,
+  await expect(queueCurrentMessage("session-offers-on", "from a plugin", inbound)).resolves.toEqual(
+    {
+      status: "rejected",
+      reason: "typed_input_mismatch",
+    },
   );
+  await expect(
+    queueCurrentMessage("session-offers-on", "spoken in Talk", fromChatWindow),
+  ).resolves.toEqual(acceptedResult);
   await expect(queueCurrentMessage("session-offers-on", "internal completion")).resolves.toEqual(
     acceptedResult,
   );
   await expect(
-    queueCurrentMessage("session-offers-off", "spoken in Talk", inbound),
+    queueCurrentMessage("session-offers-off", "from a plugin", inbound),
   ).resolves.toEqual(acceptedResult);
   expect(queueMessage).toHaveBeenCalledTimes(3);
+  for (const [, options] of queueMessage.mock.calls) {
+    expect(options).not.toHaveProperty("fromChatWindow");
+  }
 });
 
 it("queues messages only when the task-suggestion tool surface matches", async () => {

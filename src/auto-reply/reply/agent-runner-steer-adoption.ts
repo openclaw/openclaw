@@ -466,7 +466,7 @@ export async function runActiveReplySteer(
       ...(steeringAuthority.continuationKind
         ? {}
         : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
-      ...(followupRun.run.typedInChatWindow ? { typedInChatWindow: true as const } : {}),
+      ...(followupRun.run.typedInChatWindow ? { fromChatWindow: true as const } : {}),
       ...(followupRun.userTurnTranscriptRecorder
         ? { userTurnTranscriptRecorder: followupRun.userTurnTranscriptRecorder }
         : {}),

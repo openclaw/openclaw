@@ -39,6 +39,7 @@ import {
   type ReplyToolAuthorityPreparation,
 } from "./session-controller.contracts.js";
 import { resolveReplyBackendMessageInjectionRejection } from "./session-controller.message-injection-backend.js";
+import type { ChatWindowSteeringOptions } from "./session-controller.message-injection-failure.js";
 import { resolveReplyMessageInjectionFailure } from "./session-controller.message-injection-failure.js";
 import {
   getSessionControllerOperation,
@@ -212,6 +213,7 @@ function resolveReplyMessageInjectionRejection(params: {
   options?: ReplyBackendQueueMessageOptions;
   requesterToolAuthority?: ReplyMessageInjectionOptions["requesterToolAuthority"];
   inboundAudio?: boolean;
+  fromChatWindow?: true;
   personalToolParticipant?: ReplyMessageInjectionOptions["personalToolParticipant"];
   allowPendingUserInputAnswer?: false;
   assertCurrent?: () => void;
@@ -334,7 +336,7 @@ function resolveReplyMessageInjectionRejection(params: {
 export function beginReplyMessageInjectionTarget(
   target: ReplyMessageInjectionTarget,
   text: string,
-  options?: ReplyMessageInjectionOptions,
+  options?: ReplyMessageInjectionOptions & ChatWindowSteeringOptions,
 ): Promise<ReplyMessageInjectionAttempt> {
   return enqueueMessageInjection(target[replyMessageInjectionTargetOwner].backendIdentity, () =>
     beginPreparedReplyMessageInjectionTarget(target, text, options),
@@ -344,7 +346,7 @@ export function beginReplyMessageInjectionTarget(
 async function beginPreparedReplyMessageInjectionTarget(
   target: ReplyMessageInjectionTarget,
   text: string,
-  options?: ReplyMessageInjectionOptions,
+  options?: ReplyMessageInjectionOptions & ChatWindowSteeringOptions,
 ): Promise<ReplyMessageInjectionAttempt> {
   const owner = target[replyMessageInjectionTargetOwner];
   const assertSourceCurrent =
@@ -402,6 +404,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     assertCurrent,
     allowPendingUserInputAnswer: requestedPendingUserInputAnswer,
     inboundAudio,
+    fromChatWindow,
     ...backendOptions
   } = options ?? {};
   const incomingRequester = incomingOverlay
@@ -424,7 +427,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     const availability =
       canAdmit?.() === false
         ? { reason: "injection_unavailable" as const }
-        : owner.resolve({ inboundAudio, assertCurrent: assertSourceCurrent });
+        : owner.resolve({ inboundAudio, fromChatWindow, assertCurrent: assertSourceCurrent });
     const acceptance = Promise.resolve(false);
     void acceptance.then((accepted) => backendOptions.onQueueAccepted?.(accepted));
     return {
@@ -511,6 +514,7 @@ async function beginPreparedReplyMessageInjectionTarget(
           requesterToolAuthority,
           personalToolParticipant: toolAuthorityOverlay ?? personalToolParticipant,
           inboundAudio,
+          fromChatWindow,
           allowPendingUserInputAnswer,
           assertCurrent: sourceBound ? assertSourceCurrent : undefined,
           preparation:

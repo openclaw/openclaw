@@ -74,6 +74,7 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
   sessionId: string;
   directTurn?: boolean;
   offeringReminders?: boolean;
+  fromChatWindow?: true;
   backend: ReplyBackendHandle | undefined;
   canInject: () => boolean;
   toolAuthorityFingerprint?: string;
