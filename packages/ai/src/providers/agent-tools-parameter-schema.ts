@@ -27,6 +27,7 @@ import { normalizeToolSchema } from "./tool-schema-normalization.js";
 import {
   setOwnSchemaProperty,
   inlineLocalToolSchemaRefs,
+  intersectToolSchemas,
   canPreserveRootSchemaRefs,
   SCHEMA_MAP_KEYS,
   SCHEMA_OBJECT_KEYS,
@@ -384,22 +385,25 @@ function normalizeToolParameterSchemaForPolicy(
     );
   }
   const variants = schemaRecord[flattenableVariantKey] as unknown[];
-  const rootProperties = isSchemaRecord(schemaRecord.properties) ? schemaRecord.properties : {};
-  const mergedProperties: Record<string, unknown> = { ...rootProperties };
+  const { [flattenableVariantKey]: _, ...base } = schemaRecord;
+  const rootProperties = isSchemaRecord(base.properties) ? base.properties : {};
+  const root = { additionalProperties: true, ...base, type: "object", properties: rootProperties };
+  const mergedProperties: Record<string, unknown> = {};
   const propertyAlternatives = new Map<string, unknown[]>();
   const requiredCounts = new Map<string, number>();
-  let objectVariants = 0;
 
   for (const entry of variants) {
-    if (!entry || typeof entry !== "object") {
+    if (
+      flattenableVariantKey === "anyOf" &&
+      (entry === true || (isSchemaRecord(entry) && Object.keys(entry).length === 0))
+    ) {
+      return applyProviderCleaning(root);
+    }
+    if (!isSchemaRecord(entry)) {
       continue;
     }
-    const props = (entry as { properties?: unknown }).properties;
-    if (!props || typeof props !== "object") {
-      continue;
-    }
-    objectVariants += 1;
-    for (const [key, value] of Object.entries(props as Record<string, unknown>)) {
+    const props = isSchemaRecord(entry.properties) ? entry.properties : {};
+    for (const [key, value] of Object.entries(props)) {
       const alternatives = propertyAlternatives.get(key);
       if (alternatives) {
         alternatives.push(value);
@@ -407,54 +411,35 @@ function normalizeToolParameterSchemaForPolicy(
         propertyAlternatives.set(key, [value]);
       }
     }
-    const required = Array.isArray((entry as { required?: unknown }).required)
-      ? (entry as { required: unknown[] }).required
-      : [];
-    for (const key of required) {
-      if (typeof key !== "string") {
-        continue;
-      }
+    for (const key of filterStringEntries(entry.required)) {
       requiredCounts.set(key, (requiredCounts.get(key) ?? 0) + 1);
     }
   }
 
   for (const [key, alternatives] of propertyAlternatives) {
-    const allowUnconstrainedString =
-      !Object.hasOwn(rootProperties, key) &&
-      alternatives.every(
-        (alternative) =>
-          isUnconstrainedStringSchema(alternative) ||
-          isStringArray(extractEnumValues(alternative, true)),
-      );
-    let merged = Object.hasOwn(mergedProperties, key) ? mergedProperties[key] : undefined;
+    if (Object.hasOwn(rootProperties, key) && alternatives.length !== variants.length) {
+      continue;
+    }
+    const allowUnconstrainedString = alternatives.every(
+      (alternative) =>
+        isUnconstrainedStringSchema(alternative) ||
+        isStringArray(extractEnumValues(alternative, true)),
+    );
+    let merged: unknown;
     for (const alternative of alternatives) {
       merged = mergePropertySchemas(merged, alternative, allowUnconstrainedString);
     }
     setOwnSchemaProperty(mergedProperties, key, merged);
   }
 
-  const baseRequired = filterStringEntries(schemaRecord.required);
-  const mergedRequired =
-    baseRequired.length > 0
-      ? baseRequired
-      : objectVariants > 0
-        ? Array.from(requiredCounts.entries())
-            .filter(([, count]) => count === objectVariants)
-            .map(([key]) => key)
-        : undefined;
-
-  const flattenedSchema = {
-    type: "object",
-    ...(typeof schemaRecord.title === "string" ? { title: schemaRecord.title } : {}),
-    ...(typeof schemaRecord.description === "string"
-      ? { description: schemaRecord.description }
-      : {}),
-    properties:
-      Object.keys(mergedProperties).length > 0 ? mergedProperties : (schemaRecord.properties ?? {}),
-    ...(mergedRequired && mergedRequired.length > 0 ? { required: mergedRequired } : {}),
-    additionalProperties:
-      "additionalProperties" in schemaRecord ? schemaRecord.additionalProperties : true,
-  };
-
-  return applyProviderCleaning(flattenedSchema);
+  const required = Array.from(requiredCounts)
+    .filter(([, count]) => count === variants.length)
+    .map(([key]) => key);
+  // Union the alternatives first. Every argument must also satisfy the root.
+  return applyProviderCleaning(
+    intersectToolSchemas(root, {
+      properties: mergedProperties,
+      ...(required.length > 0 ? { required } : {}),
+    }),
+  );
 }

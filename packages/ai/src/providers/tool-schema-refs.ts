@@ -1,5 +1,9 @@
 import { parseLocalSchemaRefPointer } from "@openclaw/normalization-core/json-schema";
-import { isRecord as isSchemaRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  isRecord as isSchemaRecord,
+  isStringArray,
+} from "@openclaw/normalization-core/record-coerce";
+import { uniqueValues } from "@openclaw/normalization-core/string-normalization";
 import {
   SCHEMA_ARRAY_KEYS,
   SCHEMA_MAP_KEYS,
@@ -35,12 +39,54 @@ export type SchemaDefs = {
 
 const SCHEMA_META_KEYS = new Set(["title", "description", "default"]);
 
-export function copySchemaMeta(from: Record<string, unknown>, to: Record<string, unknown>): void {
+function copySchemaMeta(from: Record<string, unknown>, to: Record<string, unknown>): void {
   for (const key of SCHEMA_META_KEYS) {
     if (key in from && from[key] !== undefined) {
       to[key] = from[key];
     }
   }
+}
+
+function isNullSchemaLike(schema: unknown): boolean {
+  if (!isSchemaRecord(schema)) {
+    return false;
+  }
+  if (schema.type === "null") {
+    return true;
+  }
+  if (Array.isArray(schema.type) && schema.type.includes("null")) {
+    return true;
+  }
+  if ("const" in schema && schema.const === null) {
+    return true;
+  }
+  return Array.isArray(schema.enum) && schema.enum.includes(null);
+}
+
+export function applyOpenApiNullable(schema: Record<string, unknown>): Record<string, unknown> {
+  const { nullable: _, ...normalized } = schema;
+  if ([normalized.allOf, normalized.anyOf, normalized.oneOf].some(Array.isArray)) {
+    if (
+      (Array.isArray(normalized.anyOf) && normalized.anyOf.some(isNullSchemaLike)) ||
+      (Array.isArray(normalized.oneOf) && normalized.oneOf.some(isNullSchemaLike))
+    ) {
+      return normalized;
+    }
+    const wrapped = { anyOf: [normalized, { type: "null" }] };
+    copySchemaMeta(normalized, wrapped);
+    return wrapped;
+  }
+  const type = normalized.type;
+  if (typeof type === "string" && type !== "null") {
+    normalized.type = [type, "null"];
+  } else if (Array.isArray(type) && !type.includes("null")) {
+    normalized.type = [...type, "null"];
+  }
+  if (Array.isArray(normalized.enum) && !normalized.enum.includes(null)) {
+    normalized.enum = [...normalized.enum, null];
+  }
+
+  return normalized;
 }
 
 export function extendSchemaDefs(
@@ -114,40 +160,131 @@ function tryResolveLocalRef(
   return resolveJsonPointerPath(rootDocument, tokens);
 }
 
-function isScopeSensitiveKeyword(key: string): boolean {
+function hasUnevaluatedKeyword(schema: Record<string, unknown>): boolean {
+  return "unevaluatedProperties" in schema || "unevaluatedItems" in schema;
+}
+
+function needsSeparateScope(
+  schema: Record<string, unknown>,
+  other: Record<string, unknown>,
+): boolean {
+  // additionalProperties only sees names declared in its own schema.
+  if ("additionalProperties" in schema && schema.additionalProperties !== true) {
+    const declared = schema.properties;
+    if (
+      "patternProperties" in other ||
+      (isSchemaRecord(other.properties) &&
+        Object.keys(other.properties).some(
+          (key) => !isSchemaRecord(declared) || !Object.hasOwn(declared, key),
+        ))
+    ) {
+      return true;
+    }
+  }
   return (
-    SCHEMA_MAP_KEYS.has(key) ||
-    SCHEMA_NESTED_KEYS.has(key) ||
-    key === "minContains" ||
-    key === "maxContains"
+    ("if" in schema && ("then" in other || "else" in other)) ||
+    ("items" in schema && ("additionalItems" in other || "prefixItems" in other)) ||
+    ("contains" in schema && ("minContains" in other || "maxContains" in other))
   );
 }
 
-function mergeRefSiblings(target: Record<string, unknown>, siblings: Record<string, unknown>) {
-  if (target.nullable === true) {
-    siblings.nullable = true;
+function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<string, unknown>) {
+  if (
+    needsSeparateScope(target, siblings) ||
+    needsSeparateScope(siblings, target) ||
+    (hasUnevaluatedKeyword(target) &&
+      Object.keys(siblings).some((key) => SCHEMA_MAP_KEYS.has(key) || SCHEMA_NESTED_KEYS.has(key)))
+  ) {
+    return undefined;
   }
-  const keys = Object.keys(siblings);
-  const conflictingKeywords = keys.some(
-    (key) =>
-      Object.hasOwn(target, key) && target[key] !== siblings[key] && !SCHEMA_META_KEYS.has(key),
-  );
-  const separateScopes =
-    keys.some(isScopeSensitiveKeyword) && Object.keys(target).some(isScopeSensitiveKeyword);
-  if (!conflictingKeywords && !separateScopes) {
-    return { ...target, ...siblings };
+  const merged = { ...target, ...siblings };
+  for (const [key, value] of Object.entries(siblings)) {
+    const original = target[key];
+    if (!Object.hasOwn(target, key) || original === value || SCHEMA_META_KEYS.has(key)) {
+      continue;
+    }
+    if (key === "required" && isStringArray(original) && isStringArray(value)) {
+      merged.required = uniqueValues([...original, ...value]);
+    } else if (key === "enum" && isStringArray(original) && isStringArray(value)) {
+      const allowed = new Set(value);
+      const common = original.filter((item) => allowed.has(item));
+      if (common.length === 0) {
+        return undefined;
+      }
+      merged.enum = common;
+    } else if (
+      (key === "minLength" || key === "maxLength") &&
+      typeof original === "number" &&
+      typeof value === "number"
+    ) {
+      merged[key] = key === "minLength" ? Math.max(original, value) : Math.min(original, value);
+    } else if (key === "properties" && isSchemaRecord(original) && isSchemaRecord(value)) {
+      const properties = { ...original, ...value };
+      for (const [name, property] of Object.entries(value)) {
+        if (!Object.hasOwn(original, name)) {
+          continue;
+        }
+        const base = original[name];
+        if (!isSchemaRecord(base) || !isSchemaRecord(property)) {
+          return undefined;
+        }
+        setOwnSchemaProperty(properties, name, intersectToolSchemas(base, property));
+      }
+      merged.properties = properties;
+    } else {
+      return undefined;
+    }
+  }
+  return merged;
+}
+
+function isolateReferencedProperties(
+  schema: Record<string, unknown>,
+  siblings: Record<string, unknown>,
+) {
+  // Without other applicators only the local property maps can evaluate names.
+  // Keep that boundary even when a provider removes the sibling allOf.
+  if (
+    "unevaluatedProperties" in schema &&
+    "properties" in siblings &&
+    Object.keys(schema).every(
+      (key) =>
+        key === "properties" ||
+        key === "patternProperties" ||
+        key === "unevaluatedProperties" ||
+        (!SCHEMA_MAP_KEYS.has(key) && !SCHEMA_NESTED_KEYS.has(key)),
+    )
+  ) {
+    const { unevaluatedProperties, ...rest } = schema;
+    return { ...rest, additionalProperties: unevaluatedProperties };
+  }
+  return schema;
+}
+
+export function intersectToolSchemas(
+  reference: Record<string, unknown>,
+  constraints: Record<string, unknown>,
+): Record<string, unknown> {
+  // Apply nullable before adding a union or allOf that could let null bypass a const.
+  const normalized =
+    reference.nullable === true || constraints.nullable === true
+      ? applyOpenApiNullable(reference)
+      : reference;
+  const siblings = constraints.nullable === true ? applyOpenApiNullable(constraints) : constraints;
+  const target = isolateReferencedProperties(normalized, siblings);
+  const flat = flattenRefSiblings(target, siblings);
+  if (flat) {
+    return flat;
   }
 
-  const outer: Record<string, unknown> = {};
-  copySchemaMeta(target, outer);
-  if (target.type !== undefined) {
-    outer.type = target.type;
-  }
-  return {
-    ...outer,
-    ...siblings,
-    allOf: [target, ...(Array.isArray(siblings.allOf) ? siblings.allOf : [])],
-  };
+  // Keep the target visible if a provider drops allOf. Unevaluated keywords must
+  // observe annotations in the original direction, from the reference to its siblings.
+  const keepOrder = hasUnevaluatedKeyword(target) || hasUnevaluatedKeyword(siblings);
+  const [outer, inner] = keepOrder ? [siblings, target] : [target, siblings];
+  const result = { ...outer, allOf: [...(Array.isArray(outer.allOf) ? outer.allOf : []), inner] };
+  copySchemaMeta(target, result);
+  copySchemaMeta(siblings, result);
+  return result;
 }
 
 function inlineLocalSchemaRefsWithDefs(
@@ -254,7 +391,7 @@ function inlineLocalSchemaRefsWithDefs(
       }
     }
   }
-  return target ? mergeRefSiblings(target, result) : result;
+  return target ? intersectToolSchemas(target, result) : result;
 }
 
 export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): unknown {

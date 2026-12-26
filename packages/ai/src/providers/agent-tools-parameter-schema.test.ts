@@ -209,6 +209,123 @@ it("validates fields from both the referenced object and the properties beside $
   expect(() => validate(parameters, { weather: { ...weather, unit: "K" } })).toThrow(/unit/);
 });
 
+it.each(["anyOf", "oneOf"])("keeps a required reference beside a root %s", (keyword) => {
+  const parameters = normalize({
+    ...reference("place"),
+    $defs: { place: { ...required({ city: { type: "string" } }), maxProperties: 2 } },
+    [keyword]: ["C", "F"].map((unit) => required({ unit: { const: unit } })),
+  });
+  const weather = { city: "Paris", unit: "C" };
+  expect(validate(parameters, weather)).toEqual(weather);
+  expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
+  expect(() => validate(parameters, { city: "Paris" })).toThrow(/unit/);
+  expect(() => validate(parameters, { ...weather, extra: true })).toThrow();
+});
+
+it("keeps the root requirements when a union has an empty alternative", () => {
+  const parameters = normalize({
+    ...reference("place"),
+    $defs: { place: required({ city: { type: "string" } }) },
+    anyOf: [required({ unit: { type: "string" } }), {}],
+  });
+  expect(validate(parameters, { city: "Paris" })).toEqual({ city: "Paris" });
+  expect(Compile(parameters).Check({ city: "Paris", unit: 1 })).toBe(true);
+  expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
+});
+
+it("does not expand a referenced enum with the alternatives of a root union", () => {
+  const parameters = normalize({
+    ...reference("place"),
+    $defs: { place: required({ city: { type: "string", enum: ["Paris", "Rome"] } }) },
+    anyOf: ["Paris", "Oslo"].map((city) => required({ city: { const: city } })),
+  });
+  expect(validate(parameters, { city: "Paris" })).toEqual({ city: "Paris" });
+  expect(() => validate(parameters, { city: "Oslo" })).toThrow(/city/);
+  expect(() => validate(parameters, { city: "Rome" })).toThrow(/city/);
+});
+
+it("keeps the original constraints when a provider strips allOf", () => {
+  const parameters = normalize(
+    {
+      ...required({
+        place: {
+          ...reference("place"),
+          properties: { city: { minLength: 2 }, unit: { type: "string" } },
+          required: ["city", "unit"],
+        },
+        code: { ...reference("code"), maxLength: 2, enum: ["en", "zh", "en-US"] },
+      }),
+      $defs: {
+        place: {
+          ...required({ city: { type: "string", minLength: 1 } }),
+          additionalProperties: true,
+        },
+        code: { type: "string", maxLength: 5, enum: ["en", "fr", "en-US"] },
+      },
+    },
+    { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+  );
+  const place = { city: "Paris", unit: "C" };
+  expect(validate(parameters, { place, code: "en" })).toEqual({ place, code: "en" });
+  expect(() => validate(parameters, { place: { unit: "C" }, code: "en" })).toThrow(/city/);
+  expect(() => validate(parameters, { place: { city: "Paris" }, code: "en" })).toThrow(/unit/);
+  expect(() => validate(parameters, { place: { ...place, city: "P" }, code: "en" })).toThrow(
+    /city/,
+  );
+  expect(() => validate(parameters, { place, code: "en-US" })).toThrow(/code/);
+  expect(() => validate(parameters, { place, code: "zh" })).toThrow(/code/);
+  expect(() => validate(parameters, { place, code: "fr" })).toThrow(/code/);
+});
+
+it("keeps unevaluatedProperties scoped to the definition that declared it", () => {
+  const place = required({ city: { type: "string" } });
+  const weather = { ...reference("place"), properties: { unit: { type: "string" } } };
+  const options = { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } };
+  const project = (target: TSchema, field: TSchema) =>
+    Compile(
+      normalize(
+        {
+          ...required({ weather: field }),
+          $defs: { place: target },
+        },
+        options,
+      ),
+    );
+  const closedDefinition = project({ ...place, unevaluatedProperties: false }, weather);
+  const extended = project(place, { ...weather, unevaluatedProperties: false });
+  const input = { weather: { city: "Paris", unit: "C" } };
+  expect(closedDefinition.Check({ weather: { city: "Paris" } })).toBe(true);
+  expect(closedDefinition.Check(input)).toBe(false);
+  expect(extended.Check(input)).toBe(true);
+  expect(extended.Check({ weather: { unit: "C" } })).toBe(false);
+});
+
+const lengths = { anyOf: [{ maxLength: 2 }, { maxLength: 3 }] };
+it.each([
+  [{ nullable: true }, { maxLength: 2 }],
+  [{ nullable: true }, lengths],
+  [{}, { ...lengths, nullable: true }],
+] as const)(
+  "keeps a Responses const with definition flags %j and reference constraints %j",
+  (flags, constraints) => {
+    const parameters = {
+      ...required({
+        language: { ...reference("locale"), ...constraints },
+        fallback: { ...reference("fallback"), ...constraints },
+      }),
+      $defs: {
+        locale: { type: "string", ...flags, const: "en", maxLength: 5 },
+        fallback: { type: "string", ...flags, maxLength: 5 },
+      },
+    };
+    const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+    assert(tool?.parameters);
+    const validator = Compile(tool.parameters);
+    expect(validator.Check({ language: "en", fallback: null })).toBe(true);
+    expect(validator.Check({ language: null, fallback: null })).toBe(false);
+  },
+);
+
 it("keeps additionalProperties scoped to fields declared alongside it", () => {
   const parameters = normalize({
     ...required({ filter: { ...reference("filter"), additionalProperties: false } }),

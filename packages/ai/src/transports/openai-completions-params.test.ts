@@ -1145,6 +1145,48 @@ describe("OpenAI completions compatibility and tools", () => {
     },
   );
 
+  it.each(["managed llama.cpp", "Responses without allOf"])(
+    "exposes both required fields of a referenced object to %s",
+    (route) => {
+      const context = toolContext(
+        objectSchema(
+          {
+            weather: {
+              $ref: "#/$defs/place",
+              properties: { unit: { type: "string", enum: ["C", "F"] } },
+              required: ["unit"],
+            },
+          },
+          {
+            required: ["weather"],
+            $defs: { place: objectSchema({ city: { type: "string" } }, { required: ["city"] }) },
+          },
+        ),
+      );
+      const llama = {
+        ...proxy,
+        compat: { supportsStrictMode: false, toolSchemaProfile: "llamacpp" },
+      };
+      const responses = {
+        ...proxy,
+        api: "openai-responses" as const,
+        compat: { supportsStrictMode: true, unsupportedToolSchemaKeywords: ["allOf"] },
+      };
+      const parameters =
+        route === "managed llama.cpp"
+          ? requestMode("managed", llama, undefined, context).tools?.[0]?.function.parameters
+          : buildOpenAIResponsesParams(responses, context, undefined).tools?.[0]?.parameters;
+      expect(parameters).toMatchObject({
+        properties: {
+          weather: {
+            properties: { city: { type: "string" }, unit: { enum: ["C", "F"] } },
+            required: expect.arrayContaining(["city", "unit"]),
+          },
+        },
+      });
+    },
+  );
+
   it("normalizes projected schemas according to strictness and compatibility", () => {
     const cases = [
       [
