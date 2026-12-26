@@ -56,6 +56,7 @@ function createCall(
   onTranscript?: (entry: RealtimeTalkTranscript) => void,
   expectedCloseError?: Error,
   model?: string,
+  linkedReadbacks = model?.startsWith("gpt-live-"),
 ) {
   let conversation = createRealtimeTalkConversationState();
   const transcripts: RealtimeTalkTranscript[] = [];
@@ -92,7 +93,11 @@ function createCall(
   const onStatus = vi.fn();
   const onTalkEvent = vi.fn();
   const session = new RealtimeTalkSession(
-    { request, addEventListener } as unknown as GatewayBrowserClient,
+    {
+      request,
+      addEventListener,
+      hello: { features: { capabilities: linkedReadbacks ? ["talk-linked-readbacks"] : [] } },
+    } as unknown as GatewayBrowserClient,
     "agent:main:main",
     {
       onStatus,
@@ -254,6 +259,42 @@ describe("browser Talk provider item ordering", () => {
       ["I found five files. The camera is off.", undefined],
       ["Anything else?", undefined],
     ]);
+  });
+
+  it("keeps public WebRTC captions on Gateways that do not negotiate linked speech", async () => {
+    const call = createCall(undefined, undefined, "gpt-live-test", false);
+    await call.session.start();
+    const peer = requirePeer();
+    emit(peer, { type: "session.input_transcript.delta", delta: "Hours?" });
+    emit(peer, { type: "session.output_transcript.delta", delta: "Open today." });
+    call.dispatch({
+      event: "talk.event",
+      payload: {
+        voiceSessionId: "voice-1",
+        talkEvent: {
+          sessionId: "voice-1",
+          type: "output.text.done",
+          final: true,
+          payload: { text: "Open today." },
+        },
+      },
+    });
+    expect(call.texts()).toEqual(["Hours?", "Open today."]);
+    expect(call.writes()).toEqual([]);
+  });
+
+  it("omits the delegation field from legacy browser transcript writes", async () => {
+    const call = createCall(undefined, undefined, "gpt-live-test", false);
+    await call.session.start();
+    const peer = requirePeer();
+    emit(peer, { type: "delegation.context.appended", delegation_item_id: "hours" });
+    emit(peer, {
+      type: "turn.done",
+      turn: { role: "assistant", id: "answer", transcript: "Open today." },
+    });
+    await call.session.stop();
+    expect(call.saved()).toEqual(["Open today."]);
+    expect(call.writes()[0]?.params).not.toHaveProperty("delegationItemId");
   });
 
   it("ends placement without linking fallback speech when a consult has no saved answer", async () => {

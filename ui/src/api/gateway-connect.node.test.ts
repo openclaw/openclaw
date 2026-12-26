@@ -476,6 +476,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
       "google-live-interactions-webrtc",
+      "talk-linked-readbacks",
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
       "chat-history-compact-delta-v1",
@@ -553,6 +554,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const { connectFrame } = await startConnect(createClient({ token: "shared-auth-token" }));
 
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+      expect(connectFrame.params.caps).not.toContain("talk-linked-readbacks");
       expect(connectFrame.params.caps).not.toContain(
         GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
       );

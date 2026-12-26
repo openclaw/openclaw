@@ -867,6 +867,7 @@ it("restores bounded relay history after the original voice provider finishes cl
 
 const readbackOrders = ["browser first", "sideband first", "sideband only", "new delivery"];
 it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
+  client.connect.caps = ["talk-linked-readbacks"];
   const voiceSessionId = expectDefined(
     (
       await createNativeTalkCall(dispatch, true, {
@@ -997,6 +998,7 @@ it("trusts only consult deliveries issued to this browser for transcript attachm
 
 it.each([
   "browser",
+  "legacy browser",
   "fallback",
   "unbound",
   "failure",
@@ -1007,6 +1009,9 @@ it.each([
 ] as const)(
   "announces only admitted browser delegations before agent dispatch (%s)",
   async (mode) => {
+    if (mode !== "legacy browser") {
+      client.connect.caps = ["talk-linked-readbacks"];
+    }
     if (mode === "ios") {
       client.connect.client = {
         ...client.connect.client,
@@ -1036,6 +1041,9 @@ it.each([
             ? []
             : ["voice-transcript"],
     });
+    if (mode === "legacy browser") {
+      expect(browserRequest?.onDelegationConsultDelivery).toBeUndefined();
+    }
     const run = expectDefined(callback, "browser delegation");
     const caller = new AbortController();
     const broadcast = vi.mocked(context.broadcastToConnIds);

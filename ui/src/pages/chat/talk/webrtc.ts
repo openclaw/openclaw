@@ -1,6 +1,7 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { CONTROL_UI_LINKED_READBACKS_CAP } from "../../../../../src/gateway/control-ui-bootstrap-contract.js";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -161,7 +162,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (
       this.ctx.voiceSessionId &&
       this.session.provider === "openai" &&
-      this.session.model?.toLowerCase().startsWith("gpt-live-")
+      this.session.model?.toLowerCase().startsWith("gpt-live-") &&
+      this.ctx.client.hello?.features?.capabilities?.includes(CONTROL_UI_LINKED_READBACKS_CAP)
     ) {
       this.stopDelegationEvents = subscribeTalkGatewayEvent(
         this.ctx.client,
@@ -465,8 +467,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       case "delegation.context.appended": {
         const id = event.delegation_item_id;
-        // Keep malformed provider IDs out of the transcript write.
+        // Older Gateways still own standalone transcripts and reject delivery IDs.
         if (
+          !this.stopDelegationEvents ||
           typeof id !== "string" ||
           !id ||
           id.length > 512 ||
