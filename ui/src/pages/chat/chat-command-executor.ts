@@ -20,20 +20,18 @@ import { t } from "../../i18n/index.ts";
 import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
+  formatThinkingCommandOptionsForSession,
+  isThinkingLevelOptionForSession,
+  resolveChatFastModeStatus,
+  resolveCurrentThinkingLevel,
+  resolveThinkingLevelInput,
+} from "../../lib/chat/command-model-options.ts";
+import {
   getSlashCommandCategoryLabel,
   getSlashCommandDescription,
   SLASH_COMMANDS,
 } from "../../lib/chat/commands.ts";
-import {
-  normalizeChatFastModeInput,
-  resolveChatFastModeStatus,
-} from "../../lib/chat/model-select-state.ts";
-import {
-  formatThinkingCommandOptionsForSession,
-  isThinkingLevelOptionForSession,
-  resolveCurrentThinkingLevel,
-  resolveThinkingLevelInput,
-} from "../../lib/chat/thinking.ts";
+import { normalizeChatFastModeInput } from "../../lib/chat/model-select-state.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { formatCompactTokenCount, formatCost, formatCountdown } from "../../lib/format.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";

@@ -3,10 +3,12 @@ import type { ModelCatalogEntry } from "../../api/types.ts";
 import {
   formatThinkingCommandOptionsForSession,
   isThinkingLevelOptionForSession,
-  resolveChatThinkingSelectState,
   resolveCurrentThinkingLevel,
-  resolveThinkingCommandArgOptionsForSession,
   resolveThinkingLevelInput,
+} from "./command-model-options.ts";
+import {
+  resolveChatThinkingSelectState,
+  resolveThinkingCommandArgOptionsForSession,
 } from "./thinking.ts";
 
 type SelectParams = Parameters<typeof resolveChatThinkingSelectState>[0];

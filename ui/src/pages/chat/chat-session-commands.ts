@@ -25,9 +25,14 @@ function commandScope(host: ChatPageHost): string {
   ]);
 }
 
-export function readChatSessionCommands(host: ChatPageHost) {
+export function readChatSessionCatalog(host: ChatPageHost) {
   const catalog = host.chatSessionCommandCatalog;
-  return catalog && catalog.scope === commandScope(host) ? catalog.commands : undefined;
+  return catalog && catalog.scope === commandScope(host) ? catalog : undefined;
+}
+
+export function readChatSessionCommands(host: ChatPageHost) {
+  const catalog = readChatSessionCatalog(host);
+  return catalog?.commands ?? catalog?.fallback;
 }
 
 export async function refreshChatCommands(host: ChatPageHost) {
@@ -47,6 +52,11 @@ export async function refreshChatCommands(host: ChatPageHost) {
       pendingRefreshes.get(host) === refresh &&
       host.client === client &&
       commandScope(host) === scope,
+    onFallback: (fallback) => {
+      if (host.chatSessionCommandCatalog?.scope !== scope) {
+        host.chatSessionCommandCatalog = { scope, fallback };
+      }
+    },
     onResolved: (commands) => {
       if (commands !== readChatSessionCommands(host)) {
         host.chatSessionCommandCatalog = { scope, commands };

@@ -401,12 +401,13 @@ export function loadChatMetadataRefresh(
   }
   peekModelCatalog(client, scope);
   const previous = entry.refresh;
+  const sameRefresh =
+    previous?.revision === entry.refreshRevision && !previous.controller.signal.aborted;
   const startupOwnsMetadata =
-    options?.kind === undefined &&
-    previous?.revision === entry.refreshRevision &&
-    !previous.controller.signal.aborted &&
-    !previous.metadataRequired;
-  const metadataRequired = options?.kind !== "startup" && !startupOwnsMetadata;
+    options?.kind === undefined && sameRefresh && !previous.metadataRequired;
+  const metadataRequired =
+    (options?.kind !== "startup" && !startupOwnsMetadata) ||
+    (sameRefresh && previous.phase === "inactive" && previous.metadataRequired);
   if (previous?.phase === "waiting" && !previous.controller.signal.aborted) {
     previous.metadataRequired ||= metadataRequired;
     previous.revalidateMetadata = options?.revalidateMetadata ?? previous.revalidateMetadata;
@@ -416,10 +417,8 @@ export function loadChatMetadataRefresh(
     return previous;
   }
   if (
-    previous &&
-    !previous.controller.signal.aborted &&
+    sameRefresh &&
     previous.phase !== "inactive" &&
-    previous.revision === entry.refreshRevision &&
     previous.catalogRevision === entry.catalogRevision &&
     !options?.revalidateMetadata &&
     (!metadataRequired || previous.metadataRequired || options?.kind === undefined)
@@ -429,8 +428,7 @@ export function loadChatMetadataRefresh(
   const requestedRevision = entry.refreshRevision;
   const requestedCatalogRevision = entry.catalogRevision;
   const startupCatalog =
-    previous?.revision === requestedRevision &&
-    !previous.controller.signal.aborted &&
+    sameRefresh &&
     previous.catalogRevision === requestedCatalogRevision &&
     previous.phase !== "inactive" &&
     options?.kind === "metadata"

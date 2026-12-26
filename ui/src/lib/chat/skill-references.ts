@@ -14,15 +14,11 @@ const lowerCase = /[a-z]/u;
 
 export type ComposerSkillReference = { start: number; end: number; name: string; label: string };
 
-export function readComposerSkillReferences(
-  value: string,
-  editingAt?: number,
-  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
-): ComposerSkillReference[] {
-  if (!value.includes("$") || value.trimStart().startsWith("/")) {
+export function skillReferenceCandidates(value: string | null, editingAt?: number) {
+  if (!value?.includes("$") || value.trimStart().startsWith("/")) {
     return [];
   }
-  const references: ComposerSkillReference[] = [];
+  const references: Omit<ComposerSkillReference, "label">[] = [];
   for (const match of value.matchAll(SKILL_REFERENCE_TOKEN)) {
     const name = match[1]!.replace(/:+$/gu, "");
     const start = match.index;
@@ -40,6 +36,24 @@ export function readComposerSkillReferences(
     if (escapes % 2) {
       continue;
     }
+    references.push({ start, end, name });
+  }
+  if (!references.length) {
+    return references;
+  }
+  const code = findMarkdownCodeRegions(value);
+  return references.filter(
+    ({ start }) => !code.some((region) => region.start <= start && start < region.end),
+  );
+}
+
+export function readComposerSkillReferences(
+  value: string,
+  editingAt?: number,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
+): ComposerSkillReference[] {
+  const references: ComposerSkillReference[] = [];
+  for (const { start, end, name } of skillReferenceCandidates(value, editingAt)) {
     const lookup = name.toLowerCase().replaceAll("_", "-");
     const command =
       commands.find(
@@ -55,13 +69,7 @@ export function readComposerSkillReferences(
       references.push({ start, end, name: command.name, label: getSkillDisplayName(command) });
     }
   }
-  if (!references.length) {
-    return references;
-  }
-  const code = findMarkdownCodeRegions(value);
-  return references.filter(
-    ({ start }) => !code.some((region) => region.start <= start && start < region.end),
-  );
+  return references;
 }
 
 export function transcriptSkillReferences(

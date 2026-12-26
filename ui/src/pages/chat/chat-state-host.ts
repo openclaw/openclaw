@@ -64,7 +64,11 @@ export type ChatPageHost = ChatHost &
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
     chatMetadataIsPresented?: () => boolean;
-    chatSessionCommandCatalog?: { scope: string; commands: readonly SlashCommandDef[] };
+    chatSessionCommandCatalog?: {
+      scope: string;
+      commands?: readonly SlashCommandDef[];
+      fallback?: readonly SlashCommandDef[];
+    };
     accessPreferences?: DraftPreferenceState;
     rememberAccessProgram?: (
       agentId: string,

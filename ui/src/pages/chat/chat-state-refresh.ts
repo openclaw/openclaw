@@ -17,6 +17,9 @@ import {
   loadChatMetadataRefresh,
   retireChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-store.ts";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
+import { skillReferenceCandidates } from "../../lib/chat/skill-references.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
@@ -42,9 +45,10 @@ import { retryChatHistoryRead } from "./chat-history-retry.ts";
 import type { ChatHistoryResult, ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { flushChatQueueForEvent } from "./chat-send-actions.ts";
 import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
-import { applyChatMetadataCommands, readChatSessionCommands } from "./chat-session-commands.ts";
+import { applyChatMetadataCommands, readChatSessionCatalog } from "./chat-session-commands.ts";
 import {
   refreshCurrentChatSessionList,
   retireChatModelSelectionOwnership,
@@ -89,6 +93,7 @@ type ChatMetadataBinding = {
   catalogRequest?: { controller: AbortController; promise: Promise<boolean> };
   isCurrent: () => boolean;
   unsubscribe: () => void;
+  skillWatch?: { stop: () => void; check: () => void };
 };
 const metadataBindings = new WeakMap<ChatPageHost, ChatMetadataBinding>();
 
@@ -105,6 +110,7 @@ export function disposeChatMetadataBinding(host: ChatPageHost): void {
   const binding = metadataBindings.get(host);
   metadataBindings.delete(host);
   binding?.unsubscribe();
+  binding?.skillWatch?.stop();
   binding?.catalogRequest?.controller.abort();
   binding?.workerProfileRequest?.controller.abort();
 }
@@ -260,6 +266,10 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           }
           return;
         }
+        if (update.type === "result" || (update.type === "loading" && update.startup)) {
+          binding.skillWatch?.stop();
+          binding.skillWatch = undefined;
+        }
         const invalidated = update.type === "invalidated";
         if (invalidated || update.type === "loading") {
           if (invalidated || update.startup) {
@@ -341,8 +351,9 @@ export async function refreshChatMetadata(
   ) {
     return;
   }
+  binding.skillWatch?.check();
   const commandsOnDemand = binding.commandsOnDemand();
-  const commandsDeferred = commandsOnDemand && !readChatSessionCommands(host);
+  const commandsDeferred = commandsOnDemand && !readChatSessionCatalog(host)?.commands;
   await Promise.allSettled([
     refreshChatCatalog(host, binding, options?.startup || commandsDeferred === true),
     commandsOnDemand && binding.workerProfileInvalidated && refreshWorkerProfile(binding),
@@ -707,24 +718,82 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     if (!publication.isCurrent()) {
       return;
     }
-    if (metadata) {
-      if (metadata.commands !== undefined) {
-        publication.publish(metadata);
-        return;
-      }
-      if (!revalidateCommands) {
-        return;
-      }
-    }
-    const reply = pendingReconnectReply(binding.client);
-    if (reply && (!(await reply) || !publication.isCurrent())) {
+    if (metadata?.commands !== undefined) {
+      publication.publish(metadata);
       return;
     }
-    const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
-      kind: "metadata",
-      revalidateMetadata: () => publication.isCurrent(),
-    });
-    await fallback.completed;
+    const deferred = metadata && !revalidateCommands;
+    if (
+      deferred &&
+      (!binding.commandsOnDemand() || peekChatMetadata(binding.client, binding.scope))
+    ) {
+      return;
+    }
+    let scanned: unknown[] | undefined;
+    let pending = false;
+    const isCurrent = () =>
+      binding.isCurrent() &&
+      (deferred ? binding.skillWatch?.check === check : publication.isCurrent());
+    const request = async () => {
+      const reply = pendingReconnectReply(binding.client);
+      if ((reply && !(await reply)) || !isCurrent()) {
+        scanned = undefined;
+        return;
+      }
+      if (deferred && scanned !== host.chatMessages) {
+        return;
+      }
+      if (
+        deferred &&
+        (host.chatMetadataIsPresented?.() === false || readChatSessionCatalog(host)?.commands)
+      ) {
+        scanned = undefined;
+        return;
+      }
+      await loadChatMetadataRefresh(binding.client, binding.scope, {
+        kind: "metadata",
+        revalidateMetadata: isCurrent,
+      }).completed;
+      if (deferred && !readChatSessionCatalog(host)?.commands) {
+        scanned = undefined;
+      }
+    };
+    const check = () => {
+      const messages = host.chatMessages;
+      if (
+        pending ||
+        scanned === messages ||
+        !isCurrent() ||
+        host.chatMetadataIsPresented?.() === false
+      ) {
+        return;
+      }
+      scanned = messages;
+      if (
+        messages.some(
+          (message) =>
+            isRealUserInput(message) && skillReferenceCandidates(extractTextCached(message)).length,
+        )
+      ) {
+        pending = true;
+        void request()
+          .catch(() => {
+            scanned = undefined;
+          })
+          .finally(() => {
+            pending = false;
+            if (scanned && scanned !== host.chatMessages) {
+              check();
+            }
+          });
+      }
+    };
+    if (!deferred) {
+      return request();
+    }
+    binding.skillWatch?.stop();
+    binding.skillWatch = { check, stop: chatRunPresentation(host).subscribeNonText(check) };
+    check();
   };
   const refreshedSessions = host.sessions;
   const refreshConnectionIsCurrent = captureChatConnectionOwner(host);

@@ -15,7 +15,7 @@ const REMOTE_SLASH_COMMAND_CACHE_TTL_MS = 60_000;
 type RemoteSlashCommandCacheEntry = {
   commands?: SlashCommandDef[];
   expiresAt: number;
-  inFlight?: Promise<SlashCommandDef[]>;
+  inFlight?: Promise<SlashCommandDef[] | undefined>;
 };
 
 const remoteSlashCommandCache = new WeakMap<
@@ -37,7 +37,7 @@ function sessionCacheKey(scope: { agentId?: string; sessionKey?: string }): stri
 function loadRemoteSlashCommands(
   client: GatewayBrowserClient,
   scope: RemoteSlashCommandScope,
-): Promise<SlashCommandDef[]> {
+): Promise<SlashCommandDef[] | undefined> {
   const { agentId, sessionKey, projectId } = scope;
   const metadata =
     projectId || scope.sessionSkillScope
@@ -51,7 +51,7 @@ function loadRemoteSlashCommands(
       requireAdvertisement: false,
     })
   ) {
-    return Promise.resolve(buildFallbackSlashCommands());
+    return Promise.resolve(undefined);
   }
   const connection = client.hello ?? client;
   let cache = remoteSlashCommandCache.get(connection);
@@ -66,8 +66,7 @@ function loadRemoteSlashCommands(
   }
   const key = JSON.stringify([projectId ?? null, scope.sessionSkillScope ?? null]);
   const cached = variants.get(key);
-  const now = Date.now();
-  if (cached?.commands && cached.expiresAt > now) {
+  if (cached?.commands && cached.expiresAt > Date.now()) {
     return Promise.resolve(cached.commands);
   }
   if (cached?.inFlight) {
@@ -96,7 +95,7 @@ function loadRemoteSlashCommands(
         entry.commands = commands;
         entry.expiresAt = Date.now() + REMOTE_SLASH_COMMAND_CACHE_TTL_MS;
       }
-      return commands ?? cached?.commands ?? buildFallbackSlashCommands();
+      return commands ?? cached?.commands;
     })
     .finally(() => {
       delete entry.inFlight;
@@ -131,6 +130,7 @@ export async function refreshSlashCommands(params: {
   sessionSkillScope?: string;
   shouldApply?: () => boolean;
   onResolved?: (commands: readonly SlashCommandDef[]) => void;
+  onFallback?: (commands: readonly SlashCommandDef[]) => void;
 }): Promise<void> {
   const seq = ++refreshSeq;
   const connection = params.client?.hello;
@@ -147,10 +147,13 @@ export async function refreshSlashCommands(params: {
   if (params.client?.hello !== connection || params.shouldApply?.() === false) {
     return;
   }
+  const presentation = commands ?? buildFallbackSlashCommands();
   if (seq === refreshSeq) {
-    replaceSlashCommands(commands ?? buildFallbackSlashCommands());
+    replaceSlashCommands(presentation);
   }
   if (commands) {
     params.onResolved?.(commands);
+  } else {
+    params.onFallback?.(presentation);
   }
 }

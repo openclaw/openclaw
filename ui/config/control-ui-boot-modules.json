@@ -1777,7 +1777,7 @@
   "ui/src/pages/chat/components/chat-import-boundary.tsx",
   "ui/src/pages/chat/components/chat-inter-session.css",
   "ui/src/pages/chat/components/chat-mcp-connect-card.tsx",
-  "ui/src/pages/chat/components/chat-media-headers.ts",
+  "ui/src/pages/chat/components/chat-media-playback.ts",
   "ui/src/pages/chat/components/chat-message-action-button.tsx",
   "ui/src/pages/chat/components/chat-message-action-elements.ts",
   "ui/src/pages/chat/components/chat-message-activity-operation.tsx",

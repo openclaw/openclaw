@@ -1,7 +1,10 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
-import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import {
+  chatMetadataCache,
+  invalidateChatMetadataStore,
+} from "../../lib/chat/chat-metadata-cache.ts";
 import {
   beginChatMetadataPublication,
   revalidateChatMetadata,
@@ -9,11 +12,13 @@ import {
 } from "../../lib/chat/chat-metadata-store.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
+import { createTestChatPane, nativeHistoryMessage } from "./chat-pane-history.test-support.ts";
 import { makeChatPageHost } from "./chat-pending-inputs.test-support.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
@@ -21,13 +26,393 @@ import { readRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import {
   readChatRequiredWorkerInferenceProfileId,
+  refreshChatMetadata,
   refreshChatModelCatalogOnDemand,
   refreshPageChat,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
+import { emitGatewayEvent } from "./chat-state.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
+
+it.each(["live", "older", "reconnect", "hidden", "literal"] as const)(
+  "loads a sent skill after plain startup on %s transcript publication",
+  async (mode) => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(performance.now()), 0),
+    );
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+    const hello = gatewayHelloForMethods([
+      "chat.startup",
+      "chat.metadata",
+      "chat.history",
+      "models.list",
+    ]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const text = "Review $agent_transcript now";
+    const metadata = createDeferred<unknown>();
+    const reconciliation = createDeferred<unknown>();
+    const request = makeRequestMock({
+      "chat.startup": {
+        messages: [nativeHistoryMessage(3, "Plain prompt"), nativeHistoryMessage(4, text)],
+        ...(mode === "older"
+          ? { hasMore: true, olderCursor: "older", totalMessages: 4 }
+          : { hasMore: false }),
+        metadata: { swarmEnabled: false },
+      },
+      "chat.history":
+        mode === "older"
+          ? {
+              messages: [nativeHistoryMessage(1, text), nativeHistoryMessage(2)],
+              hasMore: false,
+              totalMessages: 4,
+            }
+          : () => reconciliation.promise,
+      "chat.metadata": () => metadata.promise,
+    });
+    const client = createTestGatewayClient(request);
+    const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    onTestFinished(() => currentHello.mockRestore());
+    const { state, pane } = createTestChatPane({ client });
+    state.hello = hello;
+    let shown = true;
+    state.chatMetadataIsPresented = () => shown;
+    const release = mode === "reconnect" ? holdReconnectReply(client) : undefined;
+    const deliver = (seq: number, content: string) =>
+      emitGatewayEvent(state, "session.message", {
+        sessionKey: state.sessionKey,
+        messageId: "remote-" + seq,
+        messageSeq: seq,
+        message: nativeHistoryMessage(seq, content),
+      });
+    const reads = () => requestCalls(request, "chat.metadata");
+    try {
+      await refreshPageChat(state, { startup: true, awaitHistory: true, deferBranches: true });
+      expect(state.chatMessages.map(extractText)).toEqual(["Plain prompt", text]);
+      expect(reads()).toHaveLength(0);
+      shown = mode !== "hidden";
+      const target =
+        mode === "literal" ? "Escape \\$agent_transcript and `$agent_transcript`" : text;
+      if (mode === "older") {
+        expect(await pane.loadOlderMessages(false)).toBe(true);
+      } else {
+        deliver(5, target);
+      }
+      expect(extractText(state.chatMessages.at(mode === "older" ? 0 : -1))).toBe(target);
+      await vi.dynamicImportSettled();
+      expect(requestCalls(request, "chat.history")).toHaveLength(1);
+      if (mode === "older") {
+        expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({ cursor: "older" });
+      }
+      if (mode === "literal") {
+        expect(state.chatMessages.map(extractText)).toEqual(["Plain prompt", text, target]);
+      }
+      if (mode === "literal" || !shown || release) {
+        expect(reads()).toHaveLength(0);
+      }
+      if (mode === "literal") {
+        return;
+      }
+      release?.();
+      if (!shown) {
+        shown = true;
+        void refreshChatMetadata(state);
+      }
+      await waitForFast(() => expect(reads()).toHaveLength(1));
+      deliver(7, text);
+      metadata.resolve({
+        commands: [
+          {
+            name: "agent_transcript",
+            description: "Review",
+            scope: "text",
+            source: "skill",
+            skillDisplayName: "Agent Transcript",
+            skillReferenceable: true,
+            acceptsArgs: false,
+          },
+        ],
+      });
+      await waitForFast(() =>
+        expect(
+          readChatSessionCommands(state)?.find((c) => c.name === "agent_transcript")
+            ?.skillDisplayName,
+        ).toBe("Agent Transcript"),
+      );
+      expect(reads()).toHaveLength(1);
+      expect(requestCalls(request, "commands.list")).toHaveLength(0);
+      expect(requestCalls(request, "models.list")).toHaveLength(1);
+    } finally {
+      reconciliation.resolve({ messages: state.chatMessages });
+      metadata.resolve({ commands: [] });
+      retireChatMetadataRequests(state);
+    }
+  },
+);
+
+it("loads later transcript skill labels after a failed slash catalog request", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+    setTimeout(() => callback(performance.now()), 0),
+  );
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  const hello = gatewayHelloForMethods([
+    "chat.startup",
+    "chat.metadata",
+    "chat.history",
+    "commands.list",
+    "models.list",
+  ]);
+  hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+  const reconciliation = createDeferred<unknown>();
+  const metadata = createDeferred<unknown>();
+  const request = makeRequestMock({
+    "chat.startup": {
+      messages: [nativeHistoryMessage(3, "Plain prompt")],
+      metadata: { swarmEnabled: false },
+    },
+    "chat.history": () => reconciliation.promise,
+    "chat.metadata": () => metadata.promise,
+    "commands.list": () => Promise.reject(new Error("Catalog unavailable")),
+    "models.list": { models: [] },
+  });
+  const client = createTestGatewayClient(request);
+  const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+  const { state } = createTestChatPane({ client });
+  state.hello = hello;
+  try {
+    await refreshPageChat(state, { startup: true, awaitHistory: true, deferBranches: true });
+    await refreshChatCommands(state);
+    expect(requestCalls(request, "commands.list")).toHaveLength(1);
+    expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
+    emitGatewayEvent(state, "session.message", {
+      sessionKey: state.sessionKey,
+      messageId: "remote-5",
+      messageSeq: 5,
+      message: nativeHistoryMessage(5, "Review $agent_transcript now"),
+    });
+    await waitForFast(() => expect(requestCalls(request, "chat.metadata")).toHaveLength(1));
+    metadata.resolve({
+      commands: [
+        {
+          name: "agent_transcript",
+          description: "Review",
+          scope: "text",
+          source: "skill",
+          skillDisplayName: "Agent Transcript",
+          skillReferenceable: true,
+          acceptsArgs: false,
+        },
+      ],
+    });
+    await waitForFast(() =>
+      expect(
+        readChatSessionCommands(state)?.find((command) => command.name === "agent_transcript")
+          ?.skillDisplayName,
+      ).toBe("Agent Transcript"),
+    );
+    expect(requestCalls(request, "chat.metadata")).toHaveLength(1);
+  } finally {
+    metadata.resolve({ commands: [] });
+    reconciliation.resolve({ messages: state.chatMessages });
+    currentHello.mockRestore();
+    retireChatMetadataRequests(state);
+  }
+});
+
+it.each([false, true])(
+  "keeps later skill demand after metadata invalidation (held: %s)",
+  async (held) => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(performance.now()), 0),
+    );
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+    const hello = gatewayHelloForMethods([
+      "chat.startup",
+      "chat.metadata",
+      "chat.history",
+      "models.list",
+    ]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const reconciliation = createDeferred<unknown>();
+    const metadata = createDeferred<unknown>();
+    const request = makeRequestMock({
+      "chat.startup": {
+        messages: [nativeHistoryMessage(3, held ? "Review $agent_transcript now" : "Plain prompt")],
+        metadata: { swarmEnabled: false },
+      },
+      "chat.history": () => reconciliation.promise,
+      "chat.metadata": () => metadata.promise,
+      "models.list": { models: [] },
+    });
+    const client = createTestGatewayClient(request);
+    const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    const { state } = createTestChatPane({ client });
+    state.hello = hello;
+    const release = held ? holdReconnectReply(client) : undefined;
+    try {
+      await refreshPageChat(state, { startup: true, awaitHistory: true, deferBranches: true });
+      if (held) {
+        state.chatMessages = [nativeHistoryMessage(1, "Plain prompt")];
+      }
+      invalidateChatMetadataStore(
+        client,
+        { agentId: "main", sessionKey: state.sessionKey },
+        undefined,
+        "preserve",
+      );
+      release?.();
+      await vi.dynamicImportSettled();
+      expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
+      emitGatewayEvent(state, "session.message", {
+        sessionKey: state.sessionKey,
+        messageId: "remote-5",
+        messageSeq: 5,
+        message: nativeHistoryMessage(5, "Review $agent_transcript now"),
+      });
+      await waitForFast(() => expect(requestCalls(request, "chat.metadata")).toHaveLength(1));
+      expect(requestCalls(request, "commands.list")).toHaveLength(0);
+    } finally {
+      release?.();
+      metadata.resolve({ commands: [] });
+      reconciliation.resolve({ messages: state.chatMessages });
+      currentHello.mockRestore();
+      retireChatMetadataRequests(state);
+    }
+  },
+);
+
+it.each([
+  "current",
+  "reconnect",
+  "switched",
+  "retry",
+  "retry-metadata",
+  "literal",
+  "cached",
+  "other-session",
+  "hidden",
+] as const)(
+  "loads scoped sent skill labels only for accepted user references (%s)",
+  async (mode) => {
+    const hello = gatewayHelloForMethods(["chat.startup", "chat.metadata", "commands.list"]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const text = "Review $agent_transcript now";
+    const messages =
+      mode === "literal"
+        ? [
+            { role: "assistant", content: text },
+            {
+              role: "user",
+              content: "Check `$agent_transcript` and \\$agent_transcript, $HOME, $42",
+            },
+            { role: "user", content: "/help $agent_transcript" },
+          ]
+        : [{ role: "user", content: [{ type: "text", text }] }];
+    const commands = [
+      {
+        name: "agent_transcript",
+        source: "skill" as const,
+        skillReferenceable: true,
+        skillDisplayName: "Agent Transcript",
+        description: "Review a conversation",
+        scope: "text" as const,
+        acceptsArgs: false,
+      },
+    ];
+    const metadata = createDeferred<unknown>();
+    let metadataReads = 0;
+    const host = makeChatPageHost({
+      sessionKey: "agent:main:active",
+      hello,
+      requestHandlers: {
+        "chat.startup": { messages, metadata: { swarmEnabled: false } },
+        "chat.metadata": () =>
+          mode === "retry-metadata" && metadataReads++ > 0 ? { commands } : metadata.promise,
+        "commands.list": { commands },
+      },
+    });
+    const client = host.client!;
+    const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    onTestFinished(() => {
+      metadata.resolve({ commands });
+      currentHello.mockRestore();
+      retireChatMetadataRequests(host);
+    });
+    if (mode === "cached" || mode === "other-session") {
+      beginChatMetadataPublication(client, {
+        agentId: "main",
+        sessionKey: mode === "cached" ? host.sessionKey : "agent:main:other",
+      }).publish({ commands });
+    }
+    let presented = mode !== "hidden";
+    host.chatMetadataIsPresented = () => presented;
+    const release = mode === "reconnect" ? holdReconnectReply(client) : undefined;
+    await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
+    expect(host.chatMessages.map(extractText)).toEqual(messages.map(extractText));
+    if (mode === "cached") {
+      expect(
+        readChatSessionCommands(host)?.find((command) => command.name === "agent_transcript")
+          ?.skillDisplayName,
+      ).toBe("Agent Transcript");
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+      expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
+      return;
+    }
+    expect(readChatSessionCommands(host)).toBeUndefined();
+    if (mode === "hidden") {
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+      expect(requestCalls(host.request, "models.list")).toHaveLength(0);
+      presented = true;
+      void refreshChatMetadata(host);
+    }
+    if (release) {
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+      release();
+    }
+    await waitForFast(() => expect(requestCalls(host.request, "models.list")).toHaveLength(1));
+    expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
+    if (mode === "literal") {
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+      return;
+    }
+    expect(requestCalls(host.request, "chat.metadata").map(([, params]) => params)).toEqual([
+      { agentId: "main", includeModels: false },
+    ]);
+    if (mode === "switched") {
+      host.sessionKey = "agent:main:another";
+    }
+    if (mode === "retry" || mode === "retry-metadata") {
+      const refresh = Array.from(chatMetadataCache.get(client)?.entries.values() ?? []).find(
+        (entry) => entry.scope.agentId === "main" && entry.scope.sessionKey === host.sessionKey,
+      )?.refresh;
+      metadata.reject(new Error("Metadata unavailable"));
+      if (mode === "retry") {
+        await vi.dynamicImportSettled();
+        await refreshChatCommands(host);
+      } else {
+        expect(refresh).toBeDefined();
+        await refresh?.completed;
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+        await refreshChatMetadata(host);
+        await waitForFast(() =>
+          expect(requestCalls(host.request, "chat.metadata")).toHaveLength(2),
+        );
+      }
+    } else {
+      metadata.resolve({ commands });
+      await vi.dynamicImportSettled();
+    }
+    const skill = readChatSessionCommands(host)?.find(
+      (command) => command.name === "agent_transcript",
+    );
+    expect(skill?.skillDisplayName).toBe(mode === "switched" ? undefined : "Agent Transcript");
+    expect(requestCalls(host.request, "commands.list")).toHaveLength(mode === "retry" ? 1 : 0);
+    expect(requestCalls(host.request, "models.list")).toHaveLength(1);
+  },
+);
 
 it.each([
   "required",

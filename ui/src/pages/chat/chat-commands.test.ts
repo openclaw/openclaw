@@ -236,6 +236,54 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("help")).toMatchObject({ key: "help", executeLocal: true });
   });
 
+  it.each(["failed", "denied"])(
+    "does not publish a %s fallback as a session catalog",
+    async (mode) => {
+      const { client, request } = catalogFixture();
+      if (mode === "denied") {
+        vi.spyOn(client, "hello", "get").mockReturnValue(
+          gatewayHelloForMethods(["commands.list"], []),
+        );
+      } else {
+        request.mockRejectedValue(new Error("offline"));
+      }
+      const onResolved = vi.fn();
+      await refreshSlashCommands({
+        client,
+        agentId: "main",
+        sessionKey: "agent:main:shared",
+        onResolved,
+      });
+      expect(commandByName("help")).toMatchObject({ key: "help", executeLocal: true });
+      expect(onResolved).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(mode === "denied" ? 0 : 1);
+    },
+  );
+
+  it("retains a cached session catalog when a later refresh fails", async () => {
+    vi.useFakeTimers();
+    const { client, request } = catalogFixture();
+    request.mockResolvedValueOnce(commandResult("saved_skill"));
+    request.mockRejectedValueOnce(new Error("offline"));
+    const onResolved = vi.fn();
+    const refresh = () =>
+      refreshSlashCommands({
+        client,
+        agentId: "main",
+        sessionKey: "agent:main:shared",
+        onResolved,
+      });
+    await refresh();
+    vi.advanceTimersByTime(60_001);
+    await refresh();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(onResolved).toHaveBeenCalledTimes(2);
+    expect(onResolved).toHaveBeenLastCalledWith(
+      expect.arrayContaining([expect.objectContaining({ name: "saved_skill" })]),
+    );
+    expect(commandByName("saved_skill")).toBeDefined();
+  });
+
   it("coalesces duplicate refreshes for the same agent", async () => {
     const { promise: first, resolve: resolveFirst } = createDeferred<unknown>();
     const { request, refresh } = catalogFixture();

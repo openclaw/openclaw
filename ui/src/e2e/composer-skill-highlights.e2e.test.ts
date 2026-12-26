@@ -26,6 +26,94 @@ const skill = {
 };
 
 suite.define(() => {
+  it("labels and finds a skill sent by another client after startup", async () => {
+    await suite.withPage({ viewport: { width: 1200, height: 720 } }, async ({ page }) => {
+      const sessionKey = "agent:main:active";
+      const message = {
+        role: "user",
+        content: "Review $agent_transcript now",
+        __openclaw: { id: "remote", seq: 2 },
+      };
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        featureCapabilities: ["chat-startup-commands-on-demand"],
+        subscriptionInitialHistory: false,
+        methodResponses: {
+          "chat.startup": {
+            messages: [
+              { role: "assistant", content: "Ready", __openclaw: { id: "first", seq: 1 } },
+            ],
+            metadata: { swarmEnabled: false },
+          },
+          "chat.metadata": { commands: [{ ...skill, name: "agent_transcript" }] },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.locator(".chat-bubble", { hasText: "Ready" }).waitFor();
+      expect(await gateway.getRequests("chat.metadata")).toHaveLength(0);
+      await gateway.deferNext("chat.history");
+      await gateway.emitGatewayEvent("session.message", {
+        sessionKey,
+        message,
+        messageId: "remote",
+        messageSeq: 2,
+        activeRunIds: [],
+        hasActiveRun: false,
+      });
+      const bubble = page.locator(".chat-group.user .chat-bubble");
+      await bubble.waitFor();
+      const label = bubble.locator(".chat-skill-reference");
+      await expect.poll(() => label.allTextContents()).toEqual(["Agent Transcript"]);
+      expect(await label.getAttribute("title")).toBe("$agent_transcript");
+      await gateway.waitForRequest("chat.history");
+      await gateway.resolveDeferred("chat.history", { messages: [message] });
+      await page.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      const search = page.getByRole("textbox", { name: "Search loaded messages" });
+      await search.fill("unrelated phrase");
+      await expect.poll(() => bubble.count()).toBe(0);
+      await search.fill("Review Agent Transcript now");
+      await expect.poll(() => label.allTextContents()).toEqual(["Agent Transcript"]);
+      expect(await gateway.getRequests("chat.metadata")).toHaveLength(1);
+      expect(await gateway.getRequests("commands.list")).toHaveLength(0);
+    });
+  });
+
+  it("restores a saved skill label and finds it before the picker opens", async () => {
+    await suite.withPage({ viewport: { width: 1200, height: 720 } }, async ({ page }) => {
+      const message = "Review $agent_transcript now";
+      const gateway = await installMockGateway(page, {
+        featureCapabilities: ["chat-startup-commands-on-demand"],
+        subscriptionInitialHistory: false,
+        deferredMethods: ["chat.metadata"],
+        methodResponses: {
+          "chat.startup": {
+            messages: [{ role: "user", content: message }],
+            metadata: { swarmEnabled: false },
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const bubble = page.locator(".chat-group.user .chat-bubble .chat-text");
+      const texts = async () => (await bubble.allTextContents()).map((text) => text.trim());
+      await expect.poll(texts).toEqual([message]);
+      await gateway.waitForRequest("chat.metadata");
+      await gateway.resolveDeferred("chat.metadata", {
+        commands: [{ ...skill, name: "agent_transcript" }],
+      });
+      await expect
+        .poll(() => bubble.locator(".chat-skill-reference").allTextContents())
+        .toEqual(["Agent Transcript"]);
+      await page.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      const search = page.getByRole("textbox", { name: "Search loaded messages" });
+      await search.fill("unrelated phrase");
+      await expect.poll(() => bubble.count()).toBe(0);
+      await search.fill("Review Agent Transcript now");
+      await expect.poll(texts).toEqual(["Review Agent Transcript now"]);
+      expect(await gateway.getRequests("commands.list")).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it("keeps skill highlights in the sent chat bubble without changing the message", async () => {
     await suite.withPage(
       { viewport: { width: 1200, height: 720 }, colorScheme: "light" },
