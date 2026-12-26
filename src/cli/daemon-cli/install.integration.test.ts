@@ -377,7 +377,7 @@ describe("runDaemonInstall integration", () => {
     return { entry, command };
   }
 
-  async function refreshSystemdNode(oldNode: string, force = true) {
+  async function refreshSystemdNode(oldNode: string) {
     const { entry, command } = await createSystemdLauncher(oldNode);
     const definitionPath = path.join(tempHome, "gateway.service");
     const readDefinition = async (): Promise<GatewayServiceCommandConfig> => {
@@ -401,7 +401,7 @@ describe("runDaemonInstall integration", () => {
       }
       await fs.writeFile(definitionPath, buildSystemdUnit(plan));
     });
-    await runDaemonInstall({ json: true, force });
+    await runDaemonInstall({ json: true, force: true });
     expect(serviceMock.install).toHaveBeenCalledOnce();
     const repaired = await readDefinition();
     const nodePath = repaired.programArguments[0];
@@ -438,45 +438,36 @@ describe("runDaemonInstall integration", () => {
     return { execPath, shellScoped, shellNode: path.join(shellScoped, path.basename(execPath)) };
   }
 
+  it("keeps the refreshed service executable after its fnm shell link disappears", async () => {
+    const { execPath, shellScoped, shellNode } = await createFnmNode();
+    const nodePath = await refreshSystemdNode(shellNode);
+    await fs.unlink(shellScoped);
+
+    expect(nodePath).toBe(await fs.realpath(execPath));
+    await expect(fs.realpath(nodePath)).resolves.toBe(nodePath);
+    await runDaemonInstall({ json: true });
+    expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({ result: "already-installed" });
+    expect(runtimeLogs.at(-1)).not.toContain("The saved Node path is temporary");
+    expect(serviceMock.install).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
-    "keeps the refreshed service executable after its fnm shell link disappears (force=%s)",
-    async (force) => {
-      const { execPath, shellScoped, shellNode } = await createFnmNode();
-      const nodePath = await refreshSystemdNode(shellNode, force);
-      await fs.unlink(shellScoped);
-
-      expect(nodePath).toBe(await fs.realpath(execPath));
-      await expect(fs.realpath(nodePath)).resolves.toBe(nodePath);
-      await runDaemonInstall({ json: true });
-      expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({ result: "already-installed" });
-      expect(serviceMock.install).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(["foreign account", "launcher override", "custom script", "custom argument"])(
-    "leaves a temporary Node path under a %s alone on ordinary install",
-    async (owner) => {
+    "warns about a temporary Node path without rewriting the service (custom directory=%s)",
+    async (customDirectory) => {
       const { shellNode } = await createFnmNode();
-      const { entry, command } = await createSystemdLauncher(shellNode);
-      if (owner === "foreign account") {
-        command.foreignServiceAccount = "other";
-      } else if (owner === "launcher override") {
-        command.managedDefinition = { ...command };
-        command.managedOverrides = { launcher: "command" };
-        command.programArguments = ["custom", "gateway"];
-      } else if (owner === "custom script") {
-        command.programArguments = command.programArguments.map((arg) =>
-          arg === entry ? path.join(tempHome, "custom.js") : arg,
-        );
-      } else {
-        command.programArguments.push("--verbose");
+      const { command } = await createSystemdLauncher(shellNode);
+      if (customDirectory) {
+        command.workingDirectory = tempHome;
       }
       serviceMock.isLoaded.mockResolvedValue(true);
       serviceMock.readCommand.mockResolvedValue(command);
 
       await runDaemonInstall({ json: true });
-      expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({ result: "already-installed" });
       expectNoCalls(serviceMock.install);
+      expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({
+        result: "already-installed",
+        warnings: expect.arrayContaining([expect.stringMatching(/temporary.*--force/)]),
+      });
     },
   );
 

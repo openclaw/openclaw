@@ -546,21 +546,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         const getPlannedInstall = createLazyPromise(() =>
           buildInstallPlan({ warn: () => undefined }),
         );
-        if (
-          recordedRuntime?.status === "supported" &&
-          recordedRuntime.runtime === "node" &&
-          recordedRuntime.path !== recordedPath &&
-          !existingServiceCommand?.foreignServiceAccount &&
-          !hasGatewayServiceLauncherOverride(existingServiceCommand)
-        ) {
-          // A shell link can disappear before restart. Only repair it automatically if
-          // replacing the executable alone reproduces our launcher, including its arguments.
-          const planned = await getPlannedInstall();
-          const repaired = currentCommand.programArguments.with(0, recordedRuntime.path);
-          if (repaired.join("\u0000") === planned.programArguments.join("\u0000")) {
-            return "Gateway service uses a temporary Node path; refreshing the install.";
-          }
-        }
         const currentAllowsUnconfigured =
           currentCommand.programArguments.includes("--allow-unconfigured");
         if (currentAllowsUnconfigured || allowUnconfigured) {
@@ -671,6 +656,17 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
+    // A live shell link can disappear on logout. Rewriting an active unit here could
+    // discard local settings such as its working directory, so leave that to --force.
+    if (
+      recordedRuntime?.status === "supported" &&
+      recordedRuntime.runtime === "node" &&
+      recordedRuntime.path !== recordedPath
+    ) {
+      warn(
+        "The saved Node path is temporary and may disappear on logout. Review the service settings before reinstalling with --force.",
+      );
+    }
     await warnIfGatewayStopsAtLogout(warn, existingServiceCommand);
     emitMessage({
       ok: true,
