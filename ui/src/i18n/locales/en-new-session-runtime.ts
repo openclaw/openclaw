@@ -18,7 +18,6 @@ const enNewSessionRuntime = {
     followUpCommandsUnavailable: "Commands are available after the session is created.",
     followUpReloadBlocked:
       "Finish starting the session or remove its follow-up messages and draft before reloading.",
-    createFailed: "OpenClaw couldn’t confirm the session was created.",
     retrySetup: "Retry setup",
   },
 } satisfies TranslationMap;

@@ -237,6 +237,7 @@ type EnglishCatalog = TranslationMap & {
       | "starting"
       | "followUpsPaused"
       | "followUpsAdmissionFailed"
+      | "createFailed"
       | "preferenceSaveUnconfirmed"
       | "worktreeNameClearUnconfirmed",
       string
@@ -631,6 +632,7 @@ const startupEnglish = {
       "The first message was not sent. Review it before retrying these follow-up messages.",
     followUpsAdmissionFailed:
       "Your follow-up messages are held. Retry them after checking browser storage.",
+    createFailed: "OpenClaw couldn’t confirm the session was created.",
     preferenceSaveUnconfirmed:
       "OpenClaw couldn’t confirm it saved your new session choices. Check your choices before starting a session.",
     worktreeNameClearUnconfirmed:

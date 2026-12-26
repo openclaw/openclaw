@@ -209,7 +209,9 @@ describe("Goal control requests", () => {
       objective: "x".repeat(16_001),
     });
     expect.soft(chatGoalPending(host)).toBeUndefined();
-    expect.soft(host.chatError).toBeTruthy();
+    expect
+      .soft(host.chatError)
+      .toBe("Couldn’t update the goal. Check the objective and try again.");
     expect(await rejected).toBe(false);
     expect.soft(host.request).not.toHaveBeenCalled();
 

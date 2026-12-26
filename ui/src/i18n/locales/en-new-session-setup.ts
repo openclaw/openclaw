@@ -76,7 +76,7 @@ const enNewSessionSetup = {
     followUpsPaused: en.newSession.followUpsPaused,
     followUpsAdmissionFailed: en.newSession.followUpsAdmissionFailed,
     retrySetup: runtime.retrySetup,
-    createFailed: runtime.createFailed,
+    createFailed: en.newSession.createFailed,
     checkoutCurrentNote: "Works in the selected folder on its current branch.",
     preferenceSaveUnconfirmed: en.newSession.preferenceSaveUnconfirmed,
     worktreeNameClearUnconfirmed: en.newSession.worktreeNameClearUnconfirmed,
