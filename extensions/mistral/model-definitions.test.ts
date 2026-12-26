@@ -19,7 +19,7 @@ describe("mistral model definitions", () => {
   });
 
   it.each([
-    ["zai-glm-5-4", ["text", "image"], 1.4, 4.4, 0.14],
+    ["zai-glm-5-4", ["text", "image"], 1.4, 4.4, 0.18],
     ["zai-glm-5-3", ["text"], 1.4, 4.4, 0.14],
     ["zai-glm-5-3-flash", ["text", "image"], 0.15, 0.5, 0.03],
     ["deepseek-v4-1-flash-1017", ["text", "image"], 0.3, 1.2, 0.007],
