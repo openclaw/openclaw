@@ -505,13 +505,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             if (turnId === interrupted?.id) {
               // The original prefix was saved at the turn boundary. Only
               // publish the confirmed continuation, without replaying it.
-              const spoken = raw?.trimStart();
-              if (interrupted.prefix && spoken?.startsWith(interrupted.prefix)) {
-                const tail = this.takeDeferredSpeech(
-                  spoken.slice(interrupted.prefix.length),
-                  "ack",
-                );
-                this.publishUnboundSpeech(tail?.streamed);
+              if (interrupted.prefix) {
+                this.publishUnboundSpeech(this.takeAcknowledgement(raw, interrupted.prefix));
               }
               this.interruptedTurn = undefined;
             }
@@ -572,11 +567,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             if (active?.delegationId || pending) {
               this.takeDeferredSpeech(raw);
             } else if (active && this.deferredSpeech) {
-              const spoken = raw?.trimStart();
-              const start = active.streamed?.trimStart() ?? "";
-              if (spoken?.startsWith(start)) {
-                this.takeDeferredSpeech(spoken.slice(start.length), "ack");
-              }
+              this.takeAcknowledgement(raw, active.streamed?.trimStart());
             }
             this.finishAssistantTurn(text, turnId);
             if (!this.closed) {
@@ -818,6 +809,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     // A delegation appended mid-speech belongs to the next turn.
     if (this.assistantTurn) {
       this.assistantTurn.id ??= id;
+      if (this.deferredSpeech && !this.assistantTurn.delegationId) {
+        this.deferredSpeech.ackId ??= id;
+      }
       return;
     }
     this.assistantTurn = { id, delegationId: this.pendingDelegationDeliveryId };
@@ -846,6 +840,26 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
+  private takeAcknowledgement(snapshot?: string, prefix = ""): string | undefined {
+    const words = this.deferredSpeech;
+    const spoken = snapshot?.trimStart();
+    if (!words?.streamed || !spoken || !spoken.startsWith(prefix)) {
+      return undefined;
+    }
+    const tail = spoken.slice(prefix.length).trim();
+    if (this.takeDeferredSpeech(tail, "ack")) {
+      // A named final can add words beyond the last streamed delta.
+      return boundRealtimeConversationText(tail);
+    }
+    // An exact repeat or a separate acknowledgement leaves all words to
+    // the readback. A corrected opening is ambiguous, never a split point.
+    const opening = (text: string) => text.match(/[\p{L}\p{M}\p{N}]+/u)?.[0]?.toLowerCase();
+    if (!tail || (!prefix && opening(tail) !== opening(words.streamed))) {
+      words.ackConfirmed = true;
+    }
+    return undefined;
+  }
+
   private takeDeferredSpeech(
     snapshot?: string,
     side: "ack" | "readback" = "readback",
@@ -853,10 +867,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     const words = this.deferredSpeech;
     const held = words?.streamed;
     const confirmed = snapshot?.trim();
-    // A named acknowledgement may own none of the held words.
-    if (words && side === "ack" && snapshot !== undefined) {
-      words.ackConfirmed = true;
-    }
     if (!words || !held?.trim() || !confirmed) {
       return undefined;
     }
@@ -880,7 +890,18 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     const cuts = words.cuts;
     let cut: number | undefined;
     if (side === "ack") {
-      cut = cuts.find((i) => held.slice(0, i).trim() === confirmed);
+      // A longer final can extend a complete phrase, but a provider
+      // delta can also end inside a word or just before punctuation.
+      cut = cuts.findLast((i) => {
+        const part = held.slice(0, i).trim();
+        return (
+          part === confirmed ||
+          (part.length > 0 &&
+            confirmed.startsWith(part) &&
+            /\s/u.test(confirmed.charAt(part.length)) &&
+            /\s/u.test(held.slice(i - 1, i + 1)))
+        );
+      });
     } else {
       const matches = (i: number) => {
         const tail = held.slice(i).trimStart();
@@ -1021,7 +1042,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         return true;
       }
       if (this.deferredSpeech?.ackId === turnId) {
-        this.takeDeferredSpeech(text, "ack");
+        this.takeAcknowledgement(text);
       }
       const { delegationItemId } = turn;
       this.ctx.callbacks.onTranscript?.({
