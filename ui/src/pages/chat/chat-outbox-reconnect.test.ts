@@ -299,15 +299,20 @@ it.each([
     const gate = createDeferred();
     const history = idleChatHistory();
     history.sessionInfo.sessionId = "original";
+    const recovering = createDeferred();
     const held = (value: unknown) => () => gate.promise.then(() => value);
+    const heldRecovery = (value: unknown) => () => {
+      recovering.resolve();
+      return gate.promise.then(() => value);
+    };
     const host = makeChatHost({
       currentSessionId: null,
       requestHandlers: {
         "sessions.subscribe": held({ sessions: [] }),
         "chat.startup": held(history),
-        "chat.history": held(history),
-        "sessions.describe": held({ session: history.sessionInfo }),
-        "chat.send": held({ runId: input!.sendRunId, status: "started", messageSeq: 1 }),
+        "chat.history": heldRecovery(history),
+        "sessions.describe": heldRecovery({ session: history.sessionInfo }),
+        "chat.send": heldRecovery({ runId: input!.sendRunId, status: "started", messageSeq: 1 }),
       },
     });
     if (capable) {
@@ -319,7 +324,7 @@ it.each([
     const startup = loadChatHistory(host, { startup: true, deferBranches: true });
     const drain = resumeStoredChatOutboxes(host);
     try {
-      await waitForFast(() => expect(host.request.mock.calls.length).toBeGreaterThanOrEqual(3));
+      await Promise.race([recovering.promise, drain]);
       expect(host.request.mock.calls.map(([method]) => method)).toEqual([
         "sessions.subscribe",
         "chat.startup",
