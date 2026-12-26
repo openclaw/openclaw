@@ -181,6 +181,22 @@ Clients also get a `health` event when health changes. Use `tick` to check that 
 - `deliveryQueues.ingressPressure`: inbound messages that are stuck and may block later ones. It shows the channel account, the counts, and the age of the oldest message. It is missing when nothing is stuck.
 - `deliveryQueues.failed`: deliveries that failed, with the time of the oldest one. `retainedCount` of these are kept only as history. OpenClaw does not retry them, and a record does not prove that the message arrived.
 
+If a queue-health read fails, `deliveryQueues.unavailable` identifies the unavailable
+read (`outbound`, `ingressFailed`, or `ingressPressure`). The endpoint remains
+available, but an empty fallback is not a successful zero count. Both
+`openclaw health` and `openclaw gateway health` report the queue warning; the
+Gateway command uses a `WARN` headline instead of green `OK`. The warning names
+the affected check and suggests `openclaw health --verbose` to retry diagnostics,
+not message delivery. Normal healthy text output is unchanged. JSON remains a
+snapshot passthrough: failed reads add the optional `deliveryQueues.unavailable`
+field and may include `deliveryQueues` where it was previously omitted. Raw
+storage errors, message IDs, and content are not returned.
+A permanent terminal receipt still does not prove delivery or acknowledge an
+incident. These diagnostics alone do not authorize deletion or blind retry, and
+do not create automatic owner follow-up or a global stop for other work.
+Reconciliation of delivery effect and necessary duplicate protection is separate;
+unknown effect blocks only the affected message from blind repetition.
+
 ## Related
 
 - [Gateway runbook](/gateway)
