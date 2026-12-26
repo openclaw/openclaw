@@ -20,6 +20,8 @@ import type { StorageTables } from "./storage-tables.js";
 import { activeNow } from "./temporal.js";
 
 const HISTORY_ROWS = 1_000;
+// A scan of a smaller store is quicker than this read.
+const MIN_STORE_ROWS = 10_000;
 const MAX_PAGES = 12;
 const MAX_CLAIMS = 12;
 const MAX_CHECKED_RECORDS = 160;
@@ -305,7 +307,17 @@ export function readRecentIndex(
     db,
     kysely.selectFrom("keyword_state_v1").select("indexed_at").where("binding", "=", binding),
   );
-  if (!state || hasUnsearchedChanges(db, key, state.indexed_at)) {
+  const isLarge = executeSqliteQueryTakeFirstSync(
+    db,
+    kysely
+      .selectFrom("history")
+      .select("sequence")
+      .where("scope", "=", key)
+      .orderBy("sequence", "desc")
+      .limit(1)
+      .offset(MIN_STORE_ROWS - 1),
+  );
+  if (!isLarge || !state || hasUnsearchedChanges(db, key, state.indexed_at)) {
     throw new ScanRequired();
   }
   const newest = executeSqliteQuerySync(

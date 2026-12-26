@@ -17,7 +17,19 @@ type Fixture = Awaited<ReturnType<typeof memoryFixture>>;
 const RECENT = "Recently saved in your Knowledge vault";
 const FULL = "Your Knowledge vault as of";
 
-const newChat = async (f: Fixture, at = Date.now()) =>
+// Only a large store takes the short read. Old saves of one deleted record make a store large.
+const addOldSaves = (f: Fixture) => {
+  const db = new DatabaseSync(path.join(path.dirname(f.root), "state.sqlite"));
+  db.exec(`INSERT OR IGNORE INTO history
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+    SELECT -i, 'private', 'deleted', 'synthetic', '2026-01-01T00:00:00.000Z', 'notes/deleted.md', 1, '', '' FROM n`);
+  db.close();
+};
+const newChat = async (f: Fixture, at = Date.now()) => {
+  addOldSaves(f);
+  return openChat(f, at);
+};
+const openChat = async (f: Fixture, at = Date.now()) =>
   (
     await f.hooks.before_prompt_build(
       { prompt: "hi", messages: [{ role: "user", timestamp: at }] },
@@ -85,6 +97,14 @@ it("lists the newest records without a scan, including saves made after the last
   ]) {
     expect(index).toContain(line);
   }
+});
+
+it("leaves a small store to the scan", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Harbour plan");
+  await search(f);
+  expect(await openChat(f)).toContain(FULL);
+  expect(await newChat(f)).toContain(RECENT);
 });
 
 it("scans a store that was saved to but never searched, also after a restart", async () => {
@@ -700,7 +720,7 @@ it("keeps later saves out of an open chat after the clock steps back", async () 
   }
   await search(f);
   const db = stateDb(f);
-  const rows = db.prepare("SELECT sequence FROM history ORDER BY sequence").all();
+  const rows = db.prepare("SELECT sequence FROM history WHERE sequence>0 ORDER BY sequence").all();
   const move = db.prepare("UPDATE history SET at=? WHERE sequence=?");
   const cutoff = Date.now();
   const stamp = async (offsets: number[]) => {
