@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { buildExecResultUpdate } from "../../packages/agent-core/src/operator-messages.js";
 import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import {
   createSubscribedSessionHarness,
@@ -369,6 +370,24 @@ describe("subscribeEmbeddedAgentSession", () => {
         "The new request still needs its own reply.",
       ]);
       expect(subscription.getSourceReplyDeliveryState()).toBe("missing");
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the answer the message tool sent when a background result joins (final: %s)",
+    async (final) => {
+      const { emit, subscription, onBlockReply, receipt } = createBlockReplyHarness("message_end");
+      emitAssistantMessageEnd(emit, "", { stopReason: "toolUse" });
+      startTool(emit, "message", "source-send", { action: "send", final, message: "All done." });
+      await Promise.resolve();
+      receipt("source-send");
+      endTool(emit, "message", "source-send", { content: [], details: {} });
+      await Promise.resolve();
+      emit({ type: "message_end", message: buildExecResultUpdate("exec:job", "Exec completed") });
+      emitAssistantMessageEnd(emit, "All done.");
+      await subscription.waitForPendingEvents();
+      expect(onBlockReply).not.toHaveBeenCalled();
+      expect(subscription.getSourceReplyDeliveryState()).toBe(final ? "delivered" : "missing");
     },
   );
 

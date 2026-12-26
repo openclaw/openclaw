@@ -13,6 +13,7 @@ import { runAgentLoop } from "./agent-loop.js";
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
   attachInternalSyncSteeringGetter,
+  getInternalBackgroundResults,
   getInternalBeforeRequest,
   getInternalToolRepeatPolicy,
   getInternalToolTurnCompletion,
@@ -473,6 +474,7 @@ export class Agent {
       toolRepeatGuard: getInternalToolRepeatPolicy(this)?.enabled,
       onToolRepeat: getInternalToolRepeatPolicy(this)?.onVerdict,
       completesToolTurn: getInternalToolTurnCompletion(this),
+      backgroundResults: getInternalBackgroundResults(this),
       toolRepeatState: this.toolRepeatState,
       resolveDeferredTool: this.resolveDeferredTool,
       afterToolCall: this.afterToolCall,

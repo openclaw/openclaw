@@ -173,6 +173,7 @@ export async function processCompletionsStream(
     applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
+    onRefusal?: () => void;
     cacheWriteTtl?: "5m" | "1h";
   } & (
     | {
@@ -546,6 +547,9 @@ export async function processCompletionsStream(
         choiceDelta.refusal,
         reasoningBatch.mirroredThinking,
       );
+      if (contentDeltas.some((delta) => delta.kind === "text" && delta.source === "refusal")) {
+        options?.onRefusal?.();
+      }
       const lastVisibleTextIndex = contentDeltas.findLastIndex((delta) => delta.kind === "text");
       if (reasoningBatch.hasThinking) {
         noteSuppressedReasoning();

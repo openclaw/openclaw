@@ -178,11 +178,12 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 
 ### Long-running work and output
 
-- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, the duration, and the last 2,000
-  characters of output. If there is more, the message includes `Full output: <path>`.
+- Start long-running work once. When a background command ends, the agent gets its exit code, duration, and last 2,000 characters of
+  output. If there is more, the message includes `Full output: <path>`.
+- In the built-in runtime, a working run reads results at its next steps if its transport confirms delivery. Otherwise, they get a new turn.
 - Output files in the Gateway host's temporary directory are limited to 64 MiB. They are deleted with the conversation, or after
   [30 days without activity](/tools#large-tool-results) in it. Files of running commands stay. Sandboxes and nodes have no output file.
-- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
+- To turn these results off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
   successful commands without output, set `tools.exec.notifyOnExitEmptySuccess=false`.
 - Hidden sub-agents and isolated cron runs must call `sessions_yield` to wait for a background command. Cron jobs with delivery `none` do not
   report the end of a command.
@@ -200,7 +201,7 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 | `tools.exec.reviewer.thinking`        | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | provider default         | Reviewer reasoning effort. Not inherited from the main agent.                                                                |
 | `tools.exec.reviewer.fastMode`        | boolean                                            | provider default         | Request Fast (priority) processing on supported OpenAI Responses and ChatGPT/OAuth routes. May cost more.                    |
 | `tools.exec.node`                     | string                                             | unset                    | Device for `host=node`, by name or ID. Use the full ID for an SSH machine. Needed when several devices qualify.              |
-| `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Give the agent a new turn when a background command ends.                                                                    |
+| `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Give the agent the result when a background command ends, in the running or a new turn.                                      |
 | `tools.exec.notifyOnExitEmptySuccess` | boolean                                            | `true`                   | Do this also for successful commands without output.                                                                         |
 | `tools.exec.approvalRunningNoticeMs`  | number                                             | `10000`                  | Emit one "running" notice when an approval-gated exec runs longer than this. `0` disables it.                                |
 | `tools.exec.strictInlineEval`         | boolean                                            | `false`                  | See [Inline eval](#inline-eval-strictinlineeval).                                                                            |
