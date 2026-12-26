@@ -177,7 +177,13 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
     ),
   );
   return (
-    <div id="channels-pairing-requests" ref={(element) => props.onPairingRoot(element)}>
+    <div
+      id="channels-pairing-requests"
+      role="region"
+      aria-label={t("channels.pairing.title")}
+      tabindex="-1"
+      ref={(element) => props.onPairingRoot(element)}
+    >
       <SettingsSection
         title={t("channels.pairing.title")}
         description={t("channels.pairing.subtitle")}
