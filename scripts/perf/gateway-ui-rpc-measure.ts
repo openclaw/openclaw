@@ -334,6 +334,7 @@ const device = {
   privateKey: pair.privateKey.export({ type: "pkcs8", format: "pem" }),
 };
 const buildId = readBuildIdFromBuildInfoForModuleUrl(pathToFileURL(entry).href) ?? "dev";
+const composerScope = { agentId: "main", sessionKey: values["history-key"] };
 const rpcCases = [
   {
     id: "worktrees.branches",
@@ -406,17 +407,12 @@ const rpcCases = [
   {
     id: "models.list.session",
     method: "models.list",
-    params: {
-      agentId: "main",
-      sessionKey: values["history-key"],
-      view: "configured",
-      preparedOnly: true,
-    },
+    params: { ...composerScope, view: "configured", preparedOnly: true },
   },
   {
     id: "chat.metadata.composer",
     method: "chat.metadata",
-    params: { agentId: "main", sessionKey: values["history-key"], mode: "composer" },
+    params: { ...composerScope, mode: "composer" },
   },
   {
     id: "models.list.configured",
@@ -1046,11 +1042,9 @@ async function measure(id: string, method: string, params: unknown, peer: Peer, 
     assert(isRecord(payload) && (payload.currentModel === null || isRecord(payload.currentModel)));
     const expected: unknown = cfg.agents?.defaults?.model;
     if (typeof expected === "string" && expectedSyntheticModels.has(expected)) {
-      assert(payload.currentModel && payload.hasChoices && isRecord(payload.recording));
-      assert.deepEqual(
-        [payload.currentModel.provider, payload.currentModel.id],
-        expected.split("/"),
-      );
+      const model = payload.currentModel;
+      assert(model && payload.hasChoices && isRecord(payload.recording));
+      assert.deepEqual([model.provider, model.id], expected.split("/"));
     }
     assert(!("models" in payload || "commands" in payload || "accountSelection" in payload));
   }

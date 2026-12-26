@@ -4,6 +4,7 @@ import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { modelKey } from "../../agents/model-ref-shared.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
@@ -182,6 +183,8 @@ export async function prepareChatComposerMetadata(
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
     const { catalog, current } = read(cfg);
+    const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
+    void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
     const target =
       current ?? resolveSessionConfiguredDefault(cfg, agentId, { allowPluginNormalization: false });
