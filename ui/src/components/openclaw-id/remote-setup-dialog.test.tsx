@@ -396,6 +396,25 @@ it("leaves the warning and focus alone when a check finds nothing new", async ()
   await vi.advanceTimersByTimeAsync(2_000);
   await shows("Remote access is ready");
 });
+it("keeps focus on Sign in to cancel when the upgrade moves to its next step", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open(upgrade("preparing"));
+  request.mockResolvedValueOnce(upgrade("confirmed"));
+  await shows("Preparing remote access");
+  const cancel = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === "Sign in to cancel",
+  )!;
+  await waitForSolid(() => expect(cancel.disabled).toBe(false));
+  const disabled = vi.fn();
+  const observer = new MutationObserver(disabled);
+  observer.observe(cancel, { attributes: true });
+  cancel.focus();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Address confirmed");
+  observer.disconnect();
+  expect(disabled).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(cancel);
+});
 it("shows a setup problem that appears while waiting", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const starting: OpenClawIdStatusResult = {

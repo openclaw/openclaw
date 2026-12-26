@@ -981,9 +981,19 @@ export function showRemoteSetupDialog(options: Options) {
         if (result ? progressKey(result.next) === lastProgress : message()) {
           return;
         }
-        if (cancelFailed && result && isPreparation(result.next)) {
+        if (
+          result &&
+          canRecover() &&
+          isPreparation(result.next) &&
+          canSetUpRemoteAccess(result.next) &&
+          !result.next.setupProblem
+        ) {
           lastProgress = progressKey(result.next);
           setStatus(result.next);
+          if (!cancelFailed) {
+            setStalled(waitLeft <= 0);
+            setMessage(result.next.upgrade?.reason ?? "");
+          }
           return;
         }
         if (step() === "progress") {
