@@ -26,10 +26,12 @@ import { updateUserGitHubConnection } from "../state/user-github-connections.tes
 import * as userProfileList from "../state/user-profile-list.js";
 import {
   ensureCanonicalUserProfileForEmail,
+  linkCanonicalUserProfileEmail,
   syncCanonicalGitHubIdentity,
 } from "../state/user-profile-writes.js";
 import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
 import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import {
   captureGitHubPublicationActionAuthority,
   admitGitHubPublicationRequester,
@@ -671,5 +673,60 @@ it("requires participant PR authorship rather than another publisher PR's contri
   expect((await inspect()).result.author.accountId).toBe(101);
   pr.user = { id: 42, login: "publisher" };
   await expect(inspect()).rejects.toThrow("not authored by a GitHub account linked to you");
+  // Private base: linked account 202 keeps read access while 101's own access lookup either goes
+  // unanswered (HTTP 429) or is answered with a denial (HTTP 404). That uncertainty belongs to
+  // 101 alone: it can hide 101's own authorship, but it can never make a different author linked.
+  await syncCanonicalGitHubIdentity({
+    identity: { accountId: 202, login: "secondary" },
+    authenticationAlias: { kind: "email", email: "publication-secondary@example.test" },
+  });
+  await linkCanonicalUserProfileEmail("publication-secondary@example.test", f.guestProfile);
+  const privateRepo = { ...repo, private: true };
+  pr.base = { ...pr.base, repo: privateRepo };
+  pr.head = { ...pr.head, repo: privateRepo };
+  let authorLookup: "unanswered" | "answered" = "unanswered";
+  overrideCommands((argv) => {
+    const endpoint = argv.at(-1);
+    if (endpoint === "user/101") {
+      return commandResult(JSON.stringify({ id: 101, login: "participant" }));
+    }
+    if (endpoint === "user/202") {
+      return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+    }
+    if (endpoint === "repos/owner/repository/collaborators/participant/permission") {
+      return {
+        ...commandResult("", 1),
+        stderr: Buffer.from(
+          authorLookup === "unanswered" ? "gh: rate limit (HTTP 429)" : "gh: Not Found (HTTP 404)",
+        ),
+      };
+    }
+    if (endpoint === "repos/owner/repository/collaborators/secondary/permission") {
+      return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+    }
+    if (endpoint === "repos/owner/repository") {
+      return commandResult(JSON.stringify(privateRepo));
+    }
+    if (endpoint === "repos/owner/repository/pulls/7") {
+      return commandResult(JSON.stringify(pr));
+    }
+    return undefined;
+  });
+  pr.user = { id: 999, login: "outsider" };
+  for (const lookup of ["unanswered", "answered"] as const) {
+    authorLookup = lookup;
+    const error = await inspect().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+    expect((error as Error).message).toContain("not authored by a GitHub account linked to you");
+  }
+  pr.user = { id: 101, login: "participant" };
+  authorLookup = "unanswered";
+  await expect(inspect()).rejects.toThrow(GitHubPublicationReadUnavailableError);
+  authorLookup = "answered";
+  const error = await inspect().catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+  expect((error as Error).message).toContain("not authored by a GitHub account linked to you");
   expect(f.externalWrites).toEqual([]);
 });

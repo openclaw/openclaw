@@ -342,7 +342,9 @@ export function createGitHubPublicationCoordinator(params: {
                 requester: policy,
                 assertCurrent,
               }).catch((error: unknown) => {
-                if (row.head_commit && error instanceof GitHubPublicationReadUnavailableError) {
+                // An unanswered lookup cannot confirm or refute eligibility, before or after the
+                // first push; keep the request retryable instead of failing it terminally.
+                if (error instanceof GitHubPublicationReadUnavailableError) {
                   throw new GitHubPublicationUnconfirmedError(error.message);
                 }
                 throw new GitHubPublicationRequesterUnavailableError();

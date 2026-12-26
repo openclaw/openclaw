@@ -23,6 +23,8 @@ import {
   ensureCanonicalEnterpriseGitHubProfile,
   linkCanonicalUserProfileEmail,
 } from "../state/user-profile-writes.js";
+import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import { createRequesterPolicyFixture } from "./github-publication-requester.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
@@ -293,6 +295,40 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     async (raw) => {
       const f = await fixture();
       f.pr.user = { id: 42, login: "publisher" };
+      // The contributor lookup must ANSWER "not a contributor" (a real negative) for the terminal
+      // recovery copy to be legitimate. An errored lookup is no longer allowed to collapse into it;
+      // that case is covered separately by "contributor read unavailable".
+      overrideCommands((argv) => {
+        if (!argv.includes("graphql")) {
+          return undefined;
+        }
+        return commandResult(
+          JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  headRefOid: HEAD,
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
+                          id: "commit-node",
+                          authors: {
+                            nodes: [{ user: { databaseId: 999 } }],
+                            pageInfo: { hasNextPage: false, endCursor: null },
+                          },
+                          committer: null,
+                        },
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          }),
+        );
+      });
       const before = session();
       await expect(f.invoke({}, raw)).rejects.toThrow(
         "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
@@ -313,34 +349,92 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     "other publisher",
     "changed head",
     "API error",
+    "unavailable read",
+    "contributor read unavailable",
+    "contributor denied 403",
+    "contributor denied 404",
+    "later author denied 403",
     "private base denied",
     "private head denied",
+    "private fork denied after unrelated 429",
+    "private fork denied with unanswered earlier credit",
   ])("checks publisher PR contribution by account identity (%s)", async (kind) => {
     const f = await fixture();
     f.pr.user = { id: kind === "other publisher" ? 99 : 42, login: "publisher" };
     f.baseRepo.private = kind.startsWith("private");
     f.fork.private = kind.startsWith("private");
+    const forkDenied = kind.startsWith("private fork denied");
+    if (forkDenied) {
+      await syncCanonicalGitHubIdentity({
+        identity: { accountId: 202, login: "secondary" },
+        authenticationAlias: { kind: "email", email: "secondary@example.test" },
+      });
+      await linkCanonicalUserProfileEmail("secondary@example.test", f.guestProfile);
+    }
     const linked = { user: { databaseId: 101 } };
+    const secondary = { user: { databaseId: 202 } };
     const other = { user: { databaseId: 999 } };
     const lastPage = { hasNextPage: false, endCursor: null };
+    // "unavailable read" leaves the permission endpoint unanswered; "contributor read unavailable"
+    // keeps permission answers real but leaves only the contributor lookup unanswered; "API error"
+    // answers the contributor lookup with a GraphQL error body. None of these may collapse into the
+    // definitive "not a contributor" refusal, so all three reach the retryable unverified message.
+    // "contributor denied 403/404" and "later author denied 403" are answered HTTP rejections and
+    // must stay terminal, falling through to the "no linked account was verified" refusal.
+    // For the fork-denied kinds the 429 hits account 101's base permission lookup while the
+    // selected contributor 202 is fully answered, so the private-fork refusal must stay terminal
+    // unless an unanswered credit scanned before the match could still change the selection.
+    const permissionUnavailable = kind === "unavailable read" || forkDenied;
+    const expectsUnverified = [
+      "unavailable read",
+      "contributor read unavailable",
+      "API error",
+      "private fork denied with unanswered earlier credit",
+    ].includes(kind);
     let queries = 0;
     overrideCommands((argv, input) => {
       const endpoint = argv.at(-1)!;
       if (endpoint === "user/101") {
         return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
       }
+      if (endpoint === "user/202") {
+        return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+      }
+      if (endpoint.endsWith("/collaborators/secondary/permission")) {
+        const denied = endpoint.startsWith("repos/contributor/");
+        return commandResult(
+          JSON.stringify({ permission: denied ? "none" : "read", user: { id: 202 } }),
+        );
+      }
       if (endpoint.endsWith("/collaborators/contributor/permission")) {
         const denied =
           kind === "private base denied" ||
           (kind === "private head denied" && endpoint.startsWith("repos/contributor/"));
-        return commandResult(
-          JSON.stringify({ permission: denied ? "none" : "read", user: { id: 101 } }),
-        );
+        const body = JSON.stringify({ permission: denied ? "none" : "read", user: { id: 101 } });
+        return permissionUnavailable ? commandResult("", 1) : commandResult(body);
       }
       if (!argv.includes("graphql")) {
         return undefined;
       }
       queries++;
+      if (kind === "contributor read unavailable") {
+        return commandResult("", 1);
+      }
+      // A non-rate-limit HTTP 403/404 is an answered denial from the reader, not a lookup gap:
+      // it must keep the terminal "not a contributor" refusal, including on the author page query.
+      if (kind === "contributor denied 403" || kind === "contributor denied 404") {
+        return {
+          ...commandResult("", 1),
+          stderr: Buffer.from(
+            kind === "contributor denied 403"
+              ? "gh: Forbidden (HTTP 403)"
+              : "gh: Not Found (HTTP 404)",
+          ),
+        };
+      }
+      if (kind === "later author denied 403" && queries === 2) {
+        return { ...commandResult("", 1), stderr: Buffer.from("gh: Forbidden (HTTP 403)") };
+      }
       if (kind === "later author" && queries === 2) {
         expect(JSON.parse(String(input)).variables).toEqual({
           id: "commit-node",
@@ -350,7 +444,11 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
           JSON.stringify({ data: { node: { authors: { nodes: [linked], pageInfo: lastPage } } } }),
         );
       }
-      const delayed = (kind === "later commit" || kind === "later author") && queries === 1;
+      const delayed =
+        (kind === "later commit" ||
+          kind === "later author" ||
+          kind === "later author denied 403") &&
+        queries === 1;
       if (kind === "later commit" && queries === 2) {
         expect(JSON.parse(String(input)).variables.after).toBe("next-commit");
       }
@@ -368,17 +466,27 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
                         id: "commit-node",
                         authors: {
                           nodes:
-                            delayed || kind === "committer" || kind === "unlinked"
+                            (kind === "later author denied 403" ? true : delayed) ||
+                            ["committer", "unlinked", "unavailable read"].includes(kind)
                               ? [other, { user: null }, { user: { databaseId: null } }]
                               : kind === "author"
                                 ? [linked]
-                                : [other, linked],
+                                : kind === "private fork denied with unanswered earlier credit"
+                                  ? [secondary]
+                                  : [other, linked],
                           pageInfo:
-                            kind === "later author" && delayed
+                            (kind === "later author" || kind === "later author denied 403") &&
+                            delayed
                               ? { hasNextPage: true, endCursor: "next-author" }
                               : lastPage,
                         },
-                        committer: kind === "committer" ? linked : other,
+                        committer:
+                          kind === "private fork denied after unrelated 429"
+                            ? secondary
+                            : kind === "committer" ||
+                                kind === "private fork denied with unanswered earlier credit"
+                              ? linked
+                              : other,
                       },
                     },
                   ],
@@ -397,10 +505,43 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       ["author", "coauthor", "committer", "later commit", "later author", "private"].includes(kind)
     ) {
       expect(await f.invoke()).toMatchObject({ author: { accountId: 42 } });
-    } else if (kind === "private base denied" || kind === "private head denied") {
-      await expect(f.invoke()).rejects.toThrow("current repository access");
+    } else if (expectsUnverified) {
+      // The retryable refusal must carry the unanswered-lookup guidance, never the terminal
+      // "check its URL and account" copy that an answered permission denial produces.
+      await expect(f.invoke()).rejects.toThrow("GitHub did not answer the lookups");
+    } else if (kind.startsWith("private")) {
+      // The private denial is terminal: it must carry the answered-access copy, not the
+      // retryable guidance, so a regression that widens earlier uncertainty fails here.
+      const thrown = await f.invoke().catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toContain("current repository access");
+      expect((thrown as Error).message).not.toContain("GitHub did not answer the lookups");
     } else {
       await expect(f.invoke()).rejects.toThrow("no linked account was verified");
+    }
+    if (forkDenied) {
+      expect(queries).toBe(1);
+      // The tool/RPC path flattens every failure to a message, so call the inspection owner
+      // directly to pin the error type: only the earlier unanswered credit may stay retryable.
+      const entry = session();
+      const direct = await inspectOwnGitHubPullRequest({
+        pullRequestUrl: f.pr.html_url,
+        session: {
+          agentId: "main",
+          sessionKey: SESSION_KEY,
+          sessionId: entry?.sessionId ?? SESSION_ID,
+        },
+        requester: f.guest,
+        assertCurrent: f.guest.assertCurrent,
+      }).catch((error: unknown) => error);
+      if (kind === "private fork denied with unanswered earlier credit") {
+        expect(direct).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+        expect((direct as Error).message).toContain("GitHub did not answer the lookups");
+      } else {
+        expect(direct).toBeInstanceOf(Error);
+        expect(direct).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+        expect((direct as Error).message).toContain("current repository access");
+      }
     }
     if (kind === "private base denied") {
       expect(f.endpoints()).not.toContain("repos/example/repository/pulls/7");
@@ -409,7 +550,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     if (kind === "other publisher") {
       expect(queries).toBe(0);
     }
-    if (kind === "later commit" || kind === "later author") {
+    if (kind === "later commit" || kind === "later author" || kind === "later author denied 403") {
       expect(queries).toBe(2);
     }
     expect(f.externalWrites).toEqual([]);
