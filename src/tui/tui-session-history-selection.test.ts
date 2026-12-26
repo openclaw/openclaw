@@ -136,7 +136,7 @@ it("does not adopt Home after another session is selected during the legacy look
   } finally {
     held.resolve({ messages: [], sessionId: "late-home" });
   }
-  await expect(pending).resolves.toEqual({ loaded: false });
+  await expect(pending).resolves.toEqual({ loaded: false, superseded: true });
   expect(state).toMatchObject({
     currentSessionKey: "agent:research:notes",
     currentSessionId: "new-choice",
@@ -251,7 +251,7 @@ it.each([
     await commands.handleCommand(command);
     expect(commands.client[backend]).not.toHaveBeenCalled();
     expect(commands.addSystem).toHaveBeenCalledWith(
-      "session history not ready — wait or retry /session",
+      `session history not ready — wait, or retry with /session ${key}`,
     );
   }
 });

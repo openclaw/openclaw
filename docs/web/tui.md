@@ -62,7 +62,7 @@ Each session belongs to an agent. `/session main` opens the current agent's `mai
 - With `per-sender` scope (default), each agent has many sessions. With `global` scope, there is one `global` session, and the picker may be empty.
 - Without `--session`, the TUI resumes your last session. If that session is gone, it opens Home. An initial `--message` is then not sent, and the TUI tells you.
 - Unsent drafts stay with their chat while the TUI is open.
-- If history fails to load, run `/session <key>` again or choose another session.
+- If history fails to load with a retryable Gateway error, the TUI keeps retrying automatically with backoff. Otherwise, run `/session <key>` again or choose another session.
 
 ## Sending and delivery
 

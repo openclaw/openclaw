@@ -54,7 +54,7 @@ export type TuiHistoryRunOutcome =
 
 export type TuiHistoryLoadResult =
   | { loaded: true; runOutcome: TuiHistoryRunOutcome; activeRunIds?: string[] }
-  | { loaded: false };
+  | { loaded: false; retrying?: boolean; superseded?: boolean };
 
 export type ChatEvent = {
   runId: string;

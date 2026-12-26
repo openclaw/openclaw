@@ -1485,6 +1485,17 @@ async function runConfiguredTui(
       void history?.then(busyQueue.schedule);
       return sendInitialMessage({ history });
     },
+    onHistoryLoaded: () => {
+      if (state.connectionStatus.startsWith("session history unavailable")) {
+        setConnectionStatus(readyStatus, 4000);
+      }
+    },
+    onHistoryRetrying: () => {
+      setConnectionStatus("session history unavailable — retrying");
+    },
+    onHistoryRetryFailed: () => {
+      setConnectionStatus("session history unavailable");
+    },
   });
   const {
     refreshAgents,
@@ -1493,6 +1504,7 @@ async function runConfiguredTui(
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory: loadHistorySnapshot,
+    cancelHistoryRetry,
     setSession,
     abortActive,
   } = sessionActions;
@@ -1501,6 +1513,7 @@ async function runConfiguredTui(
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
       preserveBtw: reason !== "reset" && (screenReader || reason !== undefined),
+      retry: () => loadHistory(reason),
     });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
@@ -2525,10 +2538,23 @@ async function runConfiguredTui(
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
-      setConnectionStatus(
-        isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
-        4000,
-      );
+      if (historyResult && !historyResult.loaded && !state.historyLoaded) {
+        if (
+          !historyResult.superseded ||
+          !state.connectionStatus.startsWith("session history unavailable")
+        ) {
+          setConnectionStatus(
+            historyResult.retrying
+              ? "session history unavailable — retrying"
+              : "session history unavailable",
+          );
+        }
+      } else {
+        setConnectionStatus(
+          isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
+          4000,
+        );
+      }
       tui.requestRender();
       busyQueue.schedule();
       scheduleDynamicSlashCommandsRefresh();
@@ -2599,6 +2625,7 @@ async function runConfiguredTui(
       chatLog.retireAssistantDisplay(runId, text);
     }
     state.historyLoaded = false;
+    cancelHistoryRetry();
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
     dynamicSlashCommandsInFlightKey = null;
