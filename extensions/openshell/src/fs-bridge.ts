@@ -575,11 +575,11 @@ function isOptionalReadAbsentError(error: unknown): boolean {
 }
 
 function hasNativeFsPath(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    typeof (error as { path?: unknown }).path === "string" &&
-    (error as { path: string }).path.length > 0
-  );
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const pathValue = (error as unknown as { path?: unknown }).path;
+  return typeof pathValue === "string" && pathValue.length > 0;
 }
 
 function mirrorDepthOffsetForMount(mountRemote: string, ownerRoot: string): number {
