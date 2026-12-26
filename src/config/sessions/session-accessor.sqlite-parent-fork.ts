@@ -104,6 +104,68 @@ export function readParentForkUsage(event: { id?: unknown; message?: unknown; us
     : promptTokens + (normalizePositiveTokenCount(usage?.output) ?? 0);
 }
 
+export function readCurrentForkCompactionTokens(
+  parentEntry: SessionEntry,
+  event: unknown,
+  readEvent?: (event: TranscriptEvent) => TranscriptEvent,
+): number | undefined {
+  if (
+    (parentEntry.compactionCount ?? 0) < 1 ||
+    !isIndexedSessionEntry(event) ||
+    event.type !== "message" ||
+    event.message.role !== "custom" ||
+    event.message.customType !== "openclaw.context-compaction" ||
+    event.message.excludeFromContext !== true
+  ) {
+    return undefined;
+  }
+  const current = resolveFreshSessionTotalTokens(parentEntry);
+  const entry = readEvent ? readEvent(event) : event;
+  if (!current || !Number.isSafeInteger(current) || !isRecord(entry) || !isRecord(entry.message)) {
+    return undefined;
+  }
+  const message = entry.message;
+  const details = message.details;
+  const usage = isRecord(message.usage) ? message.usage.contextUsage : undefined;
+  return isRecord(details) &&
+    details.kind === "context_compaction" &&
+    details.backend === "codex-app-server" &&
+    typeof details.threadId === "string" &&
+    typeof details.turnId === "string" &&
+    typeof details.itemId === "string" &&
+    event.id ===
+      `codex-context-compaction:${details.threadId}:${details.turnId}:${details.itemId}` &&
+    event.id === message.idempotencyKey &&
+    isRecord(usage) &&
+    usage.state === "available" &&
+    usage.promptTokens === current &&
+    usage.totalTokens === current
+    ? current
+    : undefined;
+}
+
+export function planParentForkFromSource(
+  parentEntry: SessionEntry,
+  source: ParentForkSourceTranscript | null,
+  options: {
+    forkFrom?: "last-completed";
+    maxTokens?: number;
+    readEvent?: (event: TranscriptEvent) => TranscriptEvent;
+  } = {},
+) {
+  const compacted = options.forkFrom
+    ? undefined
+    : readCurrentForkCompactionTokens(parentEntry, source?.branchEntries.at(-1), options.readEvent);
+  return planParentForkDecision(
+    parentEntry,
+    compacted ?? estimateParentForkPromptTokens(source, options.readEvent),
+    {
+      maxTokens: options.maxTokens,
+      preferTranscriptEstimate: options.forkFrom === "last-completed",
+    },
+  );
+}
+
 export function estimateParentForkPromptTokens(
   source: Pick<ParentForkSourceTranscript, "branchEntries"> | null,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
@@ -552,13 +614,10 @@ export function resolveParentForkLimitDecision(
   if (!params.enforceTokenLimit) {
     return undefined;
   }
-  const decision = planParentForkDecision(
-    params.parentEntry,
-    estimateParentForkPromptTokens(source, readEvent),
-    {
-      maxTokens: params.maxTokens,
-      preferTranscriptEstimate: params.forkFrom === "last-completed",
-    },
-  );
+  const decision = planParentForkFromSource(params.parentEntry, source, {
+    maxTokens: params.maxTokens,
+    forkFrom: params.forkFrom,
+    readEvent,
+  });
   return decision.status === "skip" ? decision : undefined;
 }

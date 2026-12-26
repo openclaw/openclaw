@@ -20,11 +20,12 @@ import {
   hydrateSqliteParentForkEvent,
   planSqliteParentForkSource,
 } from "./session-accessor.sqlite-parent-plan.js";
+import { resolveSessionParentForkDecision } from "./session-accessor.sqlite-parent-session.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
 import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
 import { readParentForkSource } from "./session-parent-fork.worker.js";
-import type { SessionEntry } from "./types.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
 
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-parent-fork-tail-");
 const timestamp = "2026-09-15T00:00:00Z";
@@ -82,6 +83,87 @@ function chain() {
   };
   return { rows, add, say, tool, moveTo: (id: string) => (parentId = id) };
 }
+
+it("sizes an idle fork from a confirmed native compaction, not the previous reply", async () => {
+  const storePath = path.join(dirs.make(), "native.sqlite");
+  const history = chain();
+  history.say("user", 20);
+  history.say("assistant", 20, {
+    stopReason: "stop",
+    usage: { contextUsage: { state: "available", totalTokens: 205_916 } },
+  });
+  const id = "codex-context-compaction:thread:turn:item";
+  const notice = {
+    role: "custom",
+    customType: "openclaw.context-compaction",
+    content: "Context compacted",
+    display: true,
+    excludeFromContext: true,
+    idempotencyKey: id,
+    details: {
+      kind: "context_compaction",
+      backend: "codex-app-server",
+      threadId: "thread",
+      turnId: "turn",
+      itemId: "item",
+    },
+    usage: { contextUsage: { state: "available", promptTokens: 70_267, totalTokens: 70_267 } },
+  };
+  for (const [sessionId, message, totalTokens, fresh, expected] of [
+    ["confirmed", notice, 70_267, true, 70_267],
+    ["stale", notice, 70_267, false, 205_916],
+    ["mismatch", notice, 60_000, true, 205_916],
+    ["unrelated", { ...notice, customType: "other" }, 70_267, true, 205_916],
+    ["unconfirmed", { ...notice, idempotencyKey: "other" }, 70_267, true, 205_916],
+    [
+      "wrong-item",
+      { ...notice, details: { ...notice.details, itemId: "other" } },
+      70_267,
+      true,
+      205_916,
+    ],
+    ["missing", { ...notice, usage: undefined }, 70_267, true, 205_916],
+    [
+      "unavailable",
+      { ...notice, usage: { contextUsage: { state: "unavailable" } } },
+      70_267,
+      true,
+      205_916,
+    ],
+  ] as const) {
+    const parentEntry: SessionEntry = {
+      sessionId,
+      updatedAt: 1,
+      compactionCount: 1,
+      totalTokens,
+      totalTokensFresh: fresh,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    };
+    const database = await seed(
+      sessionId,
+      [
+        ...history.rows,
+        { type: "message", id, parentId: history.rows.at(-1)?.id, timestamp, message },
+      ],
+      storePath,
+    );
+    const decision = { status: expected > 100_000 ? "skip" : "fork", parentTokens: expected };
+    expect.soft(decide(database, parentEntry), sessionId).toMatchObject(decision);
+    expect
+      .soft(await resolveSessionParentForkDecision({ storePath, parentEntry }), sessionId)
+      .toMatchObject(decision);
+    if (sessionId === "confirmed") {
+      expect.soft(decide(database, parentEntry, { maxTokens: 70_266 })).toMatchObject({
+        status: "skip",
+        parentTokens: 70_267,
+      });
+      expect.soft(decide(database, parentEntry, { forkFrom: "last-completed" })).toMatchObject({
+        status: "skip",
+        parentTokens: 205_916,
+      });
+    }
+  }
+});
 
 it("reads the same few rows however long the parent is", async () => {
   const storePath = path.join(dirs.make(), "long.sqlite");

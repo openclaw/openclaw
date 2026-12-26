@@ -9,6 +9,7 @@ import type { SessionParentForkDecision } from "./session-accessor.sqlite-contra
 import {
   estimateParentForkPromptTokens,
   planParentForkDecision,
+  readCurrentForkCompactionTokens,
   readParentForkUsage,
 } from "./session-accessor.sqlite-parent-fork.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
@@ -86,6 +87,12 @@ export function decideSqliteParentForkFromTail(
     const usage = readParentForkUsage(event);
     if (usage === null || chars > MAX_TAIL_CHARS) {
       return undefined;
+    }
+    if (!forkFrom && tail.length === 0) {
+      const compacted = readCurrentForkCompactionTokens(parentEntry, event);
+      if (compacted !== undefined) {
+        return planParentForkDecision(parentEntry, compacted, { maxTokens });
+      }
     }
     tail.unshift(event);
     expectedId = event.parentId;
