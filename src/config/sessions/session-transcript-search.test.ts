@@ -749,6 +749,7 @@ describe("searchSessionTranscripts", () => {
     const options = { agentId: "main", env: env() };
     await appendUserMessage("old", "agent:main:old", "anchor");
     await appendUserMessage("new", "agent:main:new", "anchor");
+    await appendUserMessage("one", "agent:main:one", "anchor");
     runOpenClawAgentWriteTransaction(({ db }) => {
       const insert = (sessionId: string, text: string, count: number) =>
         createSessionTranscriptFtsInserter(
@@ -763,7 +764,8 @@ describe("searchSessionTranscripts", () => {
           })),
         );
       insert("old", "needle", 2);
-      insert("new", "needle and more words", SESSION_SEARCH_RANK_WINDOW);
+      insert("new", "needle and more words", SESSION_SEARCH_RANK_WINDOW - 1);
+      insert("one", "needle and more words", 1);
     }, options);
     const find = (allowed: string[]) =>
       searchSessionTranscriptsFiltered(
@@ -784,6 +786,10 @@ describe("searchSessionTranscripts", () => {
 
     expect(await find(["agent:main:old", "agent:main:new"])).toMatchObject({
       hits: [{ sessionId: "new" }],
+      truncated: true,
+    });
+    expect(await find(["agent:main:old", "agent:main:one"])).toMatchObject({
+      hits: [{ sessionId: "one" }],
       truncated: true,
     });
     expect(await find(["agent:main:old"])).toMatchObject({

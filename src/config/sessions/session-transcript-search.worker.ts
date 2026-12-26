@@ -611,6 +611,10 @@ function* readSessionTranscriptSearch(
             break;
           }
           if (source === newest) {
+            if (hits.length === limit) {
+              scanTruncated = true;
+              break;
+            }
             hits = [];
             batchSize = limit + 1;
           }
