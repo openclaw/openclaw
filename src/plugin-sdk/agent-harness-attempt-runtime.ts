@@ -14,6 +14,7 @@ import { renderUserFacingText } from "../agents/embedded-agent-helpers/user-faci
 import { log as embeddedAgentLog } from "../agents/embedded-agent-runner/logger.js";
 import { resolveEmbeddedSessionContextLimits } from "../agents/embedded-agent-runner/run/session-context-limits.js";
 import type { EmbeddedRunAttemptParams } from "../agents/embedded-agent-runner/run/types.js";
+import type { EmbeddedAgentQueueMessageOptions } from "../agents/embedded-agent-runner/runs.js";
 import { classifyFailoverReason } from "../agents/failover/classify.js";
 import {
   AgentHarnessModelRequestPolicyError,
@@ -23,10 +24,12 @@ import type { AgentHarnessAttemptParamsV2 } from "../agents/harness/types.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import type { NormalizedUsage } from "../agents/usage.js";
 import type { SessionModelContextLimits } from "../config/sessions/session-accessor.sqlite-model-context.js";
+import { matchesSessionSteeringTarget } from "../config/sessions/session-active-steer.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { AssistantMessage, ToolResultMessage, Usage } from "../llm/types.js";
+import { hasPromptImageInput } from "../media/prompt-image-input.js";
 
 export { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
 export {
@@ -35,6 +38,111 @@ export {
 } from "../agents/model-catalog-access-programs.js";
 
 export { AgentHarnessRuntimeUpdateRequiredError };
+
+type SteerImageSession = { agentId: string; sessionKey: string; sessionId: string };
+
+type SteerImageFileParams = {
+  session?: SteerImageSession;
+  delivery: "steer-files";
+  options: EmbeddedAgentQueueMessageOptions;
+  signal?: AbortSignal;
+};
+
+type PromptImageLoader =
+  typeof import("./agent-harness-runtime.js").detectAndLoadAgentHarnessPromptImages;
+type HarnessPromptImageParams = Parameters<PromptImageLoader>[0] & {
+  session?: SteerImageSession;
+  delivery?: "steer";
+  signal?: AbortSignal;
+};
+
+type SteerImageFiles = Array<{ reference: string; physicalPath: string }> | undefined;
+type HarnessPromptImageResult = Awaited<ReturnType<PromptImageLoader>>;
+
+export function loadAgentHarnessSteerImages(
+  params: SteerImageFileParams & { session?: undefined },
+): Promise<SteerImageFiles>;
+export function loadAgentHarnessSteerImages(
+  params: SteerImageFileParams,
+): Promise<SteerImageFiles | null>;
+export function loadAgentHarnessSteerImages(
+  params: HarnessPromptImageParams & { session?: undefined },
+): Promise<HarnessPromptImageResult>;
+export function loadAgentHarnessSteerImages(
+  params: HarnessPromptImageParams,
+): Promise<HarnessPromptImageResult | null>;
+export async function loadAgentHarnessSteerImages(
+  params: SteerImageFileParams | HarnessPromptImageParams,
+) {
+  const { session } = params;
+  if (session) {
+    const source =
+      params.delivery === "steer-files"
+        ? params.options
+        : { ...params, images: params.existingImages };
+    const admission = source.userTurnTranscriptRecorder?.getAdmissionReceipt();
+    if (
+      admission &&
+      (!matchesSessionSteeringTarget(admission, session.sessionId) ||
+        admission.sessionKey !== session.sessionKey ||
+        admission.agentId !== session.agentId)
+    ) {
+      throw new Error("ACP image input belongs to a different session");
+    }
+    if (!hasPromptImageInput(source)) {
+      return null;
+    }
+  }
+  if (params.delivery === "steer-files") {
+    const { resolveInboundPromptImageFiles } =
+      await import("../agents/embedded-agent-runner/run/images.js");
+    const { images, imageOrder, media, userTurnTranscriptRecorder } = params.options;
+    return resolveInboundPromptImageFiles(
+      { delivery: "steer", existingImages: images, imageOrder, media, userTurnTranscriptRecorder },
+      params.signal,
+    );
+  }
+  const [
+    { resolveImageSanitizationLimits },
+    { detectAndLoadPromptImages },
+    { MAX_IMAGE_BYTES },
+    { sessionMediaLocalRoots },
+  ] = await Promise.all([
+    import("../agents/image-sanitization.js"),
+    import("../agents/embedded-agent-runner/run/images.js"),
+    import("@openclaw/media-core/constants"),
+    import("../media/session-media-local-roots.js"),
+  ]);
+
+  return detectAndLoadPromptImages(
+    {
+      prompt: params.prompt,
+      delivery: params.delivery,
+      workspaceDir: params.workspaceDir,
+      agentWorkspaceDir: params.agentWorkspaceDir,
+      model: params.model,
+      existingImages: params.existingImages,
+      imageOrder: params.imageOrder,
+      media: params.media,
+      userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+      maxBytes: MAX_IMAGE_BYTES,
+      maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
+      workspaceOnly: params.workspaceOnly,
+      localRoots:
+        params.localRoots ??
+        (params.agentId && !params.workspaceOnly
+          ? sessionMediaLocalRoots({
+              cfg: params.config,
+              agentId: params.agentId,
+              sessionWorkspaceDir: params.workspaceDir,
+              sessionOnly: true,
+            })
+          : undefined),
+      sandbox: params.sandbox,
+    },
+    params.signal,
+  );
+}
 
 export function createAgentHarnessAttemptCancellation(params: {
   upstreamSignal?: AbortSignal;

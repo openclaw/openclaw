@@ -68,8 +68,12 @@ See [Command queue](/concepts/queue) and [Steering queue](/concepts/queue-steeri
 In a chat whose model is an ACP agent (for example `acp-antigravity/...`),
 messages join the running turn when the agent supports steering. Antigravity
 1.5.0 and later and agents that advertise ACP steering support it. With other
-agents, the message runs as a follow-up turn. Images always run as a follow-up
-turn.
+agents, the message runs as a follow-up turn.
+
+You can send an image with or without a caption. Steerable agents that accept
+image prompts receive the images inline. Other steerable agents receive file
+references and local paths. If the turn fails to start or an attachment cannot
+be prepared, the message and its images stay together for the next turn.
 
 Use `/acp steer` when the target is an ACP harness session:
 

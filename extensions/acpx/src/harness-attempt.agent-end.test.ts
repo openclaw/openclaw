@@ -15,11 +15,13 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
+import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import {
   createMockPluginRegistry,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
+import { createNoisyPngBuffer, createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
@@ -177,7 +179,12 @@ function makeRecorder() {
   return {
     hasPersisted: () => persisted,
     isBlocked: () => false,
-    getAdmissionReceipt: () => ({ entryId: "user-entry-1" }),
+    getAdmissionReceipt: () => ({
+      entryId: "user-entry-1",
+      agentId: "agent-1",
+      sessionId: "session-1",
+      sessionKey: "agent:agent-1:session-1",
+    }),
     resolveMessage: async () => undefined,
     persistApproved: vi.fn(async () => {
       persisted = true;
@@ -219,7 +226,7 @@ function makeRuntime() {
   return Object.assign(
     {
       advertisesHttpMcp: vi.fn(async () => false),
-      advertisesAntigravity: vi.fn(async () => false),
+      getAgentCapabilities: vi.fn(async () => ({})),
       advertisesSystemPromptAppend: vi.fn(async () => false),
       getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
       getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
@@ -2205,7 +2212,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       },
     );
     const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     const onPartialReply = vi.fn();
     const onCommentaryText = vi.fn();
     const result = await runAttempt(
@@ -3017,7 +3024,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     },
   );
 
-  async function startSteeringDuringStartup(input = makeInput()) {
+  async function startSteeringDuringStartup(input = makeInput(), nativeImages = false) {
     let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
     await captureActiveRun((registered) => {
       handle = registered;
@@ -3025,6 +3032,9 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     const capabilities = Promise.withResolvers<{ controls: []; steer: boolean }>();
     const runtime = Object.assign(makeRuntime(), {
       getCapabilities: vi.fn(() => capabilities.promise),
+      getAgentCapabilities: vi.fn(async () =>
+        nativeImages ? { promptCapabilities: { image: true } } : undefined,
+      ),
       steerTurn: vi.fn(async (request: { text: string; assertActive?: () => void }) => {
         request.assertActive?.();
       }),
@@ -3055,11 +3065,454 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
         );
       return { outcome, steered, onQueueAccepted, onQueueSettled };
     };
-    return { injection, runtime, capabilities, result, send };
+    return { handle, injection, runtime, capabilities, result, send };
   }
 
+  it("rejects a mixed steer when an inline save left a partial transcript layout", async () => {
+    const upload = await saveMediaBuffer(
+      createSolidPngBuffer(2, 2, { r: 1, g: 2, b: 3 }),
+      "image/png",
+    );
+    const media = [{ url: `media://inbound/${upload.id}`, kind: "image" }];
+    const message = {
+      role: "user",
+      content: "inspect",
+      timestamp: 1,
+      __openclaw: { media, mediaImageLayout: { slots: [{ kind: "offloaded", factIndex: 0 }] } },
+    };
+    const recorder = Object.assign(makeRecorder(), {
+      message,
+      resolveMessage: async () => message,
+    });
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup(
+      makeInput(),
+      true,
+    );
+    const sent = send("inspect", {
+      userTurnTranscriptRecorder: recorder,
+      images: [
+        {
+          type: "image",
+          mimeType: "image/png",
+          data: createSolidPngBuffer(2, 2, { r: 4, g: 5, b: 6 }).toString("base64"),
+        },
+      ],
+      imageOrder: ["inline", "offloaded"],
+      media,
+    });
+    streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+      params.onPromptStarted();
+      await sent.outcome;
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    capabilities.resolve({ controls: [], steer: true });
+    expect((await result).terminal.kind).toBe("ok");
+    expect(await sent.outcome).toMatch(/^rejected:/);
+    expect(runtime.steerTurn).not.toHaveBeenCalled();
+    expect(recorder.persistApproved).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "missing fact",
+    "remote only",
+    "dropped inline",
+    "partial file layout",
+    "empty recording",
+  ])("keeps an incomplete steer available for fallback: %s", async (mode) => {
+    const bytes = createSolidPngBuffer(2, 2, { r: 3, g: 2, b: 1 });
+    const upload = await saveMediaBuffer(bytes, "image/png");
+    const media = [{ kind: "image", url: "media://inbound/" + upload.id }];
+    if (mode === "remote only") {
+      media.push({ kind: "image", url: "https://example.test/remote.png" });
+    }
+    const message = {
+      role: "user",
+      content: "inspect",
+      timestamp: 1,
+      __openclaw: {
+        media: mode === "empty recording" ? [] : media,
+        ...(mode === "partial file layout"
+          ? { mediaImageLayout: { slots: [{ kind: "offloaded", factIndex: 0 }] } }
+          : {}),
+      },
+    };
+    const recorder = Object.assign(makeRecorder(), {
+      message,
+      resolveMessage: async () => message,
+    });
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup(
+      makeInput(),
+      mode !== "partial file layout",
+    );
+    const inline = mode === "empty recording" || mode === "dropped inline";
+    const sent = send("inspect", {
+      userTurnTranscriptRecorder: recorder,
+      media,
+      imageOrder: [inline ? "inline" : "offloaded", "offloaded"],
+      images: inline
+        ? [
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: (mode === "dropped inline" ? Buffer.from("not a png") : bytes).toString(
+                "base64",
+              ),
+            },
+          ]
+        : [],
+    });
+    streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+      params.onPromptStarted();
+      await sent.outcome;
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    capabilities.resolve({ controls: [], steer: true });
+    expect((await result).terminal.kind).toBe("ok");
+    expect(await sent.outcome).toMatch(/^rejected:/);
+    expect(runtime.steerTurn).not.toHaveBeenCalled();
+    expect(sent.onQueueAccepted).not.toHaveBeenCalled();
+    expect(sent.onQueueSettled).toHaveBeenCalledOnce();
+    expect(recorder.persistApproved).not.toHaveBeenCalled();
+    expect(recorder.markSentToProvider).not.toHaveBeenCalled();
+  });
+
+  it("resizes a native steer without persisting a derivative", async () => {
+    const source = createNoisyPngBuffer(1440, 600);
+    expect(source.length).toBeGreaterThan(2_000_000);
+    const upload = await saveMediaBuffer(source, "image/png");
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup(
+      makeInput(),
+      true,
+    );
+    const sent = send("inspect", {
+      media: [{ url: `media://inbound/${upload.id}`, kind: "image" }],
+      imageOrder: ["offloaded"],
+    });
+    streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+      params.onPromptStarted();
+      await sent.outcome;
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    capabilities.resolve({ controls: [], steer: true });
+    expect((await result).terminal.kind).toBe("ok");
+    expect(await sent.outcome).toBe("accepted");
+    expect(runtime.steerTurn.mock.calls[0]?.[0]).toMatchObject({
+      attachments: [{ mediaType: "image/jpeg" }],
+    });
+    const derivatives = path.resolve(upload.path, "../..", "image-derivatives/inbound", upload.id);
+    await expect(fs.readdir(derivatives)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("steers a preloaded channel image with one inline slot and an inbound fact", async () => {
+    const bytes = createSolidPngBuffer(2, 2, { r: 7, g: 8, b: 9 });
+    const upload = await saveMediaBuffer(bytes, "image/png");
+    const reference = `media://inbound/${upload.id}`;
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup();
+    const sent = send("inspect", {
+      images: [{ type: "image", mimeType: "image/png", data: bytes.toString("base64") }],
+      media: [{ url: reference, kind: "image" }],
+      imageOrder: ["inline"],
+    });
+    streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+      params.onPromptStarted();
+      await sent.outcome;
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    capabilities.resolve({ controls: [], steer: true });
+    expect((await result).terminal.kind).toBe("ok");
+    expect(await sent.outcome).toBe("accepted");
+    expect(runtime.steerTurn).toHaveBeenCalledOnce();
+    expect(runtime.steerTurn.mock.calls[0]![0].text).toContain(
+      JSON.stringify([{ reference, path: upload.path }]),
+    );
+  });
+
+  it.each([false, true])(
+    "never uses a foreign inbound ID over recorded empty media (native=%s)",
+    async (native) => {
+      const foreign = await saveMediaBuffer(
+        createSolidPngBuffer(2, 2, { r: 9, g: 8, b: 7 }),
+        "image/png",
+      );
+      const { runtime, capabilities, result, send } = await startSteeringDuringStartup(
+        makeInput(),
+        native,
+      );
+      const message = { role: "user", content: "inspect", timestamp: 1, __openclaw: { media: [] } };
+      const recorder = Object.assign(makeRecorder(), {
+        message,
+        resolveMessage: async () => message,
+        hasPersisted: () => true,
+      });
+      const sent = send("inspect", {
+        userTurnTranscriptRecorder: recorder,
+        media: [{ url: `media://inbound/${foreign.id}`, kind: "image" }],
+        imageOrder: ["offloaded"],
+      });
+      streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+        params.onPromptStarted();
+        await sent.outcome;
+        return { sawOutput: true, terminalStatus: "completed" };
+      });
+      capabilities.resolve({ controls: [], steer: true });
+      expect((await result).terminal.kind).toBe("ok");
+      expect(await sent.outcome).toMatch(/^rejected:/);
+      expect(runtime.steerTurn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      mismatch: "session ID",
+      sessionId: "other-session",
+      sessionKey: "agent:agent-1:session-1",
+      nativeImages: false,
+    },
+    {
+      mismatch: "session key",
+      sessionId: "session-1",
+      sessionKey: "agent:agent-1:other-session",
+      nativeImages: true,
+    },
+  ])(
+    "rejects image facts from a different session's transcript admission ($mismatch)",
+    async ({ sessionId, sessionKey, nativeImages }) => {
+      const foreign = await saveMediaBuffer(
+        createSolidPngBuffer(2, 2, { r: 1, g: 3, b: 5 }),
+        "image/png",
+      );
+      const { runtime, capabilities, result, send } = await startSteeringDuringStartup(
+        makeInput(),
+        nativeImages,
+      );
+      const message = {
+        role: "user",
+        content: "inspect",
+        timestamp: 1,
+        __openclaw: { media: [{ url: `media://inbound/${foreign.id}`, kind: "image" }] },
+      };
+      const readMessage = vi.fn(() => message);
+      const recorder = Object.assign(makeRecorder(), {
+        resolveMessage: vi.fn(async () => message),
+        getAdmissionReceipt: () => ({
+          agentId: "agent-1",
+          sessionId,
+          sessionKey,
+        }),
+      });
+      Object.defineProperty(recorder, "message", { get: readMessage });
+      const sent = send("inspect", { userTurnTranscriptRecorder: recorder });
+      streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+        params.onPromptStarted();
+        await sent.outcome;
+        return { sawOutput: true, terminalStatus: "completed" };
+      });
+      capabilities.resolve({ controls: [], steer: true });
+      expect((await result).terminal.kind).toBe("ok");
+      expect(await sent.outcome).toBe("rejected: ACP image input belongs to a different session");
+      expect(readMessage).not.toHaveBeenCalled();
+      expect(recorder.resolveMessage).not.toHaveBeenCalled();
+      expect(runtime.steerTurn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not hydrate a foreign inbound ID without an agent ID", async () => {
+    const { loadAgentHarnessSteerImages } =
+      await import("openclaw/plugin-sdk/agent-harness-attempt-runtime");
+    const foreign = await saveMediaBuffer(
+      createSolidPngBuffer(2, 2, { r: 1, g: 3, b: 5 }),
+      "image/png",
+    );
+    const message = {
+      role: "user" as const,
+      content: "inspect",
+      timestamp: 1,
+      __openclaw: { media: [] },
+    };
+    const userTurnTranscriptRecorder = Object.assign(makeRecorder(), {
+      message,
+      resolveMessage: async () => message,
+      hasPersisted: () => true,
+    });
+    const options = {
+      userTurnTranscriptRecorder,
+      media: [{ url: `media://inbound/${foreign.id}`, contentType: "image/png" }],
+    };
+    const loaded = await loadAgentHarnessSteerImages({
+      ...options,
+      model: { input: ["image"] },
+      prompt: "",
+      workspaceDir: testState.workspaceDir,
+    });
+    expect(loaded.images).toEqual([]);
+    expect(loaded.detectedRefs).toEqual([]);
+    expect(await loadAgentHarnessSteerImages({ delivery: "steer-files", options })).toEqual([]);
+  });
+
+  it.each([
+    [false, false, "recorder"],
+    [true, false, "recorder"],
+    [false, true, "recorder"],
+    [true, true, "recorder"],
+    [false, false, "loader"],
+    [true, false, "loader"],
+    [false, true, "loader"],
+    [true, true, "loader"],
+    [false, "complete", "loader"],
+    [true, "complete", "loader"],
+  ] as const)(
+    "stops image preparation (native=%s, attempt abort=%s, stalled=%s)",
+    async (native, abort, stalled) => {
+      const attempt = new AbortController();
+      const { runtime, capabilities, result, send } = await startSteeringDuringStartup(
+        makeInput({ abortSignal: attempt.signal }),
+        native,
+      );
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const hold = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const recorder = makeRecorder();
+      if (stalled === "recorder") {
+        Object.assign(recorder, { resolveMessage: hold });
+      } else {
+        const sdk = await import("openclaw/plugin-sdk/agent-harness-attempt-runtime");
+        const block = async () => {
+          await recorder.resolveMessage();
+          await hold();
+          throw new Error("late image preparation failure");
+        };
+        vi.spyOn(sdk, "loadAgentHarnessSteerImages").mockImplementationOnce(block);
+      }
+      const sent = send("inspect", {
+        deliveryTimeoutMs: abort ? undefined : 300,
+        userTurnTranscriptRecorder: recorder,
+        media: [{ kind: "image", url: "media://inbound/unread.png" }],
+      });
+      const settlement = () =>
+        Promise.race([
+          sent.outcome,
+          new Promise<string>((resolve) => {
+            setTimeout(() => resolve("still waiting"), 750);
+          }),
+        ]);
+      let settled: string | undefined;
+      streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+        params.onPromptStarted();
+        await entered.promise;
+        if (abort === true) {
+          attempt.abort(new Error("attempt closed"));
+        }
+        if (abort !== "complete") {
+          settled = await settlement();
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      });
+      capabilities.resolve({ controls: [], steer: true });
+      try {
+        expect((await result).terminal.kind).toBe(abort === true ? "aborted" : "ok");
+        expect(settled ?? (await settlement())).toMatch(/^rejected:/);
+        expect(sent.onQueueSettled).toHaveBeenCalledOnce();
+        expect(sent.onQueueAccepted).not.toHaveBeenCalled();
+        expect(recorder.markSentToProvider).not.toHaveBeenCalled();
+        expect(recorder.persistApproved).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await sent.outcome;
+      }
+      expect(runtime.steerTurn).not.toHaveBeenCalled();
+      expect(sent.onQueueSettled).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("resolves only inbound references without hydrating image bytes", async () => {
+    const upload = await saveMediaBuffer(
+      createSolidPngBuffer(2, 2, { r: 1, g: 2, b: 3 }),
+      "image/png",
+    );
+    const reference = `media://inbound/${upload.id}`;
+    const prepare = vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-attempt-runtime"),
+      "loadAgentHarnessSteerImages",
+    );
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup();
+    const message = { role: "user", content: "inspect", timestamp: 1 };
+    const recorder = Object.assign(makeRecorder(), {
+      message,
+      resolveMessage: async () => message,
+    });
+    streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+      params.onPromptStarted();
+      const refs = send("inspect", {
+        userTurnTranscriptRecorder: recorder,
+        media: [
+          { path: upload.path, url: "https://example.test/photo.png", kind: "image" },
+          { path: upload.path, url: "", kind: "image" },
+          { path: "not-inbound.png", url: reference, kind: "image" },
+        ],
+      });
+      expect(await refs.outcome).toBe("accepted");
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ delivery: "steer-files" }),
+      );
+      expect(runtime.steerTurn).toHaveBeenCalledOnce();
+      expect(JSON.parse(runtime.steerTurn.mock.calls[0]![0].text.split("\n").at(-1)!)).toEqual(
+        Array.from({ length: 3 }, () => ({ reference, path: upload.path })),
+      );
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    capabilities.resolve({ controls: [], steer: true });
+    expect((await result).terminal).toEqual({ kind: "ok" });
+  });
+
+  it("rejects an unreferenced inline image on a text-only ACP peer", async () => {
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup();
+    const sent = send("inspect", {
+      images: [
+        {
+          type: "image",
+          mimeType: "image/png",
+          data: createSolidPngBuffer(2, 2, { r: 3, g: 4, b: 5 }).toString("base64"),
+        },
+      ],
+    });
+    streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+      params.onPromptStarted();
+      await sent.outcome;
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    capabilities.resolve({ controls: [], steer: true });
+    expect((await result).terminal).toEqual({ kind: "ok" });
+    expect(await sent.outcome).toContain(
+      "this ACP agent does not accept inline images and the attachment has no inbound media reference",
+    );
+    expect(runtime.steerTurn).not.toHaveBeenCalled();
+    expect(sent.steered.persistApproved).not.toHaveBeenCalled();
+  });
+
+  it("reports a closed turn for an image waiting on the startup gate", async () => {
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup();
+    const text = send("inspect");
+    const held = send("inspect", { media: [{ kind: "image", url: "media://inbound/closed.png" }] });
+    streamMock.consume.mockImplementation(async () => ({
+      sawOutput: true,
+      terminalStatus: "completed",
+    }));
+    capabilities.resolve({ controls: [], steer: false });
+    expect((await result).terminal).toEqual({ kind: "ok" });
+    expect(await held.outcome).toBe("rejected: Fixture ACP is not accepting input for this turn");
+    expect(await text.outcome).toBe(await held.outcome);
+    expect(runtime.steerTurn).not.toHaveBeenCalled();
+    expect(held.onQueueSettled).toHaveBeenCalledOnce();
+    expect(held.steered.persistApproved).not.toHaveBeenCalled();
+  });
+
   it("keeps input sent during startup ahead of input sent after the turn starts", async () => {
-    const { injection, runtime, capabilities, result, send } = await startSteeringDuringStartup();
+    const { handle, injection, runtime, capabilities, result, send } =
+      await startSteeringDuringStartup();
+    expect(handle?.supportsQueueMessageImages).toBe(true);
     expect(injection?.isAvailable()).toBe(true);
     let prompt = "early";
     const early = send(prompt, {
@@ -3150,7 +3603,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     },
   );
 
-  it.each(["preparing", "loading", "submitting"] as const)(
+  it.each(["preparing", "loading", "submitting", "submitting image"] as const)(
     "keeps the delivery deadline on a ready turn while %s",
     async (stall) => {
       let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
@@ -3161,13 +3614,14 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       const sent: string[] = [];
       const runtime = Object.assign(makeRuntime(), {
         getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+        getAgentCapabilities: vi.fn(async () => ({ promptCapabilities: { image: true } })),
         steerTurn: vi.fn(async (request: { text: string; assertActive?: () => void }) => {
           if (stall === "loading") {
             await release.promise;
           }
           request.assertActive?.();
           sent.push(request.text);
-          if (stall === "submitting") {
+          if (stall.startsWith("submitting")) {
             await release.promise;
           }
         }),
@@ -3185,7 +3639,17 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
               userTurnTranscriptRecorder: steered,
               onQueueAccepted,
               onQueueSettled,
-              deliveryTimeoutMs: 10,
+              deliveryTimeoutMs: stall === "submitting image" ? 500 : 10,
+              images:
+                stall === "submitting image"
+                  ? [
+                      {
+                        type: "image",
+                        mimeType: "image/png",
+                        data: createSolidPngBuffer(2, 2, { r: 1, g: 2, b: 3 }).toString("base64"),
+                      },
+                    ]
+                  : undefined,
             },
             {
               assertCurrent: () => {},
@@ -3208,11 +3672,11 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       await Promise.allSettled(runtime.steerTurn.mock.results.map((call) => call.value));
       expect(runtime.steerTurn).toHaveBeenCalledTimes(stall === "preparing" ? 0 : 1);
       expect(outcome).toEqual(
-        stall === "submitting"
+        stall.startsWith("submitting")
           ? expect.objectContaining({ transcriptCommit: "unconfirmed" })
           : "rejected",
       );
-      expect(sent).toEqual(stall === "submitting" ? ["late"] : []);
+      expect(sent).toEqual(stall.startsWith("submitting") ? ["late"] : []);
       expect(onQueueAccepted).not.toHaveBeenCalled();
       expect(onQueueSettled).toHaveBeenCalledOnce();
       expect(steered.persistApproved).not.toHaveBeenCalled();
@@ -3532,7 +3996,7 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     const onPartialReply = vi.fn();
     const input = makeInput({ onPartialReply });
     const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
 
     const result = await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
       runAcpHarnessAttempt({
@@ -3577,7 +4041,7 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
       },
     );
     const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts[0]).toContain("⚠ Verification Required");
@@ -3601,7 +4065,7 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
       },
     );
     const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
     expect(prompts).toBe(2);
     expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
@@ -3770,7 +4234,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         },
       );
       const runtime = makeRuntime();
-      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
       vi.mocked(runtime.getStatus).mockImplementation(async () => ({
         models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
         usage: {
@@ -3848,7 +4312,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       },
     );
     const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     const result = await runAttempt(input, runtime, ["fixture"], "antigravity");
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
     expect(result.terminal).toMatchObject({ kind: "failed" });
@@ -3870,7 +4334,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       },
     );
     const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     const result = await runAttempt(makeInput({ abortSignal: abort.signal }), runtime);
     expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
@@ -3888,7 +4352,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         request.assertActive?.();
       }),
     });
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     const requestIds: string[] = [];
     let outcome: unknown;
     streamMock.consume.mockImplementation(
@@ -5473,7 +5937,7 @@ describe("runAcpHarnessAttempt execution phases", () => {
   it("emits turn_accepted once across an Antigravity backend retry while reporting new tools", async () => {
     const phases: Array<{ phase: string; toolCallId?: string }> = [];
     const runtime = makeRuntime();
-    runtime.advertisesAntigravity = vi.fn(async () => true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     let calls = 0;
     streamMock.consume.mockImplementation(
       async ({

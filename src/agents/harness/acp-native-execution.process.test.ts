@@ -9,6 +9,10 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
+import {
+  createNoisyPngBuffer,
+  createSolidPngBuffer,
+} from "../../../test/helpers/image-fixtures.js";
 import { waitForFixtureFile } from "../../../test/helpers/process-wait.js";
 import {
   awaitGateBeforeSettlement,
@@ -18,19 +22,28 @@ import {
 import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  parseMessageWithAttachments,
+  persistInboundImagesForTranscript,
+} from "../../gateway/chat-attachments.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
+import { pruneOutboundMedia } from "../../media/store.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
   readVisibleSessionTranscriptMessageEntries,
 } from "../../plugin-sdk/session-transcript-runtime.js";
+import { resolveActiveReplyOperationForSessionId } from "../../sessions/session-controller.js";
+import { getAttachedBackend } from "../../sessions/session-controller.state.js";
+import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
 import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -122,7 +135,12 @@ async function fixtureEnteredBeforeSettlement(
   );
 }
 
-type PeerState = { history: string[]; currentModelId: string; modelChanges: string[] };
+type PeerState = {
+  history: string[];
+  currentModelId: string;
+  modelChanges: string[];
+  steers?: { files: { path: string; reference: string }[] }[];
+};
 async function peerStates(directory: string): Promise<PeerState[]> {
   const names = (await fs.readdir(directory)).filter((name) => name.endsWith(".json"));
   return Promise.all(
@@ -756,6 +774,196 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
     { agentArgs: { opencode: ["--offer-compact", "--forget-config-on-load"] } },
   );
 }, 60000);
+
+it.for(["startup", "native", "mixed", "compacting", "false", "absent", "unsupported"] as const)(
+  "steers images through the live ACP backend: %s",
+  { timeout: 60000 },
+  async (mode, { signal }) => {
+    const startup = mode === "startup";
+    const compacting = mode === "compacting";
+    const nativeImages = startup || mode === "native" || mode === "mixed" || compacting;
+    const steer = mode !== "unsupported";
+    await withNativeAttempt(
+      async ({ native, attempt: { input, target } }) => {
+        const run = runAgentHarnessAttempt(input);
+        const dir = native.peerDirectory;
+        const staged: string[] = [];
+        try {
+          await fixtureEnteredBeforeSettlement(
+            dir,
+            startup ? "session-new" : "prompt-reply",
+            run,
+            signal,
+          );
+          const operation = resolveActiveReplyOperationForSessionId(input.sessionId);
+          assert(operation);
+          const backend = getAttachedBackend(operation);
+          assert(backend?.isCompacting);
+          if (compacting) {
+            vi.spyOn(backend, "isCompacting").mockReturnValue(true);
+          }
+          const plain =
+            compacting || !steer
+              ? await steerSessionControllerOperation({
+                  operation,
+                  text: "text control",
+                  options: {
+                    isInboundUserMessage: true,
+                    toolAuthorityFingerprint: backend.toolAuthorityFingerprint,
+                  },
+                })
+              : undefined;
+          if (plain) {
+            expect(plain).toMatchObject(
+              compacting
+                ? { status: "accepted", targetRunId: input.runId }
+                : { status: "rejected", reason: "injection_unavailable" },
+            );
+          }
+          for (const [index, text] of ["inspect this", ""].entries()) {
+            const mixed = mode === "mixed" && !index;
+            const pixels = index ? ["1142ab"] : ["1142aa", mixed ? "000000" : "1142ab"];
+            const parsed = await parseMessageWithAttachments(
+              text,
+              pixels.map((pixel) => ({
+                type: "image",
+                mimeType: "image/png",
+                content: (pixel === "000000"
+                  ? createNoisyPngBuffer(1000, 800)
+                  : createSolidPngBuffer(2, 2, {
+                      r: 17,
+                      g: 66,
+                      b: Number.parseInt(pixel.slice(-2), 16),
+                    })
+                ).toString("base64"),
+              })),
+              { supportsImages: nativeImages },
+            );
+            if (mixed) {
+              expect(parsed.imageOrder).toEqual(["inline", "offloaded"]);
+            }
+            const { entries } = await persistInboundImagesForTranscript({
+              ...parsed,
+              log: { warn: vi.fn() },
+              logContext: "acp-image",
+            });
+            const recorder = createUserTurnTranscriptRecorder({
+              input: {
+                text,
+                idempotencyKey: "image-steer-" + index,
+                media: entries.map((entry) => entry.fact),
+                mediaImageLayout: {
+                  slots: parsed.imageOrder.map((kind, factIndex) => ({ kind, factIndex })),
+                },
+              },
+              target: {
+                ...target,
+                sessionEntry: { sessionId: input.sessionId, updatedAt: Date.now() },
+              },
+              updateMode: "none",
+            });
+            const deliver = () =>
+              steerSessionControllerOperation({
+                operation,
+                text,
+                options: {
+                  isInboundUserMessage: true,
+                  toolAuthorityFingerprint: getAttachedBackend(operation)?.toolAuthorityFingerprint,
+                  images: parsed.images,
+                  imageOrder: parsed.imageOrder,
+                  userTurnTranscriptRecorder: recorder,
+                  waitForTranscriptCommit: true,
+                },
+              });
+            if (mode === "false" && !index) {
+              const original = entries[1]!.path;
+              const missing = original + ".missing";
+              await fs.rename(original, missing);
+              expect(await deliver()).toMatchObject({
+                status: "rejected",
+                reason: "runtime_rejected",
+              });
+              expect(recorder.hasPersisted()).toBe(false);
+              await fs.rename(missing, original);
+            }
+            const pending = deliver();
+            if (startup && !index) {
+              expect(recorder.hasPersisted()).toBe(false);
+              await fs.writeFile(path.join(dir, "session-new-release"), "release");
+            }
+            const result = await pending;
+            expect(result).toMatchObject(
+              steer
+                ? { status: "accepted", targetRunId: input.runId }
+                : { status: "rejected", reason: "injection_unavailable" },
+            );
+            if (plain) {
+              expect(result).toEqual(plain);
+            }
+            expect(recorder.hasPersisted()).toBe(steer);
+            if (!steer) {
+              continue;
+            }
+            const [peer] = await peerStates(dir);
+            expect(peer).toMatchObject({ history: [expect.any(String)], holding: true });
+            const position = index + Number(compacting);
+            expect(peer?.steers).toHaveLength(position + 1);
+            const received = peer?.steers?.[position];
+            expect(received).toMatchObject({
+              pixels,
+              native: nativeImages ? pixels.map(() => "image/png") : [],
+              text: nativeImages ? text : expect.stringContaining(text),
+              files: nativeImages
+                ? []
+                : entries.map((entry) => ({ reference: entry.fact.url, path: entry.path })),
+            });
+            for (const file of received?.files ?? []) {
+              expect(path.isAbsolute(file.path)).toBe(true);
+              staged.push(file.path);
+            }
+          }
+        } finally {
+          if (startup) {
+            await fs.writeFile(path.join(dir, "session-new-release"), "release");
+          }
+          await fs.writeFile(path.join(dir, "prompt-reply-release"), "release");
+          await Promise.allSettled([run]);
+        }
+        expect((await run).terminal.kind).toBe("ok");
+        if (staged.length) {
+          expect(staged).toHaveLength(3);
+          for (const file of staged) {
+            await fs.utimes(file, 1, 1);
+          }
+          await pruneOutboundMedia();
+          for (const file of staged) {
+            expect((await fs.readFile(file)).length).toBeGreaterThan(0);
+          }
+        }
+        const rows = await readVisibleSessionTranscriptMessageEntries(target);
+        expect(rows.map((row) => row.role)).toEqual(
+          steer ? ["user", "user", "user", "assistant"] : ["user", "assistant"],
+        );
+      },
+      {},
+      {
+        holdNewSession: startup,
+        holdPromptReply: true,
+        receiptEndpoint: receipts.endpoint,
+        agentArgs: {
+          opencode: [
+            ...(steer ? ["--steering"] : []),
+            ...(nativeImages
+              ? ["--image-prompts"]
+              : mode === "false"
+                ? ["--no-image-prompts"]
+                : []),
+          ],
+        },
+      },
+    );
+  },
+);
 
 it.for(["complete", "revoke"] as const)(
   "publishes native assistant progress before final response and fences late output: %s",

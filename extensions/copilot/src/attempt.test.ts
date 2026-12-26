@@ -1125,6 +1125,28 @@ describe("runCopilotAttempt", () => {
     );
   });
 
+  it("does not grant a custom task cwd as a default prompt image root", async () => {
+    const state = await createOpenClawTestState({ layout: "state-only", prefix: "copilot-image-" });
+    try {
+      const cwd = state.statePath("custom-task");
+      await fsp.mkdir(cwd, { recursive: true });
+      await fsp.writeFile(path.join(cwd, "image.png"), Buffer.from(TINY_PNG_BASE64, "base64"));
+      const { sdk, run } = makeAttempt();
+      await run({
+        model: makeCopilotModel({ id: "gpt-4o", input: ["text", "image"] }),
+        workspaceDir: state.statePath("workspace"),
+        cwd,
+        config: { tools: { fs: { workspaceOnly: false } } },
+        prompt: "inspect ./image.png",
+      });
+      const send = sdk.sessions[0]?.sendAndWait;
+      expect(send).toHaveBeenCalledOnce();
+      expect(send?.mock.calls[0]?.[0]).not.toHaveProperty("attachments");
+    } finally {
+      await state.cleanup();
+    }
+  });
+
   it.each(["offloaded", "outside workspace", "relative to task cwd"] as const)(
     "hydrates prompt images according to workspace policy: %s",
     async (mode) => {

@@ -1,4 +1,4 @@
-import type { AcpxRuntime as UpstreamRuntime } from "acpx/runtime";
+import type { AcpSessionRecord, AcpxRuntime as UpstreamRuntime } from "acpx/runtime";
 import { createLazyRuntimeMethodBinder } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   AcpRuntime,
@@ -49,7 +49,9 @@ export type CompleteAcpRuntime = Omit<
       agentId?: string;
     }): ReturnType<UpstreamRuntime["findSession"]>;
     advertisesHttpMcp(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
-    advertisesAntigravity(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
+    getAgentCapabilities(input: {
+      handle: AcpRuntimeHandle;
+    }): Promise<AcpSessionRecord["agentCapabilities"]>;
     advertisesSystemPromptAppend(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
     shutdown(): Promise<void>;
   };
@@ -87,7 +89,7 @@ export function createLazyAcpRuntimeProxy(
     ownerAwareSessions: 1,
     findSession: bind((runtime) => runtime.findSession.bind(runtime)),
     advertisesHttpMcp: bind((runtime) => runtime.advertisesHttpMcp.bind(runtime)),
-    advertisesAntigravity: bind((runtime) => runtime.advertisesAntigravity.bind(runtime)),
+    getAgentCapabilities: bind((runtime) => runtime.getAgentCapabilities.bind(runtime)),
     advertisesSystemPromptAppend: bind((runtime) =>
       runtime.advertisesSystemPromptAppend.bind(runtime),
     ),

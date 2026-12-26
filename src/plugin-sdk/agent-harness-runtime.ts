@@ -59,6 +59,7 @@ import {
   resolveActiveSessionRunId as resolveActiveEmbeddedRunSessionId,
 } from "../sessions/session-controller.queries.js";
 import { steerSessionControllerOperation } from "../sessions/session-controller.steer.js";
+import { loadAgentHarnessSteerImages } from "./agent-harness-attempt-runtime.js";
 
 export type {
   AgentExecutorBinding,
@@ -505,41 +506,11 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   skippedCount: number;
   failedMediaCount: number;
 }> {
-  const [
-    { resolveImageSanitizationLimits },
-    { detectAndLoadPromptImages },
-    { MAX_IMAGE_BYTES },
-    { sessionMediaLocalRoots },
-  ] = await Promise.all([
-    import("../agents/image-sanitization.js"),
-    import("../agents/embedded-agent-runner/run/images.js"),
-    import("@openclaw/media-core/constants"),
-    import("../media/session-media-local-roots.js"),
-  ]);
-
-  return detectAndLoadPromptImages({
-    prompt: params.prompt,
-    workspaceDir: params.workspaceDir,
-    agentWorkspaceDir: params.agentWorkspaceDir,
-    model: params.model,
-    existingImages: params.existingImages,
-    imageOrder: params.imageOrder,
-    media: params.media,
-    userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
-    maxBytes: MAX_IMAGE_BYTES,
-    maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
-    workspaceOnly: params.workspaceOnly,
-    localRoots:
-      params.localRoots ??
-      (params.agentId && !params.workspaceOnly
-        ? sessionMediaLocalRoots({
-            cfg: params.config,
-            agentId: params.agentId,
-            sessionWorkspaceDir: params.workspaceDir,
-            sessionOnly: true,
-          })
-        : undefined),
-    sandbox: params.sandbox,
+  return loadAgentHarnessSteerImages({
+    ...params,
+    session: undefined,
+    delivery: undefined,
+    signal: undefined,
   });
 }
 
