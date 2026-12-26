@@ -311,13 +311,14 @@ describe("skill commands", () => {
               skillCommands,
             })?.command,
           ).toBe(command);
-          expect(expand(`use $${command.skillName}`, skillCommands).skills).toEqual([command]);
-          expect(
-            resolveSkillCommandInvocation({
-              commandBodyNormalized: `/${command.name}`,
-              skillCommands,
-            })?.command,
-          ).toBe(command);
+          for (const text of [`/${command.name}`, `/skill /${command.name}`]) {
+            expect(
+              resolveSkillCommandInvocation({
+                commandBodyNormalized: text,
+                skillCommands,
+              })?.command,
+            ).toBe(command);
+          }
         }
         expect(
           resolveSkillCommandInvocation({
@@ -331,7 +332,20 @@ describe("skill commands", () => {
             skillCommands,
           })?.command,
         ).toBe(second);
+        if (secondName !== firstId) {
+          expect(expand(`use $${secondName}`, skillCommands).skills).toEqual([second]);
+        }
       }
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: `/skill /${firstName}`,
+          skillCommands: [first, second],
+        }),
+      ).toBeNull();
+      expect(expand(`use $${firstId} and $${secondId}`, [first, second]).skills).toEqual([
+        first,
+        second,
+      ]);
     },
   );
 

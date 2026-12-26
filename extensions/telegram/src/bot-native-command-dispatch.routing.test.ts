@@ -183,7 +183,7 @@ describe("registered native command routing through the message pipeline", () =>
     await press(1003, "tgcmd:/skill beta_9");
     expect(harness.replySpy).toHaveBeenCalledOnce();
     expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
-      CommandBody: "/skill beta_9",
+      CommandBody: "/skill /beta_9",
       SessionKey: "agent:beta:telegram:group:-42001:topic:42",
     });
   });

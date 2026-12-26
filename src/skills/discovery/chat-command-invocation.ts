@@ -55,9 +55,11 @@ function findSkillCommand(
     return undefined;
   }
   const literal = normalizeLowercaseStringOrEmpty(rawName);
-  const exact =
-    skillCommands.find((entry) => normalizeLowercaseStringOrEmpty(entry.skillName) === literal) ??
-    skillCommands.find((entry) => normalizeLowercaseStringOrEmpty(entry.name) === literal);
+  const exact = skillCommands.find(
+    (entry) =>
+      normalizeLowercaseStringOrEmpty(entry.name) === literal ||
+      normalizeLowercaseStringOrEmpty(entry.skillName) === literal,
+  );
   if (exact) {
     return exact;
   }
@@ -113,12 +115,21 @@ export function resolveSkillCommandInvocation(params: {
   if (!commandName || !invocation) {
     return null;
   }
+  const literalSkillName = normalizeOptionalLowercaseString(invocation[1]);
+  const commandId =
+    commandName !== "skill"
+      ? commandName
+      : literalSkillName?.startsWith("/")
+        ? literalSkillName.slice(1)
+        : undefined;
   const command =
-    commandName === "skill"
-      ? findSkillCommand(params.skillCommands, invocation[1] ?? "")
-      : params.skillCommands.find(
-          (entry) => normalizeOptionalLowercaseString(entry.name) === commandName,
-        );
+    commandId !== undefined
+      ? params.skillCommands.find(
+          (entry) => normalizeOptionalLowercaseString(entry.name) === commandId,
+        )
+      : (params.skillCommands.find(
+          (entry) => normalizeOptionalLowercaseString(entry.skillName) === literalSkillName,
+        ) ?? findSkillCommand(params.skillCommands, invocation[1] ?? ""));
   return command ? { command, args: invocation[2]?.trim() || undefined } : null;
 }
 
