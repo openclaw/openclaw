@@ -651,7 +651,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         : []),
     ];
     let currentInboundContext: CurrentInboundPromptContext | undefined =
-      !isBareSessionReset && currentInboundContextText
+      !isBareSessionReset && (currentInboundContextText || ctx.TypedInChatWindow)
         ? {
             text: currentInboundContextText,
             fragments,
