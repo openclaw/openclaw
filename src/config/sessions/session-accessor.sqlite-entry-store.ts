@@ -59,13 +59,15 @@ export function deleteSessionEntryRows(
   options: {
     deleteOwnedWindows?: boolean;
     deliveryCleanupKeys?: readonly string[];
-    validatedEntry?: SessionEntry;
+    validatedEntry?: SessionEntry | null;
     postimages?: SessionEntryWritePostimages;
     preparedReferenceOwners?: () => Map<string, string> | undefined;
   } = {},
 ): boolean {
   const previousEntry =
-    options.validatedEntry ?? readExactSessionEntryRow(database, sessionKey)?.entry;
+    options.validatedEntry === undefined
+      ? readExactSessionEntryRow(database, sessionKey)?.entry
+      : options.validatedEntry;
   if (previousEntry) {
     commitSqliteSessionDeletion(sessionKey, previousEntry);
   }
