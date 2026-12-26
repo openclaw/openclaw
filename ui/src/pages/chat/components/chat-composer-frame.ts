@@ -163,6 +163,9 @@ export function createChatComposerContext(
   const mentionsUnsupported = props.mentionsUnsupported || goalComposer.active;
   const mentionDirectory =
     props.connected && canCompose && !mentionsUnsupported ? props.mentionDirectory : undefined;
+  // Agents are plain text, so they stay available wherever the draft is ordinary chat text.
+  const mentionAgentSource =
+    props.connected && canCompose && !goalComposer.active ? props.mentionAgentSource : undefined;
   const getMentions = () => props.getMentions?.() ?? props.mentions ?? [];
   const mentionError =
     getMentions().length > 0 && (mentionsUnsupported || visibleDraft.trimStart().startsWith("/"))
@@ -632,6 +635,7 @@ export function createChatComposerContext(
     state.slashMenu.state,
     state.mentionMenu,
     state.emojiMenu,
+    mentionMenuHost,
   );
 
   return {
@@ -669,6 +673,7 @@ export function createChatComposerContext(
     menus,
     mentionMenuHost,
     mentionDirectory,
+    mentionAgentSource,
     emojiEnabled,
     mentionError,
     skillMenuHost,

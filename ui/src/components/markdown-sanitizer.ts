@@ -25,7 +25,9 @@ const allowedTags = [
   "input",
   "li",
   "ol",
+  "openclaw-agent-reference",
   "openclaw-person-reference",
+  "openclaw-plugin-reference",
   "openclaw-markdown-math",
   "openclaw-template-artwork",
   "p",
@@ -46,7 +48,9 @@ const allowedTags = [
 
 const allowedAttrs = [
   "checked",
+  "agent-id",
   "profile-id",
+  "plugin-id",
   "label",
   "class",
   "disabled",
@@ -64,6 +68,7 @@ const allowedAttrs = [
   "data-code-encoding",
   "data-code-highlight",
   "data-file-kind",
+  "data-skill-icon",
   "data-file-line",
   "data-file-path",
   "data-file-document-relative",

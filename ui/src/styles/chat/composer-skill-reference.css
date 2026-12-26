@@ -7,7 +7,7 @@
   background: var(--person-reference-bg);
   color: var(--chat-text-link, var(--link));
   font-weight: 550;
-  line-height: normal;
+  line-height: inherit;
   overflow-wrap: anywhere;
   cursor: default;
   user-select: text;

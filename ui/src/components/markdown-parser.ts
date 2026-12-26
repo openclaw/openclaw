@@ -1,7 +1,13 @@
-import MarkdownIt, { type MarkdownIt as MarkdownItParser, type Token } from "markdown-it";
+import MarkdownIt, {
+  type MarkdownIt as MarkdownItParser,
+  type StateCore,
+  type Token,
+} from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
+import { readLeadingPluginMention } from "../lib/chat/plugin-mentions.ts";
 import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
+import { ensureSentCommandGlyph, isIconName } from "./command-glyph.ts";
 import { fileKindForPath, shortestFileLabels } from "./file-kind.ts";
 import { isGitHubHost } from "./github-link-eligibility.ts";
 import {
@@ -9,6 +15,7 @@ import {
   formatGitHubItemReference,
   parseGitHubItemPath,
 } from "./github-link-target.ts";
+import type { IconName } from "./icon-data.ts";
 import { installAssistantTranscriptRoleMarkdown } from "./markdown-assistant-transcript.ts";
 import { markdownCodeBlockCopyText, renderMarkdownCodeBlock } from "./markdown-code-blocks.ts";
 import { installMarkdownDetails } from "./markdown-details.ts";
@@ -56,6 +63,48 @@ type MarkdownFileLinkDecoration = {
 };
 
 const PROGRESS_HTML_RE = /^(?:<progress(?:\s[^<>]*)?>\s*(?:<\/progress>)?|<\/progress>)$/iu;
+
+/** A leading skill invocation is only the opening text of the first paragraph.
+ * Escapes, links, code, headings, quotes and lists never begin with that text. */
+function replaceLeadingSkillCommand(
+  state: StateCore,
+  literal: string,
+  label: string,
+  icon?: IconName,
+) {
+  const [open, inline] = state.tokens;
+  const first = inline?.children?.[0];
+  if (
+    open?.type !== "paragraph_open" ||
+    inline?.type !== "inline" ||
+    first?.type !== "text" ||
+    !first.content.startsWith(literal)
+  ) {
+    return;
+  }
+  const rest = first.content.slice(literal.length);
+  if (rest && !/^\s/u.test(rest)) {
+    return;
+  }
+  const replacement: Token[] = [];
+  const prefix = /^\/skill[ \t]+/iu.exec(literal)?.[0];
+  if (prefix) {
+    const command = new state.Token("text", "", 0);
+    command.content = prefix;
+    replacement.push(command);
+  }
+  const chip = new state.Token("skill_reference", "", 0);
+  chip.content = label;
+  chip.markup = literal;
+  chip.info = icon ?? "";
+  replacement.push(chip);
+  if (rest) {
+    const suffix = new state.Token("text", "", 0);
+    suffix.content = rest;
+    replacement.push(suffix);
+  }
+  inline.children!.splice(0, 1, ...replacement);
+}
 
 function renderRawMarkdownHtml(
   tokens: readonly Token[],
@@ -618,7 +667,13 @@ export function createMarkdownParser(
     if (!references?.length) {
       return;
     }
-    const labels = new Map(references);
+    const labels = new Map(references.map(([literal, label]) => [literal, label]));
+    const icons = new Map(references.map(([literal, , icon]) => [literal, icon]));
+    const leading = references.find(([literal]) => literal.startsWith("/"));
+    if (leading) {
+      replaceLeadingSkillCommand(state, ...leading);
+      return;
+    }
     replaceMarkdownProseMatches(state, "$", SKILL_REFERENCE_TOKEN, (match) => {
       const literal = match[0].replace(/:+$/u, "");
       const label = labels.get(literal);
@@ -628,6 +683,7 @@ export function createMarkdownParser(
       const chip = new state.Token("skill_reference", "", 0);
       chip.content = label;
       chip.markup = literal;
+      chip.info = icons.get(literal) ?? "";
       const punctuation = match[0].slice(literal.length);
       if (!punctuation) {
         return [chip];
@@ -637,9 +693,42 @@ export function createMarkdownParser(
       return [chip, suffix];
     });
   });
+  markdownParser.core.ruler.before("text_join", "plugin-references", (state) => {
+    // SAFETY: Markdown render options are supplied by markdown.ts.
+    if (!(state.env as Partial<MarkdownRenderEnv> | undefined)?.pluginReferences) {
+      return;
+    }
+    const [open, inline] = state.tokens;
+    const first = inline?.children?.[0];
+    if (open?.type !== "paragraph_open" || inline?.type !== "inline" || first?.type !== "text") {
+      return;
+    }
+    // Same rule as the plugin prompt slot; a leading agent or person mention is masked
+    // before parsing, so it never reads as a plugin here.
+    const mention = readLeadingPluginMention(first.content);
+    if (!mention) {
+      return;
+    }
+    const chip = new state.Token("plugin_reference", "", 0);
+    chip.attrSet("plugin-id", mention.pluginId);
+    chip.content = first.content.slice(0, mention.end);
+    const rest = new state.Token("text", "", 0);
+    rest.content = first.content.slice(mention.end);
+    inline.children!.splice(0, 1, chip, rest);
+  });
+  markdownParser.renderer.rules.plugin_reference = (tokens, index) => {
+    const token = tokens[index]!;
+    const pluginId = String(token.attrGet("plugin-id") ?? "");
+    return `<openclaw-plugin-reference plugin-id="${escapeHtml(pluginId)}" label="${escapeHtml(token.content)}">${escapeHtml(token.content)}</openclaw-plugin-reference>`;
+  };
   markdownParser.renderer.rules.skill_reference = (tokens, index) => {
     const token = tokens[index]!;
-    return `<span class="chat-skill-reference" title="${escapeHtml(token.markup)}">${escapeHtml(token.content)}</span>`;
+    // The glyph matches the menu row and composer pill that offered this command.
+    const icon = isIconName(token.info) ? token.info : undefined;
+    if (icon) {
+      ensureSentCommandGlyph(icon);
+    }
+    return `<span class="chat-skill-reference"${icon ? ` data-skill-icon="${escapeHtml(icon)}"` : ""} title="${escapeHtml(token.markup)}">${escapeHtml(token.content)}</span>`;
   };
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
     if (state.env.mode !== "message") {

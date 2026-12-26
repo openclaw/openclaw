@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { COMMAND_GLYPH_STROKE, commandGlyph } from "../../../components/command-glyph.ts";
 import { sessionIconMask } from "../../../components/solid/icon.tsx";
 import {
   getSlashCommandDescription,
@@ -35,12 +36,7 @@ export function SlashMenuOptions(props: {
             class="session-css-icon"
             aria-hidden="true"
             style={{
-              "mask-image": sessionIconMask(
-                childProps.command.source === "skill"
-                  ? "sparkles"
-                  : (childProps.command.icon ?? "terminal"),
-                1.6,
-              ),
+              "mask-image": sessionIconMask(commandGlyph(childProps.command), COMMAND_GLYPH_STROKE),
             }}
           />
         }

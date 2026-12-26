@@ -1,4 +1,5 @@
 import { For } from "solid-js";
+import { COMMAND_GLYPH_STROKE, commandGlyph } from "../../../components/command-glyph.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { getSkillDisplayName, getSlashCommandDescription } from "../../../lib/chat/commands.ts";
 import { ComposerContent } from "./chat-composer-content.tsx";
@@ -22,7 +23,10 @@ export function SkillMenuOptions(props: { menu: SkillMenuState; host: SkillMenuH
           hover={() => props.menu.hover(index())}
           icon={
             <ComposerContent>
-              <Icon name="sparkles" />
+              <Icon
+                name={commandGlyph(command)}
+                style={{ "stroke-width": String(COMMAND_GLYPH_STROKE) }}
+              />
             </ComposerContent>
           }
           name={renderSlashMatchedName(

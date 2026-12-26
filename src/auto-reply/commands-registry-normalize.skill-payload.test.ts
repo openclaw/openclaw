@@ -79,4 +79,19 @@ describe("skill payload normalization", () => {
       expect(normalizeCommandBody(raw)).toBe(expected);
     }
   });
+
+  it("resolves a generic /name across the dash and underscore spellings", () => {
+    const commands = [
+      { name: "add_alias", skillName: "add-alias", description: "Add alias" },
+      { name: "review-pr", skillName: "review-pr", description: "Review" },
+    ];
+    const resolve = (body: string) =>
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: normalizeCommandBody(body),
+        skillCommands: commands,
+      });
+    expect(resolve("/add-alias zz")).toMatchObject({ command: { name: "add_alias" }, args: "zz" });
+    expect(resolve("/review_pr")).toMatchObject({ command: { name: "review-pr" } });
+    expect(resolve("/add-alias-x")).toBeNull();
+  });
 });

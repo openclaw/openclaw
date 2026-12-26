@@ -4,6 +4,12 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
+/**
+ * Command catalog protocol schemas.
+ *
+ * Command entries describe native, skill, and plugin commands that clients can
+ * render or route; limits keep command catalogs bounded for UI and transport.
+ */
 export const COMMAND_NAME_MAX_LENGTH = 200;
 export const COMMAND_DESCRIPTION_MAX_LENGTH = 2_000;
 export const COMMAND_ALIAS_MAX_ITEMS = 20;
@@ -66,8 +72,12 @@ export const CommandEntrySchema = closedObject({
   description: Type.String({ maxLength: COMMAND_DESCRIPTION_MAX_LENGTH }),
   category: Type.Optional(CommandCategorySchema),
   source: CommandSourceSchema,
+  /** Human-readable skill title used by client display surfaces. */
   skillDisplayName: Type.Optional(BoundedNonEmptyString(COMMAND_NAME_MAX_LENGTH)),
+  skillName: Type.Optional(BoundedNonEmptyString(COMMAND_NAME_MAX_LENGTH)),
+  /** Whether a skill command is also present in the model-visible skill catalog. */
   skillModelVisible: Type.Optional(Type.Boolean()),
+  /** Whether the command supports explicit $skill references, independently of model visibility. */
   skillReferenceable: Type.Optional(Type.Boolean()),
   scope: CommandScopeSchema,
   acceptsArgs: Type.Boolean(),
@@ -78,6 +88,7 @@ export const CommandEntrySchema = closedObject({
 export const CommandsListParamsSchema = closedObject({
   sessionKey: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
+  /** Registered project selected before session creation; an existing session owns its own project. */
   projectId: Type.Optional(NonEmptyString),
   provider: Type.Optional(NonEmptyString),
   scope: Type.Optional(CommandScopeSchema),
@@ -88,6 +99,8 @@ export const CommandsListResultSchema = closedObject({
   commands: Type.Array(CommandEntrySchema, { maxItems: COMMAND_LIST_MAX_ITEMS }),
 });
 
+// Wire types derive directly from local schema consts so public d.ts graphs never
+// pull in the ProtocolSchemas registry.
 export type CommandEntry = Static<typeof CommandEntrySchema>;
 export type CommandsListParams = Static<typeof CommandsListParamsSchema>;
 export type CommandsListResult = Static<typeof CommandsListResultSchema>;

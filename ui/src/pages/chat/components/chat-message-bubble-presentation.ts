@@ -273,7 +273,10 @@ export function createMessageMediaOptions(
 
 export function messageMarkdownRenderOptions(
   role: string,
-  preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
+  preparation: Pick<
+    ChatMessageRenderPreparation,
+    "displayMarkdown" | "humanMentions" | "agentMentions"
+  >,
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
@@ -287,10 +290,12 @@ export function messageMarkdownRenderOptions(
       role === "assistant" ? "interactive" : role === "user" ? "wrap" : "static",
     fileLinks: true,
     humanMentions: markdown === preparation.displayMarkdown ? preparation.humanMentions : undefined,
+    agentMentions: markdown === preparation.displayMarkdown ? preparation.agentMentions : undefined,
     skillReferences: transcriptSkillReferences(
       markdown,
       role === "user" ? opts.skillCommands : undefined,
     ),
+    pluginReferences: role === "user" && markdown === preparation.displayMarkdown,
     interactiveImages: opts.onOpenImage !== undefined,
     sessionLinks: true,
     tableInteractions: "enabled",
