@@ -481,6 +481,30 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     ]);
   });
 
+  it("keeps operations but omits uncertain tables for escaped values and aliases", () => {
+    const db = open(connection!, schema, { store: "agent" });
+    exec(db, "CREATE TEMP TABLE session_nodes (id integer); SET standard_conforming_strings = off");
+    const { batch } = traced(() => {
+      exec(db, "SELECT 'prefix\\' FROM session_nodes -- suffix'");
+      expect(() =>
+        exec(
+          db,
+          'WITH input AS (SELECT 0 AS n) INSERT INTO session_nodes SELECT 1 / n AS U&"v" FROM input',
+        ),
+      ).toThrow(/division by zero/);
+    });
+    expect(
+      batch.statements.map(({ operation, outcome, collection }) => [
+        operation,
+        outcome,
+        collection,
+      ]),
+    ).toEqual([
+      ["SELECT", "ok", undefined],
+      ["INSERT", "error", undefined],
+    ]);
+  });
+
   it("retains the table on the last sampled statement of a partially dropped batch", () => {
     const db = open(connection!, schema, { store: "agent" });
     exec(db, "CREATE TEMP TABLE session_nodes (id integer)");

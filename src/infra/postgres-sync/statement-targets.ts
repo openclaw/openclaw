@@ -9,6 +9,7 @@ export function traceStatementTargets(sql: string, limit: number) {
   let depth = 0;
   let command: string | undefined;
   let firstOperation: string | undefined;
+  let collectionsKnown = true;
   let previous = "";
   let ctes: Set<string> | undefined;
   let relation: "next" | "qualified" | "found" | undefined;
@@ -19,10 +20,10 @@ export function traceStatementTargets(sql: string, limit: number) {
     if (
       raw === "'" ||
       raw === '"' ||
-      (previous.endsWith("'") && raw.startsWith("'")) ||
+      (raw.startsWith("'") && (previous.endsWith("'") || raw.includes("\\"))) ||
       (previous === "U" && raw === "&" && sql[tokens.lastIndex] === '"')
     ) {
-      return undefined;
+      collectionsKnown = false;
     }
     if (raw.startsWith("--")) {
       continue;
@@ -125,5 +126,9 @@ export function traceStatementTargets(sql: string, limit: number) {
     }
     previous = keyword;
   }
-  return { count: count + (previous ? 1 : 0), entries, firstOperation };
+  return {
+    count: count + (previous ? 1 : 0),
+    entries: collectionsKnown ? entries : [],
+    firstOperation,
+  };
 }
