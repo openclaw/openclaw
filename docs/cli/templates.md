@@ -23,16 +23,16 @@ To turn off browsing and adding, set `gateway.controlUi.experimental.templates` 
 
 ## Command reference
 
-| Command                              | Purpose                                                                                |
-| ------------------------------------ | -------------------------------------------------------------------------------------- |
-| `templates add <source>`             | Create a new agent and install its requirements.                                       |
-| `templates inspect <source>`         | Show what a local package or `CLAW.md` contains.                                       |
-| `templates create [path]`            | Create a minimal local Template project.                                               |
-| `templates validate [path]`          | Validate project inputs and package contents.                                          |
-| `templates dev [path]`               | Build and preview locally without installing.                                          |
-| `templates build [path] --out <tgz>` | Build a package. Refuses to overwrite a file.                                          |
-| `templates draft <workspace>`        | Create an empty private draft in a workspace.                                          |
-| `templates release <agent-id>`       | Make an [earlier Template-managed agent](#agents-from-the-earlier-lifecycle) ordinary. |
+| Command                              | Purpose                                                                           |
+| ------------------------------------ | --------------------------------------------------------------------------------- |
+| `templates add <source>`             | Create a new agent and install its requirements.                                  |
+| `templates inspect <source>`         | Show what a local package or `CLAW.md` contains.                                  |
+| `templates create [path]`            | Create a minimal local Template project.                                          |
+| `templates validate [path]`          | Validate project inputs and package contents.                                     |
+| `templates dev [path]`               | Build and preview locally without installing.                                     |
+| `templates build [path] --out <tgz>` | Build a package. Refuses to overwrite a file.                                     |
+| `templates draft <workspace>`        | Create an empty private draft in a workspace.                                     |
+| `templates release <agent-id>`       | Release [earlier Template ownership records](#agents-from-the-earlier-lifecycle). |
 
 All commands accept `--json`, whose format is experimental. Validation errors,
 blocked requirements, and failed or partial additions exit `1`.
@@ -375,8 +375,13 @@ openclaw templates release <agent-id>
 openclaw gateway start
 ```
 
-Release keeps the agent, its data, and its tool settings, and makes it an ordinary
-agent. It asks for confirmation; use `--yes` in scripts.
+For a configured agent, release keeps its data and tool settings and makes it an
+ordinary agent. If the agent is no longer configured, use the same command to
+clear its remaining Template ownership records. Release only removes Template
+ownership and consent records; any remaining workspace, sessions, plugins, MCP
+servers, and automations stay. It does not restore resources previously deleted
+with the agent. It asks for confirmation; use `--yes` in scripts. Release refuses
+while the Gateway is running.
 
 ## Related
 
