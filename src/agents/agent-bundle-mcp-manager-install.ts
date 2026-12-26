@@ -118,7 +118,7 @@ export function createSessionMcpRuntimeManagerInstall(
     } = params;
     const runtimeParams = {
       ...input,
-      serverCatalogs: store.serverCatalogs,
+      serverCatalogs: lifecycle.catalogs.serverCatalogs,
     };
     const catalogBinding = {
       sessionId: params.sessionId,
@@ -155,7 +155,7 @@ export function createSessionMcpRuntimeManagerInstall(
         store.runtimesBySessionId.set(runtimeKey, runtime);
       }
       if (existing) {
-        previousCleanup = lifecycle.disposeRuntime(runtimeKey, existing, false);
+        previousCleanup = lifecycle.disposeRuntime(runtimeKey, existing, "replace");
         await previousCleanup;
       }
       runtime ??= await store.createRuntime({
@@ -180,8 +180,8 @@ export function createSessionMcpRuntimeManagerInstall(
     } catch (error) {
       store.runtimesBySessionId.delete(runtimeKey);
       const cleanup = await Promise.allSettled([
-        previousCleanup ?? (existing && lifecycle.disposeRuntime(runtimeKey, existing, false)),
-        runtime && lifecycle.disposeRuntime(runtimeKey, runtime, false),
+        previousCleanup ?? (existing && lifecycle.disposeRuntime(runtimeKey, existing, "replace")),
+        runtime && lifecycle.disposeRuntime(runtimeKey, runtime, "replace"),
       ]);
       const failed = cleanup.find((result) => result.status === "rejected");
       if (failed) {

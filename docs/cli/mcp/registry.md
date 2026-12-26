@@ -34,12 +34,17 @@ openclaw mcp probe memory
 | `mcp configure <name> [flags]`                               | Change some settings of a server.                                                                |
 | `mcp tools <name> [--include csv] [--exclude csv] [--clear]` | Choose which tools agents can see.                                                               |
 | `mcp login <name>`, `mcp logout <name>`                      | Sign in or out with [OAuth](/cli/mcp/transports#oauth-workflow). Logout keeps the server.        |
-| `mcp reload`                                                 | Reset MCP connections in the current CLI process only. It does not affect the Gateway.           |
+| `mcp reload`                                                 | Reset local MCP connections and ask the Gateway to reload from its published config.             |
 | `mcp unset <name> [--json]`                                  | Remove a server. `--json` prints the removed name and config path.                               |
 
 **While the Gateway runs,** `probe`, `doctor --probe`, and `configure --probe` do not
 work, and `add` needs `--no-probe`. Stop the Gateway to test a server. The other
 commands work.
+
+`mcp reload` requires Gateway administrator access to refresh connections across
+sessions. Calls in progress can finish. New calls reconnect as needed. The command
+does not apply pending edits on disk. If the Gateway does not confirm the reload,
+the CLI reports only its local cleanup.
 
 `mcp unset <name> --json` prints one object on success and exits 0:
 

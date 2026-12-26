@@ -517,6 +517,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         let entry: GatewayRequestEntry | undefined;
         const cancelOnDisconnect =
           req.method === "gateway.suspend.prepare" ||
+          req.method === "mcp.reloadRuntimes" ||
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
           req.method === "sessions.usage.logs" ||

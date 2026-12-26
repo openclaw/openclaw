@@ -4,6 +4,7 @@ import {
   errorShape,
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { refreshSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import {
   getMcpAppModelContext,
   removeMcpAppModelContextItem,
@@ -196,6 +197,11 @@ function hostFileHandler(
 }
 
 export const mcpAppHandlers: GatewayRequestHandlers = {
+  "mcp.reloadRuntimes": mcpAppHandler(async (options) => {
+    readGatewayRequestMutationAuthority(options).assertCurrent();
+    await refreshSessionMcpRuntimes();
+    return { ok: true, reloaded: true };
+  }),
   "mcp.app.formResource": mcpAppHandler(async (options) => {
     const { executeMcpAppFormResource } = await import("../mcp-app-form-resources.js");
     return executeMcpAppFormResource(options);

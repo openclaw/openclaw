@@ -189,6 +189,15 @@ afterEach(async () => {
   }
 });
 
+it.each([
+  [{ reloaded: true, configApplied: true }, "does not apply pending on-disk edits"],
+  [{}, "Gateway-side reload was not confirmed"],
+] as const)("reports only what the Gateway acknowledged: %j", async (reply, message) => {
+  vi.spyOn(await import("../gateway/call.js"), "callGatewayCli").mockResolvedValue(reply);
+  await mcp("reload");
+  expect(lastLogLine()).toContain(message);
+});
+
 it("escapes MCP report fields without altering JSON or the saved server", async () => {
   const name = "café\x1b[31m\nforged\tserver\r\x00\x85end";
   const servers = {

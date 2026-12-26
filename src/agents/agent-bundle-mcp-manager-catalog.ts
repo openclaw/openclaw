@@ -31,7 +31,6 @@ type AdvertisedScopedCatalogEntry = SessionMcpCatalogBinding & {
   signaturesByServer: Map<string, string>;
 };
 export type SessionMcpCatalogStore = {
-  serverCatalogs: ServerMcpCatalogs;
   catalogByRuntimeKey: Map<string, RuntimeCatalogEntry>;
   advertisedScopedCatalogBySessionId: Map<string, AdvertisedScopedCatalogEntry>;
 };
@@ -77,9 +76,6 @@ function createServerMcpCatalogs(): ServerMcpCatalogs {
       }
       return startListing(identity, list);
     },
-    clear() {
-      catalogs.clear();
-    },
   };
 }
 
@@ -97,8 +93,8 @@ export function createSessionMcpCatalogStore(
   runtimes: ReadonlyMap<string, SessionMcpRuntime>,
   now: () => number,
 ) {
+  let serverCatalogs = createServerMcpCatalogs();
   const store: SessionMcpCatalogStore = {
-    serverCatalogs: createServerMcpCatalogs(),
     catalogByRuntimeKey: new Map(),
     advertisedScopedCatalogBySessionId: new Map(),
   };
@@ -264,9 +260,12 @@ export function createSessionMcpCatalogStore(
     getAdvertisedScopedCatalog,
     reconcileAdvertisedScopedCatalogConfig,
     prune,
+    get serverCatalogs() {
+      return serverCatalogs;
+    },
     clear: (scope: "all" | "sessions" = "all") => {
       if (scope === "all") {
-        store.serverCatalogs.clear();
+        serverCatalogs = createServerMcpCatalogs();
       }
       catalogByRuntimeKey.clear();
       advertisedScopedCatalogBySessionId.clear();

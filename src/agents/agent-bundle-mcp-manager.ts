@@ -14,6 +14,7 @@ import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js"
 import { createSessionMcpRuntimeManagerInstall } from "./agent-bundle-mcp-manager-install.js";
 import {
   createSessionMcpRuntimeManagerLifecycle,
+  pendingMcpCleanup,
   type SessionMcpRuntimeManagerOpts,
   type SessionMcpConfigPublication,
 } from "./agent-bundle-mcp-manager-lifecycle.js";
@@ -136,9 +137,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
     if (!receipts.length) {
       return undefined;
     }
-    const pending = Promise.allSettled(
-      new Set(receipts.flatMap((receipt) => [...receipt.pending])),
-    );
+    const pending = Promise.allSettled(pendingMcpCleanup(receipts));
     const failure = receipts.find((receipt) => receipt.failure)?.failure;
     return async () => {
       const outcomes = await pending;
@@ -619,6 +618,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
   };
   return Object.assign(manager, {
     setScheduler: lifecycle.setScheduler,
+    refreshConnections: lifecycle.refreshConnections,
     listSessionIdsForAgent(agentId: string) {
       return [
         ...new Set([
