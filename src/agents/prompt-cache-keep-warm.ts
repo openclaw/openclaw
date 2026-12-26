@@ -1386,12 +1386,12 @@ async function writeEarlySummary(
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
-  started: () => void,
-): Promise<void> {
+  onSent: () => void,
+): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
   if (held?.pendingAppend) {
-    return;
+    return false;
   }
   const observed: Parameters<typeof readPlan>[5] = {};
   const plan = await readPlan(cfg, candidate, entry, held, signal, observed, true);
@@ -1400,7 +1400,7 @@ async function writeEarlySummary(
       sessionKeyHash: redactIdentifier(candidate.sessionKey),
       reason: typeof plan === "string" ? plan : "this history cannot be summarized ahead",
     });
-    return;
+    return false;
   }
   const { series, source, touchAt } = plan;
   const { compaction } = series;
@@ -1411,14 +1411,13 @@ async function writeEarlySummary(
     series.promptTokens < trigger - lead ||
     (state.providerBackoffUntil.get(series.route.provider) ?? 0) > Date.now()
   ) {
-    return;
+    return false;
   }
   if (held) {
     const own =
       held.route.provider === series.route.provider && held.route.model === series.route.model;
     if (own && observed.heldCurrent && held.result.tokensBefore >= trigger - 2 * lead) {
-      started();
-      return;
+      return true;
     }
   }
   using preparation = state.held.prepare(key, target, source.storePath);
@@ -1430,7 +1429,7 @@ async function writeEarlySummary(
     turnModel: turn?.model,
   });
   if (model?.provider !== series.route.provider || model.model !== series.route.model) {
-    return;
+    return false;
   }
   const requester = { ...turn?.requester, senderIsOwner: false };
   const prepared = await prepareSessionFork({
@@ -1442,7 +1441,7 @@ async function writeEarlySummary(
     requester,
   });
   if (!prepared) {
-    return;
+    return false;
   }
   const startedAt = Date.now();
   const outcome = await summarizeIdleSession({
@@ -1457,7 +1456,7 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onRequest: started,
+    onRequest: onSent,
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1468,11 +1467,11 @@ async function writeEarlySummary(
         `Early compaction summary failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
       );
     }
-    return;
+    return false;
   }
   const current = await readCandidateSession(candidate, signal);
   if (!outcome.summary || current?.entry.sessionId !== entry.sessionId) {
-    return;
+    return false;
   }
   const { personalProfile: _personalProfile, ...summary } = outcome.summary;
   const idle: PromptCacheIdleCompaction = {
@@ -1491,11 +1490,11 @@ async function writeEarlySummary(
   });
   const branch = manager.getBranch();
   if (!matchesIdleCompactionHistory(idle, source, manager, branch, true)) {
-    return;
+    return false;
   }
   preparation.hold(idle);
   if (state.held.get(key, target) !== idle) {
-    return;
+    return false;
   }
   await persistIdleSummary(idle);
   log.info("Early compaction summary ready", {
@@ -1513,12 +1512,13 @@ async function writeEarlySummary(
   ) {
     await recordCacheTouch(candidate, series, startedAt, series.pings);
   }
+  return true;
 }
 
 /**
  * Starts the summary in the background once a settled reply nears the compaction trigger, so the
- * request that reaches the trigger applies it instead of waiting for one. Resolves
- * true once a summary is being written or is already held.
+ * request that reaches the trigger applies it instead of waiting for one. Resolves to whether a
+ * summary is ready.
  */
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
@@ -1561,20 +1561,18 @@ export async function startEarlySummary(
     return running.sessionId === session.entry.sessionId &&
       running.route.provider === model.provider &&
       running.route.model === model.model
-      ? running.started
+      ? running.done
       : false;
   }
   if (state.early.size >= MAX_EARLY_SUMMARIES) {
     return false;
   }
-  const planned = Promise.withResolvers<boolean>();
   const cancelled = new AbortController();
   const work = AbortSignal.any([signal, cancelled.signal]);
   const done = runWithGatewayIndependentRootWorkAdmission(
     () =>
       writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, work, () => {
         early.sent = true;
-        planned.resolve(true);
       }),
     "early-compaction-summary",
     work,
@@ -1585,21 +1583,20 @@ export async function startEarlySummary(
           `Early compaction summary skipped for ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
         );
       }
+      return false;
     })
     .finally(() => {
       state.early.delete(key);
-      planned.resolve(false);
     });
   const early: EarlySummary = {
     sessionId: session.entry.sessionId,
     route: model,
     sent: false,
     cancel: () => cancelled.abort(),
-    started: planned.promise,
     done,
   };
   state.early.set(key, early);
-  return planned.promise;
+  return done;
 }
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {

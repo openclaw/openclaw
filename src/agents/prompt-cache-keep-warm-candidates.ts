@@ -40,8 +40,7 @@ export type EarlySummary = {
   /** A request reaching the trigger waits for a sent summary and cancels a queued one. */
   sent: boolean;
   cancel: () => void;
-  started: Promise<boolean>;
-  done: Promise<void>;
+  done: Promise<boolean>;
 };
 
 type PreparedSlot = {

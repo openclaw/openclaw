@@ -415,11 +415,22 @@ it("saves no early notes for a chat that started over during the summary", async
   const key = "agent:main:restarted-chat";
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(held).toHaveLength(1));
-  await until(() => expect(requests).toContain("notes"));
   await chat.client.request("sessions.reset", { key });
   requests.length = 0;
   await send(key, "A new start", 5_000);
   await new Promise((resolve) => setTimeout(resolve, 2_000));
   expect(requests).toEqual(["answer"]);
+  expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
+}, 180_000);
+
+it("keeps the normal notes timing when the early summary fails", async () => {
+  await start("memory");
+  const key = "agent:main:failed-notes";
+  summaries = "fail";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(requests).toContain("summary"));
+  await settled();
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  expect(requests).not.toContain("notes");
   expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
 }, 180_000);

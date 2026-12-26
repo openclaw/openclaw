@@ -2610,7 +2610,7 @@ describe("idle summary held by keep-warm", () => {
       });
       try {
         const f = await idleSession(atTrigger ? { endedAt: Date.now() } : {});
-        await f.prepareRequest(atTrigger ? 7_000 : undefined);
+        await expect(f.prepareRequest(atTrigger ? 7_000 : undefined)).rejects.toThrow();
         const [applied] = compactionEntries(f.manager);
         expect(applied).toMatchObject({ summary: heldSummary });
         expect(recordCompaction).toHaveBeenCalledTimes(atTrigger ? 1 : 0);
@@ -2624,6 +2624,32 @@ describe("idle summary held by keep-warm", () => {
       }
     },
   );
+
+  it("answers a fitting tool result without waiting for or applying a summary", async () => {
+    const f = await idleSession({ endedAt: Date.now() });
+    const evidence = "Release evidence. ".repeat(1_200);
+    f.session.agent.state.tools[0]!.execute = async () => ({
+      content: [{ type: "text", text: evidence }],
+      details: {},
+    });
+    promptCacheKeepWarmState.early.set(idleKey, {
+      sessionId: f.manager.getSessionId(),
+      route: { provider: model.provider, model: model.id },
+      sent: true,
+      cancel: vi.fn(),
+      done: new Promise<boolean>(() => {}),
+    });
+    try {
+      replies = ["tool", "done"];
+      await f.submit();
+      expect(requests.map(isSummaryRequest)).toEqual([false, false]);
+      expect(JSON.stringify(requests[1]!.messages)).toContain(evidence);
+      expect(compactionEntries(f.manager)).toHaveLength(0);
+      expect(heldFor(f.manager)).toBeDefined();
+    } finally {
+      promptCacheKeepWarmState.early.delete(idleKey);
+    }
+  });
 
   it("keeps the held summary until its replacement is ready", async () => {
     const f = await idleSession();
