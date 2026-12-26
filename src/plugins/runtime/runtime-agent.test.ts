@@ -643,6 +643,17 @@ describe("plugin runtime session work admission", () => {
   });
 });
 
+it("keeps workspace creation callbacks private to agent creation", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const dir = state.path("plugin-workspace");
+    const onDirCreated = vi.fn();
+    const options = { dir, ensureBootstrapFiles: false, onDirCreated };
+    await createRuntimeAgent().ensureAgentWorkspace(options);
+    expect(fs.statSync(dir).isDirectory()).toBe(true);
+    expect(onDirCreated).not.toHaveBeenCalled();
+  });
+});
+
 it("allows legacy SQL checks before dispatch and honors live commit revocation", async () => {
   const state = await createOpenClawTestState({ layout: "state-only" });
   const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});

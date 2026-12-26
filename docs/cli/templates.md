@@ -74,6 +74,10 @@ Gateway, Add works offline and does not start scheduled jobs.
 - If no model is configured, Add still finishes. Configure one in
   **Settings → Models**, then open the agent's chat.
 
+An agent ID can still have a saved main chat after you remove the agent from
+your config. If Add reports an existing main session, choose a different
+`--agent-id` and try again. OpenClaw leaves the saved chat intact.
+
 If Add reports a partial result or loses its connection, check the agent list
 before you retry. If a running Gateway kept the agent, fix the error and continue with it:
 
