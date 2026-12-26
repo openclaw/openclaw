@@ -176,6 +176,38 @@ function formatGatewayRestartProbeError(error: unknown): string {
   );
 }
 
+const sharedAuthRejections = new Map<string, string>([
+  [ConnectErrorDetailCodes.AUTH_TOKEN_MISSING, "gateway token missing"],
+  [ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH, "gateway token mismatch"],
+  [ConnectErrorDetailCodes.AUTH_TOKEN_NOT_CONFIGURED, "gateway token not configured"],
+  [ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING, "gateway password missing"],
+  [ConnectErrorDetailCodes.AUTH_PASSWORD_MISMATCH, "gateway password mismatch"],
+  [ConnectErrorDetailCodes.AUTH_PASSWORD_NOT_CONFIGURED, "gateway password not configured"],
+]);
+
+function readSharedAuthReason(normalized: string): string | undefined {
+  for (const reason of sharedAuthRejections.values()) {
+    if (normalized.startsWith(`unauthorized: ${reason}`)) {
+      return reason;
+    }
+  }
+  return undefined;
+}
+
+// Only return a known reason. A server can include sensitive details in its message.
+export function readGatewaySharedAuthRejection(error: unknown): string | undefined {
+  if (isGatewayProtocolResponseError(error)) {
+    const code = readConnectErrorDetailCode(error.details);
+    return code
+      ? sharedAuthRejections.get(code)
+      : readSharedAuthReason(normalizeLowercaseStringOrEmpty(error.message));
+  }
+  if (isGatewayTransportError(error) && error.code === 1008 && error.requestDispatched === false) {
+    return readSharedAuthReason(normalizeLowercaseStringOrEmpty(error.reason));
+  }
+  return undefined;
+}
+
 function isGatewayAuthRejection(reason: string): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(reason);
   const pairingFailure = classifyGatewayConnectFailure({ reason: normalized });
@@ -191,12 +223,7 @@ function isGatewayAuthRejection(reason: string): boolean {
     normalized === "connect failed" ||
     normalized === "device required" ||
     normalized === "device identity required" ||
-    normalized.startsWith("unauthorized: gateway token missing") ||
-    normalized.startsWith("unauthorized: gateway token mismatch") ||
-    normalized.startsWith("unauthorized: gateway token not configured") ||
-    normalized.startsWith("unauthorized: gateway password missing") ||
-    normalized.startsWith("unauthorized: gateway password mismatch") ||
-    normalized.startsWith("unauthorized: gateway password not configured") ||
+    readSharedAuthReason(normalized) !== undefined ||
     normalized.startsWith("unauthorized: bootstrap token invalid or expired") ||
     normalized.startsWith("unauthorized: tailscale identity missing") ||
     normalized.startsWith("unauthorized: tailscale proxy headers missing") ||

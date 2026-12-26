@@ -1,6 +1,11 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  GatewayProtocolRequestError,
+  retainGatewayResponsePayload,
+} from "../../../packages/gateway-client/src/protocol-request.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../../infra/gateway-shutdown-budget.js";
 import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
@@ -34,7 +39,14 @@ const mocks = vi.hoisted(() => ({
   clearIntent: vi.fn(),
   signalPid: vi.fn(),
   callGatewayCli: vi.fn(async () => ({ pid: owner.pid })),
-  waitForGatewayHealthyListener: vi.fn(async () => ({ healthy: true })),
+  callGateway: vi.fn(),
+  waitForGatewayHealthyListener: vi.fn(
+    async (
+      _options: Parameters<
+        typeof import("./restart-health-external.js").waitForGatewayHealthyListener
+      >[0],
+    ) => ({ healthy: true }),
+  ),
 }));
 const lock = {
   ownerId: owner.owner,
@@ -94,7 +106,19 @@ vi.mock("../../infra/gateway-processes.js", () => ({
 vi.mock("../../gateway/probe.js", () => ({
   probeGateway: mocks.probeGateway,
 }));
-vi.mock("../../gateway/call.js", () => ({ callGatewayCli: mocks.callGatewayCli }));
+vi.mock("../../gateway/call.js", () => ({
+  callGateway: mocks.callGateway,
+  callGatewayCli: mocks.callGatewayCli,
+}));
+vi.mock("../../infra/ports-inspect.js", () => ({
+  inspectPortUsage: async () => ({
+    status: "busy",
+    port: owner.port,
+    listeners: [{ pid: owner.pid }],
+    hints: [],
+    errors: [],
+  }),
+}));
 vi.mock("./restart-health.js", async (original) => ({
   ...(await original<typeof import("./restart-health.js")>()),
   waitForGatewayHealthyListener: mocks.waitForGatewayHealthyListener,
@@ -173,6 +197,85 @@ it("does not send a legacy restart signal when an owner ID appears at intent wri
   await expectChangedOwnerRefusal();
   expect(mocks.writeIntent).toHaveBeenCalledOnce();
   expect(mocks.clearIntent).toHaveBeenCalledOnce();
+});
+
+function authRejection(message: string, code: string) {
+  const rejection = new GatewayProtocolRequestError({ message, details: { code } });
+  retainGatewayResponsePayload(rejection, undefined);
+  return rejection;
+}
+
+it("lets the verified restart request use its own credentials after a password mismatch on a token-only probe", async () => {
+  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fixture");
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
+  const { waitForGatewayHealthyListener } = await import("./restart-health-external.js");
+  mocks.waitForGatewayHealthyListener.mockImplementationOnce(waitForGatewayHealthyListener);
+  mocks.callGateway.mockRejectedValueOnce(
+    authRejection("unauthorized: gateway password mismatch", "AUTH_PASSWORD_MISMATCH"),
+  );
+  const { runDaemonRestart } = await import("./lifecycle.js");
+  await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
+  expect(mocks.callGateway).toHaveBeenCalledWith(
+    expect.objectContaining({ method: "health", token: "fixture", password: undefined }),
+  );
+  expect(mocks.callGatewayCli).toHaveBeenCalledWith(
+    expect.objectContaining({ method: "gateway.restart.request" }),
+  );
+  expect(mocks.signalPid).not.toHaveBeenCalled();
+  expect(service.restart).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["AUTH_TOKEN_MISMATCH", "gateway token mismatch"],
+  ["AUTH_PASSWORD_MISMATCH", "gateway password mismatch"],
+  [null, "still starting or unhealthy"],
+] as const)(
+  "leaves the foreground owner running and explains recovery for %s",
+  async (code, reason) => {
+    if (code) {
+      mocks.callGatewayCli.mockRejectedValueOnce(authRejection("sensitive rejection detail", code));
+    } else {
+      mocks.waitForGatewayHealthyListener.mockResolvedValueOnce({ healthy: false });
+    }
+    const { runDaemonRestart } = await import("./lifecycle.js");
+    await expect(runDaemonRestart({ json: true })).rejects.toThrow("__exit__:1");
+    const result = JSON.parse(lifecycleRuntimeLogs.at(-1) ?? "null");
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain(reason);
+    expect(result.error).toContain("original terminal");
+    expect(result.error).toContain("Ctrl+C");
+    expect(result.error).toContain("openclaw gateway");
+    expect(result.error).not.toContain("sensitive rejection detail");
+    if (code) {
+      expect(result.error).toContain("Check the CLI credentials");
+      expect(result.error.indexOf("Check the CLI credentials")).toBeLessThan(
+        result.error.indexOf("Ctrl+C"),
+      );
+    } else {
+      expect(result.error).not.toContain("credentials");
+    }
+    expect(mocks.callGatewayCli).toHaveBeenCalledTimes(code ? 1 : 0);
+    expect(mocks.writeIntent).not.toHaveBeenCalled();
+    expect(mocks.signalPid).not.toHaveBeenCalled();
+    expect(service.restart).not.toHaveBeenCalled();
+  },
+);
+
+it("does not restart a foreground owner when the probe completes after the readiness budget", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  mocks.waitForGatewayHealthyListener.mockImplementationOnce(async () => {
+    clock.mockReturnValue(GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS + 1);
+    return { healthy: true };
+  });
+  const { runDaemonRestart } = await import("./lifecycle.js");
+  await expect(runDaemonRestart({ json: true })).rejects.toThrow("__exit__:1");
+  expect(JSON.parse(lifecycleRuntimeLogs.at(-1) ?? "null")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("still starting or unhealthy"),
+  });
+  expect(mocks.callGatewayCli).not.toHaveBeenCalled();
+  expect(service.restart).not.toHaveBeenCalled();
 });
 
 it("restarts the selected foreground owner before reporting healthy recovery", async () => {

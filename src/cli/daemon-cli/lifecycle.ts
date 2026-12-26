@@ -81,6 +81,7 @@ import {
 } from "./lifecycle-unmanaged.js";
 import { createDaemonActionContext } from "./response.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
+import { readGatewaySharedAuthRejection } from "./restart-health-probe.js";
 import {
   DEFAULT_RESTART_HEALTH_DELAY_MS,
   formatGatewayRestartFailure,
@@ -508,18 +509,30 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
             );
           }
           unmanagedPort = owner.port;
-          const ready = await waitForGatewayHealthyListener({
-            port: owner.port,
-            env: process.env,
-            attempts: restartHealthAttempts,
-            delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
+          const manualRestart = `In the original terminal, press Ctrl+C and rerun \`${formatCliCommand("openclaw gateway")}\` with the same options.`;
+          const unready = new Error(
+            `Foreground Gateway owner pid ${owner.pid} is still starting or unhealthy on port ${owner.port}. It was left running. ${manualRestart}`,
+          );
+          const deadline = createGatewayRestartDeadline({
+            timeoutMs: restartWaitMs,
             signal: getAsyncWorkSignal(),
+            timeoutError: unready,
           });
+          const ready = await deadline
+            .run(() =>
+              waitForGatewayHealthyListener({
+                port: owner.port,
+                env: process.env,
+                attempts: restartHealthAttempts,
+                delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
+                signal: deadline.signal,
+              }),
+            )
+            .finally(() => deadline.dispose());
           if (!ready.healthy) {
-            throw new Error(
-              `Foreground Gateway owner pid ${owner.pid} is still starting or unhealthy on port ${owner.port}; it was left running`,
-            );
+            throw unready;
           }
+          // The read-only probe omits remote credential fallbacks available to the verified request.
           const handled = await signalGatewayRestart(owner.port, {
             restartIntent,
             enforceRestartConfig: true,
@@ -527,6 +540,14 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
             auditSource: "cli",
             ownerLease: owner,
             env: process.env,
+          }).catch((error: unknown) => {
+            const reason = readGatewaySharedAuthRejection(error);
+            if (reason) {
+              throw new Error(
+                `Could not authenticate to the foreground Gateway on port ${owner.port} (${reason}). It was left running. Check the CLI credentials against the running Gateway and retry. If the Gateway still uses an old credential, restart it manually. ${manualRestart}`,
+              );
+            }
+            throw error;
           });
           if (!handled) {
             throw new Error(
