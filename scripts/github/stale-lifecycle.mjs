@@ -179,7 +179,7 @@ function reviewMarker(snapshot) {
   return { state, head, decision: Boolean(decision), at: time(latest.updated_at) };
 }
 
-function labelHandoff(snapshot, witnesses) {
+function labelHandoff(snapshot, witnesses, commitStatuses = []) {
   const { pr } = snapshot;
   const labels = labelsOf(pr);
   const statuses = pr.head ? PR_HANDOFFS : [WAITING, READY_FOR_MAINTAINER];
@@ -251,7 +251,22 @@ function labelHandoff(snapshot, witnesses) {
     !marker.decision &&
     ["FAILURE", "ERROR"].includes(snapshot.checkRollup)
   ) {
-    return { released: Math.max(released, marker.at) };
+    const failures = [
+      ...(snapshot.runs ?? [])
+        .filter(
+          (run) =>
+            run.head_sha === pr.head.sha &&
+            run.status === "completed" &&
+            ["failure", "timed_out", "startup_failure"].includes(run.conclusion),
+        )
+        .map((run) => time(run.completed_at)),
+      ...commitStatuses
+        .filter((entry) => entry.state === "failure" || entry.state === "error")
+        .map((entry) => time(entry.updated_at)),
+    ];
+    return failures.length && failures.every(Boolean)
+      ? { released: Math.max(released, since, marker.at, ...failures) }
+      : unknown;
   }
   return { since, task: marker.decision ? "proof decision" : "review" };
 }
@@ -340,8 +355,15 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", protectedReason);
   }
   const witnesses = head ? headWitnesses(snapshot).toSorted((a, b) => a.at - b.at) : [];
+  const latestStatuses = new Map();
+  for (const status of snapshot.statuses ?? []) {
+    if (!latestStatuses.has(status.context)) {
+      latestStatuses.set(status.context, status);
+    }
+  }
+  const statuses = [...latestStatuses.values()];
   const ci = ciHandoff(snapshot);
-  const handoff = labelHandoff(snapshot, witnesses);
+  const handoff = labelHandoff(snapshot, witnesses, statuses);
   const pending = ci.task ? ci : handoff;
   if (pending.task) {
     return result("preserve", "maintainer-handoff", { task: pending.task, since: pending.since });
@@ -349,17 +371,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   if (ci.protection || handoff.protection) {
     return result("preserve", ci.protection || handoff.protection);
   }
-  const latestStatuses = new Map();
-  for (const status of snapshot.statuses ?? []) {
-    if (!latestStatuses.has(status.context)) {
-      latestStatuses.set(status.context, status);
-    }
-  }
-  if (
-    [...latestStatuses.values()].some(
-      (status) => CI_GATES.has(status.context) && status.state === "success",
-    )
-  ) {
+  if (statuses.some((status) => CI_GATES.has(status.context) && status.state === "success")) {
     return result("preserve", "executed-ci-proof");
   }
   if (

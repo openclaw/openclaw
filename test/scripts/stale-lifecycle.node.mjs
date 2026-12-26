@@ -520,9 +520,37 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
   });
 
+  it("restarts inactivity at a late CI failure, not the original handoff", () => {
+    const pr = handOff(snapshot(), WAITING);
+    pr.comments[0] = comment(1, noticeBody(pr.pr), "2026-09-16T00:00:00Z");
+    assert.equal(evaluateItem(pr, NOW).reason, "maintainer-handoff");
+    pr.checkRollup = "FAILURE";
+    const check = {
+      head_sha: HEAD,
+      status: "completed",
+      conclusion: "failure",
+      completed_at: RECENT,
+    };
+    pr.runs = [check];
+    assert.equal(evaluateItem(pr, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.equal(evaluateItem(pr, NOW + 7 * DAY).action, "warn");
+    check.completed_at = null;
+    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
+    check.head_sha = "b".repeat(40);
+    check.completed_at = OLD;
+    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
+    pr.statuses = [{ context: "test", state: "error", updated_at: RECENT }];
+    assert.equal(evaluateItem(pr, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
+    pr.statuses.unshift({ context: "test", state: "success", updated_at: RECENT });
+    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
+  });
+
   it("does not queue ordinary failures or a reporter request as maintainer work", () => {
     const pr = handOff(snapshot(), WAITING);
     pr.checkRollup = "FAILURE";
+    pr.runs = [
+      { head_sha: HEAD, status: "completed", conclusion: "failure", completed_at: WARNING },
+    ];
     assert.equal(evaluateItem(pr, NOW).action, "warn");
     const issue = handOff(issueSnapshot(), WAITING);
     issue.pr.labels.push("clawsweeper:needs-info");
