@@ -175,17 +175,21 @@ async function readTerminalReply(
   if (!text.endsWith("…")) {
     return text;
   }
-  const { outputText = "" } = await recoverTerminalReply({
+  // The run's last message is its answer; the ones before it are progress.
+  let answer = "";
+  const recovered = await recoverTerminalReply({
     runId: params.runId,
     scope: { sessionKey: params.sessionKey, agentId: params.agentId },
     result,
     request: (method, request, requestSignal) =>
       params.client.request(method, request, { signal: requestSignal }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(FULL_REPLY_TIMEOUT_MS)]),
-  }).catch((): { outputText?: string } => ({}));
-  // The transcript also holds what the agent said before its answer.
-  const start = outputText.indexOf(text.slice(0, -1));
-  return start === -1 ? text : outputText.slice(start).trim();
+    onAssistantText: (messageText) => {
+      answer = messageText.trim() || answer;
+    },
+  }).catch(() => undefined);
+  const isWhole = recovered?.outputText !== undefined && answer.startsWith(text.slice(0, -1));
+  return isWhole ? answer : text;
 }
 
 export function waitForChatResult(params: {

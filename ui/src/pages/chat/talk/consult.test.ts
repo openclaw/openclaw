@@ -401,13 +401,38 @@ describe("RealtimeTalkSession consult handoff", () => {
         }),
         result: cut,
       },
-    ])("submits $name", async ({ history, result }) => {
+      {
+        name: "only the last message if an earlier one begins with the same words",
+        history: () => ({
+          ...transcript,
+          messages: [
+            transcript.messages[0],
+            assistant("m1", `${answer} I will check again.`),
+            assistant("m2", answer),
+          ],
+        }),
+        result: answer,
+      },
+      {
+        name: "only a short answer that itself ends with an ellipsis",
+        reply: "The network…",
+        history: () => ({
+          ...transcript,
+          messages: [
+            transcript.messages[0],
+            assistant("m1", "The network is being checked."),
+            assistant("m2", "The network…"),
+          ],
+        }),
+        result: "The network…",
+      },
+    ])("submits $name", async ({ history, reply = cut, result }) => {
       vi.useFakeTimers();
       const { request, submit, start } = consultFixture(
         (events) => {
           window.setTimeout(() => events.final(), 0);
         },
-        () => cutReply,
+        () => ({ ...cutReply, terminalReply: { disposition: "visible", text: reply } }),
         history,
       );
 

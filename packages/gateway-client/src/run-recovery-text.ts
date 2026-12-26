@@ -16,6 +16,7 @@ export async function recoverTerminalReply(params: {
   request: RecoveryRequest;
   signal: AbortSignal;
   onMessage?: (message: Record<string, unknown>) => void;
+  onAssistantText?: (text: string) => void;
 }): Promise<{ outputText?: string; unavailable?: string; steerTargetRunId?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
@@ -197,6 +198,7 @@ export async function recoverTerminalReply(params: {
                   : [];
               })
               .join("\n");
+      params.onAssistantText?.(text);
       if (outputText && text) {
         const trailing = outputText.endsWith("\n\n") ? 2 : outputText.endsWith("\n") ? 1 : 0;
         const leading = text.startsWith("\n\n") ? 2 : text.startsWith("\n") ? 1 : 0;
