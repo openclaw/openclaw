@@ -87,6 +87,7 @@ import * as chatMessageConfirmation from "./components/chat-message-confirmation
 import { renderChatModelAccountControl } from "./components/chat-model-account-control.ts";
 import { selectModelProvider } from "./components/chat-model-picker.test-support.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
+import { RealtimeTalkConversation } from "./components/chat-realtime-row.ts";
 import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
 import {
   flushDeferredRowPrune,
@@ -988,6 +989,7 @@ describe("chat loading skeleton", () => {
   }
 
   it("retires only the exact saved Talk entries, retaining unsaved speech and repeated words", async () => {
+    await RealtimeTalkConversation.preload();
     const container = renderChatView({
       realtimeTalkActive: true,
       messages: [{ role: "user", content: "Repeated words", __openclaw: { id: "voice:call:1" } }],
