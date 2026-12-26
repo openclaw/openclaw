@@ -1,11 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { JsonObject } from "./protocol.js";
 import { formatCalendarResetTime } from "./rate-limit-time.js";
 import {
   buildCodexAppServerUsageSnapshot,
   describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
-  resolveCodexRateLimitsReadParams,
   resolveCodexUsageLimitResetAtMs,
   summarizeCodexAccountRateLimits,
   summarizeCodexAccountUsage,
@@ -96,56 +95,18 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     expect(message).not.toMatch(rejected);
   });
 
-  it.each<{ availableCount: number; credits: JsonObject[]; notice?: string }>([
-    { availableCount: 0, credits: [], notice: undefined },
-    { availableCount: 1, credits: [], notice: "1 banked reset is available." },
-    {
-      availableCount: 1,
-      credits: [{ id: "expiring", expiresAt: nowSeconds + 3600 }],
-      notice: `1 banked reset is available (expires ${formatCalendarResetTime(nowMs + 3_600_000, nowMs)}).`,
-    },
-    {
-      availableCount: 2,
-      credits: [
-        { id: "past", expiresAt: nowSeconds - 1 },
-        { id: "redeemed", status: "redeemed", expiresAt: nowSeconds + 60 },
-        { id: "later", expiresAt: nowSeconds + 7200 },
-        { id: "earlier", expiresAt: nowSeconds + 3600 },
-      ],
-      notice: `2 banked resets are available (earliest expires ${formatCalendarResetTime(nowMs + 3_600_000, nowMs)}).`,
-    },
-    {
-      availableCount: 3,
-      credits: [
-        { id: "expired", expiresAt: nowSeconds },
-        { id: "other", resetType: "unknown", expiresAt: nowSeconds + 60 },
-        { id: "expiring", resetType: "codexRateLimits", expiresAt: nowSeconds + 3600 },
-        { id: "no-expiry", expiresAt: null },
-      ],
-      notice: `3 banked resets are available (earliest known expires ${formatCalendarResetTime(nowMs + 3_600_000, nowMs)}).`,
-    },
-  ])(
-    "offers $availableCount banked resets on an account block",
-    ({ availableCount, credits, notice }) => {
-      const rateLimits = {
-        ordinaryUsageAllowed: false,
-        rateLimits: bucket({ primary: window(100, null) }),
-      };
-      const baseline = usageError({ rateLimits, nowMs });
-      const message = usageError({
-        rateLimits: { ...rateLimits, rateLimitResetCredits: { availableCount, credits } },
+  it("keeps zero resets out of quota notices", () => {
+    const rateLimits = {
+      ordinaryUsageAllowed: false,
+      rateLimits: bucket({ primary: window(100, null) }),
+    };
+    expect(
+      usageError({
+        rateLimits: { ...rateLimits, rateLimitResetCredits: { availableCount: 0 } },
         nowMs,
-      });
-      if (notice) {
-        expect(message).toContain(notice);
-        expect(message).toContain(
-          "redeem a banked reset in Codex (/usage) or ChatGPT usage settings",
-        );
-      } else {
-        expect(message).toBe(baseline);
-      }
-    },
-  );
+      }),
+    ).toBe(usageError({ rateLimits, nowMs }));
+  });
 
   it.each<JsonObject>([
     { spendControlReached: true, primary: window(100, null) },
@@ -194,109 +155,23 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     expect(message).toContain("Next reset in");
     expect(message).not.toMatch(/banked reset|redeem/i);
   });
-
-  it("keeps the prior reset time when refreshed exhausted limits omit resetsAt", () => {
-    const message = usageError({
-      rateLimits: {
-        ordinaryUsageAllowed: false,
-        rateLimits: bucket({ primary: window(100, null) }),
-        rateLimitResetCredits: { availableCount: 1 },
-      },
-      rateLimitsAuthoritative: true,
-      priorBlockingRateLimits: {
-        ordinaryUsageAllowed: false,
-        rateLimits: bucket({ primary: window(100, nowSeconds + 3600) }),
-      },
-      nowMs,
-    });
-    expect(message).toContain("Next reset in 1 hour");
-    expect(message).toContain("1 banked reset is available.");
-    expect(message).not.toContain("could not determine a reset time");
-  });
-
-  it("does not let an unrelated model bucket clear a remembered account spend-control flag", () => {
-    const message = usageError({
-      rateLimits: {
-        ordinaryUsageAllowed: false,
-        ...byLimitId(bucket({ spendControlReached: null }), {
-          model: bucket({
-            limitId: "model",
-            spendControlReached: false,
-            primary: window(100, nowSeconds + 3600),
-          }),
-        }),
-        rateLimitResetCredits: { availableCount: 2 },
-      },
-      rateLimitsAuthoritative: true,
-      priorSpendControlLimitIds: ["codex"],
-      nowMs,
-    });
-    expect(message).toContain("Next reset in 1 hour");
-    expect(message).not.toMatch(/banked reset|redeem/i);
-  });
-});
-
-describe("resolveCodexRateLimitsReadParams", () => {
-  it("uses compact reads on Codex >= 0.154.0 and parameterless reads on older or detailed calls", () => {
-    expect(resolveCodexRateLimitsReadParams("0.149.0")).toBeUndefined();
-    expect(resolveCodexRateLimitsReadParams("0.153.0")).toBeUndefined();
-    expect(resolveCodexRateLimitsReadParams(undefined)).toBeUndefined();
-    expect(resolveCodexRateLimitsReadParams("0.154.0")).toEqual({
-      excludeResetCreditDetails: true,
-    });
-    expect(resolveCodexRateLimitsReadParams("0.180.0")).toEqual({
-      excludeResetCreditDetails: true,
-    });
-    expect(
-      resolveCodexRateLimitsReadParams("0.180.0", { includeResetCreditDetails: true }),
-    ).toBeUndefined();
-  });
 });
 
 describe("buildCodexAppServerUsageSnapshot", () => {
-  it.each([false, true])(
-    "summarizes available banked resets with accountDetails=%s",
-    (accountDetails) => {
-      const clock = vi.spyOn(Date, "now").mockReturnValue(nowMs);
-      const rateLimitResetCredits = {
-        availableCount: 2,
-        credits: [
-          {
-            id: "first",
-            status: "available",
-            resetType: "codexRateLimits",
-            grantedAt: 1_700_000_000,
-            expiresAt: 1_700_003_600,
-            title: "Banked reset",
-          },
-          { id: "second", expiresAt: null, title: null },
-          { id: "redeemed", status: "redeemed", expiresAt: nowSeconds + 60 },
-          { id: "other", resetType: "unknown", expiresAt: nowSeconds + 60 },
-          { id: "invalid", expiresAt: "invalid" },
-          { id: "  " },
-          null,
-        ],
-      };
-      try {
-        expect(
-          buildCodexAppServerUsageSnapshot({ rateLimitResetCredits }, { accountDetails })
-            .resetCredits,
-        ).toStrictEqual({
-          availableCount: 2,
-          earliestExpiresAt: 1_700_003_600_000,
-          expiryComplete: true,
-        });
-        expect(
-          buildCodexAppServerUsageSnapshot(
-            { rateLimitResetCredits: { ...rateLimitResetCredits, availableCount: 0 } },
-            { accountDetails },
-          ),
-        ).not.toHaveProperty("resetCredits");
-      } finally {
-        clock.mockRestore();
-      }
-    },
-  );
+  it("projects only the available count, including on windowless reads", () => {
+    const rateLimitResetCredits = {
+      availableCount: 2,
+      credits: [{ id: "voucher", expiresAt: 4_000_000_000, title: "Private" }],
+    };
+    expect(buildCodexAppServerUsageSnapshot({ rateLimitResetCredits }).resetCredits).toStrictEqual({
+      availableCount: 2,
+    });
+    for (const availableCount of [0, -1, 1.5, "1", null]) {
+      expect(
+        buildCodexAppServerUsageSnapshot({ rateLimitResetCredits: { availableCount } }),
+      ).not.toHaveProperty("resetCredits");
+    }
+  });
 
   it("includes additional quota groups and precise balances for account rows", () => {
     const payload = byLimitId(
@@ -428,11 +303,25 @@ describe("summarizeCodexRateLimits", () => {
   });
 
   it("includes available banked resets and qualified expiry in rate-limit summaries", () => {
-    const payload = {
+    const payload: JsonObject = {
       ...byLimitId(namedBucket({ primary: window(42, nowSeconds + 3600) })),
       rateLimitResetCredits: {
         availableCount: 3,
-        credits: [{ id: "credit-1", expiresAt: nowSeconds + 7200 }],
+        credits: [
+          { id: "expired", expiresAt: nowSeconds },
+          { id: "spent", status: "redeemed", expiresAt: nowSeconds + 100 },
+          { id: "other", resetType: "unknown", expiresAt: nowSeconds + 200 },
+          { id: "", expiresAt: nowSeconds + 300 },
+          { id: "invalid", expiresAt: "invalid" },
+          { id: "later", expiresAt: nowSeconds + 8600 },
+          {
+            id: "next",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 7200,
+          },
+          { id: "permanent", expiresAt: null },
+        ],
       },
     };
     expect(summarizeCodexRateLimits(payload, nowMs)).toBe(

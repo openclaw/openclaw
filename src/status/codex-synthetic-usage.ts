@@ -63,26 +63,12 @@ function usageSnapshotRank(snapshot: ProviderUsageSnapshot): number {
   }
   if (
     Boolean(snapshot.billing?.length) ||
-    Boolean(snapshot.resetCredits && snapshot.resetCredits.availableCount > 0) ||
+    (snapshot.resetCredits?.availableCount ?? 0) > 0 ||
     Boolean(snapshot.summary?.trim())
   ) {
     return 2;
   }
   return snapshot.error ? 0 : 1;
-}
-
-function hasMatchingUsageAccountIdentity(
-  left: ProviderUsageSnapshot,
-  right: ProviderUsageSnapshot,
-): boolean {
-  const leftProfileId = left.authProfileId?.trim();
-  const rightProfileId = right.authProfileId?.trim();
-  if (!leftProfileId || !rightProfileId || leftProfileId !== rightProfileId) {
-    return false;
-  }
-  const leftEmail = normalizeOptionalLowercaseString(left.accountEmail);
-  const rightEmail = normalizeOptionalLowercaseString(right.accountEmail);
-  return !(leftEmail && rightEmail && leftEmail !== rightEmail);
 }
 
 function billingEntryKey(entry: ProviderUsageBilling): string {
@@ -96,15 +82,8 @@ function mergeUsageSnapshots(
 ): ProviderUsageSnapshot {
   const candidateRank = usageSnapshotRank(candidate);
   const existingRank = usageSnapshotRank(existing);
-  const sameAccount = hasMatchingUsageAccountIdentity(candidate, existing);
-  const candidateCanBorrowWindows =
-    candidate.windows.length === 0 &&
-    existing.windows.length > 0 &&
-    sameAccount &&
-    (candidate.resetCredits?.availableCount ?? 0) > 0;
   const preferCandidate =
-    candidateCanBorrowWindows ||
-    (candidateRank >= existingRank && !(candidateRank === 0 && existingRank === 0));
+    candidateRank >= existingRank && !(candidateRank === 0 && existingRank === 0);
   const preferred = preferCandidate ? candidate : existing;
   const secondary = preferCandidate ? existing : candidate;
   const entries = new Map<string, ProviderUsageBilling>();
@@ -116,15 +95,9 @@ function mergeUsageSnapshots(
   }
   const billing = entries.size > 0 ? [...entries.values()] : undefined;
   const { resetCredits: _resetCredits, ...secondaryWithoutResetCredits } = secondary;
-  const { resetCredits: preferredResetCredits, ...preferredWithoutResetCredits } = preferred;
-  const borrowsWindows = preferred.windows.length === 0 && secondary.windows.length > 0;
-  const resetCredits =
-    borrowsWindows && !sameAccount ? secondary.resetCredits : preferredResetCredits;
   return {
     ...secondaryWithoutResetCredits,
-    ...preferredWithoutResetCredits,
-    ...(resetCredits === undefined ? {} : { resetCredits }),
-    windows: borrowsWindows ? secondary.windows : preferred.windows,
+    ...preferred,
     ...(billing ? { billing } : {}),
     ...(preferred.summary?.trim()
       ? { summary: preferred.summary }

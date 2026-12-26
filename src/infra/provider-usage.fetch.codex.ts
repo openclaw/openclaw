@@ -1,5 +1,5 @@
 import {
-  asNonNegativeInteger,
+  asSafeIntegerInRange,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -108,8 +108,9 @@ export async function fetchCodexUsage(
     }
   }
 
-  const availableResetCredits = asNonNegativeInteger(
+  const availableResetCredits = asSafeIntegerInRange(
     asOptionalRecord(data.rate_limit_reset_credits)?.available_count,
+    { min: 1 },
   );
 
   return {

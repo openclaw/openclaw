@@ -56,7 +56,6 @@ describe("Codex app-server provider usage", () => {
       signal,
       agentDir: undefined,
       config: {},
-      requireResetCredits: true,
       startOptions: expect.objectContaining({
         command: "codex",
         commandSource: "managed",

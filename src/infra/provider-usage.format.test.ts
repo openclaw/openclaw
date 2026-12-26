@@ -48,52 +48,18 @@ it("limits compact windows and includes available resets", () => {
 });
 
 it.each([
-  {
-    count: 1,
-    earliestExpiresAt: now + 60_000,
-    text: "1 available · expires 1m",
-    compact: "1 banked reset",
-  },
-  {
-    count: 2,
-    earliestExpiresAt: now + 120_000,
-    expiryComplete: true,
-    text: "2 available · earliest expires 2m",
-    compact: "2 banked resets",
-  },
-  {
-    count: 3,
-    earliestExpiresAt: now + 120_000,
-    expiryComplete: false,
-    text: "3 available · earliest known expires 2m",
-    compact: "3 banked resets",
-  },
-  { count: 2, earliestExpiresAt: now, text: "2 available", compact: "2 banked resets" },
-  { count: 1, text: "1 available", compact: "1 banked reset" },
-])(
-  "formats banked resets as '$text'",
-  ({ count, earliestExpiresAt, expiryComplete, text, compact }) => {
-    const fields = {
-      displayName: "OpenAI",
-      resetCredits: {
-        availableCount: count,
-        earliestExpiresAt,
-        expiryComplete,
-      },
-    };
-    const provider = snapshot([window("5h", 25)], fields);
-    expect(formatUsageWindowSummary(provider)).toBe(`5h 75% left · ${compact}`);
-    expect(report(provider)).toEqual([
-      "Usage:",
-      "  OpenAI",
-      "    5h: 75% left",
-      `    Banked resets: ${text}`,
-    ]);
-    const creditsOnly = snapshot([], fields);
-    expect(formatUsageWindowSummary(creditsOnly)).toBe(`${compact} available`);
-    expect(report(creditsOnly)).toEqual(["Usage:", "  OpenAI", `    Banked resets: ${text}`]);
-  },
-);
+  [1, "1 banked reset"],
+  [2, "2 banked resets"],
+] as const)("reports %s banked resets with and without windows", (availableCount, compact) => {
+  const fields = { displayName: "OpenAI", resetCredits: { availableCount } };
+  const provider = snapshot([window("5h", 25)], fields);
+  const line = `    Banked resets: ${availableCount} available`;
+  expect(formatUsageWindowSummary(provider)).toBe(`5h 75% left · ${compact}`);
+  expect(report(provider)).toEqual(["Usage:", "  OpenAI", "    5h: 75% left", line]);
+  const creditsOnly = snapshot([], fields);
+  expect(formatUsageWindowSummary(creditsOnly)).toBe(`${compact} available`);
+  expect(report(creditsOnly)).toEqual(["Usage:", "  OpenAI", line]);
+});
 
 it("renders signed balances and budgets on compact and detailed surfaces", () => {
   const provider = snapshot([], {

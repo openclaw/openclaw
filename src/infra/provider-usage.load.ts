@@ -189,7 +189,6 @@ export async function loadProviderUsageSummary(
     (entry) =>
       entry.windows.length > 0 ||
       (entry.billing?.length ?? 0) > 0 ||
-      (entry.resetCredits?.availableCount ?? 0) > 0 ||
       entry.costHistory?.daily.length ||
       entry.summary?.trim() ||
       !entry.error ||

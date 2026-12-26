@@ -36,6 +36,7 @@ it("parses windows, reset times, plan, and credit balance", async () => {
         primary_window: window(10_800, 35.5, 1_700_000_000),
         secondary_window: window(86_400, 75, 1_700_050_000),
       },
+      rate_limit_reset_credits: { available_count: 2 },
       plan_type: "Plus",
       credits: { balance: "12.5" },
     });
@@ -48,6 +49,8 @@ it("parses windows, reset times, plan, and credit balance", async () => {
     plan: "Plus",
     billing: [{ type: "balance", amount: 12.5, unit: "credits" }],
   });
+  expect(mockFetch).toHaveBeenCalledOnce();
+  expect(result.resetCredits).toStrictEqual({ availableCount: 2 });
   expect(result.windows).toEqual([
     { label: "3h", usedPercent: 35.5, resetAt: 1_700_000_000_000 },
     { label: "Day", usedPercent: 75, resetAt: 1_700_050_000_000 },
@@ -96,14 +99,3 @@ it.each([undefined, 0, -1, 1.5, "1"])(
     expect(fetchFn).toHaveBeenCalledTimes(1);
   },
 );
-
-it("surfaces positive banked reset counts without making a second request", async () => {
-  const fetchFn = createProviderUsageFetch(async () =>
-    makeResponse(200, {
-      rate_limit_reset_credits: { available_count: 2 },
-    }),
-  );
-  const result = await fetchCodexUsage("token", undefined, 5000, fetchFn);
-  expect(result.resetCredits).toEqual({ availableCount: 2 });
-  expect(fetchFn).toHaveBeenCalledTimes(1);
-});

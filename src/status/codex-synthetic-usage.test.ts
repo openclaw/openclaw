@@ -43,16 +43,10 @@ describe("mergeUsageSummaries", () => {
     expect(merged.providers[0]?.billing).toEqual([{ ...balance, amount: 8 }, spend]);
   });
 
-  it.each([{}, { resetCredits: undefined }])(
-    "does not inherit another account's banked resets when the preferred snapshot has none",
-    (fields) => {
-      const merged = mergeOpenAIUsage(
-        { ...week, resetCredits: { availableCount: 2 } },
-        { ...shortWindow, ...fields },
-      );
-      expect(merged.providers[0]).not.toHaveProperty("resetCredits");
-    },
-  );
+  it("does not inherit another account's banked resets when the preferred snapshot has none", () => {
+    const merged = mergeOpenAIUsage({ ...week, resetCredits: { availableCount: 2 } }, shortWindow);
+    expect(merged.providers[0]).not.toHaveProperty("resetCredits");
+  });
 
   it("uses the preferred snapshot's banked resets", () => {
     const merged = mergeOpenAIUsage(
@@ -71,45 +65,6 @@ describe("mergeUsageSummaries", () => {
       displayName: "OpenAI",
       resetCredits: { availableCount: 1 },
     });
-  });
-
-  it.each([
-    {},
-    { accountEmail: "usage@example.com" },
-    { accountEmail: "other@example.com" },
-    { accountEmail: " " },
-    { authProfileId: "openai:workspace-b", accountEmail: "usage@example.com" },
-    { authProfileId: "openai:workspace-a", accountEmail: "other@example.com" },
-  ])("keeps WHAM resets with WHAM windows when the native account is unverified %j", (identity) => {
-    const merged = mergeOpenAIUsage(
-      {
-        ...week,
-        authProfileId: "openai:workspace-a",
-        accountEmail: "usage@example.com",
-        resetCredits: { availableCount: 2 },
-      },
-      { ...identity, windows: [], resetCredits: { availableCount: 1 } },
-    );
-    expect(merged.providers[0]).toMatchObject({
-      ...week,
-      authProfileId: "openai:workspace-a",
-      accountEmail: "usage@example.com",
-      resetCredits: { availableCount: 2 },
-    });
-  });
-
-  it.each([
-    [{ authProfileId: "openai:usage" }, { authProfileId: "openai:usage" }],
-    [
-      { authProfileId: "openai:usage", accountEmail: "usage@example.com" },
-      { authProfileId: "openai:usage", accountEmail: " Usage@example.com " },
-    ],
-  ])("combines native resets with matching WHAM windows %j", (whamIdentity, nativeIdentity) => {
-    const merged = mergeOpenAIUsage(
-      { ...week, ...whamIdentity, resetCredits: { availableCount: 2 } },
-      { ...nativeIdentity, windows: [], resetCredits: { availableCount: 1 } },
-    );
-    expect(merged.providers[0]).toMatchObject({ ...week, resetCredits: { availableCount: 1 } });
   });
 
   it.each([

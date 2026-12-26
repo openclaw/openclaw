@@ -248,21 +248,21 @@ export async function readCodexAppServerUsage(
     | "preparedAuth"
     | "authRequirement"
     | "assertCurrent"
-  > & {
-    timeoutMs: number;
-    authProfileId?: string;
-    requireResetCredits?: boolean;
-    includeResetCreditDetails?: boolean;
-  },
+  > & { timeoutMs: number; authProfileId?: string },
 ): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
   const deadline = performance.now() + options.timeoutMs;
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
   const { readSharedCodexAppServerUsage } = await loadSharedClientUsage();
-  const cached = await readSharedCodexAppServerUsage(
-    { ...options, timeoutMs: deadline - performance.now(), abandonSignal: options.signal },
-    options.config?.models?.usage?.cacheTtlMs ?? 60_000,
-  );
+  const cached = await withAbortableTimeout({
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    timeoutMessage: "codex app-server usage read timed out",
+    promise: readSharedCodexAppServerUsage(
+      { ...options, abandonSignal: options.signal },
+      options.config?.models?.usage?.cacheTtlMs ?? 60_000,
+    ),
+  });
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
   if (cached) {
@@ -290,9 +290,7 @@ export async function readCodexAppServerUsage(
     async (request, client) => {
       const rateLimits = await request<JsonValue>({
         method: "account/rateLimits/read",
-        requestParams: resolveCodexRateLimitsReadParams(client.getServerVersion?.(), {
-          includeResetCreditDetails: options.includeResetCreditDetails,
-        }),
+        requestParams: resolveCodexRateLimitsReadParams(client.getServerVersion?.()),
       });
       const accountEmail = await readCodexAccountEmailBestEffort(request, deadline);
       return { rateLimits, ...(accountEmail ? { accountEmail } : {}) };

@@ -273,7 +273,6 @@ export type {
   ProviderUsageCostDaily,
   ProviderUsageModelBreakdown,
   ProviderUsageBilling,
-  ProviderUsageResetCredits,
   ProviderUsageSnapshot,
   UsageWindow,
 } from "../infra/provider-usage.types.js";

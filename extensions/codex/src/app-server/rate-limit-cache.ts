@@ -4,7 +4,6 @@ import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
-const SPARSE_BUCKET_METADATA_KEYS = ["spendControlReached"] as const;
 
 type CodexRateLimitCacheState = {
   value: JsonValue;
@@ -13,104 +12,30 @@ type CodexRateLimitCacheState = {
   revision: number;
 };
 
-type CodexStatusResetCreditsState = {
-  value: JsonValue | undefined;
-  snapshot?: JsonValue;
-  detailed: boolean;
-  updatedAtMs: number;
-};
-
 const rateLimitsByClient = defineCodexBuildState(
   "openclaw.codexAppServerRateLimits",
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
 
-const statusResetCreditsByClient = defineCodexBuildState(
-  "openclaw.codexAppServerStatusResetCredits",
-  () => new WeakMap<CodexAppServerClient, CodexStatusResetCreditsState>(),
-)();
-
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
-): void {
-  if (value !== undefined) {
-    const currentState = rateLimitsByClient.get(client);
-    const now = Date.now();
-    rateLimitsByClient.set(client, {
-      value,
-      updatedAtMs: now,
-      accountReadUpdatedAtMs: now,
-      revision: (currentState?.revision ?? 0) + Number(hasCodexRateLimit(value)),
-    });
+  source?: JsonValue,
+): JsonValue | undefined {
+  if (value === undefined) {
+    return undefined;
   }
-}
-
-export function rememberCodexStatusResetCredits(
-  client: CodexAppServerClient,
-  value: JsonValue | undefined,
-  options: { detailed: boolean; saveSnapshot?: boolean },
-): void {
-  statusResetCreditsByClient.set(client, {
-    value: extractResetCreditsInventory(value),
-    ...(options.saveSnapshot && value !== undefined ? { snapshot: value } : {}),
-    detailed: options.detailed,
-    updatedAtMs: Date.now(),
+  const current = rateLimitsByClient.get(client);
+  const now = Date.now();
+  const incoming = rateLimitBuckets(value);
+  const limits = preserveSpendControl(value, incoming, source, current?.value);
+  rateLimitsByClient.set(client, {
+    value: limits,
+    updatedAtMs: now,
+    accountReadUpdatedAtMs: now,
+    revision: (current?.revision ?? 0) + Number(incoming.some(([id]) => id === "codex")),
   });
-}
-
-export function readRecentCodexStatusResetCredits(
-  client: CodexAppServerClient,
-  maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
-  options?: { requireDetails?: boolean },
-): { value: JsonValue | undefined; snapshot?: JsonValue } | undefined {
-  const state = statusResetCreditsByClient.get(client);
-  if (!state || maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs) {
-    return undefined;
-  }
-  if (options?.requireDetails && !state.detailed && hasPositiveResetCreditCount(state.value)) {
-    return undefined;
-  }
-  return {
-    value: state.value,
-    ...(state.snapshot !== undefined ? { snapshot: state.snapshot } : {}),
-  };
-}
-
-export function extractResetCreditsInventory(value: JsonValue | undefined): JsonValue | undefined {
-  return isJsonObject(value) && Object.hasOwn(value, "rateLimitResetCredits")
-    ? value.rateLimitResetCredits
-    : undefined;
-}
-
-export function overlayCodexResetCredits(
-  base: JsonValue,
-  inventory: JsonValue | undefined,
-): JsonValue {
-  if (!isJsonObject(base)) {
-    return base;
-  }
-  if (inventory === undefined) {
-    if (!Object.hasOwn(base, "rateLimitResetCredits")) {
-      return base;
-    }
-    const { rateLimitResetCredits: _rateLimitResetCredits, ...rest } = base;
-    return rest;
-  }
-  return { ...base, rateLimitResetCredits: inventory };
-}
-
-export function hasPositiveCodexResetCredits(value: JsonValue | undefined): boolean {
-  return hasPositiveResetCreditCount(extractResetCreditsInventory(value));
-}
-
-function hasPositiveResetCreditCount(value: JsonValue | undefined): boolean {
-  return (
-    isJsonObject(value) &&
-    typeof value.availableCount === "number" &&
-    Number.isInteger(value.availableCount) &&
-    value.availableCount > 0
-  );
+  return limits;
 }
 
 export function mergeCodexRateLimitsUpdate(
@@ -140,7 +65,6 @@ export function readCodexRateLimitsRevision(client: CodexAppServerClient): numbe
 export function readRecentCodexRateLimits(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
-  options?: { requireAccountRead?: boolean },
 ): JsonValue | undefined {
   const state = rateLimitsByClient.get(client);
   if (!state) {
@@ -151,18 +75,65 @@ export function readRecentCodexRateLimits(
     return undefined;
   }
   if (
-    state.accountReadUpdatedAtMs === undefined ||
-    now - state.accountReadUpdatedAtMs >= maxAgeMs
+    state.accountReadUpdatedAtMs !== undefined &&
+    now - state.accountReadUpdatedAtMs >= maxAgeMs &&
+    isJsonObject(state.value) &&
+    Object.hasOwn(state.value, "rateLimitResetCredits")
   ) {
-    if (options?.requireAccountRead) {
-      return undefined;
-    }
-    if (isJsonObject(state.value) && Object.hasOwn(state.value, "rateLimitResetCredits")) {
-      const { rateLimitResetCredits: _rateLimitResetCredits, ...fresh } = state.value;
-      return fresh;
-    }
+    const { rateLimitResetCredits: _expired, ...fresh } = state.value;
+    return fresh;
   }
   return state.value;
+}
+
+function preserveSpendControl(
+  value: JsonValue,
+  incoming: [string, JsonObject][],
+  source: JsonValue | undefined,
+  cached: JsonValue | undefined,
+): JsonValue {
+  if (!isJsonObject(value)) {
+    return value;
+  }
+  const flags = new Map<string, boolean>();
+  for (const [id, bucket] of [
+    ...rateLimitBuckets(cached),
+    ...rateLimitBuckets(source),
+    ...incoming,
+  ]) {
+    if (typeof bucket.spendControlReached === "boolean") {
+      flags.set(id, bucket.spendControlReached);
+    }
+  }
+  if (!flags.size) {
+    return value;
+  }
+  const primary = readObjectField(value, "rateLimits");
+  const keyed = readObjectField(value, "rateLimitsByLimitId");
+  const result = { ...value };
+  const buckets = new Map(incoming);
+  if (primary) {
+    const id = readLimitId(primary);
+    result.rateLimits = withSpendControl(primary, flags.get(id));
+  }
+  for (const [id, reached] of flags) {
+    const bucket = buckets.get(id);
+    if (bucket) {
+      buckets.set(id, withSpendControl(bucket, reached));
+    } else if (reached) {
+      buckets.set(id, { limitId: id, spendControlReached: true });
+    }
+  }
+  if (keyed || buckets.size > (primary ? 1 : 0)) {
+    result.rateLimitsByLimitId = Object.fromEntries(buckets);
+  }
+  return result;
+}
+
+function withSpendControl(bucket: JsonObject, previous: JsonValue | undefined): JsonObject {
+  return bucket.spendControlReached == null && typeof previous === "boolean"
+    ? { ...bucket, spendControlReached: previous }
+    : bucket;
 }
 
 function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject): JsonObject {
@@ -174,15 +145,12 @@ function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject
   const currentForLimit =
     readObjectField(currentByLimitId, limitId) ??
     (currentPrimaryLimitId === limitId ? currentPrimary : undefined);
-  const merged: JsonObject = { ...update, limitId };
+  const merged: JsonObject = withSpendControl(
+    { ...update, limitId },
+    currentForLimit?.spendControlReached,
+  );
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
     const previous = currentForLimit?.[key] ?? currentPrimary?.[key];
-    if (merged[key] == null && previous != null) {
-      merged[key] = previous;
-    }
-  }
-  for (const key of SPARSE_BUCKET_METADATA_KEYS) {
-    const previous = currentForLimit?.[key];
     if (merged[key] == null && previous != null) {
       merged[key] = previous;
     }
@@ -205,26 +173,28 @@ function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject
   };
 }
 
-function hasCodexRateLimit(value: JsonValue): boolean {
+function rateLimitBuckets(value: JsonValue | undefined): [string, JsonObject][] {
+  const entries: [string, JsonObject][] = [];
   if (!isJsonObject(value)) {
-    return false;
+    return entries;
   }
-  if (isJsonObject(value.rateLimits) && readLimitId(value.rateLimits) === "codex") {
-    return true;
+  const primary = readObjectField(value, "rateLimits");
+  if (primary) {
+    entries.push([readLimitId(primary), primary]);
+  } else if (typeof value.spendControlReached === "boolean") {
+    entries.push([readLimitId(value), value]);
   }
-  if (!isJsonObject(value.rateLimitsByLimitId)) {
-    return false;
+  for (const [key, bucket] of Object.entries(readObjectField(value, "rateLimitsByLimitId") ?? {})) {
+    if (isJsonObject(bucket)) {
+      entries.push([readLimitId(bucket, key), bucket]);
+    }
   }
-  return Object.entries(value.rateLimitsByLimitId).some(([key, snapshot]) => {
-    const id =
-      isJsonObject(snapshot) && typeof snapshot.limitId === "string" ? snapshot.limitId.trim() : "";
-    return (id || key) === "codex";
-  });
+  return entries;
 }
 
-function readLimitId(snapshot: JsonObject): string {
+function readLimitId(snapshot: JsonObject, fallback = "codex"): string {
   const value = snapshot.limitId;
-  return typeof value === "string" && value.trim() ? value.trim() : "codex";
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

@@ -133,8 +133,6 @@ describe("usage.status provider usage cache", () => {
     summary.providers[0]!.authProfileId = "openai:quota";
     summary.providers[0]!.resetCredits = {
       availableCount: 3,
-      earliestExpiresAt: 61_000,
-      expiryComplete: false,
     };
     mocks.loadSummary.mockResolvedValue(summary);
     const reader = {
@@ -150,8 +148,6 @@ describe("usage.status provider usage cache", () => {
       expect(provider).not.toHaveProperty("authProfileId");
       expect(provider?.resetCredits).toStrictEqual({
         availableCount: 3,
-        earliestExpiresAt: 61_000,
-        expiryComplete: false,
       });
     }
   });

@@ -1,11 +1,11 @@
 import {
+  asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
   resolveExpiresAtMsFromEpochSeconds,
 } from "openclaw/plugin-sdk/number-runtime";
 import {
   clampPercent,
   PROVIDER_LABELS,
-  type ProviderUsageResetCredits,
   type ProviderUsageSnapshot,
   type UsageWindow,
 } from "openclaw/plugin-sdk/provider-usage";
@@ -104,17 +104,12 @@ type CodexUsageLimitErrorParams = {
   rateLimitsAuthoritative?: boolean;
   priorBlockingRateLimits?: JsonValue;
   priorRateLimitReachedType?: string;
-  priorSpendControlLimitIds?: readonly string[];
   nowMs?: number;
 };
 
 export function resolveCodexRateLimitsReadParams(
   serverVersion: string | undefined,
-  options: { includeResetCreditDetails?: boolean } = {},
 ): { excludeResetCreditDetails: true } | undefined {
-  if (options.includeResetCreditDetails) {
-    return undefined;
-  }
   const version = serverVersion ? parseSemver(serverVersion) : null;
   return (version?.compare(CODEX_COMPACT_RATE_LIMITS_VERSION) ?? -1) >= 0
     ? { excludeResetCreditDetails: true }
@@ -148,7 +143,6 @@ export function describeCodexUsageLimitError(
     : currentOrdinaryUsageAllowed;
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
   const priorSnapshots = collectCodexRateLimitSnapshots(params.priorBlockingRateLimits);
-  const codexSnapshot = allSnapshots.find(isCodexLimitSnapshot);
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
   const currentBlockingSnapshot = selectBlockingRateLimitSnapshot(
@@ -180,9 +174,8 @@ export function describeCodexUsageLimitError(
   const blockingReset =
     (blockingSnapshot ? selectSnapshotBlockingReset(blockingSnapshot, nowMs) : undefined) ??
     (priorBlockingSnapshot &&
-    (!currentBlockingSnapshot ||
-      (currentBlockingSnapshot.limitId ?? CODEX_LIMIT_ID) ===
-        (priorBlockingSnapshot.limitId ?? CODEX_LIMIT_ID))
+    (currentBlockingSnapshot?.limitId ?? CODEX_LIMIT_ID) ===
+      (priorBlockingSnapshot.limitId ?? CODEX_LIMIT_ID)
       ? selectSnapshotBlockingReset(priorBlockingSnapshot, nowMs)
       : undefined);
   const nextReset =
@@ -210,12 +203,10 @@ export function describeCodexUsageLimitError(
     }
   }
   const accountBlock =
-    codexSnapshot ?? priorSnapshots.find(isCodexLimitSnapshot) ?? usageSnapshot ?? allSnapshots[0];
-  const spendControlReached =
-    isSnapshotSpendControlReached(blockingSnapshot, params.priorSpendControlLimitIds) ||
-    isSnapshotSpendControlReached(accountBlock, params.priorSpendControlLimitIds);
+    allSnapshots.find(isCodexLimitSnapshot) ?? priorSnapshots.find(isCodexLimitSnapshot);
   const canOfferResetCredits =
-    !spendControlReached &&
+    !blockingSnapshot?.spendControlReached &&
+    !accountBlock?.spendControlReached &&
     !isCreditsDepletedReachedType(blockingSnapshot?.rateLimitReachedType) &&
     !isCreditsDepletedReachedType(accountBlock?.rateLimitReachedType) &&
     !isCreditsDepletedReachedType(params.priorRateLimitReachedType) &&
@@ -223,16 +214,10 @@ export function describeCodexUsageLimitError(
       (ordinaryUsageAllowed === undefined &&
         blockingSnapshot !== undefined &&
         isCodexLimitSnapshot(blockingSnapshot)));
-  if (canOfferResetCredits) {
-    const resetCredits = readResetCredits(params.rateLimits, nowMs);
-    if (resetCredits) {
-      const plural = resetCredits.availableCount > 1;
-      const expiry = formatResetCreditsExpiryClause(resetCredits, nowMs);
-      parts.push(
-        `${resetCredits.availableCount} banked reset${plural ? "s are" : " is"} available${expiry}.`,
-      );
-      recoveryAction += ", redeem a banked reset in Codex (/usage) or ChatGPT usage settings";
-    }
+  const count = canOfferResetCredits && readResetCount(params.rateLimits);
+  if (count) {
+    parts.push(`${count} banked reset${count === 1 ? " is" : "s are"} available.`);
+    recoveryAction += ", redeem a banked reset in Codex (/usage) or ChatGPT usage settings";
   }
   parts.push(
     `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
@@ -256,10 +241,13 @@ export function summarizeCodexRateLimits(
     .slice(0, 4)
     .map((snapshot) => summarizeRateLimitSnapshot(snapshot, nowMs))
     .filter((summary): summary is string => summary !== undefined);
-  const resetCredits = readResetCredits(value, nowMs);
-  if (resetCredits) {
-    const expiry = formatResetCreditsExpiryClause(resetCredits, nowMs);
-    summaries.push(`Banked resets: ${resetCredits.availableCount} available${expiry}`);
+  const count = readResetCount(value);
+  if (count) {
+    const expiry = earliestKnownResetExpiry(value, nowMs);
+    const suffix = expiry
+      ? ` (earliest known expires ${formatCalendarResetTime(expiry, nowMs)})`
+      : "";
+    summaries.push(`Banked resets: ${count} available${suffix}`);
   }
   if (summaries.length === 0) {
     return undefined;
@@ -317,46 +305,6 @@ export function readCodexRateLimitReachedType(value: JsonValue | undefined): str
     snapshot.rateLimitReachedType ? [snapshot.rateLimitReachedType] : [],
   );
   return types.find((type) => type !== "rate_limit_reached") ?? types[0];
-}
-
-export function readCodexSpendControlLimitIds(value: JsonValue | undefined): string[] {
-  return [
-    ...new Set(
-      collectCodexRateLimitSnapshots(value)
-        .filter((snapshot) => snapshot.spendControlReached === true)
-        .map((snapshot) => snapshot.limitId ?? CODEX_LIMIT_ID),
-    ),
-  ];
-}
-
-function isSnapshotSpendControlReached(
-  snapshot: RateLimitSnapshot | undefined,
-  priorLimitIds: readonly string[] | undefined,
-): boolean {
-  if (snapshot?.spendControlReached === true) {
-    return true;
-  }
-  if (snapshot?.spendControlReached === false) {
-    return false;
-  }
-  return Boolean(priorLimitIds?.includes(snapshot?.limitId ?? CODEX_LIMIT_ID));
-}
-
-function formatResetCreditsExpiryClause(
-  resetCredits: ProviderUsageResetCredits,
-  nowMs: number,
-): string {
-  const { availableCount, earliestExpiresAt, expiryComplete } = resetCredits;
-  if (earliestExpiresAt === undefined || earliestExpiresAt <= nowMs) {
-    return "";
-  }
-  const label =
-    expiryComplete === false
-      ? "earliest known expires"
-      : availableCount > 1
-        ? "earliest expires"
-        : "expires";
-  return ` (${label} ${formatCalendarResetTime(earliestExpiresAt, nowMs)})`;
 }
 
 export function summarizeCodexAccountUsage(
@@ -425,14 +373,14 @@ export function buildCodexAppServerUsageSnapshot(
     .map((entry) => readProviderUsageWindow(entry, entries))
     .filter((window): window is UsageWindow => Boolean(window));
   const summary = reserveUsageNotice(snapshots);
-  const resetCredits = readResetCredits(value, Date.now());
+  const availableCount = readResetCount(value);
   const result: ProviderUsageSnapshot = {
     ...(summary ? { summary } : {}),
     provider: "openai",
     displayName: PROVIDER_LABELS.openai,
     windows,
     ...(snapshot ? { plan: resolveCodexProviderUsagePlan(snapshot) } : {}),
-    ...(resetCredits ? { resetCredits } : {}),
+    ...(availableCount ? { resetCredits: { availableCount } } : {}),
   };
   if (options.accountDetails && snapshot) {
     result.plan = snapshot.planType;
@@ -457,47 +405,40 @@ export function buildCodexAppServerUsageSnapshot(
   return result;
 }
 
-function readResetCredits(value: unknown, nowMs: number): ProviderUsageResetCredits | undefined {
-  if (!isJsonObject(value) || !isJsonObject(value.rateLimitResetCredits)) {
-    return undefined;
-  }
-  const { availableCount, credits } = value.rateLimitResetCredits;
-  if (
-    typeof availableCount !== "number" ||
-    !Number.isInteger(availableCount) ||
-    availableCount <= 0
-  ) {
-    return undefined;
-  }
-  let availableRows = 0;
-  let earliestExpiresAt: number | undefined;
+function readResetCount(value: unknown): number | undefined {
+  return isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+    ? asSafeIntegerInRange(value.rateLimitResetCredits.availableCount, { min: 1 })
+    : undefined;
+}
+
+function earliestKnownResetExpiry(value: JsonValue | undefined, nowMs: number): number | undefined {
+  const credits =
+    isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+      ? value.rateLimitResetCredits.credits
+      : undefined;
+  let earliest: number | undefined;
   for (const credit of Array.isArray(credits) ? credits : []) {
     if (
       !isJsonObject(credit) ||
       !normalizeOptionalString(credit.id) ||
       (credit.status !== undefined && credit.status !== "available") ||
-      (credit.resetType !== undefined && credit.resetType !== "codexRateLimits")
+      (credit.resetType !== undefined && credit.resetType !== "codexRateLimits") ||
+      typeof credit.expiresAt !== "number"
     ) {
       continue;
     }
-    const expiresAt =
-      typeof credit.expiresAt === "number"
-        ? resolveExpiresAtMsFromEpochSeconds(credit.expiresAt, { maxMs: MAX_DATE_TIMESTAMP_MS })
-        : undefined;
-    if (credit.expiresAt != null && (expiresAt === undefined || expiresAt <= nowMs)) {
-      continue;
-    }
-    availableRows++;
+    const expiresAt = resolveExpiresAtMsFromEpochSeconds(credit.expiresAt, {
+      maxMs: MAX_DATE_TIMESTAMP_MS,
+    });
     if (
       expiresAt !== undefined &&
-      (earliestExpiresAt === undefined || expiresAt < earliestExpiresAt)
+      expiresAt > nowMs &&
+      (earliest === undefined || expiresAt < earliest)
     ) {
-      earliestExpiresAt = expiresAt;
+      earliest = expiresAt;
     }
   }
-  return earliestExpiresAt === undefined
-    ? { availableCount }
-    : { availableCount, earliestExpiresAt, expiryComplete: availableRows >= availableCount };
+  return earliest;
 }
 
 function selectBlockingRateLimitSnapshot(
@@ -541,13 +482,22 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
     return [rateLimitSnapshotSchema.parse(value)];
   }
   const byLimitId = value.rateLimitsByLimitId;
-  const snapshots = isJsonObject(byLimitId)
-    ? sortedRateLimitKeys(Object.keys(byLimitId)).map((key) => byLimitId[key])
-    : [value.rateLimits];
-  return snapshots
-    .filter(isJsonObject)
-    .filter(isRateLimitSnapshot)
-    .map((snapshot) => rateLimitSnapshotSchema.parse(snapshot));
+  if (!isJsonObject(byLimitId)) {
+    const primary = value.rateLimits;
+    return isJsonObject(primary) && isRateLimitSnapshot(primary)
+      ? [rateLimitSnapshotSchema.parse(primary)]
+      : [];
+  }
+  const snapshots: RateLimitSnapshot[] = [];
+  for (const key of sortedRateLimitKeys(Object.keys(byLimitId))) {
+    const bucket = byLimitId[key];
+    if (isJsonObject(bucket) && isRateLimitSnapshot(bucket)) {
+      const snapshot = rateLimitSnapshotSchema.parse(bucket);
+      snapshot.limitId ??= key;
+      snapshots.push(snapshot);
+    }
+  }
+  return snapshots;
 }
 
 function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {
@@ -571,6 +521,7 @@ function isRateLimitSnapshot(value: JsonObject): boolean {
   return (
     isJsonObject(value.primary) ||
     isJsonObject(value.secondary) ||
+    typeof value.spendControlReached === "boolean" ||
     value.rateLimitReachedType !== undefined ||
     value.limitId !== undefined ||
     value.limitName !== undefined

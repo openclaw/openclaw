@@ -4,9 +4,7 @@ import {
   mergeCodexRateLimitsUpdate,
   readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
-  readRecentCodexStatusResetCredits,
   rememberCodexRateLimitsRead,
-  rememberCodexStatusResetCredits,
 } from "./rate-limit-cache.js";
 
 function clientIdentity(): CodexAppServerClient {
@@ -103,109 +101,59 @@ it("merges sparse rolling updates without clearing account metadata", () => {
   });
 });
 
-it("retains spend control after a sparse update and accepts an explicit clear", () => {
-  const client = clientIdentity();
-  rememberCodexRateLimitsRead(client, {
-    ordinaryUsageAllowed: false,
-    rateLimits: { ...snapshot("codex", 90), spendControlReached: true },
-    rateLimitResetCredits: { availableCount: 1 },
-  });
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { ...snapshot("codex", 100), spendControlReached: null },
-  });
-  expect(readRecentCodexRateLimits(client)).toMatchObject({
-    ordinaryUsageAllowed: false,
-    rateLimits: { primary: { usedPercent: 100 }, spendControlReached: true },
-    rateLimitResetCredits: { availableCount: 1 },
-  });
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { ...snapshot("codex", 100), spendControlReached: false },
-  });
-  expect(readRecentCodexRateLimits(client)).toHaveProperty("rateLimits.spendControlReached", false);
-});
+it.each(["read", "notification"])(
+  "keeps sparse spend control bucket-local on %s and accepts a clear",
+  (mode) => {
+    const client = clientIdentity();
+    const codex = { ...snapshot("codex", 90), spendControlReached: true };
+    rememberCodexRateLimitsRead(client, { rateLimits: codex });
+    const update = (spendControlReached: boolean | null) => {
+      const primary = { ...snapshot("codex", 100), spendControlReached };
+      const model = { ...snapshot("model", 100), spendControlReached: null };
+      if (mode === "read") {
+        rememberCodexRateLimitsRead(client, {
+          rateLimits: primary,
+          rateLimitsByLimitId: { codex: primary, model },
+        });
+      } else {
+        mergeCodexRateLimitsUpdate(client, { rateLimits: model });
+        mergeCodexRateLimitsUpdate(client, { rateLimits: primary });
+      }
+    };
+    update(null);
+    expect(readRecentCodexRateLimits(client)).toMatchObject({
+      rateLimits: { spendControlReached: true },
+      rateLimitsByLimitId: {
+        codex: { spendControlReached: true },
+        model: { spendControlReached: null },
+      },
+    });
+    update(false);
+    expect(readRecentCodexRateLimits(client)).toMatchObject({
+      rateLimits: { spendControlReached: false },
+      rateLimitsByLimitId: {
+        codex: { spendControlReached: false },
+        model: { spendControlReached: null },
+      },
+    });
+  },
+);
 
-it("does not copy primary spendControlReached into sparse updates for another bucket", () => {
-  const client = clientIdentity();
-  rememberCodexRateLimitsRead(client, {
-    ordinaryUsageAllowed: false,
-    rateLimits: { ...snapshot("codex", 90), spendControlReached: true },
-    rateLimitResetCredits: { availableCount: 2 },
-  });
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { ...snapshot("model", 100), spendControlReached: null },
-  });
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { ...snapshot("codex", 100), spendControlReached: false },
-  });
-  const cached = readRecentCodexRateLimits(client);
-  expect(cached).toHaveProperty("rateLimitsByLimitId.codex.spendControlReached", false);
-  expect(cached).toHaveProperty("rateLimitsByLimitId.model.spendControlReached", null);
-});
-
-it("expires banked reset credits independently of fresh rolling quota updates", () => {
+it("expires the count even while rolling quota remains fresh", () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
   const client = clientIdentity();
-  const rateLimitResetCredits = { availableCount: 1 };
-  const requireRead = { requireAccountRead: true };
-  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 5) });
-  expect(readRecentCodexRateLimits(client, 1_000, requireRead)).toBeUndefined();
-  rememberCodexRateLimitsRead(client, { rateLimits: snapshot("codex", 10), rateLimitResetCredits });
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: snapshot("codex", 10),
+    rateLimitResetCredits: { availableCount: 1 },
+  });
   now.mockReturnValue(100_500);
   mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 25) });
-  expect(readRecentCodexRateLimits(client, 1_000, requireRead)).toMatchObject({
-    rateLimits: { primary: { usedPercent: 25 } },
-    rateLimitResetCredits,
-  });
-  now.mockReturnValue(101_000);
-  expect(readRecentCodexRateLimits(client, 1_000)).toMatchObject({
-    rateLimits: { primary: { usedPercent: 25 } },
-  });
-  expect(readRecentCodexRateLimits(client, 1_000)).not.toHaveProperty("rateLimitResetCredits");
-  expect(readRecentCodexRateLimits(client, 1_000, requireRead)).toBeUndefined();
-  for (const inventory of [null, { availableCount: 0 }]) {
-    rememberCodexRateLimitsRead(client, {
-      rateLimits: snapshot("codex", 25),
-      rateLimitResetCredits: inventory,
-    });
-    expect(readRecentCodexRateLimits(client, 1_000, requireRead)).toHaveProperty(
-      "rateLimitResetCredits",
-      inventory,
-    );
-  }
-});
-
-it("keeps status reset-credit inventory separate from turn quota state", () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
-  const client = clientIdentity();
-  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 10) });
-  expect(readCodexRateLimitsRevision(client)).toBe(1);
-  rememberCodexStatusResetCredits(
-    client,
-    {
-      ordinaryUsageAllowed: null,
-      rateLimits: snapshot("codex", 80),
-      rateLimitResetCredits: { availableCount: 0 },
-    },
-    { detailed: false },
+  expect(readRecentCodexRateLimits(client, 1_000)).toHaveProperty(
+    "rateLimitResetCredits.availableCount",
+    1,
   );
-  expect(readCodexRateLimitsRevision(client)).toBe(1);
-  expect(readRecentCodexRateLimits(client, 1_000)).toEqual({
-    rateLimits: { ...snapshot("codex", 10), limitId: "codex" },
-  });
-  expect(readRecentCodexStatusResetCredits(client, 1_000, { requireDetails: true })).toEqual({
-    value: { availableCount: 0 },
-  });
-  rememberCodexStatusResetCredits(
-    client,
-    { rateLimitResetCredits: { availableCount: 2 } },
-    { detailed: false },
-  );
-  expect(readRecentCodexStatusResetCredits(client, 1_000)).toEqual({
-    value: { availableCount: 2 },
-  });
-  expect(
-    readRecentCodexStatusResetCredits(client, 1_000, { requireDetails: true }),
-  ).toBeUndefined();
   now.mockReturnValue(101_000);
-  expect(readRecentCodexStatusResetCredits(client, 1_000)).toBeUndefined();
+  const recent = readRecentCodexRateLimits(client, 1_000);
+  expect(recent).toHaveProperty("rateLimits.primary.usedPercent", 25);
+  expect(recent).not.toHaveProperty("rateLimitResetCredits");
 });

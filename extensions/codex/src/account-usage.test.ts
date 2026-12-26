@@ -72,8 +72,6 @@ describe("codex.accountUsage", () => {
     vi.mocked(readCodexAppServerUsage).mockImplementation(async (options) => {
       expect(options.startOptions).toMatchObject({ homeScope: "agent", transport: "stdio" });
       expect(options.authRequirement).toBe("subscription");
-      expect(options.requireResetCredits).toBe(true);
-      expect(options.includeResetCreditDetails).toBe(true);
       expect(options.authProfileId).toBeUndefined();
       const prepared = options.preparedAuth;
       if (prepared?.kind !== "profile") {
@@ -120,7 +118,7 @@ describe("codex.accountUsage", () => {
         rateLimitUpsell: null,
         rateLimitResetCredits: {
           availableCount: 1,
-          credits: [{ id: "reset-1", expiresAt: null, title: "Banked reset" }],
+          credits: [{ id: "reset-1", expiresAt: 4_000_000_000, title: "Banked reset" }],
         },
       },
     });

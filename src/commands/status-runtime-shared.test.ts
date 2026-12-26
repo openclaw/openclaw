@@ -192,6 +192,25 @@ describe("status-runtime-shared", () => {
     },
   );
 
+  it("keeps WHAM windows and their reset count when native Codex only reports a count", async () => {
+    const wham = {
+      ...openaiUsage(22),
+      authProfileId: "openai:work",
+      resetCredits: { availableCount: 2 },
+    };
+    mocks.loadProviderUsageSummary
+      .mockResolvedValueOnce(usageSummary(1, [wham]))
+      .mockResolvedValueOnce(
+        usageSummary(2, [{ ...openaiUsage(), resetCredits: { availableCount: 1 } }]),
+      );
+    const result = await resolveStatusUsageSummary(usageParams());
+    expect(mocks.loadProviderUsageSummary).toHaveBeenCalledTimes(2);
+    expect(result.providers[0]).toMatchObject({
+      windows: [{ label: "5h", usedPercent: 22 }],
+      resetCredits: { availableCount: 2 },
+    });
+  });
+
   it.each(["openclaw", "codex"] as const)(
     "does not add synthetic usage for API-backed %s routes",
     async (runtime) => {
