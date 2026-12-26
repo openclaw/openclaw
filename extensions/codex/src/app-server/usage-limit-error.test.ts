@@ -133,6 +133,31 @@ it("preserves the failed bucket reset when a count refresh reports a different e
   expect(result?.message).not.toContain("7 days");
 });
 
+it("clears the ordinary Codex cooldown when recovery is confirmed even if another bucket is exhausted", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const refreshed = {
+    ordinaryUsageAllowed: true,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 5 * 3600 } },
+      other: {
+        limitId: "other",
+        primary: { usedPercent: 100, resetsAt: nowSec + 7 * 24 * 3600 },
+      },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { streamed, client, read } = quotaFailure(refreshed);
+  rememberCodexRateLimitsRead(client, original);
+  const result = await streamed(original);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.rateLimitsForProfile).toBeUndefined();
+  expect(result?.message).toContain("does not report an exhausted limit");
+  expect(result?.message).not.toMatch(/banked reset|redeem|7 days/i);
+});
+
 it.each([null, undefined, true, false])(
   "keeps trusted reset evidence unless the account confirms recovery (%s)",
   async (ordinaryUsageAllowed) => {
@@ -148,7 +173,7 @@ it.each([null, undefined, true, false])(
     const result = await streamed(original);
     expect(read).toHaveBeenCalledOnce();
     if (ordinaryUsageAllowed) {
-      expect(result?.rateLimitsForProfile).toEqual(refreshed);
+      expect(result?.rateLimitsForProfile).toBeUndefined();
       expect(result?.message).toContain("does not report an exhausted limit");
       expect(result?.message).not.toMatch(/banked reset|redeem/i);
     } else {
@@ -228,4 +253,29 @@ it("preserves the failed bucket reset when a count refresh reports a different e
   expect(result?.message).toContain("Next reset in 5 hours");
   expect(result?.message).toContain("2 banked resets are available.");
   expect(result?.message).not.toContain("7 days");
+});
+
+it("clears the ordinary Codex cooldown when recovery is confirmed even if another bucket is exhausted", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const refreshed = {
+    ordinaryUsageAllowed: true,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 5 * 3600 } },
+      other: {
+        limitId: "other",
+        primary: { usedPercent: 100, resetsAt: nowSec + 7 * 24 * 3600 },
+      },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { streamed, client, read } = quotaFailure(refreshed);
+  rememberCodexRateLimitsRead(client, original);
+  const result = await streamed(original);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.rateLimitsForProfile).toBeUndefined();
+  expect(result?.message).toContain("does not report an exhausted limit");
+  expect(result?.message).not.toMatch(/banked reset|redeem|7 days/i);
 });

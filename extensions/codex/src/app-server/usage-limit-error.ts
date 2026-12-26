@@ -19,7 +19,7 @@ import {
 import {
   describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
-  isCodexOrdinaryUsageConfirmedAvailable,
+  isCodexBlockingLimitConfirmedAvailable,
   readCodexRateLimitReachedType,
   resolveCodexBlockingReset,
   resolveCodexRateLimitsReadParams,
@@ -328,11 +328,15 @@ async function refreshCodexUsageLimitError(params: {
     : undefined;
   const trustedBlock = resolveCodexBlockingReset(trustedRateLimits);
   const refreshedBlock = resolveCodexBlockingReset(rateLimits);
+  const recoveredTrustedBucket =
+    rateLimits !== undefined &&
+    trustedBlock !== undefined &&
+    isCodexBlockingLimitConfirmedAvailable(rateLimits, trustedBlock.limitId);
   const preserveBlockingLimits =
     rateLimits !== undefined &&
     trustedBlock !== undefined &&
-    (refreshedBlock === undefined || refreshedBlock.limitId !== trustedBlock.limitId) &&
-    !isCodexOrdinaryUsageConfirmedAvailable(rateLimits);
+    !recoveredTrustedBucket &&
+    (refreshedBlock === undefined || refreshedBlock.limitId !== trustedBlock.limitId);
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??
     readCodexRateLimitReachedType(params.source.rateLimits);
@@ -344,6 +348,7 @@ async function refreshCodexUsageLimitError(params: {
           rateLimitsAuthoritative: true,
           priorBlockingRateLimits: preserveBlockingLimits ? trustedRateLimits : undefined,
           priorRateLimitReachedType,
+          ...(recoveredTrustedBucket ? { recoveredLimitId: trustedBlock.limitId } : {}),
         }) ?? initial.message)
       : initial.message;
   return {
@@ -353,8 +358,11 @@ async function refreshCodexUsageLimitError(params: {
       params.source.message,
       priorRateLimitReachedType ?? readCodexRateLimitReachedType(rateLimits),
     ),
-    rateLimitsForProfile:
-      preserveBlockingLimits || rateLimits === undefined ? trustedRateLimits : rateLimits,
+    rateLimitsForProfile: recoveredTrustedBucket
+      ? undefined
+      : preserveBlockingLimits || rateLimits === undefined
+        ? trustedRateLimits
+        : rateLimits,
   };
 }
 

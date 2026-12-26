@@ -104,6 +104,7 @@ type CodexUsageLimitErrorParams = {
   rateLimitsAuthoritative?: boolean;
   priorBlockingRateLimits?: JsonValue;
   priorRateLimitReachedType?: string;
+  recoveredLimitId?: string;
   nowMs?: number;
 };
 
@@ -150,10 +151,9 @@ export function describeCodexUsageLimitError(
   const priorSnapshots = collectCodexRateLimitSnapshots(params.priorBlockingRateLimits);
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
-  const currentBlockingSnapshot = selectBlockingRateLimitSnapshot(
-    snapshots,
-    currentOrdinaryUsageAllowed,
-  );
+  const currentBlockingSnapshot = params.recoveredLimitId
+    ? undefined
+    : selectBlockingRateLimitSnapshot(snapshots, currentOrdinaryUsageAllowed);
   const priorBlockingSnapshot = selectBlockingRateLimitSnapshot(
     priorSnapshots,
     priorOrdinaryUsageAllowed,
@@ -314,10 +314,20 @@ export function resolveCodexBlockingReset(
     : { limitId: blockingSnapshot?.limitId ?? CODEX_LIMIT_ID, resetsAtMs };
 }
 
-export function isCodexOrdinaryUsageConfirmedAvailable(value: JsonValue | undefined): boolean {
+export function isCodexBlockingLimitConfirmedAvailable(
+  value: JsonValue | undefined,
+  limitId: string,
+): boolean {
+  const ordinaryUsageAllowed = readOrdinaryUsageAllowed(value);
+  if (limitId === CODEX_LIMIT_ID) {
+    return ordinaryUsageAllowed === true;
+  }
   return (
-    readOrdinaryUsageAllowed(value) === true &&
-    !selectBlockingRateLimitSnapshot(collectCodexRateLimitSnapshots(value), true)
+    ordinaryUsageAllowed === true &&
+    !collectCodexRateLimitSnapshots(value).some(
+      (snapshot) =>
+        (snapshot.limitId ?? CODEX_LIMIT_ID) === limitId && snapshotHasLimitBlock(snapshot),
+    )
   );
 }
 
@@ -388,7 +398,12 @@ export function buildCodexAppServerUsageSnapshot(
   options: { accountDetails?: boolean } = {},
 ): ProviderUsageSnapshot {
   const snapshots = collectCodexRateLimitSnapshots(value);
-  const snapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
+  const displayableSnapshots = snapshots.filter(snapshotHasDisplayableData);
+  const snapshot =
+    displayableSnapshots.find(isCodexLimitSnapshot) ??
+    displayableSnapshots[0] ??
+    snapshots.find(isCodexLimitSnapshot) ??
+    snapshots[0];
   const entries = snapshot ? readWindowEntries(snapshot) : [];
   const windows = entries
     .map((entry) => readProviderUsageWindow(entry, entries))

@@ -234,6 +234,15 @@ describe("buildCodexAppServerUsageSnapshot", () => {
 
     expect(result.plan).toBe("plus (Unlimited credits)");
   });
+
+  it("skips a windowless spend-control placeholder when another bucket has measured windows", () => {
+    const result = buildCodexAppServerUsageSnapshot(
+      byLimitId(bucket({ spendControlReached: true }), {
+        other: bucket({ limitId: "other", primary: window(35, 1_900_000_000) }),
+      }),
+    );
+    expect(result.windows).toEqual([{ label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 }]);
+  });
 });
 
 describe("summarizeCodexRateLimits", () => {

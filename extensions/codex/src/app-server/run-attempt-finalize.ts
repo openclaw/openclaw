@@ -230,16 +230,14 @@ export async function finalizeCodexAttempt(
       signal: runAbortController.signal,
     });
     if (enrichedPromptError instanceof CodexUsageLimitPromptError) {
-      const refreshedLimits = refreshedUsageLimitPromptError?.rateLimitsForProfile;
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits:
-          refreshedLimits !== undefined
-            ? refreshedLimits
-            : trustedInTurnLimits
-              ? readRecentCodexRateLimits(resourceState.client)
-              : undefined,
+        rateLimits: refreshedUsageLimitPromptError
+          ? refreshedUsageLimitPromptError.rateLimitsForProfile
+          : trustedInTurnLimits
+            ? readRecentCodexRateLimits(resourceState.client)
+            : undefined,
       });
       enrichedPromptError = refreshedUsageLimitPromptError?.promptError ?? enrichedPromptError;
     }
