@@ -38,6 +38,7 @@ import {
   type InternalRealtimeVoiceBrowserSessionCreateRequest,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
+import { CONTROL_UI_LINKED_READBACKS_CAP } from "../../control-ui-bootstrap-contract.js";
 import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
@@ -220,9 +221,10 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
       const ownsProvider =
         wantsGatewayControl || providerCapabilities?.handlesAgentConsult === true;
-      // Native WebRTC callers can persist transcripts without consuming browser delivery events.
+      // Native and older browser clients can save transcripts without consuming linked readbacks.
       const tracksBrowserDelegation =
         client?.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+        client.connect.caps?.includes(CONTROL_UI_LINKED_READBACKS_CAP) === true &&
         wantsVoiceTranscript &&
         !clientControl &&
         controlSource === "delegation";
