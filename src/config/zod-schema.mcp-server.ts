@@ -162,6 +162,14 @@ export const McpServerSchema = z
             'Use oauth.clientId with shared auth: "oauth" and without authProfileId or clientMetadataUrl.',
         });
       }
+      if (!data.url || data.command !== undefined || data.transport === "stdio") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", "clientId"],
+          message:
+            'oauth.clientId requires a shared remote server with an HTTP URL in mcp.servers, without a command or "stdio" transport.',
+        });
+      }
     }
     if (
       data.transport === "stdio" &&
@@ -175,5 +183,16 @@ export const McpServerSchema = z
     }
   })
   .catchall(z.unknown());
+
+export const NodeHostMcpServerSchema = McpServerSchema.superRefine(({ oauth }, ctx) => {
+  if (oauth?.clientId || oauth?.issuer || oauth?.clientSecret) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["oauth", "clientId"],
+      message:
+        "Node-hosted MCP servers cannot sign in with a pre-registered client. Add a shared remote server with an HTTP URL to mcp.servers instead.",
+    });
+  }
+});
 
 export type McpServerConfigInput = z.input<typeof McpServerSchema>;

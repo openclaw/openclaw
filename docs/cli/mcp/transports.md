@@ -202,7 +202,8 @@ Register the exact callback URL for each way you sign in:
 If you set `oauth.redirectUrl`, it must match the callback used for sign-in. Changing
 the client or issuer requires a new sign-in. The client secret stays out of the stored
 sign-in record. This works only for the shared sign-in, and you cannot combine it with
-`oauth.authProfileId` or `oauth.clientMetadataUrl`.
+`oauth.authProfileId` or `oauth.clientMetadataUrl`. Set it on a remote server in
+`mcp.servers`; stdio and node-hosted servers reject it.
 
 For a pre-registered Google client, OpenClaw adds `access_type=offline` at sign-in so Google can issue a refresh token. [Google's offline access documentation](https://developers.google.com/identity/protocols/oauth2/web-server#offline) (checked December 3, 2026).
 

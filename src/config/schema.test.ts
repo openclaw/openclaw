@@ -268,6 +268,50 @@ describe("config schema", () => {
     }
   });
 
+  it("rejects pre-registered MCP OAuth clients where sign-in is unsupported", () => {
+    const oauth = { clientId: "docs-client", issuer: "https://auth.example.com" };
+    const http = { url: mcpUrl, transport: "streamable-http", auth: "oauth" };
+    const clientIssue = (...root: string[]) =>
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /shared remote server with an HTTP URL (?:in|to) mcp\.servers/,
+        ),
+        path: [...root, "mcp", "servers", "docs", "oauth", "clientId"],
+      });
+    for (const unsupported of [
+      { command: "docs-mcp" },
+      { command: "docs-mcp", transport: "stdio" },
+      { command: "docs-mcp", url: mcpUrl },
+      { url: mcpUrl, transport: "stdio" },
+      { transport: "streamable-http" },
+      {},
+    ]) {
+      const server = { ...unsupported, auth: "oauth" };
+      const result = OpenClawSchema.safeParse(mcpConfig({ ...server, oauth }));
+      expect(result.error?.issues ?? [], JSON.stringify(server)).toContainEqual(clientIssue());
+    }
+    for (const server of [
+      { ...http, oauth },
+      { ...http, oauth: { clientId: oauth.clientId } },
+      { command: "docs-mcp", oauth: { issuer: oauth.issuer } },
+    ]) {
+      const result = OpenClawSchema.safeParse({ nodeHost: mcpConfig(server) });
+      expect(result.error?.issues ?? [], JSON.stringify(server)).toContainEqual(
+        clientIssue("nodeHost"),
+      );
+    }
+
+    expect(accepts(mcpConfig({ ...http, oauth }))).toBe(true);
+    const scope = { scope: "docs.read" };
+    for (const server of [
+      { ...http, oauth: scope },
+      { command: "docs-mcp", auth: "oauth", oauth: scope },
+    ]) {
+      expect(accepts(mcpConfig(server))).toBe(true);
+      expect(accepts({ nodeHost: mcpConfig(server) })).toBe(true);
+    }
+  });
+
   it("requires a bare HTTPS Gateway public origin except on loopback", () => {
     for (const publicOrigin of [
       "https://gateway.example.com",
