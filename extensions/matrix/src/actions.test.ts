@@ -99,6 +99,20 @@ describe("matrixMessageActions", () => {
     }
   });
 
+  it("offers top-level sends only with the send action", () => {
+    expect(listSchemas(discover()?.schema)).toContainEqual({
+      actions: ["send"],
+      properties: {
+        topLevel: expect.objectContaining({
+          type: "boolean",
+          description: expect.stringContaining("instead of inheriting the current Matrix thread"),
+        }),
+      },
+    });
+    const disabled = listSchemas(discover({ actions: { messages: false } })?.schema);
+    expect(disabled.some((s) => "topLevel" in s.properties)).toBe(false);
+  });
+
   it("hides actions until defaultAccount is set for ambiguous multi-account configs", () => {
     const discovery = matrixMessageActions.describeMessageTool({
       cfg: { channels: { matrix: { accounts: { assistant: auth, ops: auth } } } },
