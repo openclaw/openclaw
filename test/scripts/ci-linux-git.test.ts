@@ -218,9 +218,9 @@ const historyProfiles: {
   },
   {
     job: "checks-fast-core",
-    step: "Prepare release-gate merge tree",
+    step: "Prepare release-gate ratchet merge tree",
     env: {},
-    target: "+refs/pull/17/merge:refs/remotes/origin/ci-check-merge",
+    target: "+refs/pull/17/merge:refs/remotes/origin/ci-ratchet-merge",
   },
 ];
 
@@ -238,16 +238,16 @@ linuxIt.for(historyProfiles)(
     if (step === "Resolve exact diff base") {
       expect(report.githubOutput).toBe(`sha=${base}\nhead_sha=${merge}\n`);
     }
-    if (step === "Prepare release-gate merge tree") {
-      expect(report.githubEnv).toBe(`CHECK_BASE_REF=${base}\n`);
+    if (step === "Prepare release-gate ratchet merge tree") {
+      expect(report.githubEnv).toBe(`RATCHET_BASE_REF=${base}\n`);
       expect(lastArgs(report.checkouts)).toEqual([merge]);
     }
   },
 );
 
-linuxIt("retries stale merge parents before publishing", async ({ signal }) => {
+linuxIt("retries stale ratchet parents before publishing", async ({ signal }) => {
   const report = await runCheckout(signal, "checks-fast-core", [0, 0], {
-    step: "Prepare release-gate merge tree",
+    step: "Prepare release-gate ratchet merge tree",
     mergeSnapshots: [
       { sha: "f".repeat(40), head: moved },
       { sha: merge, head: candidate },
@@ -256,8 +256,8 @@ linuxIt("retries stale merge parents before publishing", async ({ signal }) => {
   });
   expect(report.code).toBe(0);
   expect(lastArgs(report.fetches)).toEqual([
-    "+refs/pull/17/merge:refs/remotes/origin/ci-check-merge",
-    "+refs/pull/17/merge:refs/remotes/origin/ci-check-merge",
+    "+refs/pull/17/merge:refs/remotes/origin/ci-ratchet-merge",
+    "+refs/pull/17/merge:refs/remotes/origin/ci-ratchet-merge",
   ]);
   expect(
     report.boundaries
@@ -267,7 +267,7 @@ linuxIt("retries stale merge parents before publishing", async ({ signal }) => {
       .map(({ name }) => name),
   ).toEqual(["fetch:1", "show-parents", "fetch:2", "show-parents", "checkout"]);
   expect(lastArgs(report.checkouts)).toEqual([merge]);
-  expect(report.githubEnv).toBe(`CHECK_BASE_REF=${base}\n`);
+  expect(report.githubEnv).toBe(`RATCHET_BASE_REF=${base}\n`);
 });
 
 posixIt("fetches only the harness bloblessly", async ({ signal }) => {

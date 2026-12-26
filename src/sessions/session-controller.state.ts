@@ -82,10 +82,23 @@ export function findSessionControllerEntries(
 export function findSessionControllerEntry(
   key: string,
   target?: SessionTarget,
+  candidateBudget?: number,
 ): SessionControllerEntry | undefined {
   const exact = controllerStorage.sessionControllers.get(key);
   if (exact && exact.id !== exact.key && !target) {
     return exact;
+  }
+  if (candidateBudget !== undefined) {
+    let remaining = candidateBudget;
+    for (const alias of target?.aliases ?? [key.trim()]) {
+      remaining -= Math.max(
+        1,
+        controllerStorage.sessionControllerEntriesByAlias.get(alias)?.size ?? 0,
+      );
+      if (remaining < 0) {
+        return undefined;
+      }
+    }
   }
   const matches = findSessionControllerEntries(key, target);
   return matches.length === 1 ? matches[0] : undefined;

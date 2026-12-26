@@ -55,6 +55,8 @@ import {
 import { withEnvAsync } from "../../test-utils/env.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import type { MsgContext } from "../templating.js";
+import { markTranscriptCommand } from "../transcript-command.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
 import { maybeHandleResetCommand } from "./commands-reset.js";
 import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
@@ -797,6 +799,63 @@ describe("initSessionState RawBody", () => {
     },
   );
 
+  it.each([
+    { origin: "spoken", spoken: true },
+    { origin: "typed", spoken: false },
+  ])("handles $origin /reset when the audio says the same words", async ({ spoken }) => {
+    const storePath = await makeStorePath("openclaw-audio-reset-origin-");
+    const sessionKey = "agent:main:telegram:dm:reset-origin";
+    await seedSession(storePath, sessionKey, {
+      sessionId: "existing-audio-session",
+      lifecycleRevision: "before-reset",
+      updatedAt: Date.now(),
+      systemSent: true,
+    });
+    const ctx: MsgContext = {
+      Body: "/reset",
+      CommandBody: "/reset",
+      RawBody: "/reset",
+      Transcript: "/reset",
+      ChatType: "direct",
+      SessionKey: sessionKey,
+    };
+    markTranscriptCommand(ctx, spoken);
+    const result = await initSessionState({
+      ctx: { ...ctx },
+      cfg: { session: { store: storePath } },
+      commandAuthorized: true,
+    });
+
+    expect(result.resetTriggered).toBe(!spoken);
+    const persisted = expectDefined(
+      loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" }),
+      "saved session",
+    );
+    expect(persisted.lifecycleRevision).toEqual(expect.any(String));
+    expect(persisted.lifecycleRevision === "before-reset").toBe(spoken);
+  });
+
+  it("preserves an authorized spoken /help for inline dispatch", async () => {
+    const store = await makeStorePath("openclaw-spoken-help-");
+    const helpCtx: MsgContext = {
+      Body: "/help",
+      CommandBody: "/help",
+      RawBody: "/help",
+      BodyForCommands: "/help",
+      Transcript: "/help",
+      CommandAuthorized: true,
+      ChatType: "direct",
+      SessionKey: "agent:main:discord:dm:audio-help",
+    };
+    markTranscriptCommand(helpCtx, true);
+    const result = await initSessionState({
+      ctx: helpCtx,
+      cfg: { session: { store } },
+    });
+    expect(result.resetTriggered).toBe(false);
+    expect(result.triggerBodyNormalized).toBe("/help");
+  });
+
   it("does not treat transcript-only or explicitly empty raw text as a reset command", async () => {
     const storePath = await makeStorePath("openclaw-audio-reset-");
     const cfg = {
@@ -813,6 +872,23 @@ describe("initSessionState RawBody", () => {
       cfg,
     });
     expect(transcriptOnly.resetTriggered).toBe(false);
+
+    const mixedCtx: MsgContext = {
+      Body: "/new spoken payload",
+      CommandBody: "/new spoken payload",
+      RawBody: "/new spoken payload",
+      BodyForCommands: "/new spoken payload",
+      Transcript: "Audio 1: /new spoken payload\n\nAudio 2: quoted speech",
+      ChatType: "direct",
+      SessionKey: "agent:main:whatsapp:dm:audio-mixed",
+    };
+    markTranscriptCommand(mixedCtx, true);
+    const mixedAudio = await initSessionState({
+      ctx: mixedCtx,
+      cfg,
+    });
+    expect(mixedAudio.resetTriggered).toBe(false);
+    expect(mixedAudio.triggerBodyNormalized).toBe("");
 
     const explicitEmptyRaw = await initSessionState({
       ctx: {
@@ -1481,6 +1557,36 @@ describe("initSessionState reset policy", () => {
 
     expect(result.isNewSession).toBe(scenario.expectedNew);
     expect(result.sessionId).toBe(sessionId);
+  });
+
+  it("keeps the main conversation when a stopped reply is saved after cancellation", async () => {
+    const storePath = await makeStorePath("openclaw-stopped-reply-");
+    const sessionKey = "agent:main:main";
+    const sessionId = "stopped-session";
+    const lifecycleRevision = "before-stop";
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId,
+        lifecycleRevision,
+        updatedAt: Date.now(),
+        status: "killed",
+        abortedLastRun: true,
+      },
+    });
+    await appendTranscriptMessage(
+      { agentId: "main", storePath, sessionKey, sessionId },
+      { message: { role: "assistant", content: "Partial reply", stopReason: "aborted" } },
+    );
+
+    const result = await initSessionState({
+      ctx: { Body: "Continue here", SessionKey: sessionKey, Provider: "webchat" },
+      cfg: { session: { store: storePath } },
+    });
+
+    expect(result.isNewSession).toBe(false);
+    expect(result.sessionEntry.lifecycleRevision).toBe(lifecycleRevision);
+    expect(result.sessionEntry.status).toBeUndefined();
+    expect(result.sessionEntry.abortedLastRun).toBeUndefined();
   });
 
   it.each([

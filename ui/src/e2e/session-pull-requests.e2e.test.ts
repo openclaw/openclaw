@@ -17,7 +17,7 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("retries a lost subscription acknowledgment without reconnecting the healthy socket", async () => {
+  it("retries a timed-out subscription after a late acknowledgment", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD],
@@ -31,7 +31,17 @@ suite.define(() => {
       });
       expect(first.params).toMatchObject(scope);
       await pauseVirtualClock(page);
-      await page.clock.runFor(60_000);
+      await page.clock.runFor(30_000);
+      expect(await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, scope)).toHaveLength(
+        1,
+      );
+      await gateway.deliverLatest({
+        type: "res",
+        id: first.id,
+        ok: true,
+        payload: { subscribed: true },
+      });
+      await page.clock.runFor(30_000);
       const declarations = await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, scope);
       expect(declarations).toHaveLength(2);
       expect(declarations[1]?.params).toEqual(first.params);

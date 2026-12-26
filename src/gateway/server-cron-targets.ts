@@ -77,7 +77,7 @@ import { assertAgentDatabaseAdmitted } from "../state/agent-database-admission.j
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
@@ -936,7 +936,7 @@ export function createGatewayCronTargetResolver(
     const scheduledRequester =
       expectedTarget && readSessionEventTargetScheduledRequesterRef(expectedTarget);
     const authority = expectedTarget && readSessionEventTargetOperatorAuthority(expectedTarget);
-    const source = captureQueuedOperatorRecoverySource(authority);
+    const source = captureOrdinaryOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
       runNoticeIds:
@@ -1067,7 +1067,9 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
+    return captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
+      enqueue,
+    );
   };
   return {
     resolveCronAgent,

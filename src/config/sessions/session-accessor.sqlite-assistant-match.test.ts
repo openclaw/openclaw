@@ -6,7 +6,10 @@ import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import { findAssistantTranscriptEventInDatabase } from "./session-accessor.sqlite-read.js";
 import { readTranscriptEventIdentity } from "./session-accessor.sqlite-transcript-identity.js";
-import type { SessionTranscriptEventMatch } from "./session-history-read.types.js";
+import type {
+  SessionTranscriptEventMatch,
+  SessionTranscriptMatchDiagnostics,
+} from "./session-history-read.types.js";
 import { findTranscriptEventMatchingInDatabase } from "./session-transcript-match-read.js";
 import { prepareTranscriptPayload, type TranscriptPayloadRecord } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
@@ -189,6 +192,56 @@ describe("persisted assistant transcript matching", () => {
       sql.restore();
       decode.mockRestore();
     }
+  });
+
+  it("reads only custom rows when finding a custom entry", () => {
+    const checkpoint = {
+      type: "custom",
+      id: "checkpoint",
+      customType: "openclaw.system-prompt",
+      data: { usageRanking: { rankedIds: ["read"] } },
+    };
+    insert(0, JSON.stringify(checkpoint));
+    db.exec(`UPDATE transcript_events SET navigation_type = NULL, navigation_last_type = NULL
+      WHERE session_id = '${sessionId}' AND seq = 0`);
+    insert(1, JSON.stringify({ type: "custom", id: "ttl", customType: "openclaw.cache-ttl" }));
+    for (let seq = 2; seq <= 41; seq++) {
+      insert(seq, JSON.stringify({ type: "message", id: `m${seq}`, message: { role: "user" } }));
+    }
+    insert(
+      42,
+      '{"type":"custom","id":"masked","customType":"openclaw.system-prompt","type":"message","message":{"role":"user"}}',
+    );
+    const diagnostics: SessionTranscriptMatchDiagnostics = {
+      selector: "custom-entry",
+      outcome: "incomplete",
+      rowsVisited: 0,
+      projectedRows: 0,
+      identityRows: 0,
+      coldRows: 0,
+    };
+    const findCheckpoint = () =>
+      findTranscriptEventMatchingInDatabase(
+        { db, path: ":memory:" },
+        {
+          target: { agentId: "main", sessionId },
+          match: { kind: "custom-entry", customType: "openclaw.system-prompt" },
+          diagnostics,
+        },
+      );
+    expect(findCheckpoint()).toEqual({ event: checkpoint });
+    expect(diagnostics.rowsVisited).toBe(2);
+
+    const deep = {
+      ...checkpoint,
+      id: "deep",
+      data: JSON.parse(`${"[".repeat(1001)}0${"]".repeat(1001)}`),
+    };
+    expect(insert(43, JSON.stringify(deep)).navigation_valid).toBe(0);
+    expect(findCheckpoint()).toMatchObject({ event: { id: "deep" } });
+    db.exec(`UPDATE transcript_events SET navigation_type = NULL, navigation_last_type = NULL,
+      navigation_valid = 1 WHERE session_id = '${sessionId}' AND seq = 43`);
+    expect(findCheckpoint()).toMatchObject({ event: { id: "deep" } });
   });
 
   it("skips malformed and non-object rows while retaining SQLite-overdepth JSON", () => {

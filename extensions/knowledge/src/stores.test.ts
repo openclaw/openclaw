@@ -10,7 +10,8 @@ import { contract } from "./contract.js";
 import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
-import { parsePolicy, storesRevision, type StoresSection } from "./stores-config.js";
+import { storesRevision } from "./store-revisions.js";
+import { parsePolicy, type StoresSection } from "./stores-config.js";
 import { Stores } from "./stores.js";
 import {
   hostApi,

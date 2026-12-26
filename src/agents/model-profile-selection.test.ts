@@ -91,6 +91,81 @@ describe("candidate model profile preparation", () => {
     expect(modelProfile.resolved.context).not.toHaveProperty("modelSizeClass");
   });
 
+  it.each([
+    [1, undefined, undefined, "small", "size"],
+    [1_000_000_000, "auto", undefined, "small", "size"],
+    [1_000_000_001, "openclaw/base", "auto", "small", "size"],
+    [20_000_000_000, undefined, undefined, "small", "size"],
+    [20_000_000_001, undefined, undefined, "base", "baseline"],
+    [596_049_920, "openclaw/base", undefined, "base", "defaults-explicit"],
+    [596_049_920, "openclaw/small", "openclaw/base", "base", "agent-explicit"],
+    [undefined, "openclaw/small", undefined, "small", "defaults-explicit"],
+  ] as const)(
+    "selects by trusted total %s and overrides %s / %s",
+    (parameterCount, defaults, agent, id, source) => {
+      const { modelProfile } = prepareCandidateModelProfile({
+        config: {
+          agents: {
+            defaults: { modelProfile: defaults },
+            entries: { main: { modelProfile: agent } },
+          },
+        },
+        agentId: "main",
+        provider: "fixture",
+        modelId: "unnamed",
+        runtime: "openclaw",
+        selectedModel: { parameterCount },
+      });
+      expect(modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/" + id,
+        selection: { source },
+      });
+      if (id === "small") {
+        expect(modelProfile.toolCatalog).toMatchObject({
+          mode: "compact",
+          origin: { profileId: "openclaw/small" },
+        });
+        expect(modelProfile.workspaceContext?.origin.profileId).toBe("openclaw/small");
+        expect(Object.isFrozen(modelProfile.workspaceContext?.defaults.files)).toBe(true);
+        expect(modelProfile.codeMode?.origins.enabled?.profileId).toBe("openclaw/base");
+      } else {
+        expect(modelProfile.toolCatalog).toBeUndefined();
+        expect(modelProfile.workspaceContext).toBeUndefined();
+      }
+    },
+  );
+
+  it("refreshes the presentation on size transitions and excludes native runtimes", () => {
+    const route = { provider: "fixture", modelId: "unnamed", runtime: "embedded" };
+    const large = prepareCandidateModelProfile({
+      ...route,
+      selectedModel: { parameterCount: 21_000_000_000 },
+    });
+    const tiny = prepareCandidateModelProfile({
+      ...route,
+      previous: large,
+      selectedModel: { parameterCount: 596_049_920 },
+    });
+    expect(tiny.modelProfile.resolved.profileId).toBe("openclaw/small");
+    expect(
+      prepareCandidateModelProfile({ ...route, previous: tiny }).modelProfile.resolved.profileId,
+    ).toBe("openclaw/base");
+    expect(
+      prepareCandidateModelProfile({
+        ...route,
+        previous: tiny,
+        selectedModel: { parameterCount: 990_000_000 },
+      }),
+    ).toBe(tiny);
+    expect(() =>
+      prepareCandidateModelProfile({
+        ...route,
+        runtime: "fixture-native",
+        config: { agents: { defaults: { modelProfile: "openclaw/small" } } },
+      }),
+    ).toThrow("Explicit profile does not apply");
+  });
+
   it("invalidates captured selection values and preserves the prior profile", () => {
     const agent: { modelProfile?: string } = {};
     const config: OpenClawConfig = {

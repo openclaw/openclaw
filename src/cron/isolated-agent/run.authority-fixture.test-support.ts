@@ -3,6 +3,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import {
   captureFinalEffectiveCronCreatorToolAllowlist,
@@ -108,13 +109,7 @@ export function withCreatorAutomations<T>(
               sessionId: SESSION_ID,
               workspaceDir: stateDir,
               ...(params.githubPublicationAvailable ? { githubPublicationAvailable: true } : {}),
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
               runId: params.runId,
               operationalRunInstance: admitted.operationalRunInstance,
               senderIsOwner: params.senderIsOwner,

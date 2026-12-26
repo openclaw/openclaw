@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import fs from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
+import { SessionManagerNavigation } from "../../agents/sessions/session-manager-navigation.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -14,7 +18,10 @@ import {
   trackSqliteDatabaseAdmissionWorker,
 } from "../../infra/sqlite-database-admission.js";
 import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-operation-admission.js";
-import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
@@ -24,6 +31,7 @@ import {
   waitForSessionTranscriptProjection,
 } from "./session-accessor.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
+import { mutateSqliteSessionAtMessage } from "./session-accessor.sqlite-message-cut.js";
 import {
   readSessionTranscriptContextMessages,
   readSessionTranscriptContextSeed,
@@ -35,12 +43,14 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
+import type { SessionTranscriptModelContext } from "./session-history-read.types.js";
 import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
 } from "./session-model-context-compacted.test-support.js";
 import * as pages from "./session-model-context-pages.js";
 import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
+import { collectSessionPendingBackgroundResultRequests } from "./session-model-context-read.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
@@ -88,6 +98,7 @@ async function readWorker(
   );
   trackSqliteDatabaseAdmissionWorker(worker);
   const exited = once(worker, "exit");
+  exited.catch(() => {});
   try {
     const results: CompactedContextWorkerResult = [];
     for (let index = 0; index < input.requests.length; index++) {
@@ -124,8 +135,14 @@ const cases = [
   "prefix-rewrite",
   "unscoped-write",
   "snapshot-rewrite",
+  "sibling-rewrite",
   "prior-reset",
   "reset",
+  "reset-in-place",
+  "reset-placed",
+  "reset-side-thinking",
+  "reset-order",
+  "reset-malformed-prefix",
   "branch",
   "pending",
   "placed",
@@ -134,8 +151,10 @@ const cases = [
   "excluded-prefix",
   "stale",
   "prefix-model",
+  "legacy-artifact-model",
   ...importedCases,
   "fence",
+  "fence-reset",
   "fence-forward",
   "fence-leaf",
   "fence-order",
@@ -144,26 +163,30 @@ const cases = [
   "no-boundary",
   "forward-thinking-warm",
   "forward-thinking-append",
+  "forward-thinking-leaf",
 ] as const;
 it.each(cases)("preserves exact model bytes for %s and bounds eligible navigation", (kind) =>
   withOpenClawTestState({ label: `compacted-model-${kind}` }, async (state) => {
-    const scope = {
+    const scopeFor = (sessionId: string) => ({
       agentId: "main",
-      sessionId: kind,
-      sessionKey: `agent:main:${kind}`,
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
       storePath: state.statePath("transcript.sqlite"),
-    };
+    });
+    const scope = scopeFor(kind);
+    const rewriteTarget = kind === "sibling-rewrite" ? scopeFor("sibling") : scope;
     let rewritePrefix = false;
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
-    const seed = () =>
+    const malformed = kind === "reset-malformed-prefix";
+    const seed = (target = scope) =>
       importSqliteSessionRowsBatch([
         {
-          ...scope,
-          entry: { sessionId: kind, updatedAt: 1 },
+          ...target,
+          entry: { sessionId: target.sessionId, updatedAt: 1 },
           transcriptMtimeMs: 1,
           readTranscriptEvents(append) {
-            append({ ...header, id: kind });
+            append({ ...header, id: target.sessionId });
             let parentId: string | null = null;
             const add = (id: string, event: Record<string, unknown>) => {
               append({ id, parentId, timestamp, ...event });
@@ -277,7 +300,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: turn,
                 });
               }
-              if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
+              if (turn === 1 && (kind === "pending" || kind.endsWith("placed") || rewritePrefix)) {
                 message("pending-result", {
                   role: "assistant",
                   provider: "openclaw",
@@ -333,6 +356,25 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
                 parentId = "side-p";
               }
+              if (turn === 30 && kind === "reset-side-thinking") {
+                append({
+                  type: "thinking_level_change",
+                  id: "side-thinking",
+                  parentId: "later-thinking",
+                  appendMode: "side",
+                  timestamp,
+                  thinkingLevel: "low",
+                });
+                add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
+                parentId = "side-thinking";
+              }
+              if (malformed && turn === 40) {
+                add("malformed", {
+                  type: "custom",
+                  customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  data: { afterEntryId: null, resultEntryIds: [] },
+                });
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -375,20 +417,81 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 content: "After summary",
                 timestamp: 99,
               });
+            } else if (kind === "reset-order") {
+              message("order-user", { role: "user", content: "Kept question", timestamp: 98 });
+              append({
+                type: "compaction",
+                id: "order-compaction",
+                parentId: "order-reset",
+                appendMode: "side",
+                timestamp,
+                summary: "Later summary",
+                firstKeptEntryId: "order-user",
+                tokensBefore: 10000,
+              });
+              append({
+                type: "message",
+                id: "order-abandoned",
+                parentId: "order-user",
+                timestamp,
+                message: { role: "user", content: "Abandoned", timestamp: 98 },
+              });
+              parentId = "order-compaction";
+              message("order-reply", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "After summary",
+                timestamp: 99,
+              });
+              append({
+                type: "reset",
+                id: "order-reset",
+                parentId: "order-user",
+                appendMode: "side",
+                timestamp,
+                reason: "new",
+              });
             } else if (kind !== "no-boundary") {
               add("boundary", {
-                type: kind === "reset" || forward ? "reset" : "compaction",
-                firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
+                type:
+                  kind.startsWith("reset") || kind === "fence-reset" || forward
+                    ? "reset"
+                    : "compaction",
+                firstKeptEntryId:
+                  kind === "reset-in-place"
+                    ? undefined
+                    : kind === "prefix-model"
+                      ? "boundary"
+                      : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
                 tokensBefore: 10000,
               });
             }
-            if (kind === "placed") {
+            if (kind.endsWith("placed")) {
               add("placement", {
                 type: "custom",
                 customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
                 data: { afterEntryId: parentId, resultEntryIds: ["pending-result"] },
+              });
+            }
+            if (kind === "legacy-artifact-model") {
+              message("legacy-result", {
+                role: "assistant",
+                provider: "openclaw",
+                model: "automation-result",
+                content: [{ type: "text", text: "A completed local task" }],
+                timestamp: 99,
+              });
+            }
+            if (kind === "reset-in-place") {
+              message("after-reset", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "Reply after reset",
+                timestamp: 99,
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
@@ -400,6 +503,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 appendMode: "side",
                 timestamp,
                 thinkingLevel: "low",
+              });
+            }
+            if (kind === "forward-thinking-leaf") {
+              append({
+                type: "leaf",
+                id: "append-leaf",
+                parentId: "forward-p",
+                targetId: "latest",
+                appendParentId: "forward-p",
+                timestamp,
               });
             }
             if (kind === "fence-forward") {
@@ -421,13 +534,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 timestamp,
               });
             }
-            if (kind === "fence" || kind === "fence-leaf") {
+            if (kind === "fence" || kind === "fence-reset" || kind === "fence-leaf") {
               message("reply", { role: "assistant", content: "Working", timestamp: 101 });
             }
           },
         },
       ]);
     await seed();
+    if (kind === "sibling-rewrite") {
+      await seed(rewriteTarget);
+    }
     if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
@@ -456,12 +572,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const requests: CompactedContextWorkerInput["requests"] = omits.map((omit) => ({
       limits: {
         maxBytes: omit ? 24_000 : 100_000,
-        maxEvents: 100,
+        maxEvents: kind === "legacy-artifact-model" ? 2 : 100,
         toolResultOverflow: omit ? "omit" : undefined,
       },
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
+    if (kind === "pending" || kind === "excluded-prefix") {
+      requests.push({ mode: "messages" }, { limits: { ...requests[0]!.limits!, maxEvents: 200 } });
+    }
     if (kind === "placed" || kind === "prefix-model" || imported) {
       requests.push({ mode: "messages" });
     }
@@ -471,7 +590,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         seed: { maxBytes: 65536, tokenBudget: 8000, beforeAdmittedUser: false },
       });
     }
-    if (kind === "unscoped-write" || kind === "snapshot-rewrite") {
+    if (kind === "unscoped-write" || kind === "snapshot-rewrite" || kind === "sibling-rewrite") {
       requests.push(requests[1]!);
     }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
@@ -505,14 +624,26 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(reference.events.length).toBeLessThan(limits.maxEvents);
       return reference;
     };
+    if (malformed) {
+      const invalid = /resultEntryIds is not a non-empty list of ids/;
+      expect(() => read(requests[0]!)).toThrow(invalid);
+      for (const request of [requests[0]!, { mode: "fork" as const }]) {
+        await expect(readWorker({ scope, requests: [request] })).rejects.toThrow(invalid);
+      }
+      return;
+    }
     const cold = forward ? fresh(0) : undefined;
     const expected = cold ? [cold, cold] : requests.map(read);
     if (kind === "anchor") {
       const request = requests[0]!;
       requests.push(request, { ...request, through: undefined });
     }
+    const testFork = kind.startsWith("reset") && kind !== "reset-order";
+    if (testFork) {
+      requests.push({ mode: "fork" });
+    }
     const rewritePinnedTranscript = () => {
-      const resolved = resolveSqliteTranscriptScope(scope);
+      const resolved = resolveSqliteTranscriptScope(rewriteTarget);
       runOpenClawAgentWriteTransaction((database) => {
         const { db } = database;
         const latest = executeSqliteQueryTakeFirstSync(
@@ -520,7 +651,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           getSessionKysely(db)
             .selectFrom("transcript_events")
             .select(["seq", transcriptEventJsonSql(db).as("event_json")])
-            .where("session_id", "=", scope.sessionId)
+            .where("session_id", "=", rewriteTarget.sessionId)
             .orderBy("seq", "desc")
             .limit(1),
         );
@@ -554,7 +685,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const actual = await readWorker(
       { scope, requests },
       async (index) => {
-        if (kind === "forward-thinking-append" && index === 0) {
+        if (forward && kind !== "forward-thinking-warm" && index === 0) {
           await appendStep("Reply");
           expected[1] = fresh(1);
         }
@@ -589,11 +720,38 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           expected.push(...requests.slice(index + 1).map(read));
         }
       },
-      kind === "snapshot-rewrite" ? rewritePinnedTranscript : undefined,
+      kind === "snapshot-rewrite" || kind === "sibling-rewrite"
+        ? rewritePinnedTranscript
+        : undefined,
     );
+    if (testFork) {
+      const fork = actual.pop()!;
+      const branch = (context: SessionTranscriptModelContext) =>
+        new SessionManagerNavigation({ events: context.events }).getBranch();
+      const bounded = branch(JSON.parse(fork.json) as SessionTranscriptModelContext);
+      const full = branch(readSessionTranscriptModelContext(scope));
+      expect(JSON.stringify(buildSessionContext(bounded))).toBe(
+        JSON.stringify(buildSessionContext(full)),
+      );
+      expect(readCacheTtlCheckpoint(bounded)).toEqual(readCacheTtlCheckpoint(full));
+      expect(fork.navigationRows).toBeLessThan(20);
+    }
     expect(actual.map((result) => result.json)).toEqual(
       expected.map((context) => JSON.stringify(context)),
     );
+    if (kind === "legacy-artifact-model") {
+      for (const result of actual) {
+        const decoded = JSON.parse(result.json) as { events: Array<{ type: string }> };
+        expect(decoded.events).toContainEqual(
+          expect.objectContaining({
+            type: "model_change",
+            provider: "openai",
+            modelId: "synthetic",
+          }),
+        );
+      }
+      expect(actual[1]!.navigationRows).toBe(0);
+    }
     if (kind === "placed") {
       expect(actual[2]!.navigationRows).toBeLessThan(20);
     }
@@ -601,6 +759,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
       expect(actual[1]!.navigationRows).toBeLessThan(20);
+      expect(actual[2]!.navigationRows).toBe(0);
+    }
+    if (kind === "sibling-rewrite") {
+      expect(actual[0]!.navigationRows).toBeGreaterThan(0);
+      expect(actual[1]!.navigationRows).toBe(0);
       expect(actual[2]!.navigationRows).toBe(0);
     }
     if (kind === "snapshot-rewrite") {
@@ -612,7 +775,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "forward-thinking-warm") {
       expect(actual[1]!.navigationRows).toBe(0);
     }
-    if (kind === "forward-thinking-append") {
+    if (forward && kind !== "forward-thinking-warm") {
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
       expect(actual[1]!.navigationRows).toBeLessThanOrEqual(2);
     }
@@ -625,18 +788,40 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "pending") {
       expect(actual[0]!.json).toContain("Accepted background result");
       expect(actual[0]!.dependencyChecks).toBe(1);
+      expect(actual[2]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.json).toContain("Accepted background result");
+    }
+    if (kind === "excluded-prefix") {
+      expect(actual[0]!.dependencyChecks).toBeGreaterThan(0);
+      expect(actual[2]!.dependencyChecks).toBe(0);
+      expect(actual[3]!.dependencyChecks).toBe(0);
     }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
     }
-    if (kind === "fence-forward" || kind === "fence-leaf" || kind === "fence-order") {
+    if (kind === "reset-order") {
+      expect(actual[0]!.json).toContain("Kept question");
+    }
+    if (
+      kind === "fence-forward" ||
+      kind === "fence-leaf" ||
+      kind === "fence-order" ||
+      kind === "reset-order"
+    ) {
       expect(actual[0]!.navigationRows).toBeGreaterThan(200);
     }
     if (
       [
         "compaction",
+        "reset",
+        "reset-in-place",
+        "reset-placed",
+        "reset-side-thinking",
+        "prefix-model",
         "fence",
+        "fence-reset",
         "anchor",
         "branch",
         "prior-reset",
@@ -858,7 +1043,8 @@ it.each([
     });
     expect(actual.map((row) => row.json)).toEqual(expected.map((value) => JSON.stringify(value)));
     expect(actual[1]!.navigationRows).toBe(0);
-    if (kind === "checkpoint" || kind === "page") {
+    // A reset after the anchor does not apply to the anchored read.
+    if (["checkpoint", "page", "reset", "reuse"].includes(kind)) {
       expect(actual[0]!.navigationRows).toBe(3);
       expect(actual[0]!.dependencyChecks).toBe(0);
       if (kind === "page") {
@@ -1062,6 +1248,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     const expectedSeed = JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest));
     const expectedFull = JSON.stringify(readSessionTranscriptModelContext(scope));
     let expectedUpdated: string | undefined;
+    const limits = { maxBytes: 64 * 1024, maxEvents: 32 };
     const [
       unbounded,
       cold,
@@ -1074,6 +1261,9 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       compacted,
       warm,
       unchanged,
+      bounded,
+      wider,
+      fork,
     ] = await readWorker(
       {
         scope,
@@ -1089,6 +1279,9 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           { mode: "messages" },
           { mode: "messages" },
           { mode: "messages", scope: other },
+          { scope: other, limits },
+          { scope: other, limits: { ...limits, maxEvents: 128 } },
+          { scope: other, mode: "fork" },
         ],
       },
       async (index) => {
@@ -1132,10 +1325,20 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(warm!.json).toBe(compacted!.json);
     expect(warm!.rows).toBeLessThan(30);
     expect(unchanged!.json).toBe(otherCold!.json);
+    const expectedModel = JSON.stringify(
+      readSessionTranscriptModelContext(other, undefined, limits),
+    );
+    expect(bounded!.json).toBe(expectedModel);
+    expect(wider!.json).toBe(expectedModel);
+    const replayed = (json: string) => buildSessionContext(JSON.parse(json).events).messages;
+    expect(replayed(fork!.json)).toEqual(replayed(expectedModel));
+    expect(fork!.navigationRows).toBeLessThan(20);
+    expect(bounded!.rows).toBeLessThan(30);
+    expect(wider!.rows).toBeLessThan(30);
     expect(cold!.rows).toBeGreaterThan(80);
     expect(otherCold!.rows).toBeGreaterThan(80);
     expect(otherWarm!.rows).toBeLessThan(30);
-    expect(updated!.rows).toBeGreaterThan(80);
+    expect(updated!.rows).toBeLessThan(30);
     expect(unbounded!.navigationRows).toBeGreaterThan(150);
     expect(messages!.navigationRows).toBeLessThan(20);
     expect(seed!.navigationRows).toBeLessThan(20);
@@ -1143,4 +1346,664 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.rows).toBeLessThan(30);
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
+  }));
+
+it.each([
+  { name: "a reply 200 notices before", notices: 200, hasReply: true, maxRows: 400 },
+  { name: "1000 notices before", notices: 1000, maxRows: 1400 },
+  { name: "1000 notices after", notices: 1000, resetFirst: true, maxRows: 1400 },
+])("limits the model lookup around a reset: $name", (scenario) =>
+  withOpenClawTestState({ label: "reset-notices" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "reset-notices",
+      sessionKey: "agent:main:reset-notices",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { timestamp: 1, content: "Synthetic", ...value } });
+          if (scenario.hasReply) {
+            for (let index = 0; index < 1000; index++) {
+              message(`old-${index}`, { role: "user" });
+            }
+            message("reply", { role: "assistant", provider: "openai", model: "latest" });
+          }
+          const reset = () => add("reset", { type: "reset", reason: "new" });
+          if (scenario.resetFirst) {
+            message("question", { role: "user" });
+            reset();
+          }
+          for (let index = 0; index < scenario.notices; index++) {
+            const model = "delivery-mirror";
+            message(`notice-${index}`, { role: "assistant", provider: "openclaw", model });
+          }
+          if (!scenario.resetFirst) {
+            reset();
+          }
+        },
+      },
+    ]);
+    const limits = { maxBytes: 65_536, maxEvents: 64 };
+    const actual = await readWorker({ scope, requests: [{ limits }, { mode: "fork" }] });
+    const context = (json: string) => buildSessionContext(JSON.parse(json).events);
+    const full = JSON.stringify(readSessionTranscriptModelContext(scope, undefined, limits));
+    expect(actual[0]!.json).toBe(full);
+    const unlimited = JSON.stringify(readSessionTranscriptModelContext(scope));
+    expect(context(actual[1]!.json)).toEqual(context(unlimited));
+    for (const { navigationRows } of actual) {
+      expect(navigationRows).toBeLessThan(scenario.maxRows);
+    }
+  }),
+);
+
+it.each(["compaction", "reset"])("skips old history until the first reply after %s", (boundary) =>
+  withOpenClawTestState({ label: `${boundary}-before-reply` }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "before-reply",
+      sessionKey: "agent:main:before-reply",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { timestamp: 1, ...value } });
+          const compact = (id: string, firstKeptEntryId: string) =>
+            add(id, { type: "compaction", summary: id, firstKeptEntryId, tokensBefore: 1000 });
+          const source = { role: "assistant", provider: "openai" };
+          add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+          for (let turn = 0; turn < 80; turn++) {
+            message(`user-${turn}`, { role: "user", content: `Question ${turn}` });
+            message(`assistant-${turn}`, { ...source, model: "earlier", content: "Answer" });
+          }
+          message("kept-user", { role: "user", content: "Read the file" });
+          message("kept-call", {
+            ...source,
+            model: "latest",
+            content: [{ type: "toolCall", id: "kept", name: "read", arguments: {} }],
+          });
+          message("kept-result", {
+            role: "toolResult",
+            toolCallId: "kept",
+            toolName: "read",
+            content: [{ type: "text", text: "Kept output" }],
+          });
+          compact("first-compaction", "kept-user");
+          message("parallel-calls", {
+            ...source,
+            model: "latest",
+            content: ["a", "b"].map((id) => ({
+              type: "toolCall",
+              id,
+              name: "read",
+              arguments: {},
+            })),
+          });
+          for (const toolCallId of ["a", "b"]) {
+            message(`result-${toolCallId}`, {
+              role: "toolResult",
+              toolCallId,
+              toolName: "read",
+              content: [{ type: "text", text: "Output" }],
+            });
+          }
+          message("mirror", {
+            role: "assistant",
+            provider: "openclaw",
+            model: "delivery-mirror",
+            content: "Done",
+          });
+          if (boundary === "reset") {
+            add("reset", { type: "reset", reason: "new" });
+            message("notice", {
+              role: "assistant",
+              provider: "openclaw",
+              model: "delivery-mirror",
+              content: "New session",
+            });
+          } else {
+            compact("second-compaction", "second-compaction");
+          }
+          add("wake", { type: "custom_message", customType: "wake", content: "Wake" });
+        },
+      },
+    ]);
+    const through = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "mirror" });
+    assert(through);
+    const limits = { maxBytes: 65_536, maxEvents: 64 };
+    const requests: CompactedContextWorkerInput["requests"] = [
+      { limits },
+      { mode: "fork" },
+      { mode: "fork", through },
+      { through, limits },
+      { mode: "messages" },
+    ];
+    const actual = await readWorker({ scope, requests });
+    const replay = (json: string) => {
+      const { events } = JSON.parse(json);
+      const messages = events.filter((event: { type: string }) => event.type === "message");
+      const reply = messages.findLastIndex(
+        (event: { message: { model?: string } }) => event.message.model === "latest",
+      );
+      return {
+        context: buildSessionContext(events),
+        tail: messages.slice(reply).map((event: { id: string }) => event.id),
+      };
+    };
+    const full = (request: (typeof requests)[number]) =>
+      JSON.stringify(readSessionTranscriptModelContext(scope, request.through, request.limits));
+    expect(actual[0]!.json).toBe(full(requests[0]!));
+    expect(replay(actual[1]!.json)).toEqual(replay(full(requests[1]!)));
+    expect(replay(actual[1]!.json)).toMatchObject({
+      context: { thinkingLevel: "high", model: { provider: "openai", modelId: "latest" } },
+      tail: [
+        "parallel-calls",
+        "result-a",
+        "result-b",
+        "mirror",
+        ...(boundary === "reset" ? ["notice"] : []),
+      ],
+    });
+    expect(replay(actual[2]!.json)).toEqual(replay(full(requests[2]!)));
+    expect(actual[2]!.json).toContain("Kept output");
+    expect(actual[3]!.json).toBe(full(requests[3]!));
+    expect(actual[4]!.json).toBe(JSON.stringify(readMessages(scope)));
+    for (const result of actual) {
+      expect(result.navigationRows).toBeLessThan(20);
+    }
+  }),
+);
+
+it("does not carry a used background result as pending into a fork", () =>
+  withOpenClawTestState({ label: "compacted-used-result" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "used-result",
+      sessionKey: "agent:main:used-result",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { role: "assistant", timestamp: 1, ...value } });
+          message("question", { role: "user", content: "Question" });
+          message("reply", { provider: "openai", model: "latest", content: "Answer" });
+          add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+          message("result", {
+            provider: "openclaw",
+            model: "automation-result",
+            content: [{ type: "text", text: "Used result" }],
+            excludeFromContext: true,
+            openclawModelPlacement: "pending",
+          });
+          add("placement", {
+            type: "custom",
+            customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+            data: { afterEntryId: "reply", resultEntryIds: ["result"] },
+          });
+          add("compaction", {
+            type: "compaction",
+            summary: "Summary",
+            firstKeptEntryId: "compaction",
+            tokensBefore: 1000,
+          });
+        },
+      },
+    ]);
+    const [actual] = await readWorker({ scope, requests: [{ mode: "fork" }] });
+    const { events } = JSON.parse(actual!.json);
+    const ids = events.map((event: { id: string }) => event.id);
+    expect(ids).toEqual([...new Set(ids)]);
+    expect(ids).toContain("result");
+    expect(collectSessionPendingBackgroundResultRequests(events)).toEqual([]);
+    expect(actual!.json).not.toContain("Used result");
+    expect(buildSessionContext(events).thinkingLevel).toBe("high");
+  }));
+
+it("keeps the inference source when a delivery mirror displaces the reply from the page", () =>
+  withOpenClawTestState({ label: "mirror-model-source" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "page-model",
+      sessionKey: "agent:main:page-model",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const appendReply = (provider: string, model: string, time: number) =>
+      appendTranscriptMessage(scope, {
+        message: { role: "assistant", provider, model, timestamp: time, content: "Reply" },
+      });
+    await appendReply("openai", "model-a", 1);
+    const request = { limits: { maxEvents: 2, maxBytes: 4096 } };
+    const [, appended] = await readWorker(
+      { scope, requests: [request, request] },
+      async (index) => {
+        if (index === 0) {
+          await appendReply("openclaw", "delivery-mirror", 2);
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: "Next", timestamp: 3 },
+          });
+        }
+      },
+    );
+    const [cold, repeated] = await readWorker({ scope, requests: [request, request] });
+    expect(cold!.json).toContain('"modelId":"model-a"');
+    expect(repeated!.navigationRows).toBe(0);
+    expect(appended!.navigationRows).toBeLessThanOrEqual(2);
+    expect.soft(appended!.json).toBe(cold!.json);
+    expect(repeated!.json).toBe(cold!.json);
+  }));
+
+it("reuses verified pre-compaction prefix across appends, connection reopens, and metadata edits while invalidating on structural prefix changes", () =>
+  withOpenClawTestState({ label: "verified-prefix-append-and-invalidation" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "shared-session-id",
+      sessionKey: "agent:main:shared-session-id",
+      storePath: state.statePath("agent-a.sqlite"),
+    };
+    const otherAgent = {
+      agentId: "other",
+      sessionId: "shared-session-id",
+      sessionKey: "agent:other:shared-session-id",
+      storePath: state.statePath("agent-b.sqlite"),
+    };
+    const seedCompacted = async (
+      target: typeof scope,
+      thinkingLevel: "low" | "high",
+      pendingBeforeCompaction = false,
+    ) => {
+      await importSqliteSessionRowsBatch([
+        {
+          ...target,
+          entry: { sessionId: target.sessionId, updatedAt: 1 },
+          transcriptMtimeMs: 1,
+          readTranscriptEvents(append) {
+            append({ ...header, id: target.sessionId });
+            let parentId: string | null = null;
+            const add = (id: string, event: Record<string, unknown>) => {
+              append({ id, parentId, timestamp, ...event });
+              parentId = id;
+            };
+            add("u-0", {
+              type: "message",
+              message: { role: "user", content: "Pre question 0", timestamp: 1 },
+            });
+            add("a-0", {
+              type: "message",
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: [{ type: "text", text: "Pre answer 0" }],
+                timestamp: 2,
+              },
+            });
+            // Non-message custom row forces dependency_navigation_json check on prefix scan.
+            add("pre-note", { type: "custom", customType: "synthetic-note", data: { ok: true } });
+            if (pendingBeforeCompaction) {
+              add("pending-bg", {
+                type: "message",
+                message: {
+                  role: "assistant",
+                  provider: "openclaw",
+                  model: "automation-result",
+                  content: [{ type: "text", text: "Pending background result" }],
+                  excludeFromContext: true,
+                  openclawModelPlacement: "pending",
+                  timestamp: 3,
+                },
+              });
+            }
+            add("thinking-pre", { type: "thinking_level_change", thinkingLevel });
+            add("compaction", {
+              type: "compaction",
+              summary: `Summary (${thinkingLevel})`,
+              firstKeptEntryId: "compaction",
+              tokensBefore: 1000,
+            });
+            add("u-post-0", {
+              type: "message",
+              message: { role: "user", content: "Post question 0", timestamp: 10 },
+            });
+            add("a-post-0", {
+              type: "message",
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: [{ type: "text", text: "Post answer 0" }],
+                timestamp: 11,
+              },
+            });
+          },
+        },
+      ]);
+    };
+
+    await seedCompacted(scope, "high");
+    await seedCompacted(otherAgent, "low");
+
+    const limits = { maxBytes: 128 * 1024, maxEvents: 128 };
+    const freshModel = (target: typeof scope) =>
+      JSON.stringify(readSessionTranscriptModelContext(target, undefined, limits));
+    const freshMessages = (target: typeof scope) => JSON.stringify(readMessages(target));
+
+    // 1. Multiple appends + connection close/reopen + metadata edit before compaction +
+    //    post-compaction thinking-level change & rewind + two agents with same sessionId.
+    const expectedAfter: string[] = [];
+    const results = await readWorker(
+      {
+        scope,
+        requests: [
+          { mode: "messages" }, // 0: cold
+          { mode: "messages" }, // 1: after append 1
+          { mode: "messages" }, // 2: after append 2
+          { mode: "messages", closeBefore: true }, // 3: after idle close + reopen + append 3
+          { mode: "messages" }, // 4: after metadata edit before compaction (generation unchanged)
+          { limits }, // 5: after post-compaction thinking change (model context)
+          { limits }, // 6: after rewind removing post-compaction thinking change (old "high" returns!)
+          { limits, scope: otherAgent }, // 7: other agent with same sessionId ("low", no collision!)
+        ],
+      },
+      async (index) => {
+        if (index === 0) {
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: "Post question 1", timestamp: 12 },
+          });
+          await appendTranscriptMessage(scope, {
+            message: {
+              role: "assistant",
+              provider: "openai",
+              model: "synthetic",
+              content: [{ type: "text", text: "Post answer 1" }],
+              timestamp: 13,
+            },
+          });
+          expectedAfter[1] = freshMessages(scope);
+        } else if (index === 1) {
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: "Post question 2", timestamp: 14 },
+          });
+          expectedAfter[2] = freshMessages(scope);
+        } else if (index === 2) {
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: "Post question 3", timestamp: 15 },
+          });
+          expectedAfter[3] = freshMessages(scope);
+        } else if (index === 3) {
+          // Metadata-only edit on u-0 before compaction (keeps generation, clears facts row).
+          const resolved = resolveSqliteTranscriptScope(scope);
+          runOpenClawAgentWriteTransaction((database) => {
+            const row = executeSqliteQueryTakeFirstSync(
+              database.db,
+              getSessionKysely(database.db)
+                .selectFrom("transcript_events")
+                .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
+                .where("session_id", "=", resolved.sessionId)
+                .where("seq", "=", 1),
+            );
+            assert(row && typeof row.event_json === "string");
+            const parsed = JSON.parse(row.event_json) as Record<string, unknown>;
+            assert(parsed.id === "u-0");
+            const afterEvent = {
+              ...parsed,
+              message: {
+                ...(parsed.message as Record<string, unknown>),
+                __openclaw: { steerTargetRunId: "run-meta-edit" },
+              },
+            };
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+              {
+                seq: row.seq,
+                expectedEventJson: row.event_json,
+                event: afterEvent,
+              },
+            ]);
+          }, toDatabaseOptions(resolved));
+          expectedAfter[4] = freshMessages(scope);
+        } else if (index === 4) {
+          await appendTranscriptMessage(scope, {
+            eventId: "u-post-thinking",
+            message: { role: "user", content: "Before thinking change", timestamp: 16 },
+          });
+          await appendTranscriptEvent(scope, {
+            type: "thinking_level_change",
+            id: "thinking-post",
+            thinkingLevel: "low",
+            timestamp,
+          });
+          await appendTranscriptMessage(scope, {
+            eventId: "a-post-thinking",
+            message: {
+              role: "assistant",
+              provider: "openai",
+              model: "synthetic",
+              content: [{ type: "text", text: "After thinking change" }],
+              timestamp: 17,
+            },
+          });
+          expectedAfter[5] = freshModel(scope);
+        } else if (index === 5) {
+          const rewound = await mutateSqliteSessionAtMessage(
+            {
+              agentId: scope.agentId,
+              sessionKey: scope.sessionKey,
+              storePath: scope.storePath,
+              entryId: "u-post-thinking",
+            },
+            "rewind",
+          );
+          expect(rewound.status).toBe("created");
+          expectedAfter[6] = freshModel(scope);
+        } else if (index === 6) {
+          expectedAfter[7] = freshModel(otherAgent);
+        }
+      },
+    );
+
+    expect(results[0]!.dependencyChecks).toBeGreaterThan(0);
+    expect(results[1]!.dependencyChecks).toBe(0);
+    expect(results[1]!.json).toBe(expectedAfter[1]);
+    expect(results[2]!.dependencyChecks).toBe(0);
+    expect(results[2]!.json).toBe(expectedAfter[2]);
+    expect(results[3]!.dependencyChecks).toBe(0);
+    expect(results[3]!.json).toBe(expectedAfter[3]);
+    expect(results[4]!.dependencyChecks).toBe(0);
+    expect(results[4]!.json).toBe(expectedAfter[4]);
+    expect(buildSessionContext(JSON.parse(results[5]!.json).events).thinkingLevel).toBe("low");
+    expect(results[5]!.json).toBe(expectedAfter[5]);
+    expect(buildSessionContext(JSON.parse(results[6]!.json).events).thinkingLevel).toBe("high");
+    expect(results[6]!.json).toBe(expectedAfter[6]);
+    expect(buildSessionContext(JSON.parse(results[7]!.json).events).thinkingLevel).toBe("low");
+    expect(results[7]!.json).toBe(expectedAfter[7]);
+
+    // 2. Real rewrite before compaction, second compaction, rewind before compaction, and branch switch.
+    const expectedInvalidation: string[] = [];
+    const inv = await readWorker(
+      {
+        scope,
+        requests: [
+          { mode: "messages" }, // 0: cold
+          { mode: "messages" }, // 1: after real rewrite before compaction (generation rotated)
+          { mode: "messages" }, // 2: after second compaction (pivot/start changed)
+          { mode: "messages" }, // 3: after rewind before compaction (branch changed)
+          { mode: "messages" }, // 4: after switch back to previous branch
+        ],
+      },
+      async (index) => {
+        if (index === 0) {
+          const resolved = resolveSqliteTranscriptScope(scope);
+          runOpenClawAgentWriteTransaction((database) => {
+            const row = executeSqliteQueryTakeFirstSync(
+              database.db,
+              getSessionKysely(database.db)
+                .selectFrom("transcript_events")
+                .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
+                .where("session_id", "=", resolved.sessionId)
+                .where("seq", "=", 1),
+            );
+            assert(row && typeof row.event_json === "string");
+            const parsed = JSON.parse(row.event_json) as Record<string, unknown>;
+            assert(parsed.id === "u-0");
+            const afterEvent = {
+              ...parsed,
+              message: { ...(parsed.message as Record<string, unknown>), content: "Rewritten Q0" },
+            };
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+              {
+                seq: row.seq,
+                expectedEventJson: row.event_json,
+                event: afterEvent,
+              },
+            ]);
+          }, toDatabaseOptions(resolved));
+          await waitForSessionTranscriptProjection(scope);
+          expectedInvalidation[1] = freshMessages(scope);
+        } else if (index === 1) {
+          await appendTranscriptEvent(scope, {
+            type: "compaction",
+            id: "compaction-2",
+            summary: "Second summary",
+            firstKeptEntryId: "compaction-2",
+            tokensBefore: 2000,
+            timestamp,
+          });
+          await appendTranscriptMessage(scope, {
+            eventId: "u-after-c2",
+            message: { role: "user", content: "After compaction 2", timestamp: 20 },
+          });
+          expectedInvalidation[2] = freshMessages(scope);
+        } else if (index === 2) {
+          const rewound = await mutateSqliteSessionAtMessage(
+            {
+              agentId: scope.agentId,
+              sessionKey: scope.sessionKey,
+              storePath: scope.storePath,
+              entryId: "u-post-0",
+            },
+            "rewind",
+          );
+          expect(rewound.status).toBe("created");
+          await appendTranscriptMessage(scope, {
+            eventId: "u-alt-branch",
+            message: { role: "user", content: "Alt branch message", timestamp: 21 },
+          });
+          expectedInvalidation[3] = freshMessages(scope);
+        } else if (index === 3) {
+          const switched = await mutateSqliteSessionAtMessage(
+            {
+              agentId: scope.agentId,
+              sessionKey: scope.sessionKey,
+              storePath: scope.storePath,
+              entryId: "u-after-c2",
+            },
+            "switch",
+          );
+          expect(switched.status).toBe("created");
+          expectedInvalidation[4] = freshMessages(scope);
+        }
+      },
+    );
+    expect(inv[1]!.dependencyChecks).toBeGreaterThan(0);
+    expect(inv[1]!.json).toBe(expectedInvalidation[1]);
+    expect(inv[2]!.dependencyChecks).toBeGreaterThan(0);
+    expect(inv[2]!.json).toBe(expectedInvalidation[2]);
+    expect(inv[3]!.json).toBe(expectedInvalidation[3]);
+    expect(inv[4]!.json).toBe(expectedInvalidation[4]);
+
+    // 3. Pending background result before compaction must still NOT be cached.
+    const pendingScope = {
+      agentId: "main",
+      sessionId: "pending-prefix",
+      sessionKey: "agent:main:pending-prefix",
+      storePath: state.statePath("pending.sqlite"),
+    };
+    await seedCompacted(pendingScope, "high", true);
+    const [pCold, pRepeat] = await readWorker({
+      scope: pendingScope,
+      requests: [{ mode: "messages" }, { mode: "messages" }],
+    });
+    expect(pCold!.dependencyChecks).toBeGreaterThan(0);
+    expect(pRepeat!.dependencyChecks).toBeGreaterThan(0);
+    expect(pRepeat!.json).toBe(freshMessages(pendingScope));
+
+    // 4. Database file replaced by an older backup at the same path.
+    const backupScope = {
+      agentId: "main",
+      sessionId: "backup-session",
+      sessionKey: "agent:main:backup-session",
+      storePath: state.statePath("backup-target.sqlite"),
+    };
+    await seedCompacted(backupScope, "low");
+    const dbFile = toDatabaseOptions(resolveSqliteTranscriptScope(backupScope)).path;
+    assert(typeof dbFile === "string");
+    const backupFile = `${dbFile}.bak`;
+    await closeOpenClawAgentDatabasesAsync();
+    await fs.copyFile(dbFile, backupFile);
+    // Warm cache on current DB, then append a new compaction ("high"), then replace file with older backup.
+    await appendTranscriptEvent(backupScope, {
+      type: "thinking_level_change",
+      id: "thinking-new",
+      thinkingLevel: "high",
+      timestamp,
+    });
+    await appendTranscriptEvent(backupScope, {
+      type: "compaction",
+      id: "compaction-new",
+      summary: "Newer summary",
+      firstKeptEntryId: "compaction-new",
+      tokensBefore: 2000,
+      timestamp,
+    });
+    const [beforeRestore, afterRestore] = await readWorker(
+      {
+        scope: backupScope,
+        standalone: true,
+        requests: [{ limits }, { limits, closeBefore: true }],
+      },
+      async (index) => {
+        if (index === 0) {
+          await closeOpenClawAgentDatabasesAsync();
+          await fs.rm(`${dbFile}-wal`, { force: true });
+          await fs.rm(`${dbFile}-shm`, { force: true });
+          await fs.rename(backupFile, dbFile);
+        }
+      },
+    );
+    expect(buildSessionContext(JSON.parse(beforeRestore!.json).events).thinkingLevel).toBe("high");
+    expect(afterRestore!.json).toBe(freshModel(backupScope));
+    expect(buildSessionContext(JSON.parse(afterRestore!.json).events).thinkingLevel).toBe("low");
   }));

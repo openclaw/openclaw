@@ -68,15 +68,18 @@ jobs:
   build:
     cache-mode: read
     name: Build repo E2E (${{ inputs.build_profile }})
-    runs-on: &linux_runner_xlarge >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
+    # The Node Gateway build fits 16 GiB. Keep its test runners independent.
+    runs-on: >-
+      ${{ fromJSON(format(inputs.runner_group != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
+      toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' &&
+      (inputs.build_profile == 'full' && inputs.test_runtime == 'node' && 'boat-large' || 'boat-xlarge') ||
+      'blacksmith-8vcpu-ubuntu-2404'), toJSON(inputs.runner_group))) }}
     timeout-minutes: 90
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_run_id: ${{ github.run_id }}
+      ui_overflow: ${{ steps.ui_overflow.outputs.enabled }}
     steps:
       - &checkout_target
         name: Checkout selected ref
@@ -84,6 +87,19 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
+      - name: Detect FRV UI overflow support
+        id: ui_overflow
+        if: >-
+          github.workflow == 'OpenClaw Release Checks' &&
+          startsWith(github.event.inputs.dispatch_id, 'full-release-validation-') &&
+          endsWith(github.event.inputs.dispatch_id, '-release-checks-independent') &&
+          inputs.build_profile == 'ciArtifacts' && !inputs.requires_sandbox_image
+        shell: bash
+        run: |
+          if git grep -Fq 'process.env.OPENCLAW_FRV_UI_E2E_OVERFLOW' HEAD -- test/vitest/vitest.ui-e2e.sequencer.ts; then
+            echo 'enabled=1' >> "$GITHUB_OUTPUT"
+          fi
+
       - &checkout_harness
         name: Checkout trusted artifact harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,7 +153,11 @@ jobs:
   test:
     name: Repo E2E (${{ matrix.name }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
     needs: build
-    runs-on: *linux_runner_xlarge
+    runs-on: >-
+      ${{ fromJSON(format(inputs.runner_group != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
+      toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' ||
+      'blacksmith-8vcpu-ubuntu-2404'), toJSON(inputs.runner_group))) }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -202,8 +222,11 @@ jobs:
           "$bun_dir/bun" --version
           "$bun_dir/bun" --revision
           echo "$bun_dir" >> "$GITHUB_PATH"
+
       - name: Run repo E2E suite
-        env:
+        id: run_suite
+        env: &repo_e2e_env
+          OPENCLAW_FRV_UI_E2E_OVERFLOW: ${{ needs.build.outputs.ui_overflow }}
           OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
           OPENCLAW_E2E_WORKERS: "2"
           OPENCLAW_E2E_USE_PREBUILT_DIST: "1"
@@ -225,6 +248,14 @@ jobs:
             exit 0
           fi
           ${{ matrix.command }}
+
+      - name: Run FRV UI overflow
+        if: >-
+          !cancelled() && needs.build.outputs.ui_overflow == '1' &&
+          matrix.target_script == 'test:e2e:agent-plugin-gateway' &&
+          (steps.run_suite.outcome == 'success' || steps.run_suite.outcome == 'failure')
+        env: *repo_e2e_env
+        run: pnpm test:ui:e2e --shard=5/5
 
       - name: Upload public repo E2E timeout diagnostics
         if: failure()

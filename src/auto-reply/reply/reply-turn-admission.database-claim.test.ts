@@ -2,12 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as sessionEntries from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import * as registry from "../../sessions/session-controller.js";
@@ -124,7 +121,9 @@ it.each(["cancelled", "request-changed"] as const)(
     const owner = await admit(storePath);
     assert(owner.status === "owned" && owner.databaseClaim);
     const captured =
-      createDeferred<Awaited<ReturnType<typeof sessionEntries.loadSessionEntryForAdmission>>>();
+      createTestCheckpoint<
+        Awaited<ReturnType<typeof sessionEntries.loadSessionEntryForAdmission>>
+      >();
     const release = createDeferred();
     const load = sessionEntries.loadSessionEntryForAdmission;
     let reads = 0;
@@ -149,8 +148,7 @@ it.each(["cancelled", "request-changed"] as const)(
       },
     });
     try {
-      const snapshot = await awaitGateBeforeSettlement(
-        captured.promise,
+      const snapshot = await captured.waitBefore(
         pending,
         "Admission completed before its final snapshot was captured",
       );
@@ -205,7 +203,7 @@ it.for(
     if (wait === "delivery") {
       owner.completeWithAfterClearBarrier(release.promise);
     }
-    const enteredWait = createDeferred();
+    const enteredWait = createTestCheckpoint();
     const loaded = vi.spyOn(sessionEntries, "loadSessionEntryForAdmission");
     if (wait === "active") {
       const waitForIdle = controllerWait.waitForSessionRunIdle;
@@ -228,12 +226,9 @@ it.for(
     });
     void pending.catch(() => {});
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          enteredWait.promise,
-          pending,
-          "Admission completed before reaching its owned wait",
-        ),
+      await enteredWait.waitBefore(
+        pending,
+        "Admission completed before reaching its owned wait",
         signal,
       );
       const observed = loaded.mock.results.at(-1);

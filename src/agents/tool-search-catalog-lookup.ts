@@ -61,6 +61,38 @@ function descriptionReferences(id: string, comma: number): readonly [string, str
   return [first, second];
 }
 
+export function findQualifiedMcpAlias(
+  ctx: ToolSearchToolContext,
+  entries: readonly ToolSearchCatalogEntry[],
+  id: string,
+): ToolSearchCatalogEntry | undefined {
+  if (
+    id.length > MAX_DESCRIPTION_CANDIDATE_LENGTH ||
+    ctx.abortSignal?.aborted ||
+    ctx.catalogRef?.directOnlyToolNames?.has(id) ||
+    lookupToolSearchTarget(entries, id).kind !== "unknown"
+  ) {
+    return undefined;
+  }
+  const match = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}?)(?::|__)([A-Za-z0-9_-]+)$/.exec(id);
+  if (!match?.[1] || !match[2] || match[1].includes("__") || match[2].includes("__")) {
+    return undefined;
+  }
+  const canonical = `mcp:${match[1]}:${match[1]}__${match[2]}`;
+  if (canonical.length > MAX_DESCRIPTION_CANDIDATE_LENGTH) {
+    return undefined;
+  }
+  const matches = entries.filter((entry) => entry.id === canonical);
+  const entry = matches[0];
+  return entry &&
+    matches.length === 1 &&
+    !entry.mcp?.deniedBySession &&
+    !entry.mcp?.excludedFromOpenClawCatalog &&
+    isAvailableMcpCatalogEntry(ctx, entry)
+    ? entry
+    : undefined;
+}
+
 export function lookupToolDescription(
   ctx: ToolSearchToolContext,
   id: string,
@@ -86,6 +118,10 @@ export function lookupToolDescription(
   }
   const comma = id.indexOf(",");
   if (comma < 0) {
+    const alias = findQualifiedMcpAlias(ctx, entries, id);
+    if (alias) {
+      return { id, status: "unknown", candidateId: alias.id };
+    }
     return suggestDescription(ctx, entries, id, "single");
   }
   const references = descriptionReferences(id, comma);

@@ -11,6 +11,7 @@ import { buildGatewaySessionRow } from "../session-utils-row.js";
 import type { handleProviderReviewContinuationChat as ReviewHandoff } from "./chat-send-handler.js";
 import { normalizeChatSendRequest } from "./chat-send-request.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { soloClient } from "./sessions-sharing.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -72,11 +73,7 @@ function request(overrides: Record<string, unknown> = {}): GatewayRequestHandler
 async function reject(options: GatewayRequestHandlerOptions = request()) {
   await coreGatewayHandlers["sessions.providerReview.continue"]!(options);
   expect(mocks.handoff).not.toHaveBeenCalled();
-  expect(options.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "INVALID_REQUEST" }),
-  );
+  expectRpcError(options.respond, { code: "INVALID_REQUEST" });
 }
 
 beforeEach(() => {

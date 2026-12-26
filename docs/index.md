@@ -34,7 +34,7 @@ title: "OpenClaw"
   <Card title="Get Started" href="/start/getting-started" icon="rocket">
     Install OpenClaw and bring up the Gateway in minutes.
   </Card>
-  <Card title="Run Onboarding" href="/start/wizard" icon="list-checks">
+  <Card title="Run Onboarding" href="/start/onboarding#cli-onboarding" icon="list-checks">
     Guided setup with `openclaw onboard` and pairing flows.
   </Card>
   <Card title="Connect a Channel" href="/channels" icon="message-circle">
@@ -46,9 +46,6 @@ title: "OpenClaw"
 </Columns>
 
 ## Browse docs
-
-Mobile browsers may show the section menu without the full desktop tab bar. Use
-these hub links to reach the same top-level docs areas from the page body.
 
 <Columns>
   <Card title="Get started" href="/start/getting-started" icon="rocket">
@@ -118,7 +115,7 @@ flowchart LR
   B --> G["iOS and Android nodes"]
 ```
 
-The Gateway is the single source of truth for sessions, routing, and channel connections.
+The Gateway holds the sessions, routing, and channel connections.
 
 ## Key capabilities
 
@@ -175,11 +172,9 @@ The Gateway is the single source of truth for sessions, routing, and channel con
 
   </Step>
   <Step title="Complete onboarding">
-    Onboarding offers **Quick start** and **Custom setup**. Quick start reuses
-    detected AI access, verifies it with a real completion, offers to keep the
-    Gateway running in the background, and opens the web dashboard. Custom setup walks the full
-    guided flow. `openclaw onboard --classic` opens the classic step-by-step
-    wizard instead.
+    **Quick start** uses the AI access you already have, tests it, offers to keep the
+    Gateway running in the background, and opens the web dashboard. **Custom setup** walks
+    you through every choice.
 
   </Step>
   <Step title="Install the Gateway service">
@@ -222,7 +217,7 @@ Open the browser Control UI after the Gateway starts.
 
 Config lives at `~/.openclaw/openclaw.json`.
 
-- If you **do nothing**, OpenClaw uses the bundled OpenClaw agent runtime; DMs share the agent's main session, and each group chat gets its own session.
+- If you **do nothing**, DMs share the agent's main session, and each group chat gets its own session.
 - If you want to lock it down, start with `channels.whatsapp.allowFrom` and (for groups) mention rules.
 
 Example:
@@ -239,7 +234,9 @@ Example:
 }
 ```
 
-## Start here
+<a id="start-here" />
+
+## Learn more
 
 <Columns>
   <Card title="Docs hubs" href="/start/hubs" icon="book-open">
@@ -251,20 +248,6 @@ Example:
   <Card title="Remote access" href="/gateway/remote" icon="globe">
     SSH and tailnet access patterns.
   </Card>
-  <Card title="Channels" href="/channels" icon="message-square">
-    Channel-specific setup for Discord, Feishu, Microsoft Teams, Telegram, WhatsApp, and more.
-  </Card>
-  <Card title="Nodes" href="/nodes" icon="smartphone">
-    iOS and Android nodes with pairing, camera, screen, and device actions.
-  </Card>
-  <Card title="Help" href="/help" icon="life-buoy">
-    Common fixes and troubleshooting entry point.
-  </Card>
-</Columns>
-
-## Learn more
-
-<Columns>
   <Card title="Full feature list" href="/concepts/features" icon="list">
     Complete channel, routing, and media capabilities.
   </Card>

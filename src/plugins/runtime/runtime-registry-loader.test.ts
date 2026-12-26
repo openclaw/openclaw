@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/io.runtime.js";
+import { resolveActiveRuntimePluginBaseIds } from "../active-runtime-registry.js";
+import { createEmptyPluginRegistry } from "../registry.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../runtime.js";
 
 const mocks = vi.hoisted(() => ({
   loadAndActivateRootPluginRegistry:
@@ -10,6 +13,8 @@ const mocks = vi.hoisted(() => ({
     vi.fn<typeof import("../channel-plugin-ids.js").resolveChannelPluginIds>(),
   resolveEffectivePluginIds:
     vi.fn<typeof import("../effective-plugin-ids.js").resolveEffectivePluginIds>(),
+  resolveLocalAgentPluginIdsAsync:
+    vi.fn<typeof import("../local-agent-plugin-ids.js").resolveLocalAgentPluginIdsAsync>(),
   collectConfiguredMemoryEmbeddingProviderIds:
     vi.fn<
       typeof import("../gateway-startup-plugin-ids.js").collectConfiguredMemoryEmbeddingProviderIds
@@ -46,6 +51,13 @@ vi.mock("../effective-plugin-ids.js", () => ({
   resolveEffectivePluginIdsAsync: async (
     ...args: Parameters<typeof mocks.resolveEffectivePluginIds>
   ) => mocks.resolveEffectivePluginIds(...args),
+}));
+
+vi.mock("../local-agent-plugin-ids.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../local-agent-plugin-ids.js")>()),
+  resolveLocalAgentPluginIdsAsync: (
+    ...args: Parameters<typeof mocks.resolveLocalAgentPluginIdsAsync>
+  ) => mocks.resolveLocalAgentPluginIdsAsync(...args),
 }));
 
 vi.mock("../gateway-startup-plugin-ids.js", () => ({
@@ -325,5 +337,78 @@ describe("ensurePluginRegistryLoaded", () => {
     });
 
     expect(requireLoadOptions().onlyPluginIds).toEqual([]);
+  });
+
+  it("loads only local-agent scoped plugin ids without falling back to effective all scope", async () => {
+    const env = { HOME: "/tmp/openclaw-home" };
+    const config = { agents: { defaults: { model: "openai/gpt-5" } } };
+    mocks.resolveLocalAgentPluginIdsAsync.mockResolvedValue(["memory-core", "openai"]);
+
+    await ensurePluginRegistryLoaded({
+      scope: "local-agent",
+      config,
+      env,
+      localAgent: { model: "openai/gpt-5" },
+    });
+
+    expect(mocks.resolveEffectivePluginIds).not.toHaveBeenCalled();
+    expect(mocks.resolveLocalAgentPluginIdsAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config,
+        activationSourceConfig: config,
+        env,
+        workspaceDir: "/resolved-workspace",
+        localAgent: { model: "openai/gpt-5" },
+      }),
+    );
+    expect(requireLoadOptions()).toEqual(
+      expect.objectContaining({
+        onlyPluginIds: ["memory-core", "openai"],
+        throwOnLoadError: true,
+      }),
+    );
+  });
+
+  it("keeps an empty local-agent scope empty when no plugins are selected", async () => {
+    mocks.resolveLocalAgentPluginIdsAsync.mockResolvedValue([]);
+    const emptyRegistry = createEmptyPluginRegistry();
+    mocks.loadAndActivateRootPluginRegistry.mockImplementationOnce(async () => {
+      setActivePluginRegistry(emptyRegistry);
+      return emptyRegistry;
+    });
+
+    try {
+      await ensurePluginRegistryLoaded({
+        scope: "local-agent",
+        config: { plugins: { slots: { memory: "none" } } },
+      });
+
+      expect(requireLoadOptions().onlyPluginIds).toEqual([]);
+      expect(resolveActiveRuntimePluginBaseIds()).toEqual([]);
+    } finally {
+      resetPluginRuntimeStateForTest();
+    }
+  });
+
+  it("preserves an empty active base when scoped candidates activate zero plugins", async () => {
+    mocks.resolveLocalAgentPluginIdsAsync.mockResolvedValue(["telegram"]);
+    const unactivatedRegistry = createEmptyPluginRegistry();
+    mocks.loadAndActivateRootPluginRegistry.mockImplementationOnce(async () => {
+      setActivePluginRegistry(unactivatedRegistry);
+      return unactivatedRegistry;
+    });
+
+    try {
+      await ensurePluginRegistryLoaded({
+        scope: "local-agent",
+        config: { plugins: { slots: { memory: "none" } } },
+        localAgent: { channelIds: ["telegram"] },
+      });
+
+      expect(requireLoadOptions().onlyPluginIds).toEqual(["telegram"]);
+      expect(resolveActiveRuntimePluginBaseIds()).toEqual([]);
+    } finally {
+      resetPluginRuntimeStateForTest();
+    }
   });
 });

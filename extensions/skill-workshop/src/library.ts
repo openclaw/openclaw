@@ -137,7 +137,10 @@ async function readRestorableVersion(
   }
   const versionRoot = await root(versionDir);
   const files: Array<[string, Buffer]> = [];
-  for (const { relativePath, dirent: entry } of await listDirectoryTreeStrict(versionDir)) {
+  const entries = await listDirectoryTreeStrict(versionDir, {
+    skipDirectory: ({ dirent }) => dirent.name === "node_modules",
+  });
+  for (const { relativePath, dirent: entry } of entries) {
     const filePath = relativePath.split(path.sep).join("/");
     if (entry.isDirectory() || filePath.split("/").some((segment) => segment.startsWith("."))) {
       continue;

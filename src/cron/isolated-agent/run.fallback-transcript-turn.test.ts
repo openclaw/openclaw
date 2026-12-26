@@ -28,11 +28,13 @@ it.each([
     );
     runWithModelFallbackMock.mockImplementation(actual.runWithModelFallback);
     const userKeys: string[] = [];
+    const onExecutionPhase = vi.fn();
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
       const recorder = expectDefined(params.userTurnTranscriptRecorder, "candidate recorder");
       const message = expectDefined(await recorder.resolveMessage(), "scheduled user input");
       userKeys.push(expectDefined(message.idempotencyKey, "scheduled user key"));
       if (`${params.provider}/${params.model}` === PRIMARY) {
+        params.onExecutionPhase?.({ phase: "assistant_output_started" });
         recorder.markRuntimePersisted?.(message);
         if (dispatched) {
           recorder.markSentToProvider?.();
@@ -58,6 +60,7 @@ it.each([
           model: params.model ?? "gpt-5.4",
         });
       }
+      expect(params.modelWorkState?.hasModelWork).toBe(true);
       const sessionKey = expectDefined(params.sessionKey, "fallback session key");
       await using promptState = await createEmbeddedRunSessionPromptState({
         runParams: { ...params, sessionFile: params.sessionFile ?? sessionKey },
@@ -77,10 +80,20 @@ it.each([
     const job = makeIsolatedAgentJobFixture({
       payload: { kind: "agentTurn", message: "Report.", fallbacks: [FALLBACK] },
     });
-    expect((await run(makeIsolatedAgentParamsFixture({ job }))).status).toBe("ok");
+    const result = await run(makeIsolatedAgentParamsFixture({ job, onExecutionPhase }));
+    expect(result.status).toBe("ok");
     const calls = runEmbeddedAgentMock.mock.calls.map(([params]) => params);
     expect(calls.map((call) => `${call.provider}/${call.model}`)).toEqual([PRIMARY, FALLBACK]);
     const [primary, fallback] = calls;
+    expect(onExecutionPhase).toHaveBeenCalledExactlyOnceWith({
+      jobId: "test-job",
+      agentId: "default",
+      sessionId: primary?.sessionId,
+      sessionKey: primary?.sessionKey,
+      phase: "assistant_output_started",
+      provider: "openai",
+      model: "gpt-5.4",
+    });
     expect(fallback?.userTurnTranscriptRecorder).toBe(primary?.userTurnTranscriptRecorder);
     const expectedId = compacted ? "compacted-report" : primary?.sessionId;
     expect(fallback?.sessionId).toBe(expectedId);

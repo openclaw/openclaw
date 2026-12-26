@@ -30,6 +30,7 @@ import { registerChatMentionInviteEnglish } from "../../ui/src/i18n/locales/en-c
 import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en-chat-message-metadata.ts";
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
 import { registerChatNoticeContentEnglish } from "../../ui/src/i18n/locales/en-chat-notice-content.ts";
+import { registerChatOutboxRecoveryEnglish } from "../../ui/src/i18n/locales/en-chat-outbox-recovery.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
@@ -46,7 +47,6 @@ import { registerChatToolLabelsEnglish } from "../../ui/src/i18n/locales/en-chat
 import { registerChatToolOperationsEnglish } from "../../ui/src/i18n/locales/en-chat-tool-operations.ts";
 import { registerChatToolWidgetsEnglish } from "../../ui/src/i18n/locales/en-chat-tool-widgets.ts";
 import { registerChatVoiceApiKeyEnglish } from "../../ui/src/i18n/locales/en-chat-voice-api-key.ts";
-import { registerChatWorktreeEnglish } from "../../ui/src/i18n/locales/en-chat-worktree.ts";
 import { registerCodeBlocksEnglish } from "../../ui/src/i18n/locales/en-code-blocks.ts";
 import { registerCommandPaletteEnglish } from "../../ui/src/i18n/locales/en-command-palette.ts";
 import { registerConnectionRecoveryEnglish } from "../../ui/src/i18n/locales/en-connection-recovery.ts";
@@ -75,6 +75,7 @@ import { registerModelAccountsEnglish } from "../../ui/src/i18n/locales/en-model
 import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model-controls.ts";
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
+import { registerModelRoutesEnglish } from "../../ui/src/i18n/locales/en-model-routes.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
 import { registerNativeGatewayEnglish } from "../../ui/src/i18n/locales/en-native-gateway.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
@@ -106,6 +107,7 @@ import { registerSessionOrganizationEnglish } from "../../ui/src/i18n/locales/en
 import { registerSessionPeopleEnglish } from "../../ui/src/i18n/locales/en-session-people.ts";
 import { registerSessionPlacementEnglish } from "../../ui/src/i18n/locales/en-session-placement.ts";
 import { registerSessionProgressEnglish } from "../../ui/src/i18n/locales/en-session-progress.ts";
+import { registerSessionRecoveryEnglish } from "../../ui/src/i18n/locales/en-session-recovery.ts";
 import { registerSettingsEnglish } from "../../ui/src/i18n/locales/en-settings.ts";
 import { registerSidebarAttentionEnglish } from "../../ui/src/i18n/locales/en-sidebar-attention.ts";
 import { registerSkillLibraryEnglish } from "../../ui/src/i18n/locales/en-skill-library.ts";
@@ -173,8 +175,8 @@ const sourceFiles = [
   "en-chat-command-results.ts",
   "en-chat-commands.ts",
   "en-chat-composer.ts",
+  "en-chat-outbox-recovery.ts",
   "en-chat-recall.ts",
-  "en-chat-worktree.ts",
   "en-chat-details.ts",
   "en-chat-goals.ts",
   "en-chat-goals-optional.ts",
@@ -224,6 +226,7 @@ const sourceFiles = [
   "en-permission-picker.ts",
   "en-model-favorites.ts",
   "en-model-provider-auth.ts",
+  "en-model-routes.ts",
   "en-model-setup.ts",
   "en-personal-instructions.ts",
   "en-provider-usage.ts",
@@ -236,6 +239,7 @@ const sourceFiles = [
   "en-session-organization-shared.ts",
   "en-session-organization.ts",
   "en-session-deletion.ts",
+  "en-session-recovery.ts",
   "en-session-people.ts",
   "en-session-placement.ts",
   "en-new-session-runtime.ts",
@@ -535,6 +539,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerModelControlsEnglish.catalog.chat.modelControls,
   )) {
     modelControls[key] = value;
+    if (key === "defaultModel") {
+      Object.assign(modelControls, registerModelRoutesEnglish.catalog.chat.modelControls);
+    }
     if (key === "decisionUnavailable") {
       Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
     }
@@ -776,18 +783,19 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           ...registerChatComposerEnglish.catalog.chat.composer,
           ...registerChatRecallEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
-          ...registerChatWorktreeEnglish.catalog.chat.composer,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,
         },
         permissions: registerChatPermissionsEnglish.catalog.chat.permissions,
       },
     },
+    registerChatOutboxRecoveryEnglish.catalog,
     registerChatGoalsEnglish.catalog,
     registerChatGoalsOptionalEnglish.catalog,
     registerChatProviderReviewEnglish.catalog,
     registerChatPublicQrEnglish.catalog,
     registerCodeBlocksEnglish.catalog,
     registerConnectionRecoveryEnglish.catalog,
+    registerSessionRecoveryEnglish.catalog,
     registerCronEnglish.catalog,
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,

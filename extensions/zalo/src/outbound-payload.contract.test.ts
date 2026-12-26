@@ -81,7 +81,6 @@ describe("Zalo outbound payload contract", () => {
         skipQueue: true,
       });
 
-      expect(result.status).toBe("failed");
       if (result.status !== "failed") {
         throw new Error(`Expected failed Zalo ${kind} delivery`);
       }

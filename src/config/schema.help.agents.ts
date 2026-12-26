@@ -107,6 +107,10 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Per-agent utility primary. Omit to inherit the default utility primary.",
   "agents.entries.*.utilityModel.fallbacks":
     "Ordered per-agent utility fallback models. An empty list clears inherited utility fallbacks.",
+  "agents.defaults.activityRecapTimeoutSeconds":
+    "Seconds allowed for each Activity recap attempt, including model preparation (default: 20). Longer limits can delay queued recaps.",
+  "agents.entries.*.activityRecapTimeoutSeconds":
+    "Seconds allowed for this agent's Activity recap attempts. Unset inherits agents.defaults.activityRecapTimeoutSeconds.",
   "agents.defaults.decisionModel":
     "Optional provider/model for typed choices, scores, and boolean probabilities. Unset or empty disables decision calls. Supporting plugins send bounded task evidence to this provider; chat and utility models are unchanged.",
   "agents.entries.*.decisionModel":
@@ -161,9 +165,9 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.contextHandoff":
     "Controls the bounded history cap sent when switching models, falling back, or resuming a large session after prompt cache expiry.",
   "agents.defaults.contextHandoff.maxBytes":
-    'Optional fixed byte ceiling for a context handoff view (bytes or size string such as "256kb" or "1mb"; unset by default so the handoff scales by windowShare of the destination model context window). Set to 0 with windowShare unset to disable handoff truncation and keep full history (still narrowed by compaction.maxActiveTranscriptBytes if set).',
+    'Fixed context handoff limit in bytes or a size string such as "256kb" or "1mb". By default, windowShare limits history to 8% of the target context window. Set to 0 with windowShare unset to keep full history, subject to compaction.maxActiveTranscriptBytes.',
   "agents.defaults.contextHandoff.windowShare":
-    "Maximum share of the destination model context window (0 < share <= 1, at 4 bytes per token) that a context handoff view may use (default: 0.08 when maxBytes is unset). When set without maxBytes, only this share and compaction.maxActiveTranscriptBytes bound the handoff.",
+    "Maximum share of the target model context window (0 < share <= 1, at 4 bytes per token) that a context handoff view may use (default: 0.08 when maxBytes is unset). When set without maxBytes, only this share and compaction.maxActiveTranscriptBytes bound the handoff.",
   "agents.defaults.compaction":
     "Compaction behavior for when context nears token limits, including the pre-compaction memory flush. Compaction replaces older history with one checkpoint that has fixed sections, a stated size budget, and the user's own messages quoted verbatim.",
   "agents.defaults.compaction.enabled":
@@ -236,6 +240,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional idle eviction for OpenClaw session MCP runtimes in milliseconds. Unset or 0 keeps runtimes alive until session cleanup or Gateway shutdown. Positive values round down; active leases and pending acquisitions prevent eviction. Run-owned runtimes still retire when their one-shot run ends.",
   "mcp.servers":
     "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
+  "mcp.traceparentOrigins":
+    "Map each trusted Gateway MCP server name to the HTTP(S) origin allowed to receive sampled trace and span IDs on resource POSTs. No servers are opted in by default.",
   "mcp.servers.*.codex":
     "OpenClaw projection metadata for Codex app-server threads only. It does not affect ACP sessions or generic Codex harness config. Omit this block to keep the server available to every Codex app-server agent with Codex's default MCP approval behavior.",
   "mcp.servers.*.toolFilter":

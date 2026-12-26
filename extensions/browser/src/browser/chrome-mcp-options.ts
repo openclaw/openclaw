@@ -1,5 +1,8 @@
 import { fileURLToPath } from "node:url";
-import { resolveRuntimeDependencyEntrypointUrl } from "openclaw/plugin-sdk/process-runtime";
+import {
+  resolveRuntimeDependencyEntrypointUrl,
+  resolveRuntimeWorkerEnv,
+} from "openclaw/plugin-sdk/process-runtime";
 import {
   hasNonEmptyString,
   normalizeOptionalString,
@@ -86,17 +89,16 @@ export function normalizeChromeMcpOptions(
       args: [...commonArgs, "--experimental-page-id-routing", ...trailingArgs],
     };
   }
+  const program = resolveRuntimeDependencyEntrypointUrl("chromeDevtoolsMcp", import.meta.url);
   return {
     command: process.execPath,
-    env: { ...tempEnv, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
+    env: resolveRuntimeWorkerEnv(program, {
+      ...tempEnv,
+      CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1",
+    }),
     userDataDir,
     browserUrl,
-    args: [
-      fileURLToPath(resolveRuntimeDependencyEntrypointUrl("chromeDevtoolsMcp", import.meta.url)),
-      "--experimentalVision",
-      ...commonArgs,
-      ...trailingArgs,
-    ],
+    args: [fileURLToPath(program), "--experimentalVision", ...commonArgs, ...trailingArgs],
   };
 }
 

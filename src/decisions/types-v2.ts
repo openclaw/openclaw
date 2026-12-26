@@ -4,6 +4,9 @@ export type DecisionContentV2 =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "json"; readonly value: JsonValue }
   | { readonly type: "image"; readonly dataUri: string; readonly text?: string }
+  | { readonly type: "audio"; readonly dataUri: string; readonly text?: string }
+  | { readonly type: "video"; readonly dataUri: string; readonly text?: string }
+  | { readonly type: "document"; readonly dataUri: string; readonly text?: string }
   | {
       readonly type: "list";
       readonly items: readonly { readonly id: string; readonly content: DecisionEntry }[];

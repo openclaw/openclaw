@@ -123,6 +123,9 @@
   ],
   "name": "Codex",
   "description": "Codex app-server harness and native session catalog.",
+  "homepage": "https://openai.com/codex/",
+  "privacyPolicyUrl": "https://openai.com/policies/privacy-policy/",
+  "termsOfServiceUrl": "https://openai.com/policies/service-terms/",
   "cliCommands": [
     {
       "name": "codex",

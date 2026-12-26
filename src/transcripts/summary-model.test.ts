@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import "../agents/model-fallback-runner.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
 import { resolveTranscriptsConfig } from "./config.js";
 import { createTranscriptSpeakerLabels } from "./speaker-labels.js";
@@ -80,10 +82,7 @@ beforeEach(() => {
     agentDir: "/tmp/meeting-agent",
   }));
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("model-backed transcript summaries", () => {
   it("does not repeat the primary after the utility chain already attempted it", async () => {
@@ -110,6 +109,12 @@ describe("model-backed transcript summaries", () => {
       "utility-test-model",
       "primary-test-model",
     ]);
+  });
+
+  it("does not try the primary after a policy blocks the transcript", async () => {
+    runIsolatedCompletion.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
+    await expect(summarizeTranscriptsWithModel(params)).resolves.toBeUndefined();
+    expect(runIsolatedCompletion).toHaveBeenCalledTimes(1);
   });
 
   it.each(["utility backup", "primary", "exhausted"] as const)(

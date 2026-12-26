@@ -63,7 +63,6 @@ import {
   requestId,
 } from "./mutation-contract.js";
 import { HUB_PAGE_BUDGET_CHARS, PAGE_BUDGET_CHARS } from "./page-budget.js";
-import { PersonGrantChangeInput, PersonGrantsSnapshot } from "./person-grants-contract.js";
 import { QueryFreshness } from "./query-freshness.js";
 import { RecentInput, RecentOutput } from "./recent.js";
 import { RelinkInput, RelinkOutput } from "./relink-contract.js";
@@ -213,6 +212,7 @@ const RevisionInput = Type.Object(
   { additionalProperties: false },
 );
 const RevisionOutput = Type.Object({
+  title: Type.Optional(Type.String()),
   raw: Type.Union([text(65536), Type.Null()]),
   content: Type.Union([TextWindowContent, Type.Null()]),
 });
@@ -436,7 +436,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct one active claim or relationship with authorization. Copy its search correctionRef unchanged and omit id and expected fields, or supply verified fields individually. A verbatim userExcerpt keeps kind and subjects. A date edit keeps text and evidence unless replaced. Use a full replacement for beliefs or structured fields. Read authored text at offset 0. Strip excerpt, excerptTruncated and verified from citations. Missing assertionOrigin means source. One write supersedes the original. Exact retries recover the receipt.",
+        "Correct one claim or relationship with authorization. Use correctionRef alone or id and verified expected fields from knowledge_record and knowledge_status. Read knowledge_record with includeEvidence=true and offset=0. If evidence lacks source, copy the full citation without excerpt, excerptTruncated or verified. Title defaults to body. claim_kind and assertion_origin carry over. Compact citations keep links. Pass entities with full citations. Set saved fields or list removals in clear. Supply attribution if citations differ. Use userExcerpt for direct statements, body and evidence for beliefs or structured fields.",
       input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
@@ -689,20 +689,6 @@ export const contract = defineFeatureContract({
       description:
         "Operator settings: change one agent's store assignment (share its store, use a shared store, or use its own). Requires operator admin access and the current settings revision.",
       input: StoresChangeInput,
-      output: StoresChangeOutput,
-    },
-    person_grants: {
-      kind: "query",
-      description:
-        "Operator admin: inspect person/agent space grants. Never available to agent tools.",
-      input: empty,
-      output: PersonGrantsSnapshot,
-    },
-    person_grant: {
-      kind: "action",
-      description:
-        "Operator admin: select or revoke one store-local space for a verified person and agent, against the current person_grants revision.",
-      input: PersonGrantChangeInput,
       output: StoresChangeOutput,
     },
     stores_grant: {

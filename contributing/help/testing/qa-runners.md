@@ -20,7 +20,7 @@ manual aggregate of both groups. Stable/full, soak-enabled, and explicit
 beta-publish `all` without soak runs parity but defers those live lanes to
 postpublish-confidence. `QA-Lab - All Lanes` runs nightly on `main`.
 You can still run Discord and WhatsApp manually while their
-[nightly checks](https://docs.openclaw.ai/ci/scheduled-workflows#qa-lab) are paused.
+[nightly checks](../../ci/scheduled-workflows.md#qa-lab) are paused.
 Scheduled QA and selected release checks run the
 catalog-derived Matrix selection through the shared live adapter. Release
 transport checks use `mock-openai/gpt-5.6-luna` so they use fixed responses and

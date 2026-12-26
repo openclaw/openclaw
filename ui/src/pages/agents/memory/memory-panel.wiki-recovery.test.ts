@@ -2,7 +2,7 @@
 
 import { flush } from "solid-js";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -73,24 +73,21 @@ it.each(["wiki", "insights"] as const)(
       {
         "wiki.importInsights": () => {
           if (panel === "insights" && fail) {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message:
-                'Memory Wiki dashboards need a compiled snapshot. Run "openclaw wiki compile", then reload.',
-              details: { state: "compile-required" },
-            });
+            throw gatewayRequestError(
+              "INVALID_REQUEST",
+              'Memory Wiki dashboards need a compiled snapshot. Run "openclaw wiki compile", then reload.',
+              { details: { state: "compile-required" } },
+            );
           }
           return emptyInsights();
         },
         "wiki.overview": () => {
           if (panel === "wiki" && fail) {
-            throw new GatewayRequestError({
-              code: "UNAVAILABLE",
-              message: "Memory Wiki dashboards are rebuilding. Retry shortly.",
-              details: { state: "rebuilding" },
-              retryable: true,
-              retryAfterMs: 500,
-            });
+            throw gatewayRequestError(
+              "UNAVAILABLE",
+              "Memory Wiki dashboards are rebuilding. Retry shortly.",
+              { details: { state: "rebuilding" }, retryable: true, retryAfterMs: 500 },
+            );
           }
           return overviewPayload();
         },

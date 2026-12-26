@@ -12,6 +12,7 @@ import { recordDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-
 import {
   createChildDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { captureDiagnosticToolProgress } from "../logging/diagnostic-run-activity.js";
 import {
@@ -33,6 +34,7 @@ import {
 import {
   buildToolContentPrivateData,
   emitToolBlockedSecurityEvent,
+  findSkillReadMatch,
   findSkillUsageMatch,
   observeToolOutcome,
   prepareToolTerminalPresentation,
@@ -505,8 +507,10 @@ export function wrapToolWithBeforeToolCallHook(
                 ctx?.watchdogAttempt,
               );
               recordAdjustedParamsForToolCall(toolCallId, executeParams, ctx?.runId);
-              const skillUseScope = createToolSkillUseRecorder((match) =>
-                recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+              const skillUseScope = createToolSkillUseRecorder(
+                (match) =>
+                  recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+                (filePath) => findSkillReadMatch(filePath, ctx),
               );
               skillUse = skillUseScope;
               return liveness.run(() => {
@@ -523,7 +527,10 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  return (execute as ForwardedToolExecution)(...args);
+                  const run = () => (execute as ForwardedToolExecution)(...args);
+                  return trace && diagnosticIdentity.toolSource === "mcp"
+                    ? runWithDiagnosticTraceContext(trace, run)
+                    : run();
                 });
               });
             });

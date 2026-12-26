@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { isUpdateAdmissionAuthorityEnvKey } from "../../infra/update-admission-contract.js";
 import { defaultRuntime } from "../../runtime.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { registerUpdateCli } from "../update-cli.js";
 
 const { check } = vi.hoisted(() => ({ check: vi.fn() }));
@@ -71,14 +72,12 @@ it("refuses inherited updater authority before inspecting the profile", async ()
   await invoke();
 
   expect(check).not.toHaveBeenCalled();
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      protocol: 1,
-      mode: "preflight",
-      status: "unverified",
-      reason: "preflight-execution-failed",
-    }),
-  );
+  expectPartialCall(defaultRuntime.writeJson, {
+    protocol: 1,
+    mode: "preflight",
+    status: "unverified",
+    reason: "preflight-execution-failed",
+  });
   expect(process.exitCode).toBe(2);
 });
 
@@ -88,11 +87,9 @@ it("emits only an unverified receipt when check cleanup fails", async () => {
   await invoke();
 
   expect(defaultRuntime.writeJson).toHaveBeenCalledTimes(1);
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      status: "unverified",
-      reason: "preflight-execution-failed",
-    }),
-  );
+  expectPartialCall(defaultRuntime.writeJson, {
+    status: "unverified",
+    reason: "preflight-execution-failed",
+  });
   expect(process.exitCode).toBe(2);
 });

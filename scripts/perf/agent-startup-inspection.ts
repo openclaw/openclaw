@@ -90,9 +90,6 @@ const fixture = JSON.parse(readFileSync(markerPath, "utf8"));
 assert(fixture.marker === marker, "Only this script's synthetic state may be opened or damaged");
 if (command === "seed" || command === "complete-seed") {
   assert(fixture.seedIncomplete === true, "Only a marked incomplete seed can be filled");
-  const { invalidateSqliteDatabaseCleanClose } =
-    await import("../../src/infra/sqlite-database-admission.js");
-  invalidateSqliteDatabaseCleanClose(databasePath);
   using database = new DatabaseSync(databasePath);
   database.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0");
   const sessions = database
@@ -179,7 +176,6 @@ applyLoggingConfig({
 });
 const agent = await import("../../src/state/openclaw-agent-db.js");
 const state = await import("../../src/state/openclaw-state-db.js");
-const admission = await import("../../src/infra/sqlite-database-admission.js");
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.js");
 const options = { agentId: "main", path: databasePath, env: process.env };
 
@@ -239,7 +235,6 @@ const cpu = process.threadCpuUsage();
 const processCpu = process.cpuUsage();
 const started = performance.now();
 const before = process.memoryUsage();
-const sealBefore = admission.readSqliteDatabaseCleanClose(databasePath);
 let readyMs: number | undefined;
 let fullMs: number | undefined;
 let refusal: unknown;
@@ -323,15 +318,13 @@ try {
   const after = process.memoryUsage();
   await agent.closeOpenClawAgentDatabasesAsync();
   await state.closeOpenClawStateDatabaseAsync();
-  const sealAfter = admission.readSqliteDatabaseCleanClose(databasePath);
   const sessionsAfter = command === "overload" ? sessionCount() : undefined;
   assert.equal(sessionsAfter, sessionsBefore, "Startup must preserve synthetic sessions");
   settledMs ??= performance.now() - started;
   const passed =
     command === "overload"
       ? readyMs !== undefined && !refusal
-      : // Startup never verifies, so an unsealed store must not gain a seal.
-        readyMs !== undefined && fullMs !== undefined && !refusal && (sealBefore || !sealAfter);
+      : readyMs !== undefined && fullMs !== undefined && !refusal;
   const report = {
     command,
     ownerSha256,
@@ -343,7 +336,6 @@ try {
     revision,
     node: process.version,
     databaseBytes: statSync(databasePath).size,
-    sealBefore,
     walBytes: existsSync(`${databasePath}-wal`) ? statSync(`${databasePath}-wal`).size : 0,
     readyMs,
     fullMs,
@@ -354,7 +346,6 @@ try {
     before,
     after,
     hostLoad: os.loadavg(),
-    sealAfter,
     writesRefused,
     passed,
   };

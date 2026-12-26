@@ -102,6 +102,7 @@ it("applies route ownership to shell panels without session-gating desktop", asy
       subscribe: () => () => {},
     },
     sessions: {
+      setNavigationRosterVisible: vi.fn(),
       state: {
         agentId: "main",
         result: {

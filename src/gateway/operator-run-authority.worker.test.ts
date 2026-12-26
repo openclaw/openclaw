@@ -1,3 +1,5 @@
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import {
@@ -26,16 +28,25 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
-import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import {
+  authorizeWsControlUiGatewayConnect,
+  authorizeControlUiReadHttpGatewayConnect,
+} from "./auth.js";
+import { markGatewayIngressTransport } from "./ingress-attribution.js";
+import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
+import { createTunnelChannelOwner } from "./openclaw-id/tunnel-channel-owner.js";
+import {
+  isOpenClawIdTunnelPrincipalCurrent,
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { prepareOperatorAdmission, decideOperatorAdmission } from "./operator-admission.js";
 import {
   invalidateOperatorRolePolicy,
   publishOperatorRoleConfigChange,
   resolveOperatorRolePolicy,
 } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   captureChannelOperatorRunAuthority,
   prepareGatewayOperatorRunAuthority,
@@ -53,6 +64,11 @@ import {
   createContext,
   createOperatorClient,
 } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  createDispatchTestHarness,
+  createOperatorWsClient,
+  requestFrame,
+} from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
 
 function modelRef(model: string) {
   return { provider: "fixture", model };
@@ -603,14 +619,11 @@ it("uses the profile grant independently of membership role labels", async () =>
   await withOperator(
     async ({ profile, client, context }) => {
       const cfg: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          scopes: ["operator.read"],
+          agents: "*",
+          sessions: { others: "view" },
+        }),
       };
       cfg.gateway!.roles!.definitions = {
         ...cfg.gateway!.roles!.definitions,
@@ -650,6 +663,123 @@ it("uses the profile grant independently of membership role labels", async () =>
         }
       } finally {
         setOpenClawIdTunnelPrincipalLookup(undefined);
+      }
+    },
+    ["operator.read", "operator.write"],
+  );
+});
+
+it("retains a verified owner channel through HTTP, WS and live operator admission without peer lookup", async () => {
+  await withOperator(
+    async ({ client, context }) => {
+      const peerKey = `iroh:${"ab".repeat(32)}` as const;
+      const channel = createTunnelChannelOwner(
+        async () => ({
+          challenge: new Uint8Array(4659),
+          finish: async () => ({
+            receipt: new Uint8Array(4627),
+            isCurrent: () => true,
+            grant: {
+              v: 2,
+              role: "owner",
+              clawId: "studio",
+              generation: "g1",
+              grantId: "owner-1",
+              scopeDigest: "scope",
+              bindingDigest: "binding",
+              accountId: "owner",
+            },
+          }),
+        }),
+        vi.fn(),
+      );
+      await channel.receive({
+        type: "channel-hello",
+        id: 1,
+        clientKey: peerKey,
+        serverKey: `iroh:${"cd".repeat(32)}`,
+        channelBinding: new Uint8Array(32),
+        hello: new Uint8Array(32),
+      });
+      await channel.receive({ type: "channel-response", id: 1, response: new Uint8Array(4691) });
+      const principal = expectDefined(channel.resolve(1, peerKey), "verified owner");
+      const request = () => {
+        const req = new IncomingMessage(new Socket());
+        req.headers.host = "studio.example.test";
+        markGatewayIngressTransport(req, {
+          kind: "openclaw-id-tunnel",
+          peerKey,
+          clientIp: "fd69::1",
+          resolveChannel: () => channel.resolve(1, peerKey),
+        });
+        return {
+          req,
+          auth: { mode: "token" as const, token: "synthetic", allowTailscale: false },
+          connectAuth: null,
+        };
+      };
+      for (const authorize of [
+        authorizeControlUiReadHttpGatewayConnect,
+        authorizeWsControlUiGatewayConnect,
+      ]) {
+        expect((await authorize(request())).openclawId).toBe(principal);
+      }
+      const cfg: OpenClawConfig = { gateway: { openclawId: { enabled: true } } };
+      setRuntimeConfigSnapshot(cfg);
+      context.getRuntimeConfig = () => cfg;
+      client.authenticatedUserId = undefined;
+      client.internal = {
+        authenticatedOperator: true,
+        operatorRoleActor: { kind: "system" },
+        openclawIdPrincipal: principal,
+      };
+      client.authPolicy = captureGatewayAuthPolicy(cfg, {
+        role: "operator",
+        authMethod: "trusted-proxy",
+      });
+      const history = vi.fn();
+      const harness = createDispatchTestHarness({
+        buildRequestContext: () => context,
+        extraHandlers: {
+          "chat.history": ({ respond }) => {
+            history();
+            respond(true, { messages: [] });
+          },
+        },
+      });
+      const socket = createOperatorWsClient({ scopes: ["operator.read"] });
+      socket.internal = client.internal;
+      await harness.dispatcher.dispatch(
+        requestFrame("read", "chat.history", { sessionKey: "main" }),
+        socket,
+      );
+      expect(await harness.awaitResponseFrame("read")).toMatchObject({ ok: true });
+      expect(history).toHaveBeenCalledOnce();
+      const held = await capture({ client, context });
+      try {
+        expect(held.authority.scopes).toEqual(["operator.read", "operator.write"]);
+        expect(held.authority.openclawIdPrincipal).toBe(principal);
+        const facts = { kind: "live" as const, authority: held.authority };
+        const next = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
+        try {
+          expect(next.authority.openclawIdPrincipal).toEqual(principal);
+          expect(next.authority.scopes).toEqual(["operator.read", "operator.write"]);
+        } finally {
+          next.release();
+        }
+        const pending = await prepareOperatorAdmission(facts, context);
+        await channel.receive({ type: "channel-cancel", id: 1 });
+        expect(() => decideOperatorAdmission(facts, pending)).toThrow();
+        await harness.dispatcher.dispatch(
+          requestFrame("retired", "chat.history", { sessionKey: "main" }),
+          socket,
+        );
+        expect(harness.close).toHaveBeenCalledWith(4001, "OpenClaw ID membership changed");
+        expect(history).toHaveBeenCalledOnce();
+        expect(isOpenClawIdTunnelPrincipalCurrent(held.authority.openclawIdPrincipal!)).toBe(false);
+        expect((await authorizeWsControlUiGatewayConnect(request())).ok).toBe(false);
+      } finally {
+        held.release();
       }
     },
     ["operator.read", "operator.write"],

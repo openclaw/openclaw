@@ -8,7 +8,6 @@ describe("MSTeams reaction type lookup", () => {
     { input: "constructor", get: undefined, resolve: "constructor" },
   ])("maps $input without inherited Object.prototype values", ({ input, get, resolve }) => {
     expect(getMSTeamsReactionEmoji(input)).toBe(get);
-    expect(typeof resolveMSTeamsReactionEmoji(input)).toBe("string");
     expect(resolveMSTeamsReactionEmoji(input)).toBe(resolve);
   });
 });

@@ -5,16 +5,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluateAdaptiveCapture } from "../../scripts/lib/ci-adaptive-evaluation.mjs";
 import { compactTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
 function capture(dependencyReason?: string | null) {
-  const context = {
-    repository: "example/project",
-    revision: "a".repeat(40),
-    tree: "b".repeat(40),
-    configDigest: "c".repeat(64),
-    lockDigest: "d".repeat(64),
-    environmentDigest: "e".repeat(64),
-  };
+  const context = createObservationContext();
   const files = ["one", "two"].map((project) => ({
     file: "src/shared.test.ts",
     project,
@@ -248,6 +242,32 @@ describe("recorded adaptive evaluation", () => {
     expect(report.observedCompleteFileMs).toBe(10);
   });
 
+  it("counts recorded graph sources without changing decisions or inferring runtime coverage", () => {
+    const input = capture();
+    const legacy = evaluateAdaptiveCapture(input);
+    input.observations.invocations[0]!.files.forEach((file, index) => {
+      Object.assign(file, {
+        dependencySource: index === 0 ? "vitest-module-graph" : "vitest-with-compiler-build-inputs",
+      });
+    });
+    const report = evaluateAdaptiveCapture({
+      ...input,
+      observations: compactTestObservations(input.observations),
+    });
+    expect(report.dependencyCoverage).toEqual({
+      recorded: 2,
+      unavailable: 0,
+      sources: { "vitest-module-graph": 1, "vitest-with-compiler-build-inputs": 1 },
+      reasons: {},
+    });
+    expect(report.selection).toEqual(legacy.selection);
+    expect(report.outcomes).toEqual(legacy.outcomes);
+    expect(report.fallbackReasons).toEqual(legacy.fallbackReasons);
+    expect(report.limitations).toContain(
+      "Module graphs and compiler build inputs do not establish runtime filesystem coverage.",
+    );
+  });
+
   it.each(["compiled-worker", null, "unrecognized"])(
     "reports unavailable dependency evidence without inferring a cause (%s)",
     (reason) => {
@@ -255,6 +275,7 @@ describe("recorded adaptive evaluation", () => {
       expect(report.dependencyCoverage).toEqual({
         recorded: 1,
         unavailable: 1,
+        sources: { unattributed: 1 },
         reasons: { [reason === "compiled-worker" ? reason : "unattributed"]: 1 },
       });
     },
@@ -283,7 +304,12 @@ describe("recorded adaptive evaluation", () => {
       ]);
       const report = JSON.parse(readFileSync(path.join(dir, "report.json"), "utf8"));
       expect(report.selection.failedOmitted).toBe(1);
-      expect(report.dependencyCoverage).toEqual({ recorded: 2, unavailable: 0, reasons: {} });
+      expect(report.dependencyCoverage).toEqual({
+        recorded: 2,
+        unavailable: 0,
+        sources: { unattributed: 2 },
+        reasons: {},
+      });
       expect(report).not.toHaveProperty("graphComparison");
       execFileSync(process.execPath, [
         "scripts/ci-adaptive-evaluate.mjs",

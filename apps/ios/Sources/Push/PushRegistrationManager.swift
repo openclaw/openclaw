@@ -27,6 +27,45 @@ struct PushRegistrationReceipt {
     }
 }
 
+@MainActor
+enum RelayRegistrationPublication {
+    static func publish(
+        _ payload: String,
+        usesRelay: Bool,
+        submit: @MainActor (String) async throws -> NodeEventResult?,
+        renew: @MainActor (String) async throws -> String,
+        onStale: @MainActor () -> Void) async throws -> NodeEventResult?
+    {
+        func rejection(_ result: NodeEventResult?) -> String? {
+            guard usesRelay, let result, result.ok, !result.handled, result.event == "push.apns.register"
+            else { return nil }
+            return result.reason
+        }
+        let initial = try await submit(payload)
+        switch rejection(initial) {
+        case "relay_renew_once":
+            onStale()
+            let replacement = try await renew(payload)
+            let final = try await submit(replacement)
+            guard let final, final.ok, final.handled, final.event == "push.apns.register",
+                  final.reason == "registered"
+            else { throw self.staleRegistration() }
+            return final
+        case "relay_registration_stale":
+            onStale()
+            throw self.staleRegistration()
+        default:
+            return initial
+        }
+    }
+
+    nonisolated static func staleRegistration() -> PushRelayError {
+        .invalidResponse(
+            "Relay enrollment is still rejected. Check notification permission and run a push test " +
+                "after the device registers a new enrollment.")
+    }
+}
+
 private struct DirectGatewayPushRegistrationPayload: Encodable {
     var transport: String = PushTransportMode.direct.rawValue
     var token: String
@@ -35,7 +74,7 @@ private struct DirectGatewayPushRegistrationPayload: Encodable {
     var agentFinished: Bool
 }
 
-private struct RelayGatewayPushRegistrationPayload: Encodable {
+private struct RelayGatewayPushRegistrationPayload: Codable {
     var transport: String = PushTransportMode.relay.rawValue
     var relayHandle: String
     var sendGrant: String
@@ -52,6 +91,58 @@ private struct RelayGatewayPushRegistrationPayload: Encodable {
 struct PushRelayGatewayIdentity: Codable {
     var deviceId: String
     var publicKey: String
+}
+
+struct RelayEnrollmentAttempt {
+    typealias State = PushRelayRegistrationStore.RegistrationState
+
+    let snapshot: State?
+    let cached: State?
+    private let rejectedHandle: String?
+
+    init(
+        snapshot: State?,
+        replacing payload: String?,
+        gatewayID: String,
+        installationID: String,
+        topic: String,
+        tokenHash: String,
+        relayOrigin: String,
+        build: PushBuildConfig) throws
+    {
+        self.snapshot = snapshot
+        let scoped = snapshot.flatMap { stored -> State? in
+            guard stored.installationId == installationID, stored.gatewayDeviceId == gatewayID,
+                  stored.lastAPNsTokenHashHex == tokenHash, stored.relayOrigin == relayOrigin,
+                  stored.apnsEnvironment == build.apnsEnvironment.rawValue,
+                  stored.relayProfile == build.relayProfile.rawValue, stored.proofPolicy == build.proofPolicy.rawValue
+            else { return nil }
+            return stored
+        }
+        if let payload {
+            let rejected = try JSONDecoder().decode(RelayGatewayPushRegistrationPayload.self, from: Data(payload.utf8))
+            guard let scoped, rejected.transport == "relay", rejected.topic == topic,
+                  rejected.installationId == installationID, rejected.gatewayDeviceId == gatewayID,
+                  rejected.relayOrigin == relayOrigin, rejected.environment == scoped.apnsEnvironment,
+                  rejected.relayHandle == scoped.relayHandle, rejected.sendGrant == scoped.sendGrant
+            else { throw CancellationError() }
+            self.rejectedHandle = rejected.relayHandle.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.cached = nil
+        } else {
+            self.rejectedHandle = nil
+            self.cached = scoped.flatMap { PushRegistrationManager.isExpired($0.relayHandleExpiresAtMs) ? nil : $0 }
+        }
+    }
+
+    func validate(_ response: PushRelayRegisterResponse, current: State?) throws {
+        guard current == self.snapshot else { throw CancellationError() }
+        guard let rejectedHandle else { return }
+        let handle = response.relayHandle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !handle.isEmpty, handle != rejectedHandle,
+              !PushRegistrationManager.isExpired(response.expiresAtMs),
+              !response.sendGrant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw RelayRegistrationPublication.staleRegistration() }
+    }
 }
 
 actor PushRegistrationManager {
@@ -71,8 +162,11 @@ actor PushRegistrationManager {
         apnsTokenHex: String,
         topic: String,
         gatewayIdentity: PushRelayGatewayIdentity?,
-        agentFinished: Bool)
-    async throws -> String {
+        agentFinished: Bool,
+        replacing rejectedPayload: String? = nil,
+        isCurrent: @MainActor @Sendable () async -> Bool = { true })
+        async throws -> String
+    {
         switch self.buildConfig.transport {
         case .direct:
             return try Self.encodePayload(
@@ -89,7 +183,9 @@ actor PushRegistrationManager {
                 apnsTokenHex: apnsTokenHex,
                 topic: topic,
                 gatewayIdentity: gatewayIdentity,
-                agentFinished: agentFinished)
+                agentFinished: agentFinished,
+                rejectedPayload: rejectedPayload,
+                isCurrent: isCurrent)
         }
     }
 
@@ -97,7 +193,9 @@ actor PushRegistrationManager {
         apnsTokenHex: String,
         topic: String,
         gatewayIdentity: PushRelayGatewayIdentity,
-        agentFinished: Bool)
+        agentFinished: Bool,
+        rejectedPayload: String?,
+        isCurrent: @MainActor @Sendable () async -> Bool)
     async throws -> String {
         guard let relayClient = self.relayClient else {
             throw PushRelayError.relayBaseURLMissing
@@ -114,18 +212,19 @@ actor PushRegistrationManager {
         let tokenHashHex = Self.sha256Hex(apnsTokenHex)
         let relayOrigin = relayClient.normalizedBaseURLString
         let registrationState: PushRelayRegistrationStore.RegistrationState
-        if let stored = PushRelayRegistrationStore.loadRegistrationState(),
-           stored.installationId == installationId,
-           stored.gatewayDeviceId == gatewayIdentity.deviceId,
-           stored.relayOrigin == relayOrigin,
-           stored.apnsEnvironment == self.buildConfig.apnsEnvironment.rawValue,
-           stored.relayProfile == self.buildConfig.relayProfile.rawValue,
-           stored.proofPolicy == self.buildConfig.proofPolicy.rawValue,
-           stored.lastAPNsTokenHashHex == tokenHashHex,
-           !Self.isExpired(stored.relayHandleExpiresAtMs)
-        {
+        let attempt = try RelayEnrollmentAttempt(
+            snapshot: PushRelayRegistrationStore.loadRegistrationState(),
+            replacing: rejectedPayload,
+            gatewayID: gatewayIdentity.deviceId,
+            installationID: installationId,
+            topic: topic,
+            tokenHash: tokenHashHex,
+            relayOrigin: relayOrigin,
+            build: self.buildConfig)
+        if let stored = attempt.cached {
             registrationState = stored
         } else {
+            guard await isCurrent() else { throw CancellationError() }
             let response = try await relayClient.register(PushRelayRegistrationInput(
                 installationId: installationId,
                 bundleId: bundleId,
@@ -136,6 +235,8 @@ actor PushRegistrationManager {
                 distribution: self.buildConfig.distribution,
                 apnsTokenHex: apnsTokenHex,
                 gatewayIdentity: gatewayIdentity))
+            guard await isCurrent() else { throw CancellationError() }
+            try attempt.validate(response, current: PushRelayRegistrationStore.loadRegistrationState())
             registrationState = PushRelayRegistrationStore.RegistrationState(
                 relayHandle: response.relayHandle,
                 sendGrant: response.sendGrant,
@@ -149,7 +250,11 @@ actor PushRegistrationManager {
                 apnsEnvironment: self.buildConfig.apnsEnvironment.rawValue,
                 relayProfile: self.buildConfig.relayProfile.rawValue,
                 proofPolicy: self.buildConfig.proofPolicy.rawValue)
-            _ = PushRelayRegistrationStore.saveRegistrationState(registrationState)
+            let saved = PushRelayRegistrationStore.saveRegistrationState(registrationState)
+            if rejectedPayload != nil, !saved {
+                throw PushRelayError
+                    .invalidResponse("Could not save the renewed relay enrollment. Check device Keychain access.")
+            }
         }
         return try Self.encodePayload(
             RelayGatewayPushRegistrationPayload(
@@ -165,7 +270,7 @@ actor PushRegistrationManager {
                 tokenDebugSuffix: registrationState.tokenDebugSuffix))
     }
 
-    private static func isExpired(_ expiresAtMs: Int64?) -> Bool {
+    fileprivate static func isExpired(_ expiresAtMs: Int64?) -> Bool {
         guard let expiresAtMs else { return true }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         // Refresh shortly before expiry so reconnect-path republishes a live handle.

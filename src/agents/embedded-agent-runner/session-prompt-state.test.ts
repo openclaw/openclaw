@@ -9,6 +9,7 @@ import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../harness/tool-surface-bridge.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { canonicalizeSessionEntry } from "../sessions/session-manager-persistence-entry.js";
@@ -499,10 +500,12 @@ describe("system prompt series", () => {
   });
 
   it("replaces duplicate-heading groups without ambiguous partial removals", () => {
-    project("First.\n## File\nOne.\n## File\nTwo.");
-    const next = project("Second.\n## File\nChanged.\n## File\nTwo.");
+    project("First.\n## File\nOne.\n## Rules\nKeep this.\n## File\nTwo.");
+    const current = "Second.\n## File\nChanged.\n## Rules\nKeep this.\n## File\nTwo.";
+    const next = project(current);
     expect(next.update?.content).toContain("Second.\n");
     expect(next.update?.content).toContain("## File\nChanged.\n## File\nTwo.");
+    expect(project(current).updateFor([next.update!])).toBeUndefined();
     const partial = project("Second.\n## File\nTwo.");
     expect(partial.update?.content).toContain("Section order changed.");
     expect(project("Second.\n## File\nTwo.").update).toBeUndefined();
@@ -1285,12 +1288,30 @@ describe("session tool surface", () => {
       model: searchModel,
     };
   }
+  function sizedAttempt(
+    parameterCount: number,
+    toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"],
+  ) {
+    const input = searchAttempt(false, toolSearch);
+    const { modelProfile } = prepareCandidateModelProfile({
+      ...input,
+      runtime: "openclaw",
+      selectedModel: { parameterCount },
+    });
+    return {
+      ...input,
+      model: { ...input.model, toolSearchMode: "tools" as const },
+      runtimePlan: { modelProfile },
+    };
+  }
   function searchTurn(
     lean: boolean,
     entries: SessionEntry[],
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"],
+    parameterCount?: number,
   ) {
-    const attempt = searchAttempt(lean, toolSearch);
+    const input = searchAttempt(lean, toolSearch);
+    const attempt = parameterCount === undefined ? input : sizedAttempt(parameterCount, toolSearch);
     const runtime = createAgentHarnessToolSurfaceRuntimeCore({
       ...attempt,
       modelProvider: attempt.provider,
@@ -1300,7 +1321,11 @@ describe("session tool surface", () => {
     expect(runtime.plan.codeModeControlsEnabled).toBe(false);
     expect(runtime.plan.toolSearchControlsEnabled).toBe(true);
     expect(runtime.plan.toolSearchConfig.mode).toBe("tools");
-    const built = runtime.compactTools([tool("read"), tool("write")]).tools;
+    const built = runtime.compactTools([
+      tool("read"),
+      tool("write"),
+      ...(parameterCount === undefined ? [] : [tool("web_search")]),
+    ]).tools;
     const policy = selectSessionToolPolicyDigest(
       attempt,
       "main",
@@ -1320,7 +1345,12 @@ describe("session tool surface", () => {
     expect(search).toBeDefined();
     expect(search.parameters).toEqual(current.parameters);
     expect(search.execute).toBe(current.execute);
-    return { policy, search, limit: runtime.plan.toolSearchConfig.searchDefaultLimit };
+    return {
+      policy,
+      search,
+      visible: names(pinned),
+      limit: runtime.plan.toolSearchConfig.searchDefaultLimit,
+    };
   }
   async function persistSearchSurface(entries: SessionEntry[]) {
     fixture.prepare("Base.", entries, searchRoute).commit();
@@ -1348,6 +1378,41 @@ describe("session tool surface", () => {
       }),
     ).rejects.toThrow("may request at most 50");
   }
+
+  it.each([false, true])(
+    "refreshes equal-limit pins only when size changes tool placement (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const first = searchTurn(false, entries, undefined, 21_000_000_000);
+      expect(first.limit).toBe(5);
+      expect(first.visible).toContain("web_search");
+      await persistSearchSurface(entries);
+      const original = structuredClone(entries[0]);
+      if (restored) {
+        fixture.reload();
+      }
+      const small = searchTurn(false, entries, undefined, 20_000_000_000);
+      expect(small.limit).toBe(5);
+      expect(small.visible).not.toContain("web_search");
+      expect(small.policy).not.toBe(first.policy);
+      await persistSearchSurface(entries);
+      fixture.reload();
+      const next = searchTurn(false, entries, undefined, 7_000_000_000);
+      expect(next.policy).toBe(small.policy);
+      expect(next.visible).toEqual(small.visible);
+      await persistSearchSurface(entries);
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toEqual(original);
+
+      const controls = { enabled: true, searchDefaultLimit: 5 };
+      const explicit = searchTurn(false, entries, controls, 7_000_000_000);
+      await persistSearchSurface(entries);
+      fixture.reload();
+      expect(searchTurn(false, entries, controls, 21_000_000_000).policy).toBe(explicit.policy);
+      await persistSearchSurface(entries);
+      expect(entries).toHaveLength(3);
+    },
+  );
 
   it.each([
     { lean: true, restored: false },
@@ -1400,6 +1465,35 @@ describe("session tool surface", () => {
     expect(entries).toHaveLength(1);
   });
 
+  function searchFlush(
+    sessionManager: SessionManager,
+    input: ReturnType<typeof searchAttempt> | ReturnType<typeof sizedAttempt>,
+  ) {
+    return prepareMemoryFlushPrefix(
+      {
+        ...input,
+        sessionManager,
+        sessionPersistence: "detached",
+        prompt: "Save.",
+      } as EmbeddedRunAttemptParams,
+      "main",
+    );
+  }
+
+  it("rejects a detached flush pin for different equal-limit placement", async () => {
+    const sessionManager = SessionManager.inMemory();
+    searchTurn(false, [], undefined, 7_000_000_000);
+    fixture.prepare("Base.", [], searchRoute).commit();
+    await persistSessionSystemPrompt(fixture.state, (type, data) =>
+      sessionManager.appendCustomEntryAsync(type, data),
+    );
+    fixture.reload();
+    expect(searchFlush(sessionManager, sizedAttempt(20_000_000_000))?.memoryFlushPin.prefix).toBe(
+      "Base.",
+    );
+    expect(searchFlush(sessionManager, sizedAttempt(21_000_000_000))).toBeUndefined();
+  });
+
   it.each([true, false])(
     "reuses a detached search flush pin only while its effective limit matches (lean=%s)",
     async (lean) => {
@@ -1410,16 +1504,10 @@ describe("session tool surface", () => {
         sessionManager.appendCustomEntryAsync(type, data),
       );
       const flush = (currentLean: boolean, supportsTools = true) =>
-        prepareMemoryFlushPrefix(
-          {
-            ...searchAttempt(currentLean),
-            model: { ...searchModel, compat: { ...searchModel.compat, supportsTools } },
-            sessionManager,
-            sessionPersistence: "detached",
-            prompt: "Save.",
-          } as EmbeddedRunAttemptParams,
-          "main",
-        );
+        searchFlush(sessionManager, {
+          ...searchAttempt(currentLean),
+          model: { ...searchModel, compat: { ...searchModel.compat, supportsTools } },
+        });
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       fixture.reload();
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");

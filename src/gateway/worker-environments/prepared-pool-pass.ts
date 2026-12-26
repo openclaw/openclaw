@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { workerPreparationSourceKey } from "./preparation-identity.schema.js";
 import type { Generations, PassContext, PoolOptions } from "./prepared-pool-admission.js";
 import * as pool from "./prepared-pool-admission.js";
 import { isSupersededPresenceReserve } from "./prepared-pool-presence.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
+import { nodeWorkerPaused } from "./provider-node-admission.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import { readWorkerProfileSelection } from "./service-validation.js";
 import type { WorkerEnvironmentRecord as Environment } from "./store.js";
@@ -149,6 +151,16 @@ async function planRefill(
   const { options, presence, activeDemand: demand, presenceDeferred: deferred } = ctx;
   const { store, signal, now } = options;
   for (const [key, generation] of eligible) {
+    if (
+      !gatewaySubsystems.nodes &&
+      nodeWorkerPaused(
+        options.resolveProvider(generation.source.providerId),
+        generation.source.profileSnapshot.executionMode,
+      )
+    ) {
+      generation.deferred = true;
+      continue;
+    }
     if (pool.isRequestScopedRepositoryBuild(generation.source)) {
       continue;
     }

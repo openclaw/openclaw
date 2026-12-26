@@ -35,7 +35,12 @@ export type PluginHookToolContext = {
 export type PluginHookBeforeToolCallEvent = {
   toolName: string;
   params: Record<string, unknown>;
-  toolInputContract?: { id: string; required: string[]; fields: Record<string, string> };
+  toolInputContract?: {
+    id: string;
+    requestedId?: string;
+    required: string[];
+    fields: Record<string, string>;
+  };
   toolDescriptionLookup?:
     | { id: string; status: "found" | "ambiguous" }
     | {

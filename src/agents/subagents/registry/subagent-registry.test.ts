@@ -10,6 +10,7 @@ import {
 import type { GatewayLifecycleRuntime } from "../../../gateway/server-instance-runtime.types.js";
 import { createMockGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-runtime.test-support.js";
 import type { AgentEventPayload } from "../../../infra/agent-events.js";
+import type { resolveProjectedAgentRunProgressState } from "../../../infra/agent-run-registry.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
@@ -85,13 +86,24 @@ vi.mock("../../../infra/agent-events.js", () => ({
   onAgentEvent: mocks.onAgentEvent,
   registerAgentEventLifecycleRotationHandler: vi.fn(),
 }));
-// mock-isolation: Registry fixtures control run ownership without the process-global registry.
-vi.mock("../../../infra/agent-run-registry.js", () => ({
-  getAgentRunContext: mocks.getAgentRunContext,
-  listAgentRunsForSession: () => [],
-  hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
-  getAgentRunLifecycleGeneration: () => "test-lifecycle",
-}));
+// mock-isolation: Registry fixtures have no projected runs and control ownership outside global state.
+vi.mock("../../../infra/agent-run-registry.js", async () => {
+  const { buildAgentRunProjectionIndex, resolveAgentRunProjectionProgressState } =
+    await import("../../../infra/agent-run-projection.js");
+  const buildProjectedAgentRunIndex = () =>
+    buildAgentRunProjectionIndex({ contexts: [], lifecycleGeneration: "test-lifecycle" });
+  return {
+    getAgentRunContext: mocks.getAgentRunContext,
+    listAgentRunsForSession: () => [],
+    hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
+    getAgentRunLifecycleGeneration: () => "test-lifecycle",
+    buildProjectedAgentRunIndex,
+    resolveProjectedAgentRunProgressState: (
+      params: Parameters<typeof resolveProjectedAgentRunProgressState>[0],
+    ) =>
+      resolveAgentRunProjectionProgressState(params, params.index ?? buildProjectedAgentRunIndex()),
+  };
+});
 
 vi.mock("../../../config/config.js", () => {
   return {
@@ -182,12 +194,13 @@ describe("subagent registry seam flow", () => {
     dispatchSessionMethod: async <T>(
       method: string,
       params: unknown,
-      options?: { timeoutMs?: number },
+      options?: Parameters<GatewayLifecycleRuntime["dispatchSessionMethod"]>[2],
     ) =>
       (await mocks.callGateway({
         method,
         params: params as Record<string, unknown>,
         timeoutMs: options?.timeoutMs,
+        onDispatch: options?.onDispatch,
       })) as T,
     dispatchAgent: mocks.dispatchRecoveryAgent as GatewayLifecycleRuntime["dispatchAgent"],
     waitForAgent: (params, timeoutMs) =>
@@ -671,6 +684,57 @@ describe("subagent registry seam flow", () => {
     )[0]?.[0];
     expect(announceParams?.resolveGatewayContext?.()).toBe(activeGatewayContext);
     expect(requesterTranscriptWrite).not.toHaveBeenCalled();
+  });
+
+  it("waits for active child termination before announcing one deadline timeout", async () => {
+    mocks.persistRegistryRows.mockImplementation(saveSubagentRegistryChangesToSqlite);
+    const runId = "active-child-deadline";
+    const startedAt = Date.now();
+    const { operation, releaseExecution } = holdChildExecution(
+      runId,
+      "agent:main:subagent:child",
+      "sess-child",
+    );
+    mockAgentWait({ status: "timeout" });
+    const settleRootWork = observeRootWork();
+    try {
+      await mod.registerSubagentRun({
+        runId,
+        runTimeoutSeconds: 1,
+        expectsCompletionMessage: true,
+      });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expectUnsettled(findRequesterRun(runId));
+      expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      operation.complete();
+      releaseExecution();
+      await operation.ownerSettlement;
+      const terminal = {
+        phase: "error",
+        startedAt,
+        endedAt: Date.now(),
+        aborted: true,
+        stopReason: "timeout",
+        error: "deadline",
+      };
+      emitLifecycle(runId, terminal);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitForFast(() => expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+      emitLifecycle(runId, { phase: "end", startedAt, endedAt: Date.now() });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          childRunId: runId,
+          outcome: expect.objectContaining({ status: "timeout", endedAt: startedAt + 1_000 }),
+        }),
+      );
+    } finally {
+      releaseExecution();
+      operation.complete();
+      await operation.ownerSettlement;
+      await settleRootWork();
+    }
   });
 
   it("keeps published timeout stable when pre-deadline success arrives late", async () => {
@@ -1369,7 +1433,7 @@ describe("subagent registry seam flow", () => {
         cleanupHandled: true,
         ...(kind === "session"
           ? { cleanupCompletedAt: now - 6 * 60_000 }
-          : { cleanup: "delete", archiveAtMs: now - 1 }),
+          : { cleanup: "delete", cleanupCompletedAt: now - 7_000, archiveAtMs: now - 1 }),
       });
     }
 

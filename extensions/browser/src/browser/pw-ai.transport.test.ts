@@ -96,9 +96,13 @@ afterAll(async () => {
   }
 });
 
-it.each(["e", ""])("uses %s refs on the selected target over one connection", async (prefix) => {
+it.each([
+  ["e", "f0e"],
+  ["f3e", "f3e"],
+  ["", ""],
+])("shows Playwright %s refs as %s on the selected target", async (nativePrefix, prefix) => {
   const [buttonRef, linkRef] = [`${prefix}1`, `${prefix}2`] as const;
-  const text = `- button "OK" [ref=${buttonRef}]\n- link "Docs" [ref=${linkRef}]`;
+  const text = `- button "OK" [ref=${nativePrefix}1]\n- link "Docs" [ref=${nativePrefix}2]`;
   const p1 = createPage("T1", "OTHER PAGE");
   const p2 = createPage("T2", text);
   createBrowser([p1.page, p2.page]);
@@ -109,7 +113,7 @@ it.each(["e", ""])("uses %s refs on the selected target over one connection", as
     cdpUrl,
     targetId: "T2",
   });
-  expect(res.snapshot).toBe(text);
+  expect(res.snapshot).toBe(`- button "OK" [ref=${buttonRef}]\n- link "Docs" [ref=${linkRef}]`);
   expect(res.refs).toEqual({
     [buttonRef]: { role: "button", name: "OK" },
     [linkRef]: { role: "link", name: "Docs" },
@@ -122,7 +126,7 @@ it.each(["e", ""])("uses %s refs on the selected target over one connection", as
   expect(p2.page.off).toHaveBeenCalledWith("framedetached", expect.any(Function));
   await clickViaPlaywright({ cdpPolicy: {}, cdpUrl, targetId: "T2", ref: buttonRef });
 
-  expect(p2.locator).toHaveBeenCalledWith(`aria-ref=${buttonRef}`);
+  expect(p2.locator).toHaveBeenCalledWith(`aria-ref=${nativePrefix}1`);
   expect(p2.click).toHaveBeenCalledTimes(1);
   expect(p1.click).not.toHaveBeenCalled();
   expect(connectOverCdpMock).toHaveBeenCalledTimes(1);

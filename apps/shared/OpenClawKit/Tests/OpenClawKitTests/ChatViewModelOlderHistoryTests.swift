@@ -328,6 +328,49 @@ struct ChatViewModelOlderHistoryTests {
         #expect(confirmed.presentingYouTubeEmbeds(restoredFromCache: false).content.contains { $0.preview != nil })
     }
 
+    @Test(arguments: ["original", "edited", "removed"]) @MainActor
+    func `cached full message retry ignores restored activity but not edits or removal`(result: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        func reply(_ text: String) -> AnyCodable {
+            AnyCodable([
+                "role": "assistant", "content": [["type": "text", "text": text]], "timestamp": 1000,
+                "__openclaw": ["id": "m1", "seq": 1, "truncated": true] as [String: Any],
+            ] as [String: Any])
+        }
+        let activity = try JSONDecoder().decode([OpenClawChatHistoryActivity].self, from: Data("""
+        [{"messageId":"m1","items":[{"itemId":"tool","kind":"tool","phase":"end","title":"Read","status":"ok"}]}]
+        """.utf8))
+        let cached = await OpenClawChatViewModel.decodeMessages([reply("original")], activity: activity)
+        #expect(cached.first?.activity?.count == 1)
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "page", depth: 0)
+        let confirmed = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: result == "removed" ? [] : [reply(result)],
+            thinkingLevel: "off", activity: activity, hasMore: false)
+        let log = OlderHistoryCursorLog()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard let cursor else { return historyPage([historyRow("latest", id: "m2", seq: 2)], olderCursor: "page") }
+            await log.append(cursor)
+            if await log.cursors.count == 1 { throw URLError(.timedOut) }
+            return confirmed
+        })
+        let reader = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        #expect(await reader.loadOlderHistory())
+        #expect(reader.olderHistoryLoadFailed)
+        #expect(reader.messages.first?.isTruncated == true)
+        #expect(reader.messages.first?.activity == nil)
+        let revision = reader.fullMessageRevision(for: "m1")
+        #expect(await reader.loadOlderHistory())
+        #expect(!reader.olderHistoryLoadFailed)
+        #expect((reader.fullMessageRevision(for: "m1") == revision) == (result == "original"))
+        if result != "removed" { #expect(reader.messages.first?.activity?.count == 1) }
+    }
+
     @Test(arguments: [true, false]) @MainActor
     func `confirmed history never restores a deleted cached prefix after retry`(partial: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

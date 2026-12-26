@@ -405,6 +405,7 @@ it.each(["telegram", "discord", "slack"] as const)(
         agentId: "main",
         sessionKey: parentSessionKey,
         context,
+        purpose: "notice",
       });
       const prepared = await prepareSessionEventTargetForHost(target);
       const event = buildSessionEventContext({

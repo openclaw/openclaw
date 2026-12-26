@@ -1,6 +1,6 @@
 import { isPlainObject } from "../infra/plain-object.js";
 import type { PluginHookBeforeToolCallEvent } from "../plugins/hook-tool-context.types.js";
-import { isAvailableMcpCatalogEntry } from "./tool-search-catalog-lookup.js";
+import { findQualifiedMcpAlias, isAvailableMcpCatalogEntry } from "./tool-search-catalog-lookup.js";
 import { resolveCatalog, visibleCatalogEntries } from "./tool-search-catalog.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 
@@ -49,11 +49,12 @@ export function lookupToolInputContract(
   if (!id.startsWith("mcp:") || !ctx.catalogRef?.current || ctx.abortSignal?.aborted) {
     return undefined;
   }
-  const matches = visibleCatalogEntries(resolveCatalog(ctx)).filter((entry) => entry.id === id);
-  const entry = matches[0];
+  const entries = visibleCatalogEntries(resolveCatalog(ctx));
+  const matches = entries.filter((entry) => entry.id === id);
+  const entry = matches[0] ?? findQualifiedMcpAlias(ctx, entries, id);
   if (
     !entry ||
-    matches.length !== 1 ||
+    matches.length > 1 ||
     entry.mcp?.deniedBySession ||
     entry.mcp?.excludedFromOpenClawCatalog ||
     !isAvailableMcpCatalogEntry(ctx, entry)
@@ -85,7 +86,8 @@ export function lookupToolInputContract(
     return undefined;
   }
   return {
-    id,
+    id: entry.id,
+    ...(entry.id === id ? {} : { requestedId: id }),
     required: [...required],
     fields: Object.fromEntries(names.map((name) => [name, fieldType(properties[name])])),
   };

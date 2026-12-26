@@ -199,11 +199,19 @@ export default {
     },
     sessionNotCreated: "Couldn’t confirm that the scribe’s session was created.",
     scheduleRequired: "An ongoing scribe needs a schedule.",
-    importStore: "Check which Knowledge store {agent} uses, then try again.",
-    importTools:
-      "{agent} can’t read or save memories. Ask an admin to check this agent’s tools, then try again.",
-    importIncomplete:
-      "{agent} couldn’t finish copying memories. Check this agent’s model and notes, then try again.",
+    importTitle: "Memory import",
+    importStatus: {
+      pending: "{agent} is waiting to start.",
+      importing: "{agent} is copying memories.",
+      imported: "{agent} finished copying memories.",
+      failed: "{agent} couldn’t copy all memories.",
+    },
+    retryImport: "Retry",
+    switchBack: "Switch back to Memory Core",
+    switchBackFailed:
+      "Couldn’t confirm the switch. Check that Memory Core is enabled, then try again.",
+    checkImport: "Couldn’t confirm the import status.",
+    refreshImport: "Check again",
     missingTools:
       "This agent cannot run this scribe. Required tools are unavailable: {tools}. Choose an agent with these tools enabled, or ask an administrator to review its tool policy. Nothing was started.",
     actionFailed: "Couldn’t complete this action.",
@@ -308,10 +316,9 @@ export default {
       includeSaved: "Include this agent’s saved memories",
       includeSavedHint: "Memories this agent saved in its memory store.",
       what: "What to copy",
-      daily: "Daily notes",
-      datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",
-      dreams: "Dreaming diary",
-      dreamsHint: "DREAMS.md. Mostly summaries of the above.",
+      daily: "Memory notes",
+      datedHint:
+        "Notes in memory/ and your configured memory folders, including daily and reset notes.",
     },
     effect: {
       once: "Knowledge sends the prompt to {session}, creating the session if needed. Nothing is scheduled.",

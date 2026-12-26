@@ -157,11 +157,15 @@ function* readSessionNodeReferences(
           ),
         )
         .unionAll(
-          db.selectFrom("session_nodes").select("rowid").where("has_optional_references", "=", 1),
+          db
+            .selectFrom("session_nodes")
+            .select("rowid")
+            .where((eb) => eb("has_optional_references", "=", eb.lit(1))),
         );
       query = query.where("rowid", "in", matchingRowids);
     }
   }
+  const candidate = candidateSessionIds?.length === 1 ? candidateSessionIds[0] : undefined;
   const referenceQuery = db
     .with(
       (cte) => cte("projected_nodes").materialized(),
@@ -182,6 +186,17 @@ function* readSessionNodeReferences(
         builder.selectFrom("projected_nodes").selectAll().select(usableSessionReferenceProjection),
     )
     .selectFrom("reference_nodes")
+    // A plain ID survives JSON encoding verbatim. Keep exceptional rows for the entry
+    // parser and check the current ID independently of the optional projection.
+    .$if(candidate !== undefined && /^[A-Za-z0-9._:@-]+$/u.test(candidate), (builder) =>
+      builder.where((eb) =>
+        eb.or([
+          eb("references", "is", null),
+          eb(eb.fn<number>("instr", ["current_session_id", eb.val(candidate)]), ">", 0),
+          eb(eb.fn<number>("instr", ["references", eb.val(candidate)]), ">", 0),
+        ]),
+      ),
+    )
     .leftJoin(sessionReferenceAtoms, (join) => join.on(sessionReferenceAtomPath))
     .select(["current_session_id", "session_key", "reference.atom", "reference.fullkey"])
     .$if(ordered, (builder) => builder.select("updated_at"))

@@ -479,7 +479,13 @@ extension OpenClawChatViewModel {
         let notice = failure.map { failure in
             let reason = (OpenClawChatSQLiteTranscriptCache.outboxDisplayError(failure.lastError) ?? "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
+            #if os(iOS)
+            return reason.isEmpty ? String(localized: "Not sent") : String(
+                format: String(localized: "Not sent · %@"),
+                reason)
+            #else
             return String(format: String(localized: "Not sent: %@. Your message is back in the composer."), reason)
+            #endif
         }
         self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
             // Row text never changes, so this snapshot is what the store moves.
@@ -709,7 +715,7 @@ extension OpenClawChatViewModel {
     /// changes remain queued; ambiguous results fail closed until canonical
     /// history or explicit retry resolves them.
     /// Returns false when the queue refuses (caller keeps the failure path).
-    func preserveFailedLiveSend(
+    func preserveFailedLiveSend( // swiftlint:disable:this function_parameter_count
         runId: String,
         text: String,
         replyToId: String?,
@@ -848,6 +854,18 @@ extension OpenClawChatViewModel {
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
                 self.clearOutboxState(forCommandID: command.id)
+            }
+        }
+    }
+
+    /// A finished `/btw` question never reaches history, so its result is the only proof of delivery.
+    func confirmOutboxSideQuestion(runID: String) {
+        guard let outbox else { return }
+        Task { [weak self] in
+            guard let command = await outbox.loadCommands().first(where: { $0.id == runID }) else { return }
+            let result = await outbox.confirmCommand(id: runID, attemptVersion: command.attemptVersion)
+            if result == .updated || result == .confirmed {
+                self?.clearOutboxState(forCommandID: runID)
             }
         }
     }

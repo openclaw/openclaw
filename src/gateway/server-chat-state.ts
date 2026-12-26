@@ -1,4 +1,5 @@
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import type { AgentEventPayload, AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
 import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
@@ -14,6 +15,7 @@ import {
   createToolEventRecipientRegistry,
   type ChatRunToolRecipientState,
 } from "./server-chat-tool-recipients.js";
+import type { DedupeEntry } from "./server-shared.js";
 
 export type ChatRunTiming = {
   ackedAtMs: number;
@@ -40,6 +42,12 @@ export type ChatAbortMarker = {
   abortedAtMs: number;
   sequence: number;
   pendingInputCancellation?: { chat: ChatRef; endCause: "user-stop" };
+  unadmitted?: {
+    attemptId: string;
+    chat: ChatRef;
+    view: ReturnType<typeof captureSessionEntryView>;
+    response: DedupeEntry;
+  };
 };
 
 let chatRunOrderingSequence = 0;

@@ -17,6 +17,7 @@ import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
+import { isPluginPromptLink } from "../pages/plugins/route-data.ts";
 import { isTemplatesAvailable } from "../pages/templates/availability.ts";
 import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navigation-sections.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
@@ -87,13 +88,13 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   readonly finishBrowserRestore: () => void;
   readonly workspaceChromeVisible: boolean;
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
+  readonly openAssistantSheet: () => () => void;
   readonly handleNativeNewSession: () => void;
   nativeNavCollapsed(): boolean;
   fitNavigationToContent(contentWidth: number): void;
   readonly openPalette: () => void;
   refreshControlUi: () => Promise<boolean>;
   invalidate(): void;
-  resizeNavigation(splitRatio: number): void;
   readonly toggleNavigationSurface: (trigger?: HTMLElement) => void;
 }
 
@@ -133,7 +134,11 @@ export function readShellView(host: ShellViewHost) {
   const desktopPanelAvailable = isDesktopPanelAvailable(gatewaySnapshot);
   const homePanelAvailable = isHomePanelAvailable(context.gateway);
   const custodianPanelAvailable = isCustodianPanelAvailable(context.gateway);
-  const activeRoute = host.routeState.routeId ?? "chat";
+  const activeRoute =
+    host.routeState.routeId === "plugins" &&
+    isPluginPromptLink(host.routeState.location, context.basePath)
+      ? "new-session"
+      : (host.routeState.routeId ?? "chat");
   const sessionRoute = isSessionRouteId(activeRoute);
   const reloadRequired = gatewaySnapshot.phase === "reload-required";
   const activePluginRef =

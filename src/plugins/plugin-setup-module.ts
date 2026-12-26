@@ -6,6 +6,8 @@ import {
   getPluginCacheRetirementSignal,
   retainPluginCache,
   retirePluginCacheInstance,
+  withPluginCache,
+  type PluginCache,
 } from "./plugin-cache.js";
 import {
   hasPluginGenerationSourceCustody,
@@ -25,6 +27,7 @@ export class PluginSetupPreparationRequiredError extends Error {
     readonly rootDir: string,
     readonly stateOperations?: false,
     readonly configRepairOnly?: boolean,
+    readonly cache: PluginCache = getPluginCache(),
   ) {
     super(`Plugin ${record.id} Doctor source must be prepared before loading`);
   }
@@ -32,7 +35,7 @@ export class PluginSetupPreparationRequiredError extends Error {
 
 export async function withPreparedPluginSetupRead<T>(read: () => T): Promise<T> {
   return withPluginGenerationSourceCustody(() =>
-    withPluginSetupPreparation({}, async ({ assertCurrent }) => {
+    withPluginSetupPreparation({}, async ({ cache, assertCurrent }) => {
       for (;;) {
         try {
           return read();
@@ -40,11 +43,13 @@ export async function withPreparedPluginSetupRead<T>(read: () => T): Promise<T> 
           if (!(error instanceof PluginSetupPreparationRequiredError)) {
             throw error;
           }
-          await preparePluginSetupModuleLoader(error.record, error.source, error.rootDir, {
-            stateOperations: error.stateOperations,
-            configRepairOnly: error.configRepairOnly,
-            assertCurrent,
-          });
+          await withPluginCache(error.cache, () =>
+            preparePluginSetupModuleLoader(error.record, error.source, error.rootDir, {
+              stateOperations: error.stateOperations,
+              configRepairOnly: error.configRepairOnly,
+              assertCurrent: () => withPluginCache(cache, assertCurrent),
+            }),
+          );
           assertCurrent();
         }
       }
@@ -94,6 +99,7 @@ export function getPluginSetupModuleLoader(
       rootDir,
       options.stateOperations,
       options.configRepairOnly,
+      cache,
     );
   }
   const instance = cached ?? new PluginInstance(record.id, { cache });

@@ -424,7 +424,7 @@ it.each([
           [{ expected: saved.queue[0]!, next: null }],
           saved.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     } else {
       expect(removeQueuedMessage(peer, original.id, { discard: true })).toBe("removed");
     }
@@ -436,3 +436,37 @@ it.each([
     expect(source.chatQueue).toEqual([]);
   },
 );
+
+it("retains a hidden opaque-thread volatile attachment until its owner discards it", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const attachment = registerTextPayload("opaque-custody");
+  onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
+  const { host, owner } = custodyHost({ sessionKey: first, connected: false, requestHandlers: {} });
+  const admission = captureChatOutboxAdmission(host, first);
+  owner.keep(
+    host,
+    admission.scope,
+    {
+      id: "hidden-volatile",
+      text: "Keep first thread payload",
+      createdAt: 1,
+      routingSessionKey: first,
+      attachments: [attachment],
+      sendState: "waiting-reconnect",
+    },
+    true,
+  );
+  expect(owner.hasVolatile(host, "hidden-volatile")).toBe(true);
+  expect(host.chatQueue).toHaveLength(1);
+  host.sessionKey = second;
+  owner.syncHost(host);
+  expect(host.chatQueue).toEqual([]);
+  expect(owner.locate(host, "hidden-volatile")?.item.attachments).toEqual([attachment]);
+  expect(await getChatAttachmentBlob(attachment)?.text()).toBe("opaque-custody");
+  host.sessionKey = first;
+  owner.syncHost(host);
+  expect(host.chatQueue[0]?.id).toBe("hidden-volatile");
+  expect(removeQueuedMessage(host, "hidden-volatile", { discard: true })).toBe("removed");
+  expect(getChatAttachmentBlob(attachment)).toBeNull();
+});

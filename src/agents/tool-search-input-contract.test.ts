@@ -150,3 +150,33 @@ it("withholds partial contracts for unavailable, complex, oversized or malformed
     expect(await observe()).not.toHaveProperty("toolInputContract");
   }
 });
+
+it("binds a structural MCP alias to one available target without executing it", async () => {
+  const { entry, target, catalogRef, observe, describe } = setup();
+  for (const alias of ["mcp:notes:lookup", "mcp:notes__lookup"]) {
+    expect((await observe(alias)).toolInputContract).toMatchObject({ id, requestedId: alias });
+    expect((await observe(alias, describe)).toolDescriptionLookup).toEqual({
+      id: alias,
+      status: "unknown",
+      candidateId: id,
+    });
+  }
+  for (const alias of [
+    "mcp:other:lookup",
+    "mcp:notes:lookup ",
+    "mcp:notes:look",
+    "mcp:notes:notes_lookup",
+  ]) {
+    expect(await observe(alias)).not.toHaveProperty("toolInputContract");
+  }
+  const short = "mcp:notes:lookup";
+  catalogRef.current!.entries.push({ ...entry, id: short });
+  expect(await observe(short)).not.toHaveProperty("toolInputContract");
+  catalogRef.current!.entries.pop();
+  catalogRef.directOnlyToolNames = new Set([short]);
+  expect(await observe(short)).not.toHaveProperty("toolInputContract");
+  catalogRef.directOnlyToolNames = undefined;
+  catalogRef.current!.entries.push({ ...entry });
+  expect(await observe(short)).not.toHaveProperty("toolInputContract");
+  expect(target.execute).not.toHaveBeenCalled();
+});
