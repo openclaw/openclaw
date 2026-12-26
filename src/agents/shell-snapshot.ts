@@ -47,7 +47,7 @@ const SECRET_SHELL_STATE_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const;
 const ZSH_ARGUMENTS_OPTION_SPEC_PATTERN =
-  /(^|(?<=\s))(["'])((?:![^+*]|\*|\+)?(?:\([^)]*\))?)(-[A-Za-z0-9_.-]+)(=?\[(?:\\.|[^\]])*\]:)([^:\n"'\\]+)(:(?:\([^)]*\))?\2)(?=\s|$|;)/g;
+  /(^|(?<=\s))(["'])((?:![^+*]|\*|\+)?(?:\([^)]*\))?)(-[A-Za-z0-9_.-]+)(=?\[(?:\\.|[^\]\\])*\]:)([A-Za-z0-9_-]+)(:(?:\([^)]*\))?\2)(?=\s|$|;)/g;
 
 function neutralizeZshArgumentsOptionLabels(shellState: string): string {
   return shellState.replace(
@@ -318,9 +318,13 @@ function buildSnapshotFile(
     .split(/\r?\n/)
     .filter((line) => !line.includes(CAPTURE_MARKER) && !line.includes(ENV_MARKER))
     .join("\n");
-  const screenedShellState =
+  const [wordSecretPattern, ...literalSecretPatterns] = SECRET_SHELL_STATE_PATTERNS;
+  const screenedWordState =
     shellName === "zsh" ? neutralizeZshArgumentsOptionLabels(shellState) : shellState;
-  if (SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(screenedShellState))) {
+  if (
+    wordSecretPattern.test(screenedWordState) ||
+    literalSecretPatterns.some((pattern) => pattern.test(shellState))
+  ) {
     return null;
   }
   const exports = parseSafeEnvExports(

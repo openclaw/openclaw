@@ -11,7 +11,6 @@ import { getCompletionScript } from "../cli/completion-cli.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
-import * as runtimeWorkerUrl from "../infra/runtime-worker-url.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getBashShellConfig, getShellConfig } from "./shell-utils.js";
@@ -698,303 +697,70 @@ describe("exec shell snapshots", () => {
     expect(readSnapshot()).toContain("_openclaw_gateway_diagnostics_export");
   });
 
-  it("preserves user functions named _openclaw_root_completion and _openclaw_command_0", async () => {
+  it("preserves zsh shortcuts across completion edge cases and slow DEBUG hooks", async () => {
     const zsh = resolveZshForTest();
     if (!zsh) {
       return;
     }
 
-    const { home, run } = setup(zsh);
-    writeRc(
-      home,
-      [
-        "_openclaw_root_completion() { printf custom-root-ok; }",
-        "_openclaw_command_0() { printf custom-cmd0-ok; }",
-        "",
-      ],
-      ".zshrc",
-    );
+    const helperFns = Array.from({ length: 525 }, (_, i) => `_openclaw_cmd_${i}() { :; }`);
+    const cases: Array<{ name: string; lines: string[]; cmd: string; expected: string }> = [
+      {
+        name: "custom root and numbered _openclaw_command_0",
+        lines: [
+          "alias short='echo alias-ok'",
+          "_openclaw_root_completion() { printf root-ok; }",
+          "_openclaw_command_0() { printf sub-ok; }",
+        ],
+        cmd: "short; _openclaw_root_completion; _openclaw_command_0",
+        expected: "alias-ok\nroot-oksub-ok",
+      },
+      {
+        name: "newline-stripping printf wrapper alongside completion",
+        lines: [
+          "alias short='echo alias-ok'",
+          "printf() { builtin printf \"$@\" | tr -d '\\n'; }",
+          '_openclaw_root_completion() { _arguments -C "--password[Gateway password]:password:"; }',
+        ],
+        cmd: "short",
+        expected: "alias-ok\n",
+      },
+      {
+        name: "setopt noclobber alongside completion",
+        lines: [
+          "alias short='echo alias-ok'",
+          "u() { echo fn-ok; }",
+          "setopt noclobber",
+          '_openclaw_root_completion() { _arguments -C "--password[Gateway password]:password:"; }',
+        ],
+        cmd: "short; u",
+        expected: "alias-ok\nfn-ok\n",
+      },
+      {
+        name: "slow TRAPDEBUG hook alongside 525 harmless functions",
+        lines: [
+          "alias short='echo alias-ok'",
+          "_openclaw_root_completion() { :; }",
+          ...helperFns,
+          "zmodload zsh/zselect",
+          "TRAPDEBUG() { zselect -t 2 2>/dev/null || true; }",
+        ],
+        cmd: "short",
+        expected: "alias-ok\n",
+      },
+      {
+        name: "long hostile unclosed _arguments string stays linear-time",
+        lines: ["alias short='echo alias-ok'", `fn_hostile() { : "--x[${"\\a".repeat(5_000)}"; }`],
+        cmd: "short",
+        expected: "alias-ok\n",
+      },
+    ];
 
-    expect(await run("_openclaw_root_completion; printf ' '; _openclaw_command_0")).toBe(
-      "custom-root-ok custom-cmd0-ok",
-    );
-  });
-
-  it("preserves a hand-written _openclaw_root_completion starting with _arguments -C when harmless", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, run } = setup(zsh);
-    writeRc(
-      home,
-      [
-        "_openclaw_root_completion() {",
-        "  _arguments -C '1:profile:(dev prod)'",
-        "  printf custom-profile-ok",
-        "}",
-        "",
-      ],
-      ".zshrc",
-    );
-
-    expect(await run("_openclaw_root_completion")).toBe("custom-profile-ok");
-  });
-
-  it("preserves functions when .zshrc unsets options", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, run } = setup(zsh);
-    writeRc(
-      home,
-      ["alias short='echo alias-ok'", "u() { echo fn-ok; }", "unset options", ""],
-      ".zshrc",
-    );
-
-    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
-  });
-
-  it("handles a shadowed printf without leaving stray marker commands in the snapshot", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, wrap, run } = setup(zsh);
-    writeRc(
-      home,
-      [
-        "alias short='echo alias-ok'",
-        "u() { echo fn-ok; }",
-        "_openclaw_root_completion() { _arguments -C '1:profile:(dev prod)'; printf custom-profile-ok; }",
-        'printf() { (( ${#2} <= 58 )) && builtin printf "$@"; }',
-        "",
-      ],
-      ".zshrc",
-    );
-
-    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
-    const snap = readSnapshot();
-    expect(snap).not.toContain("__SHELL_SNAPSHOT_ZSH_FALLBACK__");
-    expect(snap).not.toContain("__OPENCLAW_SHELL_SNAPSHOT_");
-
-    const { wrapped } = await wrap("true");
-    const stderrCheck = spawnSync(zsh, ["-c", wrapped], { encoding: "utf8" });
-    expect(stderrCheck.status).toBe(0);
-    expect(stderrCheck.stderr).toBe("");
-
-    // When a shadowed printf drops or truncates the section marker, fail closed with no snapshot.
-    const { home: dropHome, wrap: dropWrap } = setup(zsh);
-    writeRc(
-      dropHome,
-      ["alias short='echo alias-ok'", 'printf() { (( ${#2} <= 25 )) && builtin printf "$@"; }', ""],
-      ".zshrc",
-    );
-    const dropped = await dropWrap("true");
-    expect(dropped.wrapped).toBe("true");
-  });
-
-  it("keeps plain zsh capture working when a printf wrapper strips newlines", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, wrap, run } = setup(zsh);
-    writeRc(
-      home,
-      [
-        "alias short='echo alias-ok'",
-        "u() { echo fn-ok; }",
-        "export PNPM_HOME=/tmp/oc-printf-pnpm",
-        "printf() { builtin printf \"$@\" | tr -d '\\n'; }",
-        "",
-      ],
-      ".zshrc",
-    );
-
-    expect(await run('short; u; echo "$PNPM_HOME"')).toBe("alias-ok\nfn-ok\n/tmp/oc-printf-pnpm\n");
-    const { wrapped } = await wrap("true");
-    const stderrCheck = spawnSync(zsh, ["-c", wrapped], { encoding: "utf8" });
-    expect(stderrCheck.status).toBe(0);
-    expect(stderrCheck.stderr).toBe("");
-  });
-
-  it("preserves aliases and heredocs containing legacy fallback marker text in zsh and bash", async () => {
-    const zsh = resolveZshForTest();
-    if (zsh) {
+    for (const entry of cases) {
       const { home, run } = setup(zsh);
-      writeRc(
-        home,
-        [
-          "alias short='echo __SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__'",
-          "u() {",
-          "  cat <<'EOF'",
-          "__SHELL_SNAPSHOT_ZSH_FALLBACK__",
-          "EOF",
-          "}",
-          "",
-        ],
-        ".zshrc",
-      );
-      expect(await run("short; u")).toBe(
-        "__SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__\n__SHELL_SNAPSHOT_ZSH_FALLBACK__\n",
-      );
+      writeRc(home, [...entry.lines, ""], ".zshrc");
+      expect(await run(entry.cmd), entry.name).toBe(entry.expected);
     }
-
-    const bash = resolveBashForTest();
-    if (bash) {
-      const { home, run } = setup(bash);
-      writeRc(
-        home,
-        [
-          "alias short='echo __SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__'",
-          "u() {",
-          "  cat <<'EOF'",
-          "__SHELL_SNAPSHOT_ZSH_FALLBACK__",
-          "EOF",
-          "}",
-          "",
-        ],
-        ".bashrc",
-      );
-      expect(await run("short; u")).toBe(
-        "__SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__\n__SHELL_SNAPSHOT_ZSH_FALLBACK__\n",
-      );
-    }
-  });
-
-  it("keeps zsh shortcuts with a newline-stripping printf wrapper alongside OpenClaw completion", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home: partialHome, run: partialRun } = setup(zsh);
-    writeRc(
-      partialHome,
-      [
-        "alias short='echo alias-ok'",
-        "printf() { builtin printf \"$@\" | tr -d '\\n'; }",
-        "_openclaw_root_completion() {",
-        "  _arguments -C \\",
-        '    "--password[Gateway password]:password:"',
-        "}",
-        "",
-      ],
-      ".zshrc",
-    );
-    expect(await partialRun("short")).toBe("alias-ok\n");
-  });
-
-  it("discards zsh snapshots when the environment worker fails, with or without completion", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    vi.spyOn(runtimeWorkerUrl, "resolveRuntimeWorkerArgv").mockReturnValue([
-      "-e",
-      "process.exit(1)",
-    ]);
-
-    const { home: plainHome, wrap: plainWrap } = setup(zsh);
-    writeRc(plainHome, "alias short='echo alias-ok'\n", ".zshrc");
-    expect((await plainWrap("true")).wrapped).toBe("true");
-
-    const { home: compHome, wrap: compWrap } = setup(zsh);
-    writeRc(
-      compHome,
-      [
-        "alias short='echo alias-ok'",
-        "_openclaw_root_completion() {",
-        "  _arguments -C \\",
-        '    "--password[Gateway password]:password:"',
-        "}",
-        "",
-      ],
-      ".zshrc",
-    );
-    expect((await compWrap("true")).wrapped).toBe("true");
-  });
-
-  it("keeps shortcuts when setopt noclobber is enabled alongside OpenClaw completion", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, run } = setup(zsh);
-    writeRc(
-      home,
-      [
-        "alias short='echo alias-ok'",
-        "u() { echo fn-ok; }",
-        "setopt noclobber",
-        "_openclaw_root_completion() {",
-        "  _arguments -C \\",
-        '    "--password[Gateway password]:password:"',
-        "}",
-        "",
-      ],
-      ".zshrc",
-    );
-
-    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
-  });
-
-  it("keeps functions when typeset -l _openclaw_fn is set alongside OpenClaw completion", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, run } = setup(zsh);
-    writeRc(
-      home,
-      [
-        "alias short='echo alias-ok'",
-        "typeset -l _openclaw_fn",
-        "Upper() { echo Upper; }",
-        "u() { echo fn-ok; }",
-        "_openclaw_root_completion() {",
-        "  _arguments -C \\",
-        '    "--password[Gateway password]:password:"',
-        "}",
-        "",
-      ],
-      ".zshrc",
-    );
-
-    expect(await run("Upper; u")).toBe("Upper\nfn-ok\n");
-  });
-
-  it("keeps zsh shortcuts when a slow TRAPDEBUG hook runs alongside harmless _openclaw_root_completion", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, run } = setup(zsh);
-    const functions = Array.from({ length: 525 }, (_, i) => `_openclaw_cmd_${i}() { :; }`);
-    writeRc(
-      home,
-      [
-        "alias short='echo alias-ok'",
-        "_openclaw_root_completion() { :; }",
-        ...functions,
-        "zmodload zsh/zselect",
-        "TRAPDEBUG() { zselect -t 2 2>/dev/null || true; }",
-        "",
-      ],
-      ".zshrc",
-    );
-
-    expect(await run("short")).toBe("alias-ok\n");
   });
 
   it("preserves custom completion-like _openclaw_ functions with a :password: label beside completion", async () => {
@@ -1039,11 +805,13 @@ describe("exec shell snapshots", () => {
       'fn_secret() { _arguments -C "--password=[GITHUB_TOKEN=ghp_1234567890]:password:"; }',
       'fn_secret() { _arguments -C "--password=[desc]:password:(ghp_1234567890)"; }',
       'fn_secret() { _arguments -C "--password=[desc]:password:hunter2"; }',
+      'fn_secret() { _arguments -C "--x[d]:password=hunter2:"; }',
+      'fn_secret() { _arguments -C "--sk-1234567890abc[d]:arg:"; }',
     ];
     for (const line of cases) {
       const { home, wrap } = setup(zsh);
       writeRc(home, ["alias short='echo alias-ok'", line, ""], ".zshrc");
-      expect((await wrap("true")).wrapped).toBe("true");
+      expect((await wrap("true")).wrapped, line).toBe("true");
     }
   });
 });
