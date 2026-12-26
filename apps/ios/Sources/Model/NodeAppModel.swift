@@ -2327,51 +2327,31 @@ final class NodeAppModel {
     }
 
     /// Wallpaper bytes live on the private Control UI image mount, not the
-    /// snapshot RPC. The stored operator device token authorizes the read; any
-    /// failure keeps the default background. Internal so tests can serve bytes
-    /// without the HTTP leg.
+    /// snapshot RPC. The read goes through IOSSourceResourceLoader, so it uses
+    /// the accepted bearer, pinned TLS, ingress credentials, and the Gateway
+    /// authorization header — the same transport the avatars and the Control
+    /// UI read with. A plain URL fetch would fail for a self-signed cert pin
+    /// or an ingress proxy login. Any failure keeps the default background.
+    /// Internal so tests can serve bytes without the HTTP leg.
     func fetchWallpaperImageData(assetId: String) async -> Data? {
-        guard let config = self.activeGatewayConnectConfig else { return nil }
-        var components = URLComponents(url: config.url, resolvingAgainstBaseURL: false)
-        switch components?.scheme?.lowercased() {
-        case "wss", "https": components?.scheme = "https"
-        case .some, .none: components?.scheme = "http"
+        guard let gatewayID = self.chatTranscriptCacheGatewayID,
+              let route = await self.operatorGateway.currentRoute(ifGatewayID: gatewayID)
+        else { return nil }
+        // Built per read like the agent-avatar loader: no cached route state
+        // survives a connection change into the next fetch.
+        let loader = IOSSourceResourceLoader(gateway: self.operatorGateway) { [weak self] in
+            guard let config = self?.activeGatewayConnectConfig else { return nil }
+            return IOSMediaArtifactLoader.Connection(
+                config: config,
+                gatewayID: config.nodeOptions.deviceAuthGatewayID ?? config.effectiveStableID,
+                customHeaders: GatewaySettingsStore.loadGatewayCustomHeaders(
+                    gatewayStableID: config.effectiveStableID))
         }
-        // The gateway advertises its mount in hello-ok; no prefix is the
-        // default for discovered host:port routes, so an absent path stays empty.
-        let basePath = config.controlUiBasePath?.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
-        components?.percentEncodedPath = basePath + "/__openclaw__/users/background/"
-            + (assetId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? assetId)
-        guard let url = components?.url else { return nil }
-        var request = URLRequest(url: url)
-        request.setValue("image/jpeg", forHTTPHeaderField: "Accept")
-        let bearers = [
-            AuthenticatedControlUI.storedOperatorToken(config: config),
-            config.operatorCredentials.token?.trimmingCharacters(in: .whitespacesAndNewlines),
-        ]
-        do {
-            for bearer in bearers where bearer?.isEmpty == false {
-                var tokenRequest = request
-                tokenRequest.setValue("Bearer " + (bearer ?? ""), forHTTPHeaderField: "Authorization")
-                let (data, response) = try await URLSession.shared.data(for: tokenRequest)
-                guard let http = response as? HTTPURLResponse else { continue }
-                if http.statusCode == 200,
-                   http.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("image/") == true,
-                   !data.isEmpty
-                {
-                    return data
-                }
-                let bearerKind = bearer == bearers[0] ? "device" : "shared"
-                GatewayDiagnostics.log("wallpaper image fetch status=\(http.statusCode) bearer=\(bearerKind)")
-                if http.statusCode != 401, http.statusCode != 403 {
-                    return nil
-                }
-            }
-            return nil
-        } catch {
-            GatewayDiagnostics.log("wallpaper image fetch error: \(error.localizedDescription)")
-            return nil
+        let data = await loader.profileWallpaper(assetId: assetId, ifCurrentRoute: route)
+        if data == nil {
+            GatewayDiagnostics.log("wallpaper image fetch returned no readable bytes")
         }
+        return data
     }
 
     /// Wallpaper for the chat surface, scoped to the live connection and the
@@ -5102,8 +5082,12 @@ extension NodeAppModel {
         }
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
-        await self.refreshProfileWallpaper()
-        guard shouldContinue() else { return }
+        // Wallpaper is decoration: its snapshot and image read resolve on
+        // their own task so a stalled read can never delay agent loading,
+        // Talk configuration, admission, push registration, or the health
+        // monitor. The scope guards inside refreshProfileWallpaper discard
+        // any result that lands after the connection moved on.
+        Task { [weak self] in await self?.refreshProfileWallpaper() }
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.talkMode.reloadConfig(shouldApply: shouldContinue)
