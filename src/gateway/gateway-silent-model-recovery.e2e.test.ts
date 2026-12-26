@@ -127,6 +127,7 @@ async function startSuite() {
   });
   const effects = path.join(state.workspaceDir, "effects.txt");
   const chatEvents: unknown[] = [];
+  const lifecycleErrors: unknown[] = [];
   const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
@@ -412,6 +413,10 @@ async function startSuite() {
         if (event.event === "chat") {
           chatEvents.push(event.payload);
         }
+        const run = event.payload as { stream?: string; data?: { phase?: string; error?: string } };
+        if (event.event === "agent" && run.stream === "lifecycle" && run.data?.phase === "error") {
+          lifecycleErrors.push(run.data.error);
+        }
       },
     });
     await gateway.server.startupSettled;
@@ -431,7 +436,7 @@ async function startSuite() {
       idempotencyKey: randomUUID(),
       ...(scenario.toolOutlivesRun ? { timeoutMs: 10_000 } : {}),
     });
-    const completed = await client.request<{ status: string; error?: string }>(
+    const completed = await client.request<{ status: string }>(
       "agent.wait",
       { runId: accepted.runId, timeoutMs: TURN_TIMEOUT_MS },
       { timeoutMs: TURN_TIMEOUT_MS + 5_000 },
@@ -439,7 +444,6 @@ async function startSuite() {
     const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
     return {
       status: completed.status,
-      error: completed.error,
       shown: JSON.stringify([chatEvents, history.messages]),
       history: history.messages,
     };
@@ -471,12 +475,7 @@ async function startSuite() {
         { timeout: TURN_TIMEOUT_MS, interval: 250 },
       )
       .toBeDefined();
-    return {
-      status: entry?.status,
-      error: entry?.error,
-      shown: JSON.stringify(entry),
-      history: [],
-    };
+    return { status: entry?.status, shown: JSON.stringify(entry), history: [] };
   };
 
   return {
@@ -485,13 +484,12 @@ async function startSuite() {
       scenario = next;
       requests.length = 0;
       chatEvents.length = 0;
+      lifecycleErrors.length = 0;
       await rm(effects, { force: true });
-      const { status, error, shown, history } = await (next.route === "chat"
-        ? runChat()
-        : runScheduled());
+      const { status, shown, history } = await (next.route === "chat" ? runChat() : runScheduled());
       const outcome = {
         status,
-        error,
+        lifecycleErrors: [...lifecycleErrors],
         replies: chatEvents.filter((event) =>
           ["final", "error"].includes((event as { state?: string }).state ?? ""),
         ),
@@ -715,11 +713,11 @@ it.each(["refuses", "answers"] as const)(
       expect(outcome.shown).not.toContain(PROVIDER_REFUSAL_NOTICE);
       return;
     }
-    expect(outcome.error).toContain(PROVIDER_REFUSAL_NOTICE);
+    expect(outcome.lifecycleErrors).toEqual([PROVIDER_REFUSAL_NOTICE]);
     const showingRefusal = (entries: unknown[]) =>
       entries.filter((entry) => JSON.stringify(entry).includes(PROVIDER_REFUSAL_NOTICE));
     expect(showingRefusal(outcome.replies)).toHaveLength(1);
     expect(showingRefusal(outcome.history)).toHaveLength(1);
-    expect(`${outcome.shown}${outcome.error}`).not.toMatch(/category|revise the request/i);
+    expect(outcome.shown).not.toMatch(/category|revise the request/i);
   },
 );
