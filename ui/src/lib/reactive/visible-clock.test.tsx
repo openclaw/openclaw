@@ -7,6 +7,7 @@ import { RelativeTime } from "../../components/relative-time.tsx";
 import { CardActivity } from "../../components/session-progress-card-content.tsx";
 import { progressCardPresentation } from "../../components/session-progress-card.ts";
 import "../../components/working-phrase-solid.tsx";
+import { ChatWorkingIndicator } from "../../pages/chat/components/chat-working-indicator.tsx";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { ContentPresentation } from "../solid/presentation.ts";
@@ -217,6 +218,50 @@ describe("shared visible presentation clocks", () => {
     view.update({ expiresAtMs: NOW + 3_000 });
     await settle();
     expect(labels()).toEqual(["expires in 0:01", "0:01"]);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("parks retained working labels independently of visible clock readers", async () => {
+    const view = mount(
+      (props: { presented: boolean; sibling: boolean }) => (
+        <>
+          <ContentPresentation value={() => props.presented}>
+            <ChatWorkingIndicator
+              part={{ kind: "reading-indicator", key: "run", startedAt: NOW - 5_000 }}
+              options={{ retryAt: NOW + 60_000, workingPhrases: ["Building"] }}
+            />
+          </ContentPresentation>
+          <Show when={props.sibling}>
+            <ElapsedTime class="sibling" startMs={NOW} />
+          </Show>
+        </>
+      ),
+      { presented: true, sibling: true },
+    );
+    await settle();
+    const elapsed = view.container.querySelector(".chat-working-indicator__elapsed")!;
+    const retry = view.container.querySelector("openclaw-chat-retry-status")!;
+    const phrase = view.container.querySelector("openclaw-working-phrase")!;
+    expect(elapsed.textContent).toBe("5s");
+    view.update({ presented: false, sibling: true });
+    await settle();
+    const countdown = retry.textContent;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(view.container.querySelector(".sibling")?.textContent).toBe("30s");
+    expect(elapsed.textContent).toBe("5s");
+    expect(retry.textContent).toBe(countdown);
+    expect(phrase.textContent).not.toContain("Building");
+
+    view.update({ presented: false, sibling: false });
+    await settle();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(31_000);
+    view.update({ presented: true, sibling: false });
+    await settle();
+    expect(view.container.querySelector(".chat-working-indicator__elapsed")).toBe(elapsed);
+    expect(elapsed.textContent).toBe("1m 6s");
+    expect(retry.textContent).not.toBe(countdown);
+    expect(phrase.textContent).toContain("Building");
     expect(vi.getTimerCount()).toBe(1);
   });
 

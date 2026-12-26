@@ -6,7 +6,7 @@ import type {
 } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import "../../../components/working-phrase-solid.tsx";
+import { WorkingPhrase } from "../../../components/working-phrase-solid.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
@@ -157,11 +157,11 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
             />
           </Show>
           <Show when={props.options.outputTokens == null && working() && !props.options.bubbleMode}>
-            <openclaw-working-phrase
+            <WorkingPhrase
               aria-hidden="true"
-              prop:startMs={props.part.startedAt}
-              prop:seed={props.part.key}
-              prop:phrases={props.options.workingPhrases ?? props.branding.workingPhrases}
+              startMs={props.part.startedAt}
+              seed={props.part.key}
+              phrases={props.options.workingPhrases ?? props.branding.workingPhrases}
             />
           </Show>
           <Show when={runningSubagents() > 0}>

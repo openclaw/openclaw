@@ -1,7 +1,7 @@
 import { createMemo } from "solid-js";
 import { formatDurationCompact, formatDurationHuman } from "../lib/format-duration.ts";
 import { i18nRevision } from "../lib/reactive/i18n.ts";
-import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
+import { usePresentedTime } from "../lib/solid/presentation.ts";
 
 export function ElapsedTime(props: {
   class?: string;
@@ -10,8 +10,8 @@ export function ElapsedTime(props: {
   minimumUnit?: "second" | "minute";
   singleUnit?: boolean;
   includeSeconds?: boolean;
-  paused?: boolean;
 }) {
+  const readTime = usePresentedTime();
   const label = createMemo(() => {
     i18nRevision();
     if (props.startMs == null) {
@@ -19,7 +19,7 @@ export function ElapsedTime(props: {
     }
     const elapsedMs = Math.max(
       props.minimumUnit === "minute" ? 60_000 : 1_000,
-      (props.endMs ?? (props.paused ? Date.now() : readVisibleTime(1_000))) - props.startMs,
+      (props.endMs ?? readTime(1_000)) - props.startMs,
     );
     return props.singleUnit
       ? formatDurationHuman(elapsedMs)
