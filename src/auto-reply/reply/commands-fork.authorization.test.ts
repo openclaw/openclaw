@@ -206,6 +206,11 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
               ? ["native"]
               : [],
       );
+      if (stage === "unchanged") {
+        expect(
+          loadSessionEntry({ sessionKey: records[0]?.targetSessionKey ?? "" })?.createdActor,
+        ).toEqual({ type: "human", source: "channel", id: "42" });
+      }
       expect(result?.reply?.text).toMatch(
         stage === "unchanged"
           ? /Fork created/

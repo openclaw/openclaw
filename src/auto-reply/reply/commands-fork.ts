@@ -328,10 +328,12 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         commandSource: `${conversation.channel}:fork`,
         creation: {
           via: "channel",
-          actor: attributeDelegatedSessionCreator(
-            { type: "human", source: "channel", id: params.command.senderId },
-            operatorAuthority?.profileId,
-          ),
+          actor: operatorAuthority
+            ? attributeDelegatedSessionCreator(
+                { type: "human", source: "channel", id: params.command.senderId },
+                operatorAuthority.profileId,
+              )
+            : { type: "human", source: "channel", id: params.command.senderId },
           ...(operatorAuthority?.rolePolicy?.sandboxRequired
             ? { sandbox: "required" as const }
             : {}),
