@@ -390,6 +390,27 @@ function maintenanceFixture() {
   return { clock, scheduler, service, config, warn, task, pressure, available };
 }
 
+it("bounds appcast requests and staging when the archive still exceeds available memory", async () => {
+  using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+  const { clock, scheduler, service, available, warn } = maintenanceFixture();
+  available.mockReturnValue(256 * 1024 ** 2);
+  try {
+    for (const delay of [10, 30_000, 60_000]) {
+      feedFixture(releaseUrl, 512 * 1024 ** 2);
+      await clock.advanceBy(delay);
+    }
+    expect(scheduler.nextWakeAtMs).toBeNull();
+    expect(capture).toHaveBeenCalledTimes(3);
+    expect(mac.fetch).toHaveBeenCalledTimes(3);
+    expect(mac.cleanup).toHaveBeenCalledTimes(3);
+    expect(mac.verify).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Free memory"));
+  } finally {
+    await scheduler.stop();
+    await service.close();
+  }
+});
+
 it.each(["fetch", "verify"])("waits for automatic archive headroom before %s", async (phase) => {
   using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
   const { clock, scheduler, service, available, warn } = maintenanceFixture();

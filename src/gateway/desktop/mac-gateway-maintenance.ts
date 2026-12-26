@@ -28,10 +28,10 @@ export function scheduleMacGatewayMaintenance({ service, ...options }: Maintenan
       isMemoryPressureHigh(),
     run: async (signal) => {
       const result = await service.provisionDesktop(signal);
-      if (result === "retryDownload" || result === "retryVerification") {
+      if (result === "retryDownload" || result === "retryMemory") {
         const next = downloadRetries.shift();
         if (next === undefined) {
-          if (result === "retryVerification") {
+          if (result === "retryMemory") {
             throw new Error("Free memory on the Gateway Mac and retry desktop setup.");
           }
           throw new Error("Check the Gateway Mac’s network connection and retry desktop setup.");

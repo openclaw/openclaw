@@ -329,7 +329,7 @@ type ProvisionOptions = Guard & { setupConfirmed: boolean; requireConsent: () =>
 
 export async function provisionMacGatewayDesktop(
   options: ProvisionOptions,
-): Promise<"retry" | "retryDownload" | "retryVerification" | void> {
+): Promise<"retry" | "retryDownload" | "retryMemory" | void> {
   if (!options.setupConfirmed) {
     throw new Error("Gateway desktop setup not confirmed");
   }
@@ -347,7 +347,7 @@ export async function provisionMacGatewayDesktop(
     await prepare(options, user.homedir, true);
   } catch (error) {
     if (error instanceof MacArchiveDeferredError) {
-      return error.phase === "download" ? "retry" : "retryVerification";
+      return "retryMemory";
     }
     if (error instanceof MacGatewayDesktopError && error.reason === "download") {
       return "retryDownload";
