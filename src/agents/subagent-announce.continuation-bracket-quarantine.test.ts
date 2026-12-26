@@ -1,12 +1,15 @@
 // Spawn admission verifies model account facts. Provision them through the
 // shared spawn-model fixture so the chain never depends on an ambient account.
 import "./subagents/spawn/subagent-spawn-model.mocks.shared.js";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const execFileAsync = promisify(execFile);
 
 type GatewayRequest = {
   method?: string;
@@ -1210,7 +1213,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         });
       });
 
-      const reopenRaw = execFileSync(
+      const { stdout: reopenRaw } = await execFileAsync(
         "node",
         [
           "--import",
@@ -1237,6 +1240,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
           cwd: process.cwd(),
           env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
           encoding: "utf8",
+          timeout: 240_000,
         },
       );
       const resultLine = reopenRaw
@@ -1342,7 +1346,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         });
       });
 
-      const reopenRaw = execFileSync(
+      const { stdout: reopenRaw } = await execFileAsync(
         "node",
         [
           "--import",
@@ -1377,6 +1381,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
           cwd: process.cwd(),
           env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
           encoding: "utf8",
+          timeout: 240_000,
         },
       );
       const line = reopenRaw.split("\n").find((l) => l.startsWith("CLAIM_REOPEN_RESULT="));
@@ -1393,7 +1398,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it("visibly holds ownerless unprefixed global cohorts even with a literal session.store path, and refuses an unsupported 3-column targets table on repeated gateway-start, maintenance, custody, and Postgres admission", async () => {
-    const out = execFileSync(
+    const { stdout: out } = await execFileAsync(
       "node",
       [
         "--import",
@@ -1494,6 +1499,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         cwd: process.cwd(),
         env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
         encoding: "utf8",
+        timeout: 100_000,
       },
     );
     const line = out.split("\n").find((l) => l.startsWith("LITERAL_AND_FAILCLOSED_RESULT="));
