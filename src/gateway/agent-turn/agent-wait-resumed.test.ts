@@ -11,7 +11,7 @@ import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent
 import { prepareExactAgentTurnWait } from "./agent-wait.js";
 
 const chat = { sessionKey: "agent:main:main", sessionId: "main-session", agentId: "main" };
-const runIds = ["yielded-run", "heartbeat", "wake"];
+const runIds = ["yielded-run", "heartbeat", "wake", "unresumed-run"];
 
 afterEach(() => {
   for (const runId of runIds) {
@@ -25,11 +25,8 @@ function runTurn(runId: string, end: Record<string, unknown>, resumesRunId?: str
   return () => emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end", ...end } });
 }
 
-const waitResumed = (timeoutMs: number) =>
-  prepareExactAgentTurnWait(
-    { dedupe: new Map() },
-    { runId: "yielded-run", resumed: true, timeoutMs },
-  ).wait();
+const waitResumed = (timeoutMs: number, runId = "yielded-run") =>
+  prepareExactAgentTurnWait({ dedupe: new Map() }, { runId, resumed: true, timeoutMs }).wait();
 
 it("waits for the run that resumes a command yield, not other runs in the session", async () => {
   const command = createProcessSessionFixture({ id: "resumed-wait-build", backgrounded: true });
@@ -65,9 +62,9 @@ it("waits for the run that resumes a command yield, not other runs in the sessio
 });
 
 it("returns the yielded run itself when no command will resume it", async () => {
-  runTurn("yielded-run", { yielded: true })();
+  runTurn("unresumed-run", { yielded: true })();
 
-  await expect(waitResumed(5_000)).resolves.toMatchObject({
-    result: { runId: "yielded-run", status: "ok", yielded: true },
+  await expect(waitResumed(5_000, "unresumed-run")).resolves.toMatchObject({
+    result: { runId: "unresumed-run", status: "ok", yielded: true },
   });
 });
