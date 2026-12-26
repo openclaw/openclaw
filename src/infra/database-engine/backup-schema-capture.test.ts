@@ -643,22 +643,10 @@ it.skipIf(!connection)(
 );
 
 it.skipIf(!connection)("keeps the new Doctor capture and warns when retention cleanup fails", () =>
-  withSeededWorkboard(async ({ client, namespaces, anchorPath }) => {
-    assert(connection);
-    const server = {
-      connection,
-      schemaPrefix: "openclaw",
-      serverRecoveryCaptures: true as const,
-    };
-    const capture = async (retain = false) => {
-      const run = () => backupDoctorPostgresMigration(anchorPath, server, { assertAdmission() {} });
-      const result = await (retain ? withDoctorRetention({ maxEntries: 2 }, run) : run());
-      const directory = savedDirectory(result.changes);
-      const { schema } = await verifyMatchedPostgresBackup(directory, "exact");
-      assert(schema);
-      namespaces.add(schema);
-      return { ...result, directory, schema };
-    };
+  withSeededWorkboard(async (seeded) => {
+    const { client } = seeded;
+    const capture = (retain = false) =>
+      withDoctorRetention(retain ? { maxEntries: 2 } : {}, () => captureDoctorServer(seeded));
     const oldest = await capture();
     const older = await capture();
     const recent = await capture();
