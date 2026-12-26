@@ -14,7 +14,7 @@ export function createSecretEgressProxyEnvironment(proxyUrl: string, trustBundle
     GIT_SSL_CAINFO: trustBundlePath,
   };
 }
-const SECRET_EGRESS_PROXY_ENV_KEYS: ReadonlySet<string> = new Set(
+export const SECRET_EGRESS_PROXY_ENV_KEYS: ReadonlySet<string> = new Set(
   Object.keys(createSecretEgressProxyEnvironment("", "")),
 );
 
