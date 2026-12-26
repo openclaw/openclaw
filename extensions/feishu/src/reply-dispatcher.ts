@@ -31,6 +31,7 @@ import {
   materializeFeishuPostMarkdownSoftBreaks,
   shouldUseFeishuCard,
 } from "./markdown.js";
+import { collectNormalizedFeishuMediaEntries } from "./media-entries.js";
 import { buildFeishuMediaFallbackText } from "./media-fallback.js";
 import { sendMediaFeishu, shouldSuppressFeishuTextForVoiceMedia } from "./media.js";
 import type { MentionTarget } from "./mention-target.types.js";
@@ -629,19 +630,24 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   };
 
   const sendMediaReplies = async (
+    payload: ReplyPayload,
     mediaUrls: readonly string[],
     audioAsVoice: boolean | undefined,
     fallbackText?: string,
   ): Promise<FeishuReplyDeliveryResult> => {
+    const mediaEntries = collectNormalizedFeishuMediaEntries(payload, mediaUrls);
+    let mediaEntryIndex = 0;
     let sentFallbackText = false;
     let degradedVoice = false;
     const results: FeishuReplyDeliveryResult[] = [];
     try {
       for (const mediaUrl of mediaUrls) {
         try {
+          const fileName = mediaEntries[mediaEntryIndex++]?.attachment?.name?.trim() || undefined;
           const result = await sendMediaFeishu({
             ...replyTarget,
             mediaUrl,
+            ...(fileName ? { fileName } : {}),
             mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
             ...(audioAsVoice === true ? { audioAsVoice } : {}),
           });
@@ -1054,7 +1060,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
 
       if (presentationCard) {
         if (hasMedia) {
-          await collectDelivery(sendMediaReplies(mediaUrls, audioAsVoice));
+          await collectDelivery(sendMediaReplies(payload, mediaUrls, audioAsVoice));
         }
         await collectDelivery(
           sendCardFeishu({
@@ -1095,7 +1101,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               sentIndependentBlockText = true;
             }
             if (hasMedia) {
-              await collectDelivery(sendMediaReplies(mediaUrls, audioAsVoice));
+              await collectDelivery(sendMediaReplies(payload, mediaUrls, audioAsVoice));
             }
           }
           return mergeFeishuReplyDeliveryResults(deliveredResults, text);
@@ -1121,7 +1127,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
           if (hasMedia) {
             try {
-              await collectDelivery(sendMediaReplies(mediaUrls, audioAsVoice));
+              await collectDelivery(sendMediaReplies(payload, mediaUrls, audioAsVoice));
             } catch (error: unknown) {
               await throwStreamingDeliveryFailure({ error, content: text, infoKind: kind });
             }
@@ -1146,6 +1152,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       if (hasMedia) {
         await collectDelivery(
           sendMediaReplies(
+            payload,
             mediaUrls,
             audioAsVoice,
             !shouldDeliverText && !ttsTextAlreadyVisible && hasVoiceMedia && hasText

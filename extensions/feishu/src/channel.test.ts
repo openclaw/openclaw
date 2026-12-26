@@ -620,6 +620,37 @@ describe("Feishu cards and delivery", () => {
       }
     },
   );
+  it("carries only top-level filename routing through presentation fallback", async () => {
+    feishuOutboundSendPayloadMock.mockResolvedValue(receipt);
+    await run(
+      "send",
+      {
+        to: "chat:oc_group_1",
+        presentation: oversizedPresentation,
+        attachments: [{ path: "/tmp/report.doc", name: "archive.xls" }],
+      },
+      trustedMediaContext,
+    );
+    expect(args(feishuOutboundSendPayloadMock)).toMatchObject({
+      payload: { attachments: [{ path: "/tmp/report.doc", name: "archive.xls" }] },
+    });
+    expect(args(feishuOutboundSendPayloadMock)).not.toHaveProperty("mediaRoutingFileNames");
+    feishuOutboundSendPayloadMock.mockClear();
+    await run(
+      "send",
+      {
+        to: "chat:oc_group_1",
+        presentation: oversizedPresentation,
+        media: "/tmp/report.bin",
+        filename: "report.doc",
+      },
+      trustedMediaContext,
+    );
+    expect(args(feishuOutboundSendPayloadMock)).toMatchObject({
+      mediaRoutingFileNames: ["report.doc"],
+      payload: { attachments: [{ path: "/tmp/report.bin", name: "report.doc" }] },
+    });
+  });
   it("propagates upload failure from the presentation fallback (#125664)", async () => {
     feishuOutboundSendPayloadMock.mockRejectedValueOnce(new Error("upload failed"));
     await expect(
@@ -896,6 +927,49 @@ describe("Feishu attachment intent", () => {
       expect(sendMessageFeishuMock).not.toHaveBeenCalled();
     },
   );
+  it("names the upload from the attachment row that supplied the media source", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await sendAttachment({
+      attachments: [{ name: "Other.pdf" }, { path: "/tmp/b.pdf", name: "B-report.pdf" }],
+    });
+    expect(feishuOutboundSendMediaMock).toHaveBeenCalledOnce();
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      mediaUrl: "/tmp/b.pdf",
+      filename: "B-report.pdf",
+    });
+  });
+  it("keeps direct attachment-row names display-only and top-level filename routing", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValue({ channel: "feishu", ...receipt });
+    await sendAttachment({
+      attachments: [{ path: "/tmp/report.doc", name: "archive.xls" }],
+    });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      mediaUrl: "/tmp/report.doc",
+      filename: "archive.xls",
+    });
+    expect(args(feishuOutboundSendMediaMock)).not.toHaveProperty("routingFileName");
+    feishuOutboundSendMediaMock.mockClear();
+    await sendAttachment({
+      media: "/tmp/report.bin",
+      filename: "report.doc",
+      attachments: [{ path: "/tmp/report.bin", name: "archive.xls" }],
+    });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      filename: "report.doc",
+      routingFileName: "report.doc",
+    });
+  });
+  it("does not borrow a name from an unrelated attachment row", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await sendAttachment({
+      attachments: [{ name: "Other.pdf" }, { path: "/tmp/b.pdf" }],
+    });
+    expect(feishuOutboundSendMediaMock).toHaveBeenCalledOnce();
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      mediaUrl: "/tmp/b.pdf",
+      filename: undefined,
+    });
+  });
   it.each([
     { params: { buffer: {} }, error: "buffer/base64 payloads are not supported" },
     {

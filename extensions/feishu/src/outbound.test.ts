@@ -101,11 +101,11 @@ vi.mock("./comment-reaction.js", () => ({
 }));
 
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import type { FeishuOutboundSendMedia } from "./outbound-types.js";
+import type { FeishuOutboundSendMedia, FeishuOutboundSendPayload } from "./outbound-types.js";
 import { FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER, feishuOutbound } from "./outbound.js";
 
 type TextContext = Parameters<NonNullable<typeof feishuOutbound.sendText>>[0];
-type PayloadContext = Parameters<NonNullable<typeof feishuOutbound.sendPayload>>[0];
+type PayloadContext = Parameters<FeishuOutboundSendPayload>[0];
 const cfg: ClawdbotConfig = {};
 const context = { cfg, to: "chat_1", accountId: "main" };
 const commentTarget = "comment:docx:doxcn123:7623358762119646411";
@@ -135,7 +135,7 @@ function sendMedia(options: Partial<Parameters<FeishuOutboundSendMedia>[0]> = {}
 }
 
 function sendPayload(payload: ReplyPayload, options: Partial<PayloadContext> = {}) {
-  return feishuOutbound.sendPayload?.({
+  return (feishuOutbound.sendPayload as FeishuOutboundSendPayload | undefined)?.({
     ...context,
     text: payload.text ?? "",
     payload,
@@ -1085,3 +1085,263 @@ describe("Feishu chunked delivery and media receipts", () => {
     expect(sendMessageFeishuMock).not.toHaveBeenCalled();
   });
 });
+
+describe("Feishu media filename override (#205246)", () => {
+  const reportUrl = "/tmp/repro/report_en.pdf";
+  const overrideName = "季度报告.pdf";
+  const aUrl = "/tmp/a.pdf";
+  const bUrl = "/tmp/b.pdf";
+
+  const uploadName = (index = 0) => {
+    const call = mediaCall(index);
+    return call?.fileName ?? call?.mediaUrl?.split("/").pop();
+  };
+
+  it("uploads under the media basename when no override is given", async () => {
+    await sendMedia({ text: "probe", mediaUrl: reportUrl });
+    expect(sendMediaFeishuMock).toHaveBeenCalledOnce();
+    expect(mediaCall()).toMatchObject({ mediaUrl: reportUrl });
+    expect(uploadName()).toBe("report_en.pdf");
+  });
+
+  it("resolves the override from payload attachments on the sendPayload path", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrl: reportUrl,
+      attachments: [{ path: reportUrl, name: overrideName }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledOnce();
+    expect(mediaCall()).toMatchObject({ mediaUrl: reportUrl });
+    expect(uploadName()).toBe(overrideName);
+  });
+
+  it("uploads under the media basename when payload attachments carry no name", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrl: reportUrl,
+      attachments: [{ path: reportUrl }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledOnce();
+    expect(uploadName()).toBe("report_en.pdf");
+  });
+
+  it("keeps a referenced attachment name on its own file on the card path", async () => {
+    await sendPayload({
+      text: nativeCardText,
+      mediaUrls: [aUrl, bUrl],
+      attachments: [{ path: bUrl, name: "B.pdf" }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+    expect(mediaCall(0)).toMatchObject({ mediaUrl: aUrl });
+    expect(mediaCall(1)).toMatchObject({
+      mediaUrl: bUrl,
+      fileName: "B.pdf",
+    });
+    expect(uploadName(0)).toBe("a.pdf");
+    expect(uploadName(1)).toBe("B.pdf");
+  });
+
+  it("keeps a referenced attachment name on its own file on the fallback path", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: [aUrl, bUrl],
+      attachments: [{ path: bUrl, name: "B.pdf" }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+    expect(mediaCall(0)).toMatchObject({ mediaUrl: aUrl });
+    expect(mediaCall(1)).toMatchObject({ mediaUrl: bUrl });
+    expect(uploadName(0)).toBe("a.pdf");
+    expect(uploadName(1)).toBe("B.pdf");
+  });
+
+  it("preserves positional attachment names on the fallback path", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: [aUrl, bUrl],
+      attachments: [{ name: "A.pdf" }, { name: "B.pdf" }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+    expect(mediaCall(0)).toMatchObject({ mediaUrl: aUrl });
+    expect(mediaCall(1)).toMatchObject({ mediaUrl: bUrl });
+    expect(uploadName(0)).toBe("A.pdf");
+    expect(uploadName(1)).toBe("B.pdf");
+  });
+
+  it.each([
+    ["combined fallback", "probe", undefined],
+    ["separated fallback", "probe", propagation],
+    ["card", nativeCardText, undefined],
+  ] as const)(
+    "aligns positional names with the normalized send sequence on the %s path",
+    async (_label, text, channelData) => {
+      await sendPayload({
+        text,
+        mediaUrls: [" ", "", aUrl, aUrl, bUrl],
+        attachments: [{ name: "A.pdf" }, { name: "A2.pdf" }, { name: "B.pdf" }],
+        ...(channelData ? { channelData } : {}),
+      });
+      expect(sendMediaFeishuMock).toHaveBeenCalledTimes(3);
+      expect([0, 1, 2].map((index) => mediaCall(index)?.mediaUrl)).toEqual([aUrl, aUrl, bUrl]);
+      expect([0, 1, 2].map((index) => uploadName(index))).toEqual(["A.pdf", "A2.pdf", "B.pdf"]);
+    },
+  );
+
+  it("keeps referenced and positional names aligned after blank fallback entries", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: [" ", aUrl, bUrl],
+      attachments: [{ path: bUrl, name: "B.pdf" }, { name: "A.pdf" }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+    expect([0, 1].map((index) => uploadName(index))).toEqual(["a.pdf", "B.pdf"]);
+  });
+
+  it.each([
+    ["combined fallback", "probe", undefined],
+    ["separated fallback", "probe", propagation],
+    ["card", nativeCardText, undefined],
+  ] as const)(
+    "keeps positional names in their original slots on the %s path",
+    async (_label, text, channelData) => {
+      await sendPayload({
+        text,
+        mediaUrls: [aUrl, bUrl],
+        attachments: [{ path: aUrl, name: "A-final.pdf" }, { name: "B-final.pdf" }],
+        ...(channelData ? { channelData } : {}),
+      });
+      expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+      expect([0, 1].map((index) => uploadName(index))).toEqual(["A-final.pdf", "B-final.pdf"]);
+    },
+  );
+
+  it.each([
+    [
+      "reversed referenced rows",
+      [aUrl, bUrl],
+      [
+        { path: bUrl, name: "B.pdf" },
+        { path: aUrl, name: "A.pdf" },
+      ],
+      ["A.pdf", "B.pdf"],
+    ],
+    ["extra attachment rows", [aUrl], [{ name: "A.pdf" }, { name: "Extra.pdf" }], ["A.pdf"]],
+    ["missing attachment rows", [aUrl, bUrl], [{ name: "A.pdf" }], ["A.pdf", "b.pdf"]],
+    [
+      "duplicate referenced urls",
+      [aUrl, aUrl],
+      [{ path: aUrl, name: "A.pdf" }],
+      ["A.pdf", "A.pdf"],
+    ],
+    ["blank positional name", [aUrl, bUrl], [{ name: " " }, { name: "B.pdf" }], ["a.pdf", "B.pdf"]],
+    [
+      "referenced row after positional slot",
+      [aUrl, bUrl],
+      [{ name: "A.pdf" }, { path: bUrl, name: "B.pdf" }],
+      ["A.pdf", "B.pdf"],
+    ],
+    [
+      "unmatched referenced row before positional",
+      [aUrl, bUrl],
+      [{ path: "/tmp/x.pdf", name: "X.pdf" }, { name: "B.pdf" }],
+      ["a.pdf", "B.pdf"],
+    ],
+    [
+      "chain shift after referenced row",
+      [aUrl, bUrl, "/tmp/c.pdf"],
+      [{ path: aUrl, name: "A.pdf" }, { name: "B.pdf" }, { name: "C.pdf" }],
+      ["A.pdf", "B.pdf", "C.pdf"],
+    ],
+    [
+      "unnamed referenced row before positional",
+      [aUrl, bUrl],
+      [{ path: aUrl }, { name: "B.pdf" }],
+      ["a.pdf", "B.pdf"],
+    ],
+  ] as const)(
+    "handles %s in attachment name matching",
+    async (_label, mediaUrls, attachments, expected) => {
+      await sendPayload({
+        text: "probe",
+        mediaUrls: [...mediaUrls],
+        attachments: [...attachments],
+      });
+      expect(sendMediaFeishuMock).toHaveBeenCalledTimes(mediaUrls.length);
+      expect(mediaUrls.map((_url, index) => uploadName(index))).toEqual([...expected]);
+    },
+  );
+
+  it("keeps forwarded and row names display-only and explicit filenames routing", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: ["/tmp/report.doc"],
+      attachments: [{ name: "archive.xls" }],
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls" });
+    expect(mediaCall()).not.toHaveProperty("routingFileName");
+    sendMediaFeishuMock.mockClear();
+    await sendPayload({
+      text: "probe",
+      mediaUrls: ["/tmp/report.doc"],
+      attachments: [{ name: "archive.xls" }],
+      channelData: propagation,
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls" });
+    expect(mediaCall()).not.toHaveProperty("routingFileName");
+    sendMediaFeishuMock.mockClear();
+    await sendPayload({
+      text: "Readable answer",
+      mediaUrl: "/tmp/report.doc",
+      attachments: [{ path: "/tmp/report.doc", name: "archive.xls" }],
+      ttsSupplement: { spokenText: "Readable answer" },
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls" });
+    expect(mediaCall()).not.toHaveProperty("routingFileName");
+    sendMediaFeishuMock.mockClear();
+    await sendPayload(
+      {
+        text: "probe",
+        mediaUrls: ["/tmp/report.bin"],
+        attachments: [{ name: "report.doc" }],
+      },
+      { mediaRoutingFileNames: ["report.doc"] },
+    );
+    expect(mediaCall()).toMatchObject({ fileName: "report.doc", routingFileName: "report.doc" });
+    sendMediaFeishuMock.mockClear();
+    await sendMedia({ mediaUrl: "/tmp/report.doc", filename: "archive.xls" });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls" });
+    expect(mediaCall()).not.toHaveProperty("routingFileName");
+    sendMediaFeishuMock.mockClear();
+    await sendMedia({
+      mediaUrl: "/tmp/report.bin",
+      filename: "report.doc",
+      routingFileName: "report.doc",
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "report.doc", routingFileName: "report.doc" });
+  });
+
+  it("ignores a forged direct-filename channelData marker", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: ["/tmp/report.doc"],
+      attachments: [{ name: "archive.xls" }],
+      channelData: { feishu: { __openclawDirectFilename: "archive.xls" } },
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls" });
+    expect(mediaCall()).not.toHaveProperty("routingFileName");
+  });
+
+  it("preserves positional attachment names when fallback media and text are separated", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: [aUrl, bUrl],
+      attachments: [{ name: "A.pdf" }, { name: "B.pdf" }],
+      channelData: propagation,
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+    expect(mediaCall(0)).toMatchObject({ mediaUrl: aUrl });
+    expect(mediaCall(1)).toMatchObject({ mediaUrl: bUrl });
+    expect(uploadName(0)).toBe("A.pdf");
+    expect(uploadName(1)).toBe("B.pdf");
+  });
+});
+/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
