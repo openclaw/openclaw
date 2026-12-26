@@ -195,14 +195,14 @@ Channel plugins turn on tool icons with the `toolIcons` option of `createChannel
 
 ## Channel behavior
 
-| Channel         | What it does while working             | When the answer is ready                                                                                       |
-| --------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Discord         | Edits one message.                     | Sends the answer, then deletes the draft. If the turn fails, the draft stays.                                  |
-| Matrix          | Edits one event.                       | See [Finalization](#finalization).                                                                             |
-| Mattermost      | Edits one post.                        | See [Finalization](#finalization). `block` mode switches between text and tool posts.                          |
-| Microsoft Teams | Native Teams stream in personal chats. | Finishes the stream. `block` mode uses Teams block delivery.                                                   |
+| Channel         | What it does while working                                                                                                                                                         | When the answer is ready                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Discord         | Edits one message.                                                                                                                                                                 | Sends the answer, then deletes the draft. If the turn fails, the draft stays.                                  |
+| Matrix          | Edits one event.                                                                                                                                                                   | See [Finalization](#finalization).                                                                             |
+| Mattermost      | Edits one post.                                                                                                                                                                    | See [Finalization](#finalization). `block` mode switches between text and tool posts.                          |
+| Microsoft Teams | Native Teams stream in personal chats.                                                                                                                                             | Finishes the stream. `block` mode uses Teams block delivery.                                                   |
 | Slack           | Threaded turns default to a card; unconfigured top-level turns show a typing reaction. See [Slack top-level turns](/channels/slack/messaging#top-level-turns) for preview opt-ins. | With `progress.style: "compact"`, sends the answer, then deletes the draft. If sending fails, the draft stays. |
-| Telegram        | Edits one message.                     | See [Finalization](#finalization). If someone writes in between, the draft moves below their message.          |
+| Telegram        | Edits one message.                                                                                                                                                                 | See [Finalization](#finalization). If someone writes in between, the draft moves below their message.          |
 
 Channels that cannot edit messages show a typing indicator, or only the final answer. See [Streaming and chunking](/concepts/streaming).
 
