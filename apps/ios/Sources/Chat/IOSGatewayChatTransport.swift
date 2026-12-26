@@ -105,6 +105,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
 
     static let historyPageMaxBytes = 256 * 1024
+    private static let historyTimeoutMs = 60000
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
@@ -153,6 +154,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     func setActiveSessionKey(_ sessionKey: String) async throws {
         try await self.subscriptions.update(
             owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
+    func hasLiveConnection() async -> Bool? {
+        await self.gateway.currentRoute() != nil
     }
 
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
@@ -983,7 +988,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             agentID: target.agentID,
             inputRunIDs: inputRunIDs,
             cursor: cursor,
-            maxBytes: maxBytes)
+            maxBytes: maxBytes,
+            timeoutMs: Self.historyTimeoutMs)
         let route = if let expectedRoute {
             expectedRoute
         } else {
