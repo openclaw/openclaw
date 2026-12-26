@@ -79,7 +79,11 @@ function compactSilentExecSuccess(
   ) {
     return undefined;
   }
-  const match = /^Exec completed \(([^,()\n]+, code 0(?:, [^()\n]+)?)\)/u.exec(notice.content);
+  // Quoted run labels can contain parentheses; retain the whole label outside the stdout key.
+  const match =
+    /^Exec completed \(([^,()\n]+, code 0(?:, (?:[^()"\n]|"(?:[^"\\\n]|\\.)*")+)?)\)/u.exec(
+      notice.content,
+    );
   if (!match) {
     return undefined;
   }

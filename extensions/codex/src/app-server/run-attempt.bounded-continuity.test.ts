@@ -150,13 +150,13 @@ describe("Codex bounded assistant continuity", () => {
     );
     const cases = [
       ["Exec completed (a, code 0, 1s):\nA=17", "NO_REPLY", "exec"],
-      [`Exec completed (poll-1, code 0, 2s):\n${common}`, "NO_REPLY", "exec"],
+      [`Exec completed (poll-1, code 0, 2s, run "request)A"):\n${common}`, "NO_REPLY", "exec"],
       ["Exec completed (sample-b, code 0, 4s):\nB=29", "NO_REPLY", "exec"],
       ["Exec completed (b, code 7, 1s):\nexpected failure", "NO_REPLY", "exec"],
       ["Exec completed (c, code 0, 1s):\nreported success", "Archive is ready", "exec"],
       ["Exec completed (d, code 0, 1s):\nquoted user text", "NO_REPLY", "human"],
       ["Exec completed (e, code 0, 1s):\nExec failed (f, signal SIGTERM, 2s)", "NO_REPLY", "exec"],
-      [`Exec completed (poll-2, code 0, 3s):\n${common}`, "NO_REPLY", "exec"],
+      [`Exec completed (poll-2, code 0, 3s, run "request)B"):\n${common}`, "NO_REPLY", "exec"],
       ["Exec completed (g, code 0, 1s):\nC=43", "NO_REPLY", "exec"],
     ] as const;
     for (const [i, [notice, reply, source]] of cases.entries()) {
@@ -180,13 +180,17 @@ describe("Codex bounded assistant continuity", () => {
     await run.waitForTurnAccepted();
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
-    const input = JSON.stringify(requestParams(harness, "turn/start").input);
+    const input = requestParams(harness, "turn/start").input;
+    assert(Array.isArray(input));
+    const text = input.map((part) => requireRecord(part, "input").text).join("\n");
     for (const kept of [
       "A=17",
       "B=29",
       "C=43",
       "poll-1",
       "poll-2",
+      'run "request)A"',
+      'run "request)B"',
       "Report them together later.",
       "expected failure",
       "reported success",
@@ -194,12 +198,12 @@ describe("Codex bounded assistant continuity", () => {
       "quoted user text",
       "signal SIGTERM",
     ]) {
-      expect(input).toContain(kept);
+      expect(text).toContain(kept);
     }
-    expect(input.split(JSON.stringify(common).slice(1, -1))).toHaveLength(2);
-    const anchor = /Silent exec #(\d+) \(poll-2, code 0, 3s\)/u.exec(input);
+    expect(text.split(common)).toHaveLength(2);
+    const anchor = /Silent exec #(\d+) \(poll-2, code 0, 3s, run "request\)B"\)/u.exec(text);
     expect(anchor).not.toBeNull();
-    expect(input).toContain(`(poll-1, code 0, 2s): same output as #${anchor?.[1]}`);
+    expect(text).toContain(`(poll-1, code 0, 2s, run "request)A"): same output as #${anchor?.[1]}`);
   });
 
   it("seeds a fresh thread after a switch into Codex with the bounded switch view", async () => {

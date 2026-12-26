@@ -294,6 +294,22 @@ export async function maybeNotifyOnExit(
   }
 }
 
+// Reserve the last display character for an ellipsis; never split a code point or a quote escape.
+function displayLaunchingRun(runId: string | undefined): string {
+  if (!runId) {
+    return "";
+  }
+  let label = "";
+  for (const char of runId) {
+    const quoted = JSON.stringify(char).slice(1, -1);
+    if (label.length + quoted.length > 255) {
+      return `, run "${label}…"`;
+    }
+    label += quoted;
+  }
+  return `, run "${label}"`;
+}
+
 function prepareExecExitWake(
   session: ProcessSession,
   status: "completed" | "failed",
@@ -349,7 +365,7 @@ function prepareExecExitWake(
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s";
   const header = session.mcpTask
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
-    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
+    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration}${displayLaunchingRun(session.startedByRunId)})`;
   const recent = session.tail;
   const present = (text: string) =>
     text && session.mcpTask ? wrapExternalContent(text, { source: "api" }) : text;

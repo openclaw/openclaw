@@ -1004,9 +1004,10 @@ test("wakes the same conversation after its session id rotates while the command
   const sessionKey = "agent:main:dashboard:rotated-waiter";
   await seedOrigin(sessionKey);
   const release = path.join(state.workspaceDir, "release-rotated-waiter");
+  const runId = `launch%)${"r".repeat(8100)}`;
   const started = runningSession(
     (
-      await backgroundExec(sessionKey, { agentId: "main" })(
+      await backgroundExec(sessionKey, { agentId: "main", runId })(
         "rotated-waiter",
         waitForRelease(release),
       )
@@ -1022,6 +1023,10 @@ test("wakes the same conversation after its session id rotates while the command
   await completion(signal);
   const [prompt] = expectDefined(model.mock.calls.at(-1), "rotated wake turn");
   expect(prompt.sessionId).toBe("rotated-session");
+  expect(prompt.prompt).toContain(`run "${runId.slice(0, 255)}…"):\nWAITER_DONE`);
+  expect(vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[1]).toMatchObject({
+    sourceRunId: runId,
+  });
   expect(prompt.prompt).toContain(`Exec completed (${started.sessionId.slice(0, 8)}`);
 });
 
