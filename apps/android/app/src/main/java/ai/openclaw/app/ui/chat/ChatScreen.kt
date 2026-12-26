@@ -2214,14 +2214,12 @@ private fun ChatMessageList(
                     }
 
                     ChatTimelineItem.SubagentWait -> {
-                      Row(
+                      Text(
+                        text = nativeString("Waiting for subagents"),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                      ) {
-                        WorkingClawIcon(runKey = "subagent-wait", color = ClawTheme.colors.primary, parked = true)
-                        Text(text = nativeString("Waiting for helpers"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-                      }
+                        style = ClawTheme.type.caption,
+                        color = ClawTheme.colors.textMuted,
+                      )
                     }
 
                     ChatTimelineItem.Thinking -> {
