@@ -39,21 +39,52 @@ it("shows a categorized Discord-spawned dashboard session on a cold sidebar with
   expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)).toBeNull();
 });
 
-it("omits the toggle when the only child is a categorized child of another agent", async () => {
-  const parentKey = "agent:main:parent";
-  const childKey = "agent:other:dashboard:child";
-  const harness = createSessionsHarness("main", [parentKey]);
-  const parent = harness.sessions.state.result!.sessions[0]!;
-  parent.childSessions = [childKey];
-  parent.categorizedChildSessions = [childKey];
+it("keeps discovery scoped to the selected agent across nested parents", async () => {
+  const parent = "agent:main:parent";
+  const other = "agent:other:dashboard:grouped";
+  const root = "agent:main:root";
+  const nested = "agent:other:parent";
+  const child = "agent:main:dashboard:research";
+  const harness = createSessionsHarness("main", [parent, root]);
+  const [single, bridge] = harness.sessions.state.result!.sessions;
+  single!.childSessions = [other];
+  single!.categorizedChildSessions = [other];
+  bridge!.childSessions = [nested];
+  const nestedRow: GatewaySessionRow = {
+    key: nested,
+    kind: "direct",
+    updatedAt: 2,
+    spawnedBy: root,
+    childSessions: [child],
+    categorizedChildSessions: [child],
+  };
+  const groupedRow: GatewaySessionRow = {
+    key: child,
+    kind: "direct",
+    updatedAt: 1,
+    spawnedBy: nested,
+    category: "Research",
+  };
+  harness.list
+    .mockResolvedValueOnce(sessionList([nestedRow]))
+    .mockResolvedValueOnce(sessionList([groupedRow], 3));
   harness.publish({ groups: ["Research"] });
   const { sidebar } = await mountSidebar(
     createGateway({} as GatewayBrowserClient),
     harness.sessions,
   );
-  expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)).not.toBeNull();
-  expect(sidebar.querySelector("[data-child-session-toggle]")).toBeNull();
+  const toggle = (key: string) =>
+    sidebar.querySelector<HTMLButtonElement>(`[data-child-session-toggle="${key}"]`);
+  expect(sidebar.querySelector(`[data-session-key="${parent}"]`)).not.toBeNull();
+  expect(toggle(parent)).toBeNull();
   expect(harness.list).not.toHaveBeenCalled();
+  toggle(root)?.click();
+  await waitForFast(() => expect(toggle(nested)).not.toBeNull());
+  toggle(nested)?.click();
+  const group = '[data-session-section="category:Research"]';
+  await waitForFast(() =>
+    expect(sidebar.querySelector(`${group} [data-session-key="${child}"]`)).not.toBeNull(),
+  );
 });
 
 it.each(["none", "project", "person", "category"] as const)(

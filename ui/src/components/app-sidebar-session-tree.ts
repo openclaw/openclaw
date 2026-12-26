@@ -102,6 +102,7 @@ export type SidebarRowsChange = {
 type SessionTreeParams = {
   roots: readonly GatewaySessionRow[];
   grouping?: SidebarSessionsGrouping;
+  selectedAgentId?: string | null;
   previewRoot?: (row: GatewaySessionRow) => boolean;
   pendingLineage?: ReadonlySet<string>;
   mainSessionKeys?: ReadonlySet<string>;
@@ -166,14 +167,8 @@ function createSessionTreeBuilder(
     }
     pass.parents.set(row.key, parentKey);
     const categorized =
-      grouping === "category" && row.categorizedChildSessions
-        ? new Set(
-            row.categorizedChildSessions.filter(
-              (key) =>
-                parseAgentSessionKey(key)?.agentId !==
-                (row.agentId ?? parseAgentSessionKey(row.key)?.agentId),
-            ),
-          )
+      grouping === "category" && params.selectedAgentId && row.categorizedChildSessions
+        ? new Set(row.categorizedChildSessions)
         : undefined;
     const childSessionKeys =
       row.archived === true
@@ -184,7 +179,9 @@ function createSessionTreeBuilder(
             ) ?? []
           ).filter(
             (key) =>
-              (!categorized?.has(key) || rowsByKey.has(key)) &&
+              (!categorized?.has(key) ||
+                rowsByKey.has(key) ||
+                parseAgentSessionKey(key)?.agentId === params.selectedAgentId) &&
               !isIndependentSessionRoot(rowsByKey.get(key), grouping, params.previewRoot) &&
               (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
           );

@@ -491,6 +491,7 @@ export function projectSidebarAgentSessionRows(
     previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
     mainSessionKeys: plan.mainSessionKeys,
     grouping: host.effectiveSessionsGrouping(),
+    selectedAgentId: grouped || host.sessionData.sessionsAgentId === null ? null : selected,
     roots: plan.roots,
     rowsByKey: plan.rowsByKey,
     childKeysByParent: plan.childKeysByParent,
@@ -508,6 +509,7 @@ export function projectSidebarAgentSessionRows(
         plan,
         treeParams.pendingLineage,
         treeParams.grouping,
+        treeParams.selectedAgentId,
         treeParams.loadingChildKeys,
         treeParams.resolveAttention,
         ...tree.inputs,
@@ -895,6 +897,7 @@ export function projectSidebarSessionReference({
   const involvementParentKeys = new Set<string>();
   const projected = projectSessionTree({
     roots: [scopedRow],
+    selectedAgentId: host.sessionData.sessionsAgentId,
     grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,
