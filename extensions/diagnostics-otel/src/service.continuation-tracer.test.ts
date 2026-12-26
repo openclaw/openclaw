@@ -242,10 +242,6 @@ vi.mock("@opentelemetry/resources", () => ({
   },
 }));
 
-vi.mock("@opentelemetry/semantic-conventions", () => ({
-  ATTR_SERVICE_NAME: "service.name",
-}));
-
 import {
   emitTrustedDiagnosticEvent,
   resetDiagnosticEventsForTest,
