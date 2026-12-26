@@ -98,17 +98,23 @@ struct ChatLaunchRestoreTests {
         }
     }
 
-    @Test @MainActor func `storage that misses the deadline still opens the saved chat`() async throws {
+    @Test @MainActor func `a slow snapshot does not hold up the saved chat`() async throws {
         try await self.withSavedChat { app, _ in
-            let restore = try #require(app.beginChatLaunchRestore())
-            app.finishChatLaunchRestore(ChatLaunchRestore(), within: .milliseconds(1))
+            let (held, release) = AsyncStream.makeStream(of: Void.self)
+            let restore = try #require(app.beginChatLaunchRestore {
+                await Task { for await _ in held {} }.value
+            })
+            app.finishChatLaunchRestore(restore, within: .milliseconds(1))
             #expect(app.chatPresentation.viewModel == nil)
 
             await app.restoreChatSessionRoutingIdentityIfNeeded()
             app.chatPresentation.sync(appModel: app)
-            #expect(app.chatPresentation.viewModel != nil)
+            let chat = try #require(app.chatPresentation.viewModel)
             #expect(app.chatAgentName == "Molty")
-            withExtendedLifetime(restore) {}
+            while chat.messages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(chat.messages.map(\.rawText) == ["Reply 0", "Reply 1", "Reply 2"])
+            release.finish()
+            await restore.snapshotTask?.value
         }
     }
 

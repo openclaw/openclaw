@@ -9,6 +9,7 @@ final class ChatLaunchRestore: @unchecked Sendable {
         let portraits: [String: UIImage]
     }
 
+    @MainActor var snapshotTask: Task<Void, Never>?
     private let lock = NSLock()
     private let finished = DispatchSemaphore(value: 0)
     private var result: Result?
@@ -18,8 +19,12 @@ final class ChatLaunchRestore: @unchecked Sendable {
         self.finished.signal()
     }
 
+    @MainActor
     func wait(within limit: DispatchTimeInterval) -> Result? {
-        guard self.finished.wait(timeout: .now() + limit) == .success else { return nil }
+        guard self.finished.wait(timeout: .now() + limit) == .success else {
+            self.snapshotTask?.cancel()
+            return nil
+        }
         return self.lock.withLock { self.result }
     }
 }

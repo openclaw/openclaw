@@ -1477,41 +1477,38 @@ final class NodeAppModel {
     }
 
     @discardableResult
-    private func startClientDatabasePreparation(
-        onOpen: @escaping @Sendable (OpenClawClientDatabases?) -> Void = { _ in })
-        -> (id: UUID, task: Task<OpenClawClientDatabases?, Never>)
-    {
+    private func startClientDatabasePreparation() -> (id: UUID, task: Task<OpenClawClientDatabases?, Never>) {
         let directoryURL = Self.chatDatabaseDirectoryURL()
         let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
         let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
         let preparation = (id: UUID(), task: Task.detached(priority: .userInitiated) { [weak self] in
-            let databases = self?.makeClientDatabases(
+            self?.makeClientDatabases(
                 directoryURL: directoryURL,
                 legacyDirectories: legacyDirectories,
                 registeredGatewayIDs: registeredGatewayIDs)
-            onOpen(databases)
-            return databases
         })
         self.clientDatabasePreparation = preparation
         return preparation
     }
 
-    func beginChatLaunchRestore() -> ChatLaunchRestore? {
+    func beginChatLaunchRestore(beforeSnapshot: @escaping @Sendable () async -> Void = {}) -> ChatLaunchRestore? {
         guard !self.isLocalGatewayFixtureEnabled, self.clientDatabases == nil,
               self.clientDatabasePreparation == nil,
               let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
         let restore = ChatLaunchRestore()
         let selectedAgentID = self.selectedAgentId
-        self.startClientDatabasePreparation { databases in
-            restore.finish(databases.map { databases in
-                let snapshot = databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
-                    Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID)
-                }
-                let portraits = (snapshot?.agents ?? []).reduce(into: [String: UIImage]()) { images, agent in
-                    images[agent.agentID] = agent.avatar.flatMap(AgentIdentityPresentation.image(data:))
-                }
-                return .init(databases: databases, snapshot: snapshot, portraits: portraits)
-            })
+        let preparation = self.startClientDatabasePreparation()
+        restore.snapshotTask = Task.detached(priority: .userInitiated) {
+            guard let databases = await preparation.task.value else { return restore.finish(nil) }
+            await beforeSnapshot()
+            let snapshot = databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
+                Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID)
+            }
+            let agentID = snapshot?.target.agentID ?? snapshot?.routing.defaultAgentID.lowercased()
+            let agent = snapshot?.agents.first { $0.agentID.lowercased() == agentID }
+            var portraits: [String: UIImage] = [:]
+            if let agent { portraits[agent.agentID] = agent.avatar.flatMap(AgentIdentityPresentation.image(data:)) }
+            restore.finish(.init(databases: databases, snapshot: snapshot, portraits: portraits))
         }
         return restore
     }

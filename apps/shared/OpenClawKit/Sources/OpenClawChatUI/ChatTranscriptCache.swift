@@ -212,6 +212,8 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                         rowID: rowID, partition: partition, json: payload, decoder: decoder)
                 }
             }
+        } catch is CancellationError {
+            return []
         } catch {
             cacheLogger.error("launch transcript read failed: \(error.localizedDescription, privacy: .public)")
             return []
