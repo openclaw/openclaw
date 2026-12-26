@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   captureSessionControllerStopCandidates,
   stopSession,
@@ -148,13 +149,18 @@ export function forceKillSession(params: {
     }
   }
 
-  const rootOperation = candidates
-    .filter((candidate) => candidate.aliases.has(sessionKey))
-    .flatMap((candidate) => [
-      ...candidate.capture.operations,
-      ...candidate.capture.activeInputs.flatMap((input) => input.claim?.operation ?? []),
-    ])
-    .find((operation) => operation.key === sessionKey);
+  const rootOperations: ReplyOperation[] = [];
+  for (const candidate of candidates) {
+    if (candidate.aliases.has(sessionKey)) {
+      rootOperations.push(...candidate.capture.operations);
+      for (const input of candidate.capture.activeInputs) {
+        if (input.claim?.operation) {
+          rootOperations.push(input.claim.operation);
+        }
+      }
+    }
+  }
+  const rootOperation = rootOperations.find((operation) => operation.key === sessionKey);
   const sessionId = rootOperation?.sessionId;
   void reap({ cfg: params.cfg, sessionKey, agentId, sessionId, mark, held });
 
