@@ -461,7 +461,18 @@ export async function startOrResumeThread(
           refreshedPluginThreadConfig = prebuiltPluginThreadConfig;
         }
         throwIfAborted();
-        return refreshedPluginThreadConfig;
+        // A failed lookup is not a revocation. Keep only this turn's verified apps,
+        // never the predecessor's grants. Replacement deadlines still fail closed.
+        const needsPluginInventory = Object.values(
+          previous?.pluginAppPolicyContext?.apps ?? {},
+        ).some((app) => app.source !== "account");
+        const unavailable = refreshedPluginThreadConfig.diagnostics.some(
+          ({ code }) =>
+            code === "account_app_inventory_unavailable" ||
+            (needsPluginInventory &&
+              (code === "app_inventory_missing" || code === "app_inventory_stale")),
+        );
+        return unavailable ? prebuiltPluginThreadConfig : refreshedPluginThreadConfig;
       }
       return prebuiltPluginThreadConfig;
     };
@@ -498,17 +509,9 @@ export async function startOrResumeThread(
         return prebuiltPluginThreadConfig;
       }
       const recovered = await recoverLostApps(current);
-      const needsPluginInventory = Object.values(current.pluginAppPolicyContext?.apps ?? {}).some(
-        (app) => app.source !== "account",
-      );
-      const unavailable = recovered?.diagnostics.some(
-        ({ code }) =>
-          code === "plugin_config_timeout" ||
-          code === "account_app_inventory_unavailable" ||
-          (needsPluginInventory &&
-            (code === "app_inventory_missing" || code === "app_inventory_stale")),
-      );
-      return unavailable ? prebuiltPluginThreadConfig : recovered;
+      return recovered?.diagnostics.some(({ code }) => code === "plugin_config_timeout")
+        ? prebuiltPluginThreadConfig
+        : recovered;
     };
     const webSearchBindingChanged =
       binding?.threadId &&

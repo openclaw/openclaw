@@ -913,6 +913,29 @@ describe("Codex app inventory across physical process restart", () => {
     },
   );
 
+  it("keeps only verified Mail when account inventory fails during warm replacement", async () => {
+    const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
+      [mailId]: { enabled: true },
+    });
+    expect(Object.keys(f.first.pluginAppPolicyContext?.apps ?? {}).toSorted()).toEqual(
+      [appId, mailId].toSorted(),
+    );
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    const refresh = vi.fn(async () => {
+      throw new Error("account inventory unavailable");
+    });
+    f.process.faults.beforeAccountRefresh = refresh;
+    const second = await f.process.run();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(second.threadId).not.toBe(f.first.threadId);
+    expect(Object.keys(second.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+    expect(f.readBinding()?.threadId).toBe(second.threadId);
+    expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+    const apps = f.process.loadedThreads.get(second.threadId)?.apps;
+    expect(apps).toMatchObject({ [mailId]: { enabled: true } });
+    expect(apps).not.toMatchObject({ [appId]: { enabled: true } });
+  });
+
   it("keeps Mail on the verified cold resume if account recovery for Calendar fails", async () => {
     const f = await continuation(false, "cold", codexPluginConfig({ allow_all_plugins: true }), {
       [mailId]: { enabled: true },
