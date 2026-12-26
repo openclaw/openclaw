@@ -145,6 +145,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -253,6 +254,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -417,6 +419,7 @@ internal fun ChatScreen(
   }
   val talkStatusText by viewModel.talkModeStatusText.collectAsState()
   val talkMicrophoneMuted by viewModel.talkMicrophoneMuted.collectAsState()
+  val enterSends by viewModel.chatEnterSends.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
   val selectedActiveRun by viewModel.chatSelectedActiveRunPresentation.collectAsState()
   val healthOk by viewModel.chatHealthOk.collectAsState()
@@ -1220,6 +1223,7 @@ internal fun ChatScreen(
       owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
       agentName = viewModel.chatComposerAgentName(composerOwner),
+      enterSends = enterSends,
       ownerReady = composerOwnerReady,
       compactHeight = compactHeight,
       detailsExpanded = detailsExpanded,
@@ -3483,6 +3487,7 @@ private fun ChatComposer(
   owner: ChatComposerOwner,
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
+  enterSends: Boolean,
   ownerReady: Boolean,
   compactHeight: Boolean,
   detailsExpanded: Boolean,
@@ -3670,7 +3675,14 @@ private fun ChatComposer(
               BasicTextField(
                 value = textFieldValue,
                 enabled = inputEnabled,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                // Off by default: on-screen Enter stays a newline. When on, the field exposes a Send
+                // action so on-screen keyboards and voice-input IMEs can send the message.
+                keyboardOptions =
+                  KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = if (enterSends) ImeAction.Send else ImeAction.Default,
+                  ),
+                keyboardActions = KeyboardActions(onSend = { if (inputEnabled && sendEnabled) onSend() }),
                 // A pending IME callback must not edit the draft behind Details.
                 onValueChange = { if (inputEnabled) updateTextFieldValue(it) },
                 textStyle = draftStyle.copy(color = ClawTheme.colors.text),

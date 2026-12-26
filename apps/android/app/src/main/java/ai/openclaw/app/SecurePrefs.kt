@@ -191,6 +191,9 @@ class SecurePrefs(
   private val _preventSleep = MutableStateFlow(plainPrefs.getBoolean("screen.preventSleep", true))
   val preventSleep: StateFlow<Boolean> = _preventSleep
 
+  private val _chatEnterSends = MutableStateFlow(plainPrefs.getBoolean("chat.enterSends", false))
+  val chatEnterSends: StateFlow<Boolean> = _chatEnterSends
+
   private val _manualHost =
     MutableStateFlow(plainPrefs.getString("gateway.manual.host", "") ?: "")
   val manualHost: StateFlow<String> = _manualHost
@@ -336,6 +339,8 @@ class SecurePrefs(
   fun setLocationPreciseEnabled(value: Boolean) = _locationPreciseEnabled.persistBoolean("location.preciseEnabled", value)
 
   fun setPreventSleep(value: Boolean) = _preventSleep.persistBoolean("screen.preventSleep", value)
+
+  fun setChatEnterSends(value: Boolean) = _chatEnterSends.persistBoolean("chat.enterSends", value)
 
   fun setManualEnabled(value: Boolean) = plainPrefs.edit { putBoolean("gateway.manual.enabled", value) }
 
