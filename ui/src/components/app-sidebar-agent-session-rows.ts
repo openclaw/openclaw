@@ -695,12 +695,10 @@ function buildSidebarAgentRowsPlan({
       scopedRootRows.push(row);
     }
   }
-  const resorted = promotedRows.length > 0 || categorizedChildRows.length > 0;
+  const resorted = lineagePushed || promotedRows.length > 0 || categorizedChildRows.length > 0;
   const roots = (resorted ? scopedRootRows.toSorted(compareSessions) : scopedRootRows).filter(
     (row) => !grouped || visibleRowsByKey.has(row.key),
   );
-  // Navigation prepends an unlisted active row as a copy, and the lineage root is appended;
-  // neither slot is placed by the comparator.
   const head = navigationState.visibleSessionRows[0];
   const sortedFrom =
     !resorted &&
@@ -710,8 +708,6 @@ function buildSidebarAgentRowsPlan({
     roots[0]?.key === head.key
       ? 1
       : 0;
-  const sortedTo =
-    !resorted && lineagePushed && roots.at(-1) === lineageRoot ? roots.length - 1 : roots.length;
   return {
     roots,
     rowsByKey: visibleRowsByKey,
@@ -726,7 +722,7 @@ function buildSidebarAgentRowsPlan({
         ? selectedFallback
         : undefined,
     sortedFrom,
-    sortedTo: Math.max(sortedFrom, sortedTo),
+    sortedTo: roots.length,
   };
 }
 
