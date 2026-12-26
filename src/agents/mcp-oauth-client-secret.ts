@@ -11,6 +11,11 @@ import {
   type ResolvedHttpMcpTransportConfig,
 } from "./mcp-transport-config.js";
 
+export type McpOAuthClientSecretResolver = <Server extends Record<string, unknown>>(
+  name: string,
+  server: Server,
+) => Promise<Server>;
+
 export async function resolveMcpOAuthClientSecret<Server extends Record<string, unknown>>(
   config: OpenClawConfig,
   name: string,

@@ -369,6 +369,7 @@ function createServerMcpRuntime(
           agentDir: params.agentDir,
           prepareDataDir: loaded.prepareDataDirsByServer?.[serverName]?.dataDir,
           requesterScope: params.requesterScope,
+          resolveOAuthClientSecret: params.resolveOAuthClientSecret,
           modernClientCapabilities: nativeContext
             ? undefined
             : buildMcpClientCapabilities(mcpAppsEnabled, "modern"),

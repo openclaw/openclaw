@@ -143,11 +143,6 @@ export async function resolveMcpOAuthAccessToken(
       admitted = true;
       const store = await readMcpOAuthStore(storeKey, context);
       await lease.assertOwned();
-      const requireExchangeConfig = async () => {
-        if (params.resolveExchangeConfig) {
-          await racePromiseWithAbortSignal(params.resolveExchangeConfig, lease.signal);
-        }
-      };
       // Unstamped tokens are treated as missing: they require a new sign-in.
       const tokens =
         hasMcpOAuthIssuer(store.tokens) && isMcpOAuthTokenBoundToClient(store, client)
@@ -177,15 +172,12 @@ export async function resolveMcpOAuthAccessToken(
         params.interactiveAuthorizationRequired === true &&
         challengeAppliesToCurrentState
       ) {
-        await requireExchangeConfig();
         throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.pendingAuthorizationChallenge?.requiresAuthorization === true) {
-        await requireExchangeConfig();
         throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.refreshClaim) {
-        await requireExchangeConfig();
         throw mcpOAuthAuthorizationRequiredError(
           params.identity,
           context.admission,
@@ -196,7 +188,6 @@ export async function resolveMcpOAuthAccessToken(
         if (params.allowMissingToken === true) {
           return undefined;
         }
-        await requireExchangeConfig();
         throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission);
       }
 
