@@ -11,6 +11,7 @@ import {
 import { memorySchemaSource } from "./memory-schema-catalog.js";
 import { ensureMemoryRecallMetadataSchema } from "./memory-schema-recall.js";
 import {
+  assertSafeMemorySqlIdentifier,
   dropMemoryChunkFtsTriggers,
   ensureMemoryChunkFtsTriggers,
   MEMORY_INDEX_FTS_TABLE,
@@ -328,16 +329,14 @@ function replaceStorageTable(db: DatabaseSync, table: string, objects: string[])
 }
 
 export function markInvalidImportedMemoryEmbeddings(db: DatabaseSync, schema: string): void {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(schema)) {
-    throw new Error("Invalid legacy memory schema identifier");
-  }
+  const safeSchema = assertSafeMemorySqlIdentifier(schema, "legacy schema");
   runSqliteImmediateTransactionSync(db, () =>
     markInvalidMemoryEmbeddings(
       db,
       `
     SELECT chunk.rowid AS storage_rowid,
            openclaw_memory_embedding_json_valid(legacy.embedding) AS valid
-    FROM ${schema}.chunks AS legacy
+    FROM ${safeSchema}.chunks AS legacy
     JOIN main.memory_index_chunks AS chunk ON chunk.id = legacy.id
     WHERE length(chunk.embedding) = 0
   `,
@@ -362,10 +361,10 @@ export function migrateMemoryIndexStorage(
     onWarning?: (warning: string) => void;
   } = {},
 ): void {
-  const cacheTable = options.embeddingCacheTable ?? MEMORY_EMBEDDING_CACHE_TABLE;
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(cacheTable)) {
-    throw new Error("Invalid memory embedding cache table identifier");
-  }
+  const cacheTable = assertSafeMemorySqlIdentifier(
+    options.embeddingCacheTable ?? MEMORY_EMBEDDING_CACHE_TABLE,
+    "embedding cache table",
+  );
   const shapes = storageShapes(db, cacheTable);
   const migrateChunks = shapes.chunks === "legacy";
   const migrateCache = shapes.cache === "legacy";

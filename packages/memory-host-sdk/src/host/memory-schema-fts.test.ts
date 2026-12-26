@@ -56,6 +56,58 @@ it("keeps body FTS identity aligned through row reassignment, deletion, and roll
   expect(search.all("replacement")).toEqual([]);
 });
 
+it.each([
+  "ok USING fts5(text); DROP TABLE memory_index_chunks; CREATE VIRTUAL TABLE z",
+  "aux.chunks_fts",
+  '"evil"',
+])("rejects unsafe FTS table name %s before interpolating SQL", (ftsTable) => {
+  const { db, ensure, insert } = fixture();
+  insert("c1");
+  expect(() => ensure(true, ftsTable)).toThrow(/not a safe SQL identifier/);
+  expect(db.prepare("SELECT id FROM memory_index_chunks").all()).toEqual([{ id: "c1" }]);
+});
+
+it("rejects a non-string FTS table name before interpolating SQL", () => {
+  const { db, ensure, insert } = fixture();
+  insert("c1");
+  const ftsTable = {
+    toString() {
+      return "chunks_fts";
+    },
+  };
+  expect(() => ensure(true, ftsTable as unknown as string)).toThrow(/not a safe SQL identifier/);
+  expect(db.prepare("SELECT id FROM memory_index_chunks").all()).toEqual([{ id: "c1" }]);
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'chunks_fts'").all()).toEqual([]);
+});
+
+it.each([
+  "cache; DROP TABLE memory_index_chunks; --",
+  "cache_x (k TEXT) STRICT; DELETE FROM memory_index_chunks; CREATE TABLE IF NOT EXISTS cache_y",
+])(
+  "rejects unsafe embedding cache table name %s before interpolating SQL",
+  (embeddingCacheTable) => {
+    const db = new DatabaseSync(":memory:");
+    onTestFinished(() => db.close());
+    ensureMemoryIndexSchema({ db, cacheEnabled: false, ftsEnabled: false });
+    db.exec(`
+      INSERT INTO memory_index_chunks
+        (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
+      VALUES ('c1', 'c1.md', 'memory', 1, 1, 'hash', 'model', 'c1 body', X'', 1);
+    `);
+    expect(() =>
+      ensureMemoryIndexSchema({
+        db,
+        cacheEnabled: true,
+        ftsEnabled: false,
+        embeddingCacheTable,
+      }),
+    ).toThrow(/not a safe SQL identifier/);
+    expect(db.prepare("SELECT id FROM memory_index_chunks").all()).toEqual([{ id: "c1" }]);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'cache_x'").all()).toEqual([]);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'cache_y'").all()).toEqual([]);
+  },
+);
+
 it.each([undefined, "chunks_fts"])(
   "drops path FTS and source triggers with body FTS %s disabled",
   (ftsTable) => {
