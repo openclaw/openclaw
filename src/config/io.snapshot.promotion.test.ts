@@ -559,6 +559,99 @@ describe("last-known-good promotion after accepted writes", () => {
     await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
   });
 
+  it.each([
+    { change: "compact", accepted: true },
+    { change: "reformatted", accepted: true },
+    { change: "lost entry", accepted: false },
+    { change: "unmatched copy", accepted: false },
+  ])(
+    "rechecks an inherited warning after an older writer's edit ($change)",
+    async ({ change, accepted }) => {
+      const { configPath, env, io, root } = acceptedWriteFixture();
+      const config = verboseConfig();
+      const verbose = JSON.stringify(config, null, 10);
+      fs.writeFileSync(configPath, verbose);
+      await promoteCurrent(io);
+      const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
+      const health = () => readConfigHealthStateFromStore(deps).entries?.[configPath];
+      expect(health()?.lastKnownGood?.hash).toBe(hashConfigRaw(verbose));
+      if (change === "lost entry") {
+        config.channels.telegram.allowFrom.pop();
+      }
+      const edited = JSON.stringify(
+        { ...config, gateway: { ...config.gateway, port: 19187 } },
+        null,
+        change === "compact" ? 2 : 10,
+      );
+      expect(Buffer.byteLength(edited) < Buffer.byteLength(verbose) / 2).toBe(change === "compact");
+      fs.writeFileSync(configPath, edited);
+      const copy = change === "unmatched copy" ? `${verbose}\n` : verbose;
+      if (copy !== verbose) {
+        fs.writeFileSync(`${configPath}.last-good`, copy);
+      }
+      const signature = `${hashConfigRaw(edited)}:inherited-config-anomaly`;
+      healthOwner.patchConfigHealthEntryToStore(deps, configPath, {
+        lastObservedSuspiciousSignature: signature,
+      });
+      expect(health()?.lastObservedSuspiciousSignature).toBe(signature);
+      const source = await io.readConfigFileSnapshot();
+      expect(source.valid).toBe(true);
+      expect(source.config.gateway?.port).toBe(19187);
+      const capture = await captureConfigHealthBaselineForWrite(deps, configPath, source);
+      expect(capture?.preserveBaseline).toBe(!accepted);
+      observeConfigSnapshotSync(deps, source);
+      expect(health()?.lastObservedSuspiciousSignature).toBe(accepted ? null : signature);
+      expect(health()?.lastKnownGood?.hash).toBe(hashConfigRaw(accepted ? edited : verbose));
+      await expectPromotion(io, source, accepted);
+      await expectRaw(`${configPath}.last-good`, accepted ? edited : copy);
+    },
+  );
+
+  it.each([
+    { change: "retained", before: "full.json5", after: "full.json5", accepted: true },
+    { change: "redirected", before: "full.json5", after: "empty.json5", accepted: false },
+    {
+      change: "reordered",
+      before: ["full.json5", "override.json5"],
+      after: ["override.json5", "full.json5"],
+      accepted: false,
+    },
+  ])(
+    "checks include references on compaction ($change)",
+    async ({ change, before, after, accepted }) => {
+      const { configPath, io } = acceptedWriteFixture();
+      const file = (name: string) => path.join(path.dirname(configPath), name);
+      seedConfig(file("full.json5"), {
+        list: [{ id: "first" }],
+        defaults: { workspace: "./primary" },
+      });
+      seedConfig(file("empty.json5"), {});
+      seedConfig(file("override.json5"), { defaults: { workspace: "./override" } });
+      const config = (include: string | string[]) => ({
+        ...verboseConfig(),
+        agents: { $include: include },
+      });
+      const verbose = JSON.stringify(config(before), null, 10);
+      fs.writeFileSync(configPath, verbose);
+      const healthy = await promoteCurrent(io);
+      expect(healthy.config.agents?.list?.[0]?.id).toBe("first");
+      const compact = JSON.stringify(config(after));
+      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+      fs.writeFileSync(configPath, compact);
+      const source = await io.readConfigFileSnapshot();
+      expect(source.valid).toBe(true);
+      if (change === "reordered") {
+        expect(source.config.agents?.defaults?.workspace).not.toBe(
+          healthy.config.agents?.defaults?.workspace,
+        );
+      } else {
+        expect(source.config.agents?.list?.[0]?.id).toBe(accepted ? "first" : undefined);
+      }
+      await expectPromotion(io, source, accepted);
+      await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
+    },
+  );
+
   it("keeps the raw size guard when a compact source fails validation", async () => {
     const { configPath, env, io, root } = acceptedWriteFixture();
     const config = verboseConfig();

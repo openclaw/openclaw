@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { INCLUDE_KEY } from "./includes.js";
 import { runConfigIoAsync, runConfigIoSync, type ConfigIoOperation } from "./io.effects.js";
 import { readConfigBaselineContent } from "./io.observe-state.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
@@ -46,8 +48,6 @@ export function resolveConfigShapeAnomalies(
   return reasons;
 }
 
-// Lists have no universal identity key. Require each original item to survive,
-// including duplicates, but allow insertion, reordering and different key order.
 function retainsListItems(before: readonly unknown[], after: readonly unknown[]): boolean {
   const counts = new Map<string, number>();
   for (const item of after) {
@@ -65,8 +65,6 @@ function retainsListItems(before: readonly unknown[], after: readonly unknown[])
   return true;
 }
 
-// A compact rewrite can drop settings even if other values grew. Compare authored
-// paths, before defaults or includes can hide a loss. Reseeds may omit writer metadata.
 function retainsSettings(before: unknown, after: unknown, root = true): boolean {
   if (Array.isArray(before)) {
     return Array.isArray(after) && before.length <= after.length && retainsListItems(before, after);
@@ -74,13 +72,14 @@ function retainsSettings(before: unknown, after: unknown, root = true): boolean 
   if (!isRecord(before)) {
     return true;
   }
-  return (
-    isRecord(after) &&
-    Object.keys(before).every(
-      (key) =>
-        (root && (key === "meta" || key === "$schema")) ||
-        (Object.hasOwn(after, key) && retainsSettings(before[key], after[key], false)),
-    )
+  if (!isRecord(after) || !isDeepStrictEqual(before[INCLUDE_KEY], after[INCLUDE_KEY])) {
+    return false;
+  }
+  return Object.keys(before).every(
+    (key) =>
+      key === INCLUDE_KEY ||
+      (root && (key === "meta" || key === "$schema")) ||
+      (Object.hasOwn(after, key) && retainsSettings(before[key], after[key], false)),
   );
 }
 
@@ -99,11 +98,14 @@ export function createConfigObservationCheck(
 ) {
   function* inspect(): ConfigIoOperation<string[]> {
     const baseline = params.lastKnownGood;
+    const inherited =
+      params.lastObservedSuspiciousSignature === createInheritedConfigAnomalySignature(params.hash);
     if (!baseline) {
-      return [];
+      return inherited ? [inheritedAnomalyReason] : [];
     }
     const reasons = resolveConfigShapeAnomalies(baseline, params);
-    if (baseline.bytes >= 512 && params.bytes < Math.floor(baseline.bytes * 0.5)) {
+    const shrank = baseline.bytes >= 512 && params.bytes < Math.floor(baseline.bytes * 0.5);
+    if (shrank || inherited) {
       const before =
         params.valid && baseline.hash
           ? yield* readConfigBaselineContent(deps, configPath, baseline.hash)
@@ -114,14 +116,12 @@ export function createConfigObservationCheck(
         Buffer.byteLength(JSON.stringify(params.parsed), "utf8") <
           Math.floor(Buffer.byteLength(JSON.stringify(before), "utf8") * 0.5)
       ) {
-        reasons.unshift(`size-drop-vs-last-good:${baseline.bytes}->${params.bytes}`);
+        reasons.unshift(
+          shrank
+            ? `size-drop-vs-last-good:${baseline.bytes}->${params.bytes}`
+            : inheritedAnomalyReason,
+        );
       }
-    }
-    if (
-      reasons.length === 0 &&
-      params.lastObservedSuspiciousSignature === createInheritedConfigAnomalySignature(params.hash)
-    ) {
-      reasons.push(inheritedAnomalyReason);
     }
     return reasons;
   }
