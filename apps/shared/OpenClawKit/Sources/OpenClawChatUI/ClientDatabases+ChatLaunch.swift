@@ -34,10 +34,12 @@ extension OpenClawClientDatabases {
                 sessionKey: target.sessionKey,
                 agentID: target.agentID))
         guard !Task.isCancelled else { return nil }
+        let agents = await store.loadCancellableAgentIdentities()
+        guard !Task.isCancelled else { return nil }
         return OpenClawChatLaunchSnapshot(
             gatewayID: gatewayID,
             routing: routing,
-            agents: store.loadAgentIdentities(),
+            agents: agents,
             target: target,
             transcript: transcript)
     }
