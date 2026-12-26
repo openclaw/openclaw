@@ -599,7 +599,11 @@ export async function startCodexAttemptThread(params: {
                   params.spawnedBy,
                   startupAbandonController.signal,
                 );
-                if (startupClientForAbandonedRequestCleanup === startupClient) {
+                // Cancellation must join the replacement's physical close below before settling.
+                if (
+                  !(startupAttemptError instanceof CodexThreadClientReplacementError) &&
+                  startupClientForAbandonedRequestCleanup === startupClient
+                ) {
                   startupClientForAbandonedRequestCleanup = undefined;
                 }
                 if (retire) {
