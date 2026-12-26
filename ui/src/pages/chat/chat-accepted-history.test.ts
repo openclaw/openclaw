@@ -273,6 +273,93 @@ it.each([
   },
 );
 
+it("settles changed skill rows before model discovery finishes", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+    setTimeout(() => callback(performance.now()), 0),
+  );
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  const hello = gatewayHelloForMethods([
+    "chat.startup",
+    "chat.metadata",
+    "chat.history",
+    "models.list",
+  ]);
+  hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+  const models = createDeferred<unknown>();
+  const first = createDeferred<unknown>();
+  const history = createDeferred<unknown>();
+  const text = "Review $agent_transcript now";
+  const metadata = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValue({
+      commands: [
+        {
+          name: "agent_transcript",
+          description: "Review",
+          scope: "text",
+          source: "skill",
+          skillDisplayName: "Agent Transcript",
+          skillReferenceable: true,
+          acceptsArgs: false,
+        },
+      ],
+    });
+  const request = makeRequestMock({
+    "chat.startup": {
+      messages: [nativeHistoryMessage(1, "$agent_transcript"), nativeHistoryMessage(2)],
+      metadata: { swarmEnabled: false, requiredWorkerInferenceProfileId: "worker" },
+    },
+    "chat.history": () => history.promise,
+    "chat.metadata": metadata,
+    "models.list": () => models.promise,
+  });
+  const client = createTestGatewayClient(request);
+  const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+  const { state } = createTestChatPane({ client });
+  state.hello = hello;
+  try {
+    await refreshPageChat(state, { startup: true, awaitHistory: true, deferBranches: true });
+    await waitForFast(() => expect(metadata).toHaveBeenCalledOnce());
+    expect(requestCalls(request, "models.list")).toHaveLength(1);
+    emitGatewayEvent(state, "session.message", {
+      sessionKey: state.sessionKey,
+      messageId: "remote-3",
+      messageSeq: 3,
+      message: nativeHistoryMessage(3, text),
+    });
+    const accepted = state.chatMessages.at(-1);
+    expect(extractText(accepted)).toBe(text);
+    await vi.dynamicImportSettled();
+    expect(metadata).toHaveBeenCalledOnce();
+    first.reject(new Error("Metadata unavailable"));
+    await waitForFast(() => expect(metadata).toHaveBeenCalledTimes(2));
+    await waitForFast(() => expect(readChatSessionCommands(state)).toBeDefined());
+    expect(state.chatModelsLoading).toBe(true);
+    expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("worker");
+    for (const query of [text, "Review Agent Transcript now"]) {
+      expect(
+        compileTranscriptSearch(query).matches?.(
+          accepted,
+          undefined,
+          readChatSessionCommands(state),
+        ),
+      ).toBe(true);
+    }
+    models.resolve({ models: [] });
+    await waitForFast(() => expect(state.chatModelsLoading).toBe(false));
+    expect(metadata).toHaveBeenCalledTimes(2);
+    expect(requestCalls(request, "models.list")).toHaveLength(1);
+    expect(requestCalls(request, "commands.list")).toHaveLength(0);
+  } finally {
+    models.resolve({ models: [] });
+    first.resolve({ commands: [] });
+    history.resolve({ messages: state.chatMessages });
+    currentHello.mockRestore();
+    retireChatMetadataRequests(state);
+  }
+});
+
 it.each(["sessions_create", "sessions_spawn", "hidden"] as const)(
   "loads scoped labels for visible parent-agent prompts only (%s)",
   async (mode) => {

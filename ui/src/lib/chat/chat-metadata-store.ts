@@ -435,11 +435,14 @@ export function loadChatMetadataRefresh(
       ? previous.catalog
       : undefined;
   const catalog = createDeferredCore<ModelCatalogResult | undefined>();
+  const commands = createDeferredCore();
+  const settleCommands = () => commands.resolve();
   const completed = createDeferredCore();
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   const record: ChatMetadataRefreshRecord = {
     controller: entry.catalogController,
     catalog: catalog.promise,
+    commandsSettled: commands.promise,
     completed: completed.promise,
     revision: requestedRevision,
     catalogRevision: requestedCatalogRevision,
@@ -477,6 +480,7 @@ export function loadChatMetadataRefresh(
       if (!active) {
         record.phase = "inactive";
         catalog.resolve(undefined);
+        commands.resolve();
         completed.resolve();
         entry.release();
         return;
@@ -493,6 +497,7 @@ export function loadChatMetadataRefresh(
           : loadChatMetadata(client, scope)
         : Promise.resolve();
       void catalogRead.then(catalog.resolve, catalog.reject);
+      void metadataRead.then(settleCommands, settleCommands);
       void Promise.allSettled([metadataRead, catalog.promise]).then(() => {
         completed.resolve();
         entry.release();

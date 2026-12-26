@@ -750,10 +750,11 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
         scanned = undefined;
         return;
       }
-      await loadChatMetadataRefresh(binding.client, binding.scope, {
+      const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
         kind: "metadata",
         revalidateMetadata: isCurrent,
-      }).completed;
+      });
+      await (deferred ? refresh.commandsSettled : refresh.completed);
     };
     const settle = () => {
       pending = false;
