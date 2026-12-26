@@ -157,10 +157,8 @@ function needsProportionalCheck(
     const charge = watch.snapshot.pids.get(pid);
     if (
       charge?.exact &&
-      ((pressure &&
-        (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)) ||
-        ((swapPressure || owner.total.swapBytes >= budget.swapBytes / 2) &&
-          charge.swapBytes < estimate.swapBytes))
+      ((pressure && charge.memoryBytes > estimate.memoryBytes) ||
+        charge.swapBytes !== estimate.swapBytes)
     ) {
       return true;
     }

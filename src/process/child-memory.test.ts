@@ -410,23 +410,39 @@ it.each([1, 2])(
   },
 );
 
-it("traverses each tree once per pressure tick while swapped pages remain shared", async () => {
-  const reads = procfs.readFile.mockImplementation(async (file) =>
-    file.endsWith("/status")
-      ? "VmRSS: 4 kB\nVmSwap: 48 kB\n"
-      : "rollup\nRss: 4 kB\nPss: 4 kB\nSwapPss: 24 kB\n",
-  );
-  const first = watch(100);
-  const second = watch(200);
-  await vi.advanceTimersByTimeAsync(1000);
-  reads.mockClear();
-  procfs.readdir.mockClear();
-  await vi.advanceTimersByTimeAsync(12_000);
-  expect(procfs.readdir).toHaveBeenCalledTimes(24);
-  expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(24);
-  expect(first.onLimit).not.toHaveBeenCalled();
-  expect(second.onLimit).not.toHaveBeenCalled();
-});
+it.each([
+  { pids: 2, ram: 4, swap: 48, proportion: 24 },
+  { pids: 4, ram: 20, swap: 24, proportion: 6 },
+])(
+  "traverses each process once per pressure tick with $pids PIDs sharing swap",
+  async ({ pids, ram, swap, proportion }) => {
+    procfs.readdir.mockImplementation(async (dir) =>
+      pids === 4 && dir === "/proc/100/task" ? ["100"] : [],
+    );
+    const reads = procfs.readFile.mockImplementation(async (file) => {
+      if (file.endsWith("/children")) {
+        return "101 102 103";
+      }
+      return file.endsWith("/status")
+        ? `VmRSS: ${ram} kB\nVmSwap: ${swap} kB\n`
+        : `rollup\nRss: ${ram} kB\nPss: ${ram} kB\nSwapPss: ${proportion} kB\n`;
+    });
+    const first = watch(100);
+    const second = pids === 2 ? watch(200) : undefined;
+    await vi.advanceTimersByTimeAsync(1000);
+    reads.mockClear();
+    procfs.readdir.mockClear();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(procfs.readdir).toHaveBeenCalledTimes(12 * pids);
+    expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(
+      12 * pids,
+    );
+    expect(first.onLimit).not.toHaveBeenCalled();
+    if (second) {
+      expect(second.onLimit).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("lets a quiet tree use headroom not needed by durable watches", async () => {
   let rss = 30;
