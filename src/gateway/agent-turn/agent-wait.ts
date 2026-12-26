@@ -39,12 +39,12 @@ export function prepareExactAgentTurnWait(context: AgentWaitContext, params: Age
 }
 
 function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
+  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
   const yielded = prepareAgentWaitForTurn(
     context,
-    { runId: params.runId, timeoutMs: 0 },
+    { runId: params.runId, timeoutMs },
     { exactTurnSource: true },
   );
-  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
   const wait = async (readRestoredCompletion?: ReadRestoredCompletion) => {
     const startedAt = Date.now();
     const known = readAgentRunResume(params.runId);

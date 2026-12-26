@@ -360,6 +360,7 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    options?.resumesRunId,
     owed.originFacts?.mcpTask,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);

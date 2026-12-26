@@ -248,6 +248,26 @@ it("prints the reply of the run the Gateway names as resuming a command yield", 
   expect(process.exitCode).toBe(0);
 });
 
+it("keeps waiting on the named run when it outlasts one wait, then stops if it yields elsewhere", async () => {
+  const request = mockCommandYield([
+    { runId: "turn-1", status: "timeout" },
+    { runId: "wake-1", status: "timeout" },
+    { runId: "wake-1", status: "ok", yielded: true },
+  ]);
+
+  await runTo();
+
+  expect(request.mock.calls.map(([, params]) => params)).toEqual([
+    { runId: "turn-1", resumed: true, timeoutMs: 0 },
+    { runId: "turn-1", resumed: true, timeoutMs: 600_000 },
+    { runId: "wake-1", resumed: true, timeoutMs: 600_000 },
+  ]);
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "No reply came back to this command. If the agent answered, the reply is in session agent:main:main.",
+  );
+  expect(process.exitCode).toBe(0);
+});
+
 it("--json adds the resuming run's reply to the yielded turn's response", async () => {
   mockCommandYield([{ runId: "turn-1", status: "timeout" }, resumedRun("wake-1", "RESULT=42")]);
 
@@ -288,7 +308,7 @@ it("says where the reply is when the command ends without the Gateway naming a r
 
   expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."]]);
   expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-    "The agent's reply could not be read. It is in session agent:main:main.",
+    "No reply came back to this command. If the agent answered, the reply is in session agent:main:main.",
   );
   expect(process.exitCode).toBe(0);
 });

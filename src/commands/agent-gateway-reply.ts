@@ -131,6 +131,9 @@ function resumedRunPayloads(run: Record<string, unknown>): AgentReplyPayloads | 
   return reply ? [] : undefined;
 }
 
+const noResumedReply = (where: string) =>
+  `No reply came back to this command. If the agent answered, the reply is in ${where}.`;
+
 function messageText(message: unknown): string | undefined {
   return (
     extractTextFromChatContent(asOptionalRecord(message)?.content, {
@@ -276,6 +279,10 @@ export function createYieldFollower(params: {
             }
             const runId = String(run.runId);
             if (run.status === "timeout" && run.endedAt === undefined) {
+              if (!asked.has(runId)) {
+                resumeRunId = runId;
+                resumedOnce = true;
+              }
               run = await readResumed(RESUME_WAIT_SLICE_MS);
             } else if (run.status === "ok" && run.yielded === true && !asked.has(runId)) {
               resumeRunId = runId;
@@ -284,7 +291,7 @@ export function createYieldFollower(params: {
             } else if (run.status === "error" && run.stopReason === "rpc") {
               done.resolve({ kind: "stopped" });
               return;
-            } else if (asked.has(runId) && !resumedOnce) {
+            } else if (asked.has(runId) && (!resumedOnce || run.yielded === true)) {
               resolve({ kind: "reply" });
               return;
             } else {
@@ -390,7 +397,7 @@ export function createYieldFollower(params: {
           const text = settledRunId ? chatFinals.get(settledRunId) : undefined;
           if (!text) {
             if (awaitingResume && !outcome?.payloads) {
-              runtime.error?.(`The agent's reply could not be read. It is in ${where}.`);
+              runtime.error?.(noResumedReply(where));
             }
             return outcome?.payloads;
           }
@@ -404,7 +411,9 @@ export function createYieldFollower(params: {
         );
         if (!payloads) {
           runtime.error?.(
-            `The follow-up finished, but its reply could not be read. It is in ${where}.`,
+            awaitingResume
+              ? noResumedReply(where)
+              : `The follow-up finished, but its reply could not be read. It is in ${where}.`,
           );
         }
         return undefined;
