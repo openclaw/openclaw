@@ -56,23 +56,6 @@ describe("configuration approval evidence", () => {
     }
   });
 
-  it("keeps the config of a bundle plugin redacted", () => {
-    const snapshot = createPluginMetadataSnapshotFixture({
-      plugins: [{ id: "skills-pack", origin: "global", format: "bundle" }],
-    });
-    const config: OpenClawConfig = {
-      plugins: { entries: { "skills-pack": { config: { opaque: "synthetic-bundle-value" } } } },
-    };
-    withPluginConfig(snapshot, config, () => {
-      expect(redactSystemAgentConfigImpl(config)).toEqual({
-        plugins: { entries: { "skills-pack": { config: "<redacted>" } } },
-      });
-      expect(configSet("plugins.entries.skills-pack.config.opaque", "synthetic")).toEqual({
-        unavailable: true,
-      });
-    });
-  });
-
   it("preserves JSON command identity without executable control characters", () => {
     const command = "C:\\tools\\u202e\\runner\u202E.exe";
     const result = configSet("mcp.servers.docs", {

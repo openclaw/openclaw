@@ -336,15 +336,14 @@ function mergeExtensionSchemas(
         };
       }
     }
-    if (!entriesNode) {
+    if (!entriesNode || !plugin.configSchema) {
       continue;
     }
-    const configSchema = plugin.configSchema ?? { type: "object", additionalProperties: false };
     const entryObject: JsonSchemaObject = entryBase
       ? structuredClone(entryBase)
       : { type: "object" };
     const baseConfigSchema = asSchemaObject(entryObject.properties?.config);
-    const pluginConfigSchema = rebaseLocalSchemaRefs(configSchema, [
+    const pluginConfigSchema = rebaseLocalSchemaRefs(plugin.configSchema, [
       "properties",
       "plugins",
       "properties",
