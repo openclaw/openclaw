@@ -808,10 +808,11 @@ it.each([false, true])(
   "releases a pending page as soon as the window changes (reset=%s)",
   async (reset) => {
     const held = createDeferred<ChatHistoryResult>();
+    const total = reset ? 8 : 2_000;
     const { pane, state, request } = historyPane(
       held.promise,
-      historyPage([7, 8], { sessionId: "current", ...pagination(8, 2), windowReset: reset }),
-      historyPage([5, 6], { sessionId: "current", totalMessages: 8 }),
+      historyPage([7, 8], { sessionId: "current", ...pagination(total, 2), windowReset: reset }),
+      historyPage([5, 6], { sessionId: "current", totalMessages: total }),
     );
     state.currentSessionId = "current";
     const older = pane.loadOlderMessages();
@@ -1202,6 +1203,120 @@ it.each([false, true])(
   },
 );
 
+it("anchors the first scroll up at the oldest displayed row after a partial refill", async () => {
+  const row = (seq: number) =>
+    message("assistant", `row ${seq}`, {
+      id: `row-${seq}`,
+      seq,
+      transcriptPosition: { source: "transcript", rawSeq: seq },
+    });
+  const rows = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => row(first + index));
+  const late = message("assistant", "late import", {
+    id: "late-import",
+    seq: 1000,
+    importedFrom: "claude-cli",
+    cliSessionId: "cli-session",
+    externalId: "late-import",
+  });
+  const sessionInfo = {
+    key: "main",
+    kind: "direct" as const,
+    updatedAt: 1,
+    sessionId: "current",
+    activeLeafEntryId: "leaf-new",
+  };
+  const idOf = (entry: unknown) =>
+    (entry as { __openclaw?: { id?: string } })["__openclaw"]?.id ?? null;
+  const { pane, state, request } = historyPane();
+  request.mockReset();
+  request.mockImplementation(async (_method: string, params: Record<string, unknown>) => {
+    if (params.messageId === "row-85") {
+      return {
+        messages: [row(85)],
+        hasMore: true,
+        olderCursor: "older:anchor",
+        totalMessages: 209,
+        sessionId: "current",
+      };
+    }
+    if (params.cursor === "older:tail") {
+      return {
+        messages: rows(93, 96).concat(late, rows(97, 128)),
+        hasMore: true,
+        olderCursor: "older:gap",
+        nextOffset: 117,
+        totalMessages: 209,
+        sessionInfo,
+      };
+    }
+    if (params.cursor === "older:anchor") {
+      return {
+        messages: rows(81, 84),
+        hasMore: true,
+        olderCursor: "older:more",
+        nextOffset: 129,
+        totalMessages: 209,
+        sessionId: "current",
+      };
+    }
+    return {
+      messages: rows(129, 208),
+      hasMore: true,
+      olderCursor: "older:tail",
+      nextOffset: 80,
+      totalMessages: 209,
+      sessionInfo,
+    };
+  });
+  state.currentSessionId = "current";
+  state.chatDisplayedLeafEntryId = "leaf-held";
+  state.chatMessages = rows(85, 108);
+  state.chatHistoryPagination = {
+    hasMore: true,
+    olderCursor: "older:held",
+    nextOffset: 24,
+    totalMessages: 108,
+  };
+
+  await loadChatHistory(state);
+
+  expect(request.mock.calls[1]?.[1]).toMatchObject({ cursor: "older:tail", limit: 45 });
+  expect(state.chatHistoryPagination).toEqual({
+    hasMore: true,
+    needsBoundary: true,
+    totalMessages: 209,
+  });
+  expect(state.chatMessages.map(idOf)).toEqual([
+    ...Array.from({ length: 12 }, (_, index) => `row-${85 + index}`),
+    "late-import",
+    ...Array.from({ length: 112 }, (_, index) => `row-${97 + index}`),
+  ]);
+
+  await pane.loadOlderMessages();
+
+  expect(request.mock.calls[2]?.[1]).toMatchObject({
+    messageId: "row-85",
+    limit: 1,
+    sessionId: "current",
+  });
+  expect(request.mock.calls[2]?.[1]).not.toHaveProperty("cursor");
+  expect(request.mock.calls[3]?.[1]).toMatchObject({ cursor: "older:anchor" });
+  expect(request.mock.calls.some(([, params]) => params?.cursor === "older:gap")).toBe(false);
+  expect(state.chatMessages.map(idOf)).toEqual([
+    ...Array.from({ length: 4 }, (_, index) => `row-${81 + index}`),
+    ...Array.from({ length: 12 }, (_, index) => `row-${85 + index}`),
+    "late-import",
+    ...Array.from({ length: 112 }, (_, index) => `row-${97 + index}`),
+  ]);
+  expect(state.chatHistoryPagination).toEqual({
+    hasMore: true,
+    olderCursor: "older:more",
+    nextOffset: 129,
+    totalMessages: 209,
+  });
+});
+
 it.each(["disk", "memory"] as const)(
   "recovers every source row after reopening a %s-trimmed display projection",
   async (tier) => {
@@ -1362,7 +1477,7 @@ it.each([false, true])("silently stops unanchored history (trimmed=%s)", async (
 it.each([
   ["replacement", [7, 8], 2, [7, 8], false],
   ["overlapping", [3, 4], 4, [1, 2, 3, 4], false],
-  ["disjoint", [7, 8], 8, [7, 8], true],
+  ["disjoint", [7, 8], 2_000, [7, 8], true],
   ["tail reset", [3, 4], 4, [3, 4], true],
   ["older reset", [3, 4], 4, [3, 4], true],
 ] as const)(
