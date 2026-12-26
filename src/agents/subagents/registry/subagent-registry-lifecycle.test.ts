@@ -19,6 +19,7 @@ import {
 } from "../../../context-engine/registry.js";
 import * as engineTest from "../../../context-engine/registry.test-support.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
+import * as sessionsDelete from "../../../gateway/server-methods/sessions-delete.js";
 import {
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
@@ -2139,6 +2140,38 @@ describe("subagent registry lifecycle hardening", () => {
       await join();
     }
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+    expect(runs.has(entry.runId)).toBe(false);
+  });
+
+  it("deletes the child session through the registry Gateway when the run has no binding", async () => {
+    const entry = createRunEntry({
+      cleanup: "delete",
+      expectsCompletionMessage: false,
+      childSessionIdentity: { ...childSessionIdentity },
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const gateway = { localEmbedded: false, trackExecution: <T>(run: () => T) => run() };
+    bindGatewayContextResolver(runs, () => gateway as never);
+    const deleteGatewaySession = vi
+      .spyOn(sessionsDelete, "deleteGatewaySession")
+      .mockResolvedValue({
+        ok: true,
+        result: { ok: true, key: entry.childSessionKey, deleted: true, archived: [] },
+      });
+    onTestFinished(() => deleteGatewaySession.mockRestore());
+    const controller = createLifecycleController({ entry, runs });
+
+    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
+
+    expect(deleteGatewaySession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: gateway,
+        params: expect.objectContaining({ key: entry.childSessionKey }),
+      }),
+    );
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
     expect(runs.has(entry.runId)).toBe(false);
   });
 
