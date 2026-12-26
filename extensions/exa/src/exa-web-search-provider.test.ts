@@ -72,6 +72,23 @@ it("caps returned and cached results when Exa exceeds the requested count", asyn
   });
 });
 
+it("sends the objective and caches results separately for each goal", async () => {
+  respondWith([]);
+  const tool = requireExaTool();
+  const query = "Exa search objective";
+  await tool.execute({ query });
+  const first = await tool.execute({ query, objective: "Find primary sources" });
+  await tool.execute({ query, objective: "Find official statistics" });
+  expect(await tool.execute({ query, objective: "Find primary sources" })).toEqual({
+    ...first,
+    cached: true,
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(requestBody(0)).not.toHaveProperty("objective");
+  expect(requestBody(1)).toHaveProperty("objective", "Find primary sources");
+  expect(requestBody(2)).toHaveProperty("objective", "Find official statistics");
+});
+
 it("shares cached answers only with the same resolved credential", async () => {
   fetchMock.mockImplementation(async (_url, init) => {
     const account = new Headers(init?.headers).get("x-api-key") === "fixture-exa-a" ? "a" : "b";

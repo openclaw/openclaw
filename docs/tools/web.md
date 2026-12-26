@@ -373,6 +373,7 @@ Run `openclaw configure --section web`, or set the key directly:
 | Parameter             | Description                                                        |
 | --------------------- | ------------------------------------------------------------------ |
 | `query`               | Search query (required)                                            |
+| `objective`           | Search goal, sources, and facts (Exa Search and Parallel only)     |
 | `count`               | Results to return (1-10, default: 5)                               |
 | `country`             | 2-letter ISO country code (e.g. "US", "DE")                        |
 | `language`            | ISO 639-1 language code (e.g. "en", "de")                          |
@@ -392,6 +393,7 @@ Not all parameters work with all providers:
 - **Perplexity** also returns one synthesized answer on the Sonar/OpenRouter path (`plugins.entries.perplexity.config.webSearch.baseUrl` / `model` or `OPENROUTER_API_KEY`), without `max_tokens` and `max_tokens_per_page`.
 - **SearXNG** accepts `http://` only for trusted private-network or loopback hosts; public endpoints must use `https://`.
 - **Firecrawl and Tavily** support only `query` and `count`; use their own tools for more.
+- Providers that don't support `objective` may ignore it. Write a query that works on its own.
 
 ## x_search
 
