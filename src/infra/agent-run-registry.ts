@@ -163,6 +163,7 @@ export function registerAgentRunContext(
     "projectSessionMessages",
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
+    "webChatMayJoinPeerRun",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];

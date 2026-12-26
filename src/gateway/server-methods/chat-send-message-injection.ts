@@ -416,6 +416,7 @@ export function createChatSendMessageInjectionStarter(params: {
           steeringMode: "all",
           steeringTiming: input.steer?.timing,
           isInboundUserMessage: true,
+          readsRunInWebChat: ctx.ReadsRunInWebChat,
           waitForAutomation,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }

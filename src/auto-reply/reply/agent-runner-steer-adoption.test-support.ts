@@ -36,13 +36,14 @@ export function attachSteerBackend(
   operation: ReplyOperation,
   toolAuthorityFingerprint: string,
   options: Omit<ReplyBackendMessageInjectionV2, "version" | "isAvailable"> &
-    Partial<Pick<ReplyBackendHandle, "runId" | "cancel">>,
+    Partial<Pick<ReplyBackendHandle, "runId" | "cancel" | "supportsUserReplyPromotion">>,
 ) {
-  const { runId, cancel = vi.fn(), ...injection } = options;
+  const { runId, cancel = vi.fn(), supportsUserReplyPromotion, ...injection } = options;
   operation.attachBackend({
     kind: "embedded",
     supportsTranscriptCommitWait: true,
     cancel,
+    supportsUserReplyPromotion,
     toolAuthorityFingerprint,
     messageInjectionV2: { version: 2, isAvailable: () => true, ...injection },
     ...(runId === undefined ? {} : { runId }),

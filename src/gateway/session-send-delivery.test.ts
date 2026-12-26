@@ -12,6 +12,7 @@ const delivery: Parameters<typeof withSessionSendDelivery>[0]["delivery"] = {
   source: { agentId: "main", sessionKey: "agent:main:dashboard:source", sessionId: "source-id" },
   target: { agentId: "main", sessionKey: "agent:main:dashboard:target", sessionId: "target-id" },
   sandboxed: false,
+  webChatMayJoin: true,
   message: "peer update",
 };
 

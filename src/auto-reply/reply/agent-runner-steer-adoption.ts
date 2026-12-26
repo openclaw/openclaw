@@ -429,6 +429,7 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
+      readsRunInWebChat: params.sessionCtx.ReadsRunInWebChat,
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,

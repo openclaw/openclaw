@@ -81,6 +81,37 @@ function requesterProfile(text: string) {
 }
 
 describe("prepareChatSendUserTurn", () => {
+  it.each([
+    { sender: "a person typing in the Control UI", reads: true },
+    {
+      sender: "a person in an app that shows or speaks only its own reply",
+      request: { clientInfo: createClientInfo({ id: GATEWAY_CLIENT_IDS.ANDROID_APP }) },
+      reads: false,
+    },
+    {
+      sender: "a person talking",
+      request: { p: { useTalkSettings: true as const } },
+      reads: false,
+    },
+    {
+      sender: "an internal turn",
+      request: { systemInputProvenance: { kind: "internal_system" as const, sourceTool: "test" } },
+      reads: false,
+    },
+    { sender: "a person answered on Telegram", channel: "telegram", reads: false },
+  ])("treats $sender as reading the run in web chat: $reads", ({ request, channel, reads }) => {
+    const { ctx } = prepareTurn({
+      request: { clientInfo: uiClientInfo(GATEWAY_CLIENT_MODES.WEBCHAT), ...request },
+      admission: {
+        originatingRoute: {
+          originatingChannel: channel ?? "webchat",
+          explicitDeliverRoute: false,
+        },
+      },
+    });
+    expect(ctx.ReadsRunInWebChat).toBe(reads);
+  });
+
   it.each(["/new", "/stop", "/btw hello", "/model other/model", "/queue collect"])(
     "keeps participating %s input literal and removes the requesting approval device",
     (text) => {

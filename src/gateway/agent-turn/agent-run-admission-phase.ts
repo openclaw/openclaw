@@ -329,6 +329,14 @@ export async function prepareAgentRunDispatch(
         delivery !== undefined &&
         (delivery.source.sessionKey !== delivery.target.sessionKey ||
           delivery.source.agentId !== delivery.target.agentId);
+      const childMayReportBackLater =
+        delivery !== undefined && params.sessionEntry?.spawnedBy === delivery.source.sessionKey;
+      const webChatMayJoinPeerRun =
+        replyOwnedByPeerSession &&
+        controlUiVisible &&
+        !params.delivery.deliver &&
+        !childMayReportBackLater &&
+        delivery.webChatMayJoin;
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
@@ -342,6 +350,7 @@ export async function prepareAgentRunDispatch(
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
         replyOwnedByPeerSession,
+        webChatMayJoinPeerRun,
         lifecycleGeneration: params.lifecycleGeneration,
       });
       admittedRunContext = getAgentRunContext(params.runId);

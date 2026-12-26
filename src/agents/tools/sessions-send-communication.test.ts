@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -20,6 +21,7 @@ import { sessionChanges, type SessionRowChange } from "../../sessions/session-ro
 import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { acceptCompactionSuccessor } from "../embedded-agent-runner/compaction-successor.js";
+import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import {
   COLLECTOR_CONTINUATION_REFUSAL,
@@ -27,6 +29,7 @@ import {
 } from "../subagents/collector-input-contract.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import * as registryRead from "../subagents/registry/subagent-registry-read.js";
+import { jsonResult } from "./common.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 const tempDirs = useSessionStoreTempDirs(afterAll, "sessions-send-lineage-");
@@ -466,6 +469,90 @@ describe("sessions_send communication boundary", () => {
     using gate = await openGate({ ...input, inputProvenance });
     await gate.callGateway(agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }));
     expect(input.callGateway).toHaveBeenCalledOnce();
+  });
+
+  it.each<{
+    sender: string;
+    mayJoin: boolean;
+    agentId?: string;
+    sendOnly?: boolean;
+    child?: boolean;
+    policy?: Parameters<typeof wrapToolWithSessionReadInvocationPolicy>[1];
+    channel?: string;
+    startedBySession?: boolean;
+    source?: Partial<SessionEntry>;
+  }>([
+    { sender: "a session of the same agent", mayJoin: true },
+    { sender: "an agent that may read the chat", agentId: "worker", mayJoin: true },
+    { sender: "an agent that may only send", agentId: "worker", sendOnly: true, mayJoin: false },
+    {
+      sender: "a run that may only read its own agent",
+      agentId: "worker",
+      policy: { sessionReadAgentOnly: true },
+      mayJoin: false,
+    },
+    { sender: "a parent limited to its children", child: true, mayJoin: true },
+    { sender: "a turn or job that answers in Telegram", channel: "telegram", mayJoin: false },
+    { sender: "a job without a channel", channel: undefined, mayJoin: false },
+    {
+      sender: "a child that reports to a Telegram chat",
+      source: { completionOwnerSessionKey: "agent:main:telegram:group:42" },
+      mayJoin: false,
+    },
+    { sender: "a run another session started", startedBySession: true, mayJoin: false },
+  ])("records whether web chat may join a task from $sender", async (row) => {
+    const { agentId = "main", sendOnly, child, policy = {}, mayJoin } = row;
+    const agentToAgent = sendOnly ? { send: ["main"] } : undefined;
+    state.config = {
+      agents: { entries: { main: {}, worker: { tools: { agentToAgent } } } },
+      tools: {
+        sessions: { visibility: child ? "tree" : sendOnly ? "agent" : "all" },
+        agentToAgent: { enabled: true, allow: ["main", "worker"] },
+      },
+    };
+    const source = endpoint("source", row.source, agentId);
+    const input = operation(source, child ? childOf(source) : endpoint("target"));
+    const { runId } = state.caller.operationalRunInstance;
+    const claim = claimAgentRunContext(
+      runId,
+      { replyOwnedByPeerSession: row.startedBySession === true },
+      { trackOwner: true },
+    );
+    const inputProvenance = {
+      kind: "inter_session" as const,
+      sourceChannel: "channel" in row ? row.channel : "webchat",
+      sourceTool: "sessions_send",
+      sourceSessionKey: input.source.sessionKey,
+    };
+    const target = { agentId: "main", sessionKey: input.target.sessionKey, sessionId: "target" };
+    let recorded: boolean | undefined;
+    input.callGateway.mockImplementation(async (request) => {
+      if (request.method === "sessions.describe") {
+        const owner = input.source.sessionKey;
+        const lineage = { parentSessionKey: owner, childOwnerSessionKeys: [owner] };
+        return { session: { ...target, key: target.sessionKey, ...lineage } };
+      }
+      recorded = readSessionSendDeliveryAdmission({ ...target, runId: "peer" })?.delivery
+        .webChatMayJoin;
+      return undefined;
+    });
+    const send = wrapToolWithSessionReadInvocationPolicy(
+      {
+        name: "sessions_send",
+        label: "Send",
+        description: "Send to a session",
+        parameters: Type.Object({}),
+        execute: async () => {
+          using gate = await openGate({ ...input, inputProvenance });
+          await gate.callGateway(agentRequest(input, { idempotencyKey: "peer", inputProvenance }));
+          return jsonResult(null);
+        },
+      },
+      policy,
+    );
+    await send.execute("send", {});
+    releaseAgentRunContext(runId, claim);
+    expect(recorded).toBe(mayJoin);
   });
 
   it.each([

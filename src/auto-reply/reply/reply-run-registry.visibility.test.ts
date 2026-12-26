@@ -6,6 +6,7 @@ import {
   QuestionDispatchRefusedError,
   QuestionDispatchUnsupportedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
+import type { SteeringInboundContext } from "../../agents/internal-runtime-context.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import type {
   ReplyBackendHandle,
@@ -178,6 +179,51 @@ it("keeps a person's message out of a run another session started", async () => 
   expect(claim).toHaveBeenCalledOnce();
   expect(queue).not.toHaveBeenCalled();
 });
+
+it.each([
+  { run: "that owes the person a reply", promotes: true, open: true, queued: false },
+  { run: "that owes a reply, with queued context", promotes: true, open: true, queued: true },
+  { run: "whose runtime cannot promise a reply", promotes: false, open: true, queued: false },
+  { run: "whose sender may not share the reply", promotes: true, open: false, queued: false },
+])(
+  "decides whether a web chat reader joins another session's run $run",
+  async ({ promotes, open, queued }) => {
+    const joins = promotes && open;
+    const { operation, queue } = questionRun(
+      {},
+      { runId: hiddenRunId, supportsUserReplyPromotion: promotes },
+      undefined,
+      false,
+    );
+    registerAgentRunContext(hiddenRunId, {
+      replyOwnedByPeerSession: true,
+      ...(open ? { webChatMayJoinPeerRun: true } : {}),
+    });
+    const outcome = await inboundOutcome(operation, {
+      readsRunInWebChat: true,
+      currentInboundContext: {
+        text: "earlier",
+        ...(queued ? { consumeForSubmission: () => ({ text: "latest" }) } : {}),
+      },
+    });
+    expect(outcome).toMatchObject({ status: joins ? "accepted" : "rejected" });
+    const contexts = queue.mock.calls.map(([, options]) => {
+      const context = options?.currentInboundContext as SteeringInboundContext | undefined;
+      return (context?.consumeForSubmission?.() ?? context)?.text;
+    });
+    expect(contexts).toEqual(
+      joins
+        ? [
+            expect.stringMatching(
+              new RegExp(
+                `^${queued ? "latest" : "earlier"}\\n\\n.*joined the task another session`,
+              ),
+            ),
+          ]
+        : [],
+    );
+  },
+);
 
 it("lets a person steer a reused run id admitted again for their own chat", async () => {
   const { operation, queue } = questionRun({}, { runId: hiddenRunId }, undefined, false);

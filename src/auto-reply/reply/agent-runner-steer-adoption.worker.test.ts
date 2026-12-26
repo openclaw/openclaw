@@ -5,6 +5,7 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
@@ -173,6 +174,53 @@ it("reports the wait of a steer the reply runner delivers", async () => {
     }
   });
 });
+
+it.each([
+  { channel: "webchat", joins: true },
+  { channel: "telegram", joins: false },
+] as const)(
+  "a $channel message joins another session's run: $joins",
+  async ({ channel, joins }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const key = "agent:main:peer-run-steer";
+      const runId = "peer-owned-run";
+      const run = createQueueTestRun({
+        prompt: "also check the second file",
+        messageId: "peer-run-steer",
+        originatingChannel: channel,
+      });
+      Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+      const { operation, fingerprint } = await prepareOperation(run);
+      registerAgentRunContext(runId, {
+        replyOwnedByPeerSession: true,
+        webChatMayJoinPeerRun: true,
+      });
+      const delivered: string[] = [];
+      attachSteerBackend(operation, fingerprint, {
+        runId,
+        supportsUserReplyPromotion: true,
+        ...preparedDelivery(delivered),
+      });
+      try {
+        await expect(
+          runActiveReplySteer(
+            createSteerParams(key, run, operation, {
+              opts: { runId: run.messageId },
+              sessionCtx: { ReadsRunInWebChat: joins },
+              runFollowup: vi.fn(async () => {}),
+            }),
+          ),
+        ).resolves.toBe("handled");
+        expect(delivered).toEqual(joins ? [run.prompt] : []);
+        expect(getExistingFollowupQueue(key)?.items ?? []).toHaveLength(joins ? 0 : 1);
+      } finally {
+        clearAgentRunContext(runId);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
+        operation.complete();
+      }
+    });
+  },
+);
 
 it("adopts active steering through prepared policy without caller-thread SQL", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

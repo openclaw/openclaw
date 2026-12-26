@@ -14,8 +14,12 @@ import {
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
-import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  validateAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { createSessionHistoryVisibilityGuard } from "../../plugin-sdk/session-visibility.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   communicationEndpointBinding,
@@ -31,6 +35,7 @@ import {
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
@@ -607,6 +612,35 @@ export async function prepareSessionsSendCommunication(params: {
       if (request.method !== "agent") {
         return params.callGateway<T>(request);
       }
+      const readTarget = target[0]!;
+      const sourceEntry = source[0]!.entry;
+      const senderAnswersInWebChat =
+        isInternalMessageChannel(inputProvenance?.sourceChannel) &&
+        sourceEntry !== undefined &&
+        sourceEntry.completionOwnerSessionKey === undefined &&
+        !(run && getAgentRunContext(run.runId)?.replyOwnedByPeerSession);
+      let webChatMayJoin = false;
+      if (
+        inputProvenance?.sourceTool === "sessions_send" &&
+        readTarget.entry &&
+        senderAnswersInWebChat
+      ) {
+        const { checkRow } = await createSessionHistoryVisibilityGuard({
+          config: currentPolicyConfig(),
+          requesterAgentId: params.source.agentId,
+          requesterSessionKey: params.source.sessionKey,
+          sandboxed,
+        });
+        const { sessionId, archivedAt } = readTarget.entry;
+        const { agentId, sessionKey: key } = readTarget;
+        const access = await checkRow({
+          key,
+          agentId,
+          sessionId,
+          archived: archivedAt !== undefined,
+        });
+        webChatMayJoin = access.allowed;
+      }
       await refresh();
       if (
         !isRecord(request.params) ||
@@ -695,6 +729,7 @@ export async function prepareSessionsSendCommunication(params: {
                   : { lifecycleRevision: endpoint.entry.lifecycleRevision }),
               },
               sandboxed,
+              webChatMayJoin,
               message: dispatchMessage,
             },
           },

@@ -16,9 +16,11 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { addPeerRunJoinedNote } from "./peer-run-joined-note.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
 import {
   noteReplyOperationSteeredUserInput,
@@ -658,6 +660,11 @@ async function beginPreparedReplyMessageInjectionTarget(
   let nativeInputIdentity: NativeSteerInputIdentity | undefined;
   const runtimeQueueOptions: ReplyBackendQueueMessageOptions = {
     ...queueOptions,
+    ...(options?.readsRunInWebChat &&
+    targetRunId &&
+    getAgentRunContext(targetRunId)?.webChatMayJoinPeerRun
+      ? { currentInboundContext: addPeerRunJoinedNote(options.currentInboundContext) }
+      : {}),
     isInboundUserReply: queueOptions?.isInboundUserMessage === true,
     ...(allowPendingUserInputAnswer === false
       ? {
