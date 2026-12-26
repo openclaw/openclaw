@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createPreparedAccountCatalogAccess } from "../agents/prepared-model-runtime.catalog-auth.js";
 import {
+  notifyFastModeSupportChanged,
   notifyPreparedModelRuntimePublication,
   registerPreparedModelRuntimePublicationListener,
 } from "../agents/prepared-model-runtime.publication-events.js";
@@ -152,6 +153,18 @@ it("refreshes a cooling account at the earliest eligibility change and cancels o
   retirement.abort();
   vi.advanceTimersByTime(31_000);
   expect(broadcast).toHaveBeenCalledOnce();
+});
+
+it("broadcasts a catalog change that names no agent to every agent", async () => {
+  mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);
+  const broadcast = vi.fn();
+  await attachLifecycle({ broadcast });
+  notifyFastModeSupportChanged("anthropic");
+  expectMetadataBroadcast(broadcast, {
+    modelCatalogChanged: true,
+    authChanged: false,
+    commandsChanged: false,
+  });
 });
 
 it("broadcasts only downgrade onset and recovery for alternating service-tier responses", async () => {

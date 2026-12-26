@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { createEmptyPluginRegistry, type PluginRegistry } from "./registry.js";
 import type { OpenClawPluginServiceContext } from "./types.js";
@@ -15,6 +15,7 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => mockedLogger,
 }));
 
+import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import {
   emitTrustedDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -254,6 +255,44 @@ describe("startPluginServices", () => {
     expect(received).not.toHaveBeenCalled();
     await handle.stop();
     expect(rollback).toHaveBeenCalledOnce();
+  });
+
+  it("lets only the owner of a Fast answer publish its change, until the service stops", async () => {
+    const published = vi.fn();
+    onTestFinished(registerPreparedModelRuntimePublicationListener(published));
+    const contexts: OpenClawPluginServiceContext[] = [];
+    const service = {
+      id: "fast",
+      start: (ctx: OpenClawPluginServiceContext) => void contexts.push(ctx),
+    };
+    const registry = createRegistry([service]);
+    const provider = { id: "fixture", label: "Fixture", auth: [] };
+    registry.providers.push(
+      { pluginId: "plugin:test", source: "test", provider },
+      {
+        pluginId: "plugin:other",
+        source: "test",
+        provider: { ...provider, resolveFastModeSupport: () => true },
+      },
+    );
+    await (await start(registry)).stop();
+    expect(contexts[0]?.notifyFastModeSupportChanged).toBeUndefined();
+
+    const owning = createRegistry([service]);
+    owning.providers.push({
+      pluginId: "plugin:test",
+      source: "test",
+      provider: { ...provider, resolveFastModeSupport: () => true },
+    });
+    const handle = await start(owning);
+    contexts[1]?.notifyFastModeSupportChanged?.();
+    expect(published).toHaveBeenCalledExactlyOnceWith({
+      phase: "catalog-observation",
+      modelFactsChanged: false,
+    });
+    await handle.stop();
+    contexts[1]?.notifyFastModeSupportChanged?.();
+    expect(published).toHaveBeenCalledOnce();
   });
 
   it("logs throwing and rejecting sessions.changed handlers without blocking siblings", async () => {

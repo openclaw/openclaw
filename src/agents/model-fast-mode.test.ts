@@ -7,6 +7,7 @@ import * as lightPolicy from "../plugins/provider-public-artifacts.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as extraParams from "./model-extra-params.js";
 import { createModelSpeedPolicyResolver, resolveUltrafastFallback } from "./model-fast-mode.js";
+import { notifyFastModeSupportChanged } from "./prepared-model-runtime.publication-events.js";
 import * as requestCapabilities from "./provider-attribution.js";
 import { testModel } from "./sessions/agent-session-loop-correctness.test-support.js";
 
@@ -225,7 +226,7 @@ describe("speed policy context preparation", () => {
       cfg,
       agentId: "main",
       catalog: [entry],
-      metadataSnapshot: metadata([]),
+      metadataSnapshot: metadata(["fixture"]),
     });
     const selectedRoute = {
       api: "openai-completions" as const,
@@ -272,6 +273,13 @@ describe("speed policy context preparation", () => {
     expect(extra).toHaveBeenCalledTimes(4);
     expect(capabilities).toHaveBeenCalledTimes(4);
     expect(kind === "fast" ? fast : tiers).toHaveBeenCalledTimes(4);
+    notifyFastModeSupportChanged("other");
+    read("api_key", "openclaw");
+    expect(fast).toHaveBeenCalledTimes(kind === "fast" ? 4 : 0);
+    notifyFastModeSupportChanged("fixture");
+    read("api_key", "openclaw");
+    read("api_key", "openclaw");
+    expect(fast).toHaveBeenCalledTimes(kind === "fast" ? 5 : 0);
   });
 });
 

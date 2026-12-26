@@ -2,12 +2,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   recordFastModeUnsupported,
   resolveAnthropicFastModePlan,
+  resolveFastModeSupport,
   setLearnedFastModeUnsupported,
 } from "./fast-mode-policy.js";
-import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
+import {
+  createFastModeUnsupportedAnswers,
+  createFastModeUnsupportedModels,
+} from "./fast-mode-unsupported.js";
 
 function models(rows: Map<string, { learnedAt: number }>) {
   return createFastModeUnsupportedModels({
+    answers: createFastModeUnsupportedAnswers(),
     openStore: () => ({
       entries: async () => [...rows.keys()].map((key) => ({ key })),
       register: async (key, value) => rows.set(key, value),
@@ -26,7 +31,14 @@ const plan = (modelId: string) =>
   });
 
 afterEach(() => {
-  setLearnedFastModeUnsupported({ ready: async () => {}, has: () => false, record: () => {} });
+  setLearnedFastModeUnsupported({
+    live: () => true,
+    ready: async () => true,
+    saveUnsaved: () => {},
+    settled: () => true,
+    has: () => false,
+    record: () => {},
+  });
 });
 
 it("offers native fast mode to an unknown Claude model until Anthropic rejects it", async () => {
@@ -53,6 +65,7 @@ it("offers native fast mode to an unknown Claude model until Anthropic rejects i
 
 it("keeps the static answer when plugin state is unavailable", async () => {
   const learned = createFastModeUnsupportedModels({
+    answers: createFastModeUnsupportedAnswers(),
     openStore: () => {
       throw new Error("state closed");
     },
@@ -63,4 +76,19 @@ it("keeps the static answer when plugin state is unavailable", async () => {
   expect(plan("claude-opus-5-5")).toBe("native");
   learned.record("claude-opus-5-5");
   expect(plan("claude-opus-5-5")).not.toBe("native");
+});
+
+it("keeps priority-tier support known while stored refusals load", () => {
+  setLearnedFastModeUnsupported(models(new Map()));
+  const support = (modelId: string) =>
+    resolveFastModeSupport({
+      provider: "anthropic",
+      modelId,
+      api: "anthropic-messages",
+      authMode: "api_key",
+      requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
+    });
+
+  expect(support("claude-opus-4-8")).toBe(true);
+  expect(support("claude-opus-5-5")).toBeUndefined();
 });

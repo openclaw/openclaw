@@ -1,3 +1,4 @@
+import { notifyFastModeSupportChanged } from "../agents/prepared-model-runtime.publication-events.js";
 import { STATE_DIR } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
@@ -556,6 +557,15 @@ async function startPreparedPluginServices({
         ? { invokeNode: nodeInvoker.invoke, openNodeDuplex: nodeInvoker.openDuplex }
         : {}),
       ...(gatewayEvents ? { gatewayEvents } : {}),
+      ...(registry.providers.some(
+        ({ pluginId, provider }) => pluginId === entry.pluginId && provider.resolveFastModeSupport,
+      ) && {
+        notifyFastModeSupportChanged: () => {
+          if (lease.isActive()) {
+            notifyFastModeSupportChanged(entry.pluginId);
+          }
+        },
+      }),
       ...(controlUiIngress ? { controlUiIngress: controlUiIngress.factory } : {}),
       ...(startupTrace && {
         startupTrace: {

@@ -16,7 +16,7 @@ type PreparedModelRuntimePublicationEvent =
   | { phase: "published"; modelFactsChanged?: false }
   | { phase: "failed"; error: Error }
   | { phase: "catalog-status"; modelFactsChanged: false }
-  | { phase: "catalog-observation"; modelFactsChanged: false; agentId: string }
+  | { phase: "catalog-observation"; modelFactsChanged: false; agentId?: string }
   | {
       phase: "catalog-published";
       modelFactsChanged?: boolean;
@@ -51,8 +51,16 @@ export function notifyPreparedModelCatalogPublication(
 
 const publicationListeners = new Set<(event: PreparedModelRuntimePublicationEvent) => void>();
 let modelFactsRevision = 0;
+const fastModeSupportRevisions = new Map<string, number>();
 
 export const getPreparedModelFactsRevision = () => modelFactsRevision;
+export const getFastModeSupportRevision = (pluginIds: readonly string[]) =>
+  pluginIds.reduce((sum, pluginId) => sum + (fastModeSupportRevisions.get(pluginId) ?? 0), 0);
+
+export function notifyFastModeSupportChanged(pluginId: string): void {
+  fastModeSupportRevisions.set(pluginId, (fastModeSupportRevisions.get(pluginId) ?? 0) + 1);
+  notifyPreparedModelRuntimePublication({ phase: "catalog-observation", modelFactsChanged: false });
+}
 
 type PendingCatalogProviders = Partial<
   Record<PreparedModelCatalogAcquisitionKind | "replay", readonly string[]>

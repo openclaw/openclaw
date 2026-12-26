@@ -12,6 +12,7 @@ import { resolveSelectedModelCredential } from "../../agents/model-auth-selected
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import { notifyFastModeSupportChanged } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { connectUserModelAccount } from "../../state/user-model-accounts.js";
@@ -540,4 +541,46 @@ it("asks speed policy about the implicit OpenClaw runtime a row will use", async
     });
     expect(row?.supportsFastMode).toBe(supportsFastMode);
   }
+});
+
+it("publishes a settled Fast answer from an already prepared catalog", async () => {
+  const provider = "example-router";
+  const ids = ["synthetic-supported-model", "synthetic-refused-model"];
+  const answers = new Map<string, boolean>();
+  const pluginRegistry = createEmptyPluginRegistry();
+  pluginRegistry.providers.push({
+    pluginId: provider,
+    source: "test",
+    provider: {
+      id: provider,
+      label: "Example router",
+      auth: [],
+      resolveFastModeSupport: ({ modelId }) => answers.get(modelId),
+    },
+  });
+  const result = await preparePublic(
+    createModelsListTestContext({
+      pluginRegistry,
+      cfg: { agents: { defaults: { model: `${provider}/${ids[0]}` } } },
+      catalog: ids.map((id) => providerCatalogEntry(provider, id)),
+      preparedAuthStore: {
+        version: 1,
+        profiles: {
+          [`${provider}:fixture`]: { type: "api_key", provider, key: "synthetic-api-key" },
+        },
+      },
+    }),
+  );
+  const support = () => {
+    const { models } = result.read();
+    return ids.map((id) => models.find((row) => row.id === id)?.supportsFastMode);
+  };
+
+  expect(support()).toEqual([undefined, undefined]);
+  answers.set(ids[0]!, true).set(ids[1]!, true);
+  notifyFastModeSupportChanged(provider);
+  expect(support()).toEqual([true, true]);
+  answers.set(ids[1]!, false);
+  notifyFastModeSupportChanged(provider);
+  expect(support()).toEqual([true, false]);
 });

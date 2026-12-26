@@ -366,6 +366,7 @@ export type OpenClawPluginServiceContext = {
     > & { assertCurrent?: () => void },
   ) => ReturnType<import("./runtime/types.js").PluginRuntime["nodes"]["openDuplex"]>;
   gatewayEvents?: import("./gateway-events.js").OpenClawPluginGatewayEvents;
+  notifyFastModeSupportChanged?: () => void;
   startupTrace?: {
     detail?: (name: string, metrics: ReadonlyArray<readonly [string, number | string]>) => void;
     measure: <T>(name: string, run: () => T | Promise<T>) => Promise<T>;

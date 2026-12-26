@@ -10,19 +10,54 @@ import { CLAUDE_CLI_BACKEND_ID } from "./cli-constants.js";
 export type AnthropicServiceTier = "auto" | "standard_only";
 
 type LearnedFastModeUnsupported = {
-  ready(): Promise<void>;
+  live(): boolean;
+  ready(): Promise<boolean>;
+  saveUnsaved(): void;
+  settled(): boolean;
   has(modelId: string): boolean;
   record(modelId: string): void;
 };
 
 let learnedUnsupported: LearnedFastModeUnsupported | undefined;
+const startedUnsupported: LearnedFastModeUnsupported[] = [];
 
 export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  if (startedUnsupported.length === 0) {
+    learnedUnsupported = models;
+  }
+}
+
+export function startLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.push(models);
   learnedUnsupported = models;
 }
 
-export function whenFastModeAnswersLoaded(): Promise<void> {
-  return learnedUnsupported?.ready() ?? Promise.resolve();
+export function stopLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.splice(0, Infinity, ...startedUnsupported.filter((entry) => entry !== models));
+  if (learnedUnsupported === models) {
+    learnedUnsupported = startedUnsupported.at(-1) ?? models;
+  }
+}
+
+export const hasStartedFastModeAnswers = () => startedUnsupported.length > 0;
+
+export async function whenFastModeAnswersLoaded(
+  alreadyRead?: LearnedFastModeUnsupported,
+): Promise<void> {
+  const installed = learnedUnsupported;
+  if (
+    installed &&
+    installed !== alreadyRead &&
+    (hasStartedFastModeAnswers() || installed.live()) &&
+    !(await installed.ready())
+  ) {
+    await whenFastModeAnswersLoaded(installed);
+  }
+}
+
+export function retryFastModeSaves(serving: LearnedFastModeUnsupported): void {
+  const owner = !hasStartedFastModeAnswers() && serving.live() ? serving : learnedUnsupported;
+  owner?.saveUnsaved();
 }
 
 export function recordFastModeUnsupported(modelId: string): void {
@@ -92,5 +127,16 @@ export function resolveFastModeSupport(
   context: ProviderFastModePolicyContext,
 ): boolean | undefined {
   const plan = resolveAnthropicFastModePlan(context);
-  return plan === undefined ? undefined : plan !== false;
+  if (plan === undefined) {
+    return undefined;
+  }
+  const pendingRefusalCouldDisable =
+    plan === "native" &&
+    context.runtimeId !== CLAUDE_CLI_BACKEND_ID &&
+    learnedUnsupported?.settled() === false &&
+    !(
+      context.requestCapabilities.allowsAnthropicServiceTier &&
+      supportsAnthropicPriorityTier({ id: context.modelId, params: context.modelParams })
+    );
+  return pendingRefusalCouldDisable ? undefined : plan !== false;
 }
