@@ -109,7 +109,7 @@ export async function measureDiscovery(
     const coldCaptures = sync.mock.calls.filter(([dir]) => dir === root).length;
     const coldPrepares = intervals.length;
     const warm = await measure(["warm-third"]);
-    worker.postMessage("stop");
+    worker.postMessage("stop", []);
     expect(await withinTest(exited, signal)).toEqual([0]);
     const overlap = samples.filter(({ start, end }) => start < cold.end && end > cold.start);
     const served = samples.filter(({ start, end }) =>
