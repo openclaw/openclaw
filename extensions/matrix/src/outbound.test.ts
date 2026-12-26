@@ -1,5 +1,8 @@
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chunkTextForOutbound, type OpenClawConfig } from "../runtime-api.js";
+import { MatrixMissingAttachmentError } from "./matrix/send/missing-attachment.js";
 
 const mocks = vi.hoisted(() => ({
   sendMessageMatrix: vi.fn(),
@@ -22,6 +25,7 @@ function sendPayload(
     to,
     text: payload.text ?? "",
     payload,
+    queuedDelivery: false,
     ...options,
   });
 }
@@ -267,6 +271,142 @@ describe("matrixOutbound cfg threading", () => {
     });
   });
 
+  it("keeps grouped durable media on raw 404 without a missing-attachment notice", async () => {
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    mocks.sendMessageMatrix
+      .mockResolvedValueOnce(senderResult("caption", ["$image", "media"]))
+      .mockRejectedValueOnce(failure);
+
+    const error = await sendPayload(
+      {
+        text: "caption",
+        mediaUrls: [
+          "https://example.org/a.png",
+          "https://example.org/missing.pdf",
+          "https://example.org/b.png",
+        ],
+      },
+      { accountId: "default", deliveryQueueId: "queue-1" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+    expect(mockOptions(mocks.sendMessageMatrix, 1)).not.toHaveProperty("partialDelivery");
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      cause: failure,
+      deliveryResult: { messageIds: ["$image"], visibleReplySent: true },
+    });
+  });
+
+  it("keeps queued media without exact reconciliation on raw 404 without a notice", async () => {
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure);
+
+    await expect(
+      sendPayload(
+        {
+          text: "caption",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/b.png"],
+        },
+        { accountId: "default", queuedDelivery: true },
+      ),
+    ).rejects.toBe(failure);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledOnce();
+    expect(mockOptions(mocks.sendMessageMatrix, 0)).toMatchObject({
+      mediaUrl: "https://example.org/missing.pdf",
+      deliveryQueueId: undefined,
+      queuedDelivery: true,
+    });
+    expect(mockOptions(mocks.sendMessageMatrix, 0)).not.toHaveProperty("partialDelivery");
+
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure);
+    await expect(
+      matrixOutbound.sendMedia!({
+        cfg: {},
+        to,
+        text: "caption",
+        mediaUrl: "https://example.org/missing.pdf",
+        accountId: "default",
+        queuedDelivery: true,
+      }),
+    ).rejects.toBe(failure);
+    expect(mockOptions(mocks.sendMessageMatrix, 1)).toMatchObject({
+      mediaUrl: "https://example.org/missing.pdf",
+      deliveryQueueId: undefined,
+      queuedDelivery: true,
+    });
+
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure);
+    await expect(
+      sendPayload(
+        {
+          text: "caption",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/b.png"],
+        },
+        { accountId: "default", queuedDelivery: undefined },
+      ),
+    ).rejects.toBe(failure);
+    expect(mockOptions(mocks.sendMessageMatrix, 2)).toMatchObject({ queuedDelivery: true });
+  });
+
+  it.each(["first", "batched"] as const)(
+    "keeps the implicit reply target for the first accepted attachment (%s)",
+    async (replyToMode) => {
+      const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+      mocks.sendMessageMatrix
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media", "$reply"]))
+        .mockRejectedValueOnce(
+          createChannelPartialDeliveryError(new MatrixMissingAttachmentError({ cause: failure }), {
+            messageIds: ["$notice"],
+            receipt: senderResult("notice", ["$notice", "text"]).receipt,
+            visibleReplySent: true,
+          }),
+        );
+
+      const error = await sendPayload(
+        {
+          text: "",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/report.pdf"],
+        },
+        { accountId: "default", replyToId: "$reply", replyToMode },
+      ).catch((caught: unknown) => caught);
+
+      expect(
+        mocks.sendMessageMatrix.mock.calls.map(
+          (call) => (call[2] as { replyToId?: string }).replyToId,
+        ),
+      ).toEqual(["$reply", "$reply", undefined]);
+      expect(error).toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { messageIds: ["$file", "$notice"] },
+      });
+    },
+  );
+
+  it("does not notice a deferred missing attachment after an unknown-id result", async () => {
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure).mockResolvedValueOnce({
+      messageId: "unknown",
+      roomId: "!room:example",
+      primaryMessageId: "unknown",
+      receipt: { platformMessageIds: [], parts: [], sentAt: 1 },
+      content: "report.pdf",
+    });
+
+    await expect(
+      sendPayload(
+        {
+          text: "",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/report.pdf"],
+        },
+        { accountId: "default" },
+      ),
+    ).rejects.toBe(failure);
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+  });
+
   it("combines media payload receipts without inventing replies on later events", async () => {
     mocks.sendMessageMatrix
       .mockResolvedValueOnce(
@@ -345,5 +485,275 @@ describe("matrixOutbound cfg threading", () => {
       },
       2,
     );
+  });
+
+  it("sends later working attachments after the first attachment is missing", async () => {
+    const fallback = senderResult(
+      "answer\n[File not found. Send a working link or attach the file directly.]",
+      ["$answer", "text", "$reply"],
+      ["$notice", "text"],
+    );
+    mocks.sendMessageMatrix
+      .mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          messageIds: ["$answer", "$notice"],
+          threadId: "$thread",
+          receipt: fallback.receipt,
+          content: fallback.content,
+          visibleReplySent: true,
+        }),
+      )
+      .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media"]));
+
+    const error = await sendPayload(
+      {
+        text: "answer",
+        mediaUrls: ["https://example.org/missing.pdf", "https://example.org/report.pdf"],
+      },
+      { accountId: "default", replyToId: "$reply", threadId: "$thread" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+    expect(mockOptions(mocks.sendMessageMatrix, 1)).toMatchObject({
+      mediaUrl: "https://example.org/report.pdf",
+      deliveryPartIndex: 1,
+      deliveryPartCount: 2,
+      threadId: "$thread",
+    });
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      deliveryResult: {
+        messageIds: ["$answer", "$notice", "$file"],
+        threadId: "$thread",
+        visibleReplySent: true,
+      },
+    });
+    const deliveryResult = (error as { deliveryResult: { receipt: unknown; content: string } })
+      .deliveryResult;
+    expect(deliveryResult.content).toContain("answer");
+    expect(deliveryResult.content).toContain("report.pdf");
+    expect(deliveryResult.receipt).toMatchObject({
+      primaryPlatformMessageId: "$answer",
+      platformMessageIds: ["$answer", "$notice", "$file"],
+      parts: [
+        { platformMessageId: "$answer", kind: "text", index: 0, replyToId: "$reply" },
+        { platformMessageId: "$notice", kind: "text", index: 1 },
+        { platformMessageId: "$file", kind: "media", index: 2 },
+      ],
+    });
+  });
+
+  it("notices a later missing attachment and still sends the rest", async () => {
+    mocks.sendMessageMatrix
+      .mockResolvedValueOnce(senderResult("caption", ["$image", "media", "$reply"]))
+      .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
+      .mockResolvedValueOnce(
+        senderResult("[File not found. Send a working link or attach the file directly.]", [
+          "$notice",
+          "text",
+        ]),
+      )
+      .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media"]));
+
+    const error = await sendPayload(
+      {
+        text: "caption",
+        mediaUrls: [
+          "https://example.org/a.png",
+          "https://example.org/missing.pdf",
+          "https://example.org/report.pdf",
+        ],
+      },
+      { accountId: "default", replyToId: "$reply", threadId: "$thread" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(4);
+    expectSend(
+      mocks.sendMessageMatrix,
+      "[File not found. Send a working link or attach the file directly.]",
+      {
+        deliveryPartIndex: 1,
+        deliveryPartCount: 3,
+        threadId: "$thread",
+      },
+      3,
+    );
+    expect(mockOptions(mocks.sendMessageMatrix, 2)).not.toHaveProperty("mediaUrl");
+    expect(mockOptions(mocks.sendMessageMatrix, 2)).not.toHaveProperty("partialDelivery");
+    expect(mockOptions(mocks.sendMessageMatrix, 3)).toMatchObject({
+      mediaUrl: "https://example.org/report.pdf",
+      deliveryPartIndex: 2,
+      deliveryPartCount: 3,
+    });
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      deliveryResult: {
+        messageIds: ["$image", "$notice", "$file"],
+        visibleReplySent: true,
+      },
+    });
+  });
+
+  it("stops the sequence on a later non-404 attachment failure", async () => {
+    const failure = new MediaFetchError("http_error", "unavailable", { status: 503 });
+    const fallback = senderResult(
+      "answer\n[File not found.]",
+      ["$answer", "text"],
+      ["$notice", "text"],
+    );
+    mocks.sendMessageMatrix
+      .mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          messageIds: ["$answer", "$notice"],
+          receipt: fallback.receipt,
+          content: fallback.content,
+          visibleReplySent: true,
+        }),
+      )
+      .mockRejectedValueOnce(failure);
+
+    const error = await sendPayload(
+      {
+        text: "answer",
+        mediaUrls: [
+          "https://example.org/missing.pdf",
+          "https://example.org/b.pdf",
+          "https://example.org/c.pdf",
+        ],
+      },
+      { accountId: "default" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      cause: failure,
+      deliveryResult: { messageIds: ["$answer", "$notice"], visibleReplySent: true },
+    });
+  });
+
+  it("stops after a non-404 partial failure instead of sending later attachments", async () => {
+    const failure = new Error("send failed");
+    mocks.sendMessageMatrix.mockRejectedValueOnce(
+      createChannelPartialDeliveryError(failure, {
+        messageIds: ["$a"],
+        receipt: senderResult("a.pdf", ["$a", "media"]).receipt,
+        content: "a.pdf",
+        visibleReplySent: true,
+      }),
+    );
+
+    const error = await sendPayload(
+      {
+        text: "caption",
+        mediaUrls: ["https://example.org/a.pdf", "https://example.org/b.pdf"],
+      },
+      { accountId: "default" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(1);
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      cause: failure,
+      deliveryResult: { messageIds: ["$a"] },
+    });
+  });
+
+  it("keeps the working attachment receipt when the deferred notice fails", async () => {
+    const failure = new Error("notice failed");
+    mocks.sendMessageMatrix
+      .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
+      .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media"]))
+      .mockRejectedValueOnce(failure);
+
+    const error = await sendPayload(
+      {
+        text: "",
+        mediaUrls: ["https://example.org/missing.pdf", "https://example.org/report.pdf"],
+      },
+      { accountId: "default" },
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      cause: failure,
+      deliveryResult: { messageIds: ["$file"] },
+    });
+  });
+
+  it("sends no notice when every attachment is missing and there is no text", async () => {
+    mocks.sendMessageMatrix.mockRejectedValue(
+      new MediaFetchError("http_error", "missing", { status: 404 }),
+    );
+
+    await expect(
+      sendPayload(
+        {
+          text: "",
+          mediaUrls: ["https://example.org/a.pdf", "https://example.org/b.pdf"],
+        },
+        { accountId: "default" },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+  });
+
+  it("notices a missing first attachment before later working ones when there is no text", async () => {
+    mocks.sendMessageMatrix
+      .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
+      .mockResolvedValueOnce(senderResult("a.pdf", ["$a", "media"]))
+      .mockResolvedValueOnce(
+        senderResult("[File not found. Send a working link or attach the file directly.]", [
+          "$notice",
+          "text",
+        ]),
+      )
+      .mockResolvedValueOnce(senderResult("b.pdf", ["$b", "media"]));
+
+    const error = await sendPayload(
+      {
+        text: "",
+        mediaUrls: [
+          "https://example.org/missing.pdf",
+          "https://example.org/a.pdf",
+          "https://example.org/b.pdf",
+        ],
+      },
+      { accountId: "default" },
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      deliveryResult: { messageIds: ["$a", "$notice", "$b"] },
+    });
+  });
+
+  it("notices a missing first attachment after a working one when there is no text", async () => {
+    mocks.sendMessageMatrix
+      .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
+      .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media"]))
+      .mockResolvedValueOnce(
+        senderResult("[File not found. Send a working link or attach the file directly.]", [
+          "$notice",
+          "text",
+        ]),
+      );
+
+    const error = await sendPayload(
+      {
+        text: "",
+        mediaUrls: ["https://example.org/missing.pdf", "https://example.org/report.pdf"],
+      },
+      { accountId: "default", threadId: "$thread" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(3);
+    expect(mockOptions(mocks.sendMessageMatrix, 2)).toMatchObject({ deliveryPartIndex: 0 });
+    expect(mockOptions(mocks.sendMessageMatrix, 2)).not.toHaveProperty("partialDelivery");
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      cause: expect.any(MatrixMissingAttachmentError),
+      deliveryResult: { messageIds: ["$file", "$notice"], visibleReplySent: true },
+    });
   });
 });

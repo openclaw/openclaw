@@ -3,7 +3,9 @@ import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
+import type { MessageReceipt } from "../../channels/message/types.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -200,6 +202,245 @@ export async function deliverOutboundPayloadsCore(
     results.push(delivery);
     reportedResults.set(resultIndex, resultIdentityKey(delivery));
     await params.onDeliveryResult?.(delivery);
+  };
+  const settleFailedPayloadResults = async (
+    startIndex: number,
+    error: unknown,
+  ): Promise<OutboundDeliveryResult[]> => {
+    const reindex = (failed: OutboundDeliveryResult[]): OutboundDeliveryResult[] => {
+      let nextIndex = 0;
+      return failed.map((result) =>
+        result.receipt
+          ? {
+              ...result,
+              receipt: {
+                ...result.receipt,
+                parts: result.receipt.parts.map((part) => ({ ...part, index: nextIndex++ })),
+              },
+            }
+          : result,
+      );
+    };
+    const definedFields = <T extends object>(value: T | undefined): Partial<T> =>
+      Object.fromEntries(
+        Object.entries(value ?? {}).filter(([, field]) => field !== undefined),
+      ) as Partial<T>;
+    const orderedReceiptIds = (
+      receipt: MessageReceipt | undefined,
+      fallbackIds: readonly (string | undefined)[],
+    ): string[] => [
+      ...new Set(
+        normalizePlatformIds([
+          ...(receipt?.parts ?? []).map((part) => part.platformMessageId),
+          ...(receipt?.platformMessageIds ?? []),
+          receipt?.primaryPlatformMessageId,
+          ...fallbackIds,
+        ]),
+      ),
+    ];
+    let failed = results.slice(startIndex);
+    let unreportedAggregateIndex = -1;
+    if (isChannelPartialDeliveryError(error)) {
+      const partial = error.deliveryResult;
+      const aggregateIds = orderedReceiptIds(partial.receipt, partial.messageIds ?? []);
+      if (aggregateIds.length > 0) {
+        const aggregateIdSet = new Set(aggregateIds);
+        const reportedIds = new Set(failed.flatMap((result) => [...resultPlatformIds(result)]));
+        const covered = failed.map((result) =>
+          [...resultPlatformIds(result)].some((id) => aggregateIdSet.has(id)),
+        );
+        const coveredResults = failed.filter((_result, index) => covered[index]);
+        const addsIds = aggregateIds.some((id) => !reportedIds.has(id));
+        const base = coveredResults[0];
+        const progressIds = [
+          ...new Set(
+            coveredResults.flatMap((result) =>
+              orderedReceiptIds(result.receipt, [result.messageId]),
+            ),
+          ),
+        ];
+        const mergedIds: string[] = [];
+        const addMergedId = (id: string) => {
+          if (!mergedIds.includes(id)) {
+            mergedIds.push(id);
+          }
+        };
+        for (const id of progressIds) {
+          if (!aggregateIdSet.has(id)) {
+            addMergedId(id);
+            continue;
+          }
+          for (const aggregateId of aggregateIds) {
+            addMergedId(aggregateId);
+            if (aggregateId === id) {
+              break;
+            }
+          }
+        }
+        aggregateIds.forEach(addMergedId);
+        const partById = new Map<string, MessageReceipt["parts"][number]>();
+        const coveredParts = coveredResults.flatMap((result) => result.receipt?.parts ?? []);
+        for (const [parts, override] of [
+          [coveredParts, false],
+          [partial.receipt?.parts ?? [], true],
+        ] as const) {
+          for (const part of parts) {
+            const id = part.platformMessageId.trim();
+            const existing = partById.get(id);
+            if (!id || (existing && !override)) {
+              continue;
+            }
+            partById.set(id, {
+              ...existing,
+              ...definedFields(part),
+              platformMessageId: id,
+              kind: part.kind === "unknown" && existing ? existing.kind : part.kind,
+              index: part.index,
+            });
+          }
+        }
+        const coveredReceipts = coveredResults.flatMap((result) => result.receipt ?? []);
+        const mergeSources = (
+          sources: ReadonlyArray<NonNullable<MessageReceipt["sourceResults"]>[number]>,
+        ) => {
+          const seenMetaByEvidence = new Map<string, Set<unknown>>();
+          return sources.filter((source) => {
+            const fields = [
+              source.outcome,
+              source.channel,
+              source.messageId,
+              source.target?.kind,
+              source.target?.id,
+              source.chatId,
+              source.channelId,
+              source.roomId,
+              source.conversationId,
+              source.toJid,
+              source.pollId,
+            ];
+            if (
+              fields.some((field) => field !== undefined && typeof field !== "string") ||
+              (source.target !== undefined && typeof source.target !== "object") ||
+              (source.timestamp !== undefined && !Number.isFinite(source.timestamp))
+            ) {
+              return true;
+            }
+            const evidence = JSON.stringify([
+              ...fields.map((field) => field?.trim() || undefined),
+              source.timestamp,
+            ]);
+            const seenMeta = seenMetaByEvidence.get(evidence) ?? new Set<unknown>();
+            seenMetaByEvidence.set(evidence, seenMeta);
+            if (seenMeta.has(source.meta)) {
+              return false;
+            }
+            seenMeta.add(source.meta);
+            return true;
+          });
+        };
+        const reportedSource = (result: OutboundDeliveryResult) =>
+          !result.receipt || result.target || result.toJid
+            ? [definedFields({ ...result, receipt: undefined })]
+            : [];
+        const mergedSources = (key: "sourceResults" | "raw") =>
+          mergeSources([
+            ...coveredResults.flatMap((result) => [
+              ...reportedSource(result),
+              ...(result.receipt?.[key] ?? []),
+            ]),
+            ...(partial.receipt?.[key] ?? []),
+          ]);
+        const sourceResults = mergedSources("sourceResults");
+        const raw = mergedSources("raw");
+        const coveredPrimary = coveredReceipts
+          .map((receipt) => normalizePlatformIds([receipt.primaryPlatformMessageId])[0])
+          .find((id) => id !== undefined && mergedIds.includes(id));
+        const partialPrimary = normalizePlatformIds([partial.receipt?.primaryPlatformMessageId])[0];
+        const primaryMessageId =
+          progressIds.some((id) => !aggregateIdSet.has(id)) && coveredPrimary
+            ? coveredPrimary
+            : (partialPrimary ?? coveredPrimary ?? mergedIds[0]!);
+        const receipt: MessageReceipt = {
+          ...Object.assign(
+            {},
+            ...coveredReceipts.map((coveredReceipt) => definedFields(coveredReceipt)),
+            definedFields(partial.receipt),
+          ),
+          primaryPlatformMessageId: primaryMessageId,
+          platformMessageIds: mergedIds,
+          parts: mergedIds.map((platformMessageId, index) => ({
+            ...(partById.get(platformMessageId) ?? { kind: "unknown" as const }),
+            platformMessageId,
+            index,
+          })),
+          ...(partial.receipt?.threadId || partial.threadId
+            ? { threadId: partial.receipt?.threadId ?? partial.threadId }
+            : {}),
+          ...(partial.receipt?.replyToId || partial.replyToId
+            ? { replyToId: partial.receipt?.replyToId ?? partial.replyToId }
+            : {}),
+          sentAt: partial.receipt?.sentAt ?? coveredReceipts[0]?.sentAt ?? Date.now(),
+          ...(sourceResults.length > 0 ? { sourceResults } : {}),
+          ...(raw.length > 0 ? { raw } : {}),
+        };
+        const coveredIds = mergedIds.filter((id) => progressIds.includes(id));
+        const reportedMessageId = normalizePlatformIds([coveredResults.at(-1)?.messageId]).find(
+          (id) => mergedIds.includes(id),
+        );
+        const aggregateMessageId =
+          !addsIds && coveredResults.length === 1
+            ? coveredResults[0]!.messageId
+            : coveredIds.length > 1 && reportedMessageId === coveredIds.at(-1)
+              ? mergedIds.at(-1)!
+              : coveredIds.length > 1 && reportedMessageId === coveredIds[0]
+                ? mergedIds[0]!
+                : (reportedMessageId ?? primaryMessageId);
+        const aggregate: OutboundDeliveryResult = {
+          channel: base?.channel ?? channel,
+          messageId: aggregateMessageId,
+          ...(base?.target ? { target: base.target } : {}),
+          ...(base?.timestamp !== undefined ? { timestamp: base.timestamp } : {}),
+          ...(base?.toJid ? { toJid: base.toJid } : {}),
+          ...(base?.pollId ? { pollId: base.pollId } : {}),
+          ...(base?.meta ? { meta: base.meta } : {}),
+          receipt,
+        };
+        let inserted = false;
+        failed = failed.flatMap((result, index) => {
+          if (!covered[index]) {
+            return [result];
+          }
+          if (inserted) {
+            return [];
+          }
+          inserted = true;
+          return [aggregate];
+        });
+        if (!inserted) {
+          failed.push(aggregate);
+        }
+        if (addsIds) {
+          unreportedAggregateIndex = failed.indexOf(aggregate);
+        }
+      }
+    }
+    failed = reindex(failed);
+    results.splice(startIndex, results.length - startIndex, ...failed);
+    reportedResults.clear();
+    const settledAggregate =
+      unreportedAggregateIndex >= 0 ? failed[unreportedAggregateIndex] : undefined;
+    if (settledAggregate && observeDeliveryResult(settledAggregate)) {
+      try {
+        await params.onDeliveryResult?.(settledAggregate);
+      } catch (callbackError) {
+        log.warn("Outbound delivery-result observer failed after platform send.", {
+          channel,
+          to,
+          error: formatErrorMessage(callbackError),
+        });
+      }
+    }
+    return failed;
   };
   let activeSourceIndex: number | undefined;
   let payloadSendStarted: boolean;
@@ -588,7 +829,10 @@ export async function deliverOutboundPayloadsCore(
         }
       }
       const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
-      const failedPayloadResults = results.slice(payloadResultStartIndex);
+      const failedPayloadResults =
+        channel === "matrix"
+          ? await settleFailedPayloadResults(payloadResultStartIndex, caughtError)
+          : results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {
         await maybeNotifyAfterDeliveredPayload({

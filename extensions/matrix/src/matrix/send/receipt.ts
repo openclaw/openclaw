@@ -37,3 +37,19 @@ export function createMatrixSendReceipt(params: {
   });
   return receipt;
 }
+
+export function normalizeMatrixReceiptParts<T extends { platformMessageId: string; index: number }>(
+  parts: readonly T[],
+): T[] {
+  const lastPartById = new Map(parts.map((part) => [part.platformMessageId, part]));
+  const seen = new Set<string>();
+  return parts
+    .filter((part) => {
+      if (seen.has(part.platformMessageId)) {
+        return false;
+      }
+      seen.add(part.platformMessageId);
+      return true;
+    })
+    .map((part, index) => Object.assign({}, lastPartById.get(part.platformMessageId)!, { index }));
+}

@@ -165,6 +165,8 @@ type OutboundChannelContext = {
   conversationReadOrigin?: "delegated" | "direct-operator";
   /** @internal Opaque durable intent id forwarded to provider reconciliation hooks. */
   deliveryQueueId?: string;
+  /** @internal This attempt runs under durable queue custody, even without exact reconciliation. */
+  queuedDelivery?: boolean;
   /** @internal Channel-valid id reserved before a correlated conversation turn is sent. */
   preparedMessageId?: string;
   /** @internal Recheck the concrete post-hook send shape before platform I/O. */

@@ -209,6 +209,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       ? { deliveryQueueId: platformQueueId }
       : { deliveryQueueId: undefined }),
     requiredUnknownSendReconciliation: exactReconciliationRequired,
+    queuedDelivery: platformQueueId !== undefined,
     onPlatformSendStart: async (route, sourceIndex) => {
       throwIfAborted(params.abortSignal);
       platformSendRoute = route;
