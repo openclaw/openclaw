@@ -4,6 +4,7 @@ import { HttpStream } from "@microsoft/teams.apps/dist/http/http-stream.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
+import { formatMSTeamsMarkdown } from "./format.js";
 import { createTeamsReplyStreamController } from "./reply-stream-controller.js";
 
 type TeamsLoopbackRequest = {
@@ -12,6 +13,7 @@ type TeamsLoopbackRequest = {
   text: string;
   status: number;
   entities?: unknown[];
+  channelData?: { feedbackLoop?: { type: string } };
 };
 
 const acknowledgedPrefix = "a".repeat(4_000);
@@ -28,7 +30,9 @@ async function readJson<T>(message: IncomingMessage): Promise<T> {
 }
 
 const provider = createServer((request, response) => {
-  void readJson<Partial<Pick<TeamsLoopbackRequest, "type" | "text" | "entities">>>(request)
+  void readJson<Partial<Pick<TeamsLoopbackRequest, "type" | "text" | "entities" | "channelData">>>(
+    request,
+  )
     .then((activity) => {
       const scenario = request.url?.slice(1) ?? "";
       const priorScenarioRequests = requests.filter((entry) => entry.scenario === scenario).length;
@@ -39,7 +43,9 @@ const provider = createServer((request, response) => {
         (scenario === "cancel-close" && activity.type === "message") ||
         (scenario.startsWith("cancel-card-") && activity.type === "message") ||
         (scenario === "presentation-timeout" && priorScenarioRequests === 2) ||
-        (activity.text?.length ?? 0) > 4_000;
+        (activity.text?.length ?? 0) > 4_000 ||
+        (scenario.startsWith("prefix-") &&
+          !(activity.text ?? "").startsWith(lastAcceptedText(scenario)));
       const status = rejected ? 403 : 201;
       requests.push({
         scenario,
@@ -47,6 +53,9 @@ const provider = createServer((request, response) => {
         text: activity.text ?? "",
         status,
         ...(scenario.startsWith("presentation-") ? { entities: activity.entities } : {}),
+        ...(scenario === "silent-completion"
+          ? { entities: activity.entities, channelData: activity.channelData }
+          : {}),
       });
       response.writeHead(status, { "content-type": "application/json" });
       const message =
@@ -54,7 +63,9 @@ const provider = createServer((request, response) => {
           ? "exceeded streaming time"
           : scenario.startsWith("cancel") || scenario === "presentation-cancel"
             ? "Content stream was canceled by user"
-            : "Message size too large";
+            : scenario.startsWith("prefix-")
+              ? "Request streamed content should contain the previously streamed content"
+              : "Message size too large";
       response.end(
         JSON.stringify(rejected ? { error: { message } } : { id: `stream-${scenario}` }),
       );
@@ -63,6 +74,13 @@ const provider = createServer((request, response) => {
       response.destroy(error instanceof Error ? error : new Error(String(error))),
     );
 });
+
+// Teams accepts a stream update only when it extends the text it last accepted.
+function lastAcceptedText(scenario: string) {
+  return (
+    requests.findLast((entry) => entry.scenario === scenario && entry.status === 201)?.text ?? ""
+  );
+}
 
 let providerUrl = "";
 
@@ -145,7 +163,7 @@ function createLoopbackController(
     allowProviderPreview: true,
     conversationType: "personal",
     context: { activity: { type: "message" }, stream } as never,
-    feedbackLoopEnabled: false,
+    feedbackLoopEnabled: scenario === "silent-completion",
     msteamsConfig,
   });
   return {
@@ -162,12 +180,16 @@ function scenarioRequests(scenario: string) {
   return requests.filter((request) => request.scenario === scenario);
 }
 
-async function acknowledgedController(scenario: string, text = acknowledgedPrefix) {
+async function acknowledgedController(
+  scenario: string,
+  text = acknowledgedPrefix,
+  acknowledged = text,
+) {
   const harness = createLoopbackController(scenario);
   harness.controller.onPartialReply({ text });
   await harness.firstAcknowledgement;
   expect(harness.logger.error).not.toHaveBeenCalled();
-  expect(harness.acknowledgements).toEqual([{ id: `stream-${scenario}`, text }]);
+  expect(harness.acknowledgements).toEqual([{ id: `stream-${scenario}`, text: acknowledged }]);
   return harness;
 }
 
@@ -225,6 +247,77 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
       ]);
     },
   );
+
+  it("closes the accepted preview after ingress returned without a final payload", async () => {
+    const scenario = "silent-completion";
+    const { controller, stream, firstAcknowledgement } = createLoopbackController(scenario);
+    await stream.close();
+    expect(scenarioRequests(scenario)).toEqual([]);
+    controller.onPartialReply({ text: "Done **pending" });
+    await firstAcknowledgement;
+    await expect(controller.finalize()).resolves.toEqual(receipt(scenario, "Done"));
+    const sent = scenarioRequests(scenario);
+    expect(sent[0]).toMatchObject({ type: "typing", text: "Done", status: 201 });
+    expect(sent.every(({ text, status }) => text === "Done" && status === 201)).toBe(true);
+    expect(sent.filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({
+        entities: expect.arrayContaining([
+          expect.objectContaining({ additionalType: ["AIGeneratedContent"] }),
+        ]),
+        channelData: expect.objectContaining({ feedbackLoop: { type: "default" } }),
+      }),
+    ]);
+  });
+
+  it("keeps an SDK-closed preview closed when the turn finishes silently", async () => {
+    const scenario = "already-closed";
+    const { controller, stream, firstAcknowledgement } = createLoopbackController(scenario);
+    controller.onPartialReply({ text: "Done" });
+    await firstAcknowledgement;
+    await stream.close();
+    const sent = scenarioRequests(scenario);
+    expect(sent.map(({ type }) => type)).toEqual(["typing", "message"]);
+    await expect(controller.finalize()).resolves.toEqual(receipt(scenario, "Done"));
+    expect(scenarioRequests(scenario)).toEqual(sent);
+  });
+
+  it("keeps a prefix that Teams accepts while a longer final is closing", async () => {
+    const scenario = "late-size-limit";
+    const { controller, acknowledgements } = createLoopbackController(scenario);
+    controller.onPartialReply({ text: acknowledgedPrefix });
+    expect(controller.preparePayload({ text: completeReply })).toBeUndefined();
+
+    const finalizing = controller.finalize();
+    expect(acknowledgements).toEqual([]);
+    await expect(finalizing).resolves.toEqual({
+      ...receipt(scenario),
+      fallbackPayload: { text: "b".repeat(200) },
+    });
+    expect(acknowledgements).toEqual([{ id: `stream-${scenario}`, text: acknowledgedPrefix }]);
+    expect(requestStatuses(scenario)).toEqual([201, 403, 403]);
+  });
+
+  it.each([
+    ["mid-word", "Na", "Name | Age"],
+    ["end-cell", "Order", "Order | Total"],
+    ["aligned", "Order", "Order    | Total"],
+    ["number", "Order", "Order # | Total"],
+  ])("keeps a split first cell and converts the next table (%s)", async (id, partial, header) => {
+    const scenario = `prefix-split-${id}`;
+    const first = `${header}\n---|---\nAda | 42`;
+    const next = "| Team | Status |\n| --- | --- |\n| A | Ready |";
+    const text = `${first}\n\n${next}`;
+    const expected = `${first}\n\n${formatMSTeamsMarkdown(next, "code")}`;
+    const { controller } = await acknowledgedController(scenario, partial);
+    expect(controller.preparePayload({ text })).toBeUndefined();
+
+    await expect(controller.finalize()).resolves.toEqual({
+      ...receipt(scenario, expected),
+      logicalContent: text,
+    });
+    expect(requestStatuses(scenario)).toEqual([201, 201, 201]);
+    expect(scenarioRequests(scenario).at(-1)).toMatchObject({ type: "message", text: expected });
+  });
 
   it("redelivers only text not acknowledged by the real Teams SDK and HTTP provider", async () => {
     const { acknowledgements, controller, firstFlushFailure } =
@@ -302,16 +395,42 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
   );
 });
 
+describe("Teams partial streams with formatted Markdown", () => {
+  it("streams the final message's formatting so Teams accepts every update", async () => {
+    const scenario = "prefix-format";
+    const reply =
+      "# Totals\n\n| Region | Sales |\n| --- | --- |\n| East | 10 |\n\n* East is up\n* West is flat\nAll regions reported.";
+    const expected = formatMSTeamsMarkdown(reply, "code");
+    const { controller } = createLoopbackController(scenario);
+    for (let end = 1; end < reply.length; end += 5) {
+      controller.onPartialReply({ text: reply.slice(0, end) });
+    }
+    controller.onPartialReply({ text: reply });
+    expect(controller.preparePayload({ text: reply })).toBeUndefined();
+
+    const result = await controller.finalize();
+
+    const sent = scenarioRequests(scenario);
+    expect(sent.map((request) => request.status).every((status) => status === 201)).toBe(true);
+    expect(sent.filter((request) => request.type === "typing").length).toBeGreaterThan(0);
+    expect(sent.every((request) => expected.startsWith(request.text))).toBe(true);
+    expect(sent.at(-1)).toMatchObject({ type: "message", text: expected });
+    expect(result).toMatchObject({ visibleReplySent: true, content: expected });
+    expect(result).not.toHaveProperty("fallbackPayload");
+  });
+});
+
 describe("Teams native final text preparation", () => {
   it("preserves required AI metadata when the SDK completes a timed-out stream by update", async () => {
     const { controller, firstAcknowledgement } = createLoopbackController("presentation-timeout");
-    const text = "# Status";
-    controller.onPartialReply({ text });
+    controller.onPartialReply({ text: "# Status\n" });
     await firstAcknowledgement;
+    const text = "# Status\nAll good";
+    controller.onPartialReply({ text });
     controller.preparePayload({ text });
     await expect(controller.finalize()).resolves.toMatchObject({ visibleReplySent: true });
     const final = requests.findLast((request) => request.scenario === "presentation-timeout");
-    expect(final?.text).toBe("**Status**");
+    expect(final?.text).toBe("**Status**\n\nAll good");
     expect(final?.entities).toEqual(
       expect.arrayContaining([
         {
@@ -331,12 +450,15 @@ describe("Teams native final text preparation", () => {
     async (scenario) => {
       const canceled = scenario === "presentation-cancel";
       const text = canceled
-        ? "# Deployment status"
+        ? "# Deployment status\n"
         : "# Deployment status\n\n@[Alex](11111111-2222-3333-4444-555555555555)";
-      const { controller } = await acknowledgedController(scenario, text);
+      const { controller } = await acknowledgedController(scenario, text, "**Deployment status**");
       controller.preparePayload({ text, presentation });
       await expect(controller.finalize()).resolves.toEqual({
-        ...receipt(scenario, canceled ? text : "**Deployment status**\n\n<at>Alex</at>"),
+        ...receipt(
+          scenario,
+          canceled ? "**Deployment status**" : "**Deployment status**\n\n<at>Alex</at>",
+        ),
         ...(canceled
           ? {}
           : { logicalContent: text, fallbackPayload: { text: undefined, presentation } }),

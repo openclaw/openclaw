@@ -151,10 +151,34 @@ export function createMSTeamsReplyDispatcher(params: {
     content?: string;
     nativeResult?: AcceptedDeliveryPart;
     blockResults: AcceptedDeliveryPart[];
+    waitForStream: boolean;
     nativeSettled: boolean;
     blockSettled: boolean;
     settled: boolean;
     errors: unknown[];
+  };
+
+  const recordSentIds = (ids: string[]) => {
+    if (ids.length === 0) {
+      return;
+    }
+    try {
+      params.onSentMessageIds?.(ids);
+    } catch (error) {
+      params.log.warn?.("failed to record sent Teams message ids", {
+        error: formatUnknownError(error),
+      });
+    }
+  };
+
+  // Stop can leave a real preview receipt even though the stream is no longer
+  // active. The native delivery and the terminal hook share that one receipt.
+  let streamIdRecorded = false;
+  const recordStreamId = (id: string | undefined) => {
+    if (id && !streamIdRecorded) {
+      streamIdRecorded = true;
+      recordSentIds([id]);
+    }
   };
 
   const pendingDeliveries: PendingDelivery[] = [];
@@ -242,12 +266,17 @@ export function createMSTeamsReplyDispatcher(params: {
     );
   };
 
-  const flushPendingMessages = async () => {
+  const flushPendingMessages = async (afterStream = false) => {
     for (const delivery of pendingDeliveries) {
-      if (delivery.blockSettled) {
+      if (delivery.blockSettled || (delivery.waitForStream && !afterStream)) {
         continue;
       }
       const toSend = delivery.messages.splice(0);
+      if (delivery.waitForStream && streamController.wasCanceled()) {
+        delivery.blockSettled = true;
+        settlePendingDelivery(delivery);
+        continue;
+      }
       const total = toSend.length;
       let failed = 0;
       let lastFailedError: unknown;
@@ -308,15 +337,7 @@ export function createMSTeamsReplyDispatcher(params: {
       }
       delivery.blockSettled = true;
       settlePendingDelivery(delivery);
-      if (sentIds.length > 0) {
-        try {
-          params.onSentMessageIds?.(sentIds);
-        } catch (error) {
-          params.log.warn?.("failed to record sent Teams message ids", {
-            error: formatUnknownError(error),
-          });
-        }
-      }
+      recordSentIds(sentIds);
     }
   };
 
@@ -332,7 +353,7 @@ export function createMSTeamsReplyDispatcher(params: {
   };
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,
-    deliver: async (payload) => {
+    deliver: async (payload, info) => {
       if (pendingSettlement) {
         await pendingSettlement;
       }
@@ -357,16 +378,32 @@ export function createMSTeamsReplyDispatcher(params: {
         );
         resolvedPayload = nativePayload ?? fallbackPayload;
       }
-      const preparedPayload = streamController.preparePayload(resolvedPayload);
-      const native = streamController.claimNativeDelivery();
-      if (preparedPayload && !native && findPendingNativeDelivery()) {
+      const separateTool =
+        info.kind === "tool" &&
+        teamsStreamMode === "partial" &&
+        streamController.hasStream() &&
+        !streamController.wasCanceled();
+      // A replacement can still discover Stop on close. Keep tools behind that decision,
+      // without letting their captions take the place of the assistant's final text.
+      const holdTool = separateTool && streamController.isReplacementPending();
+      const preview =
+        info.kind !== "tool"
+          ? streamController.takeSettledPreview(resolvedPayload, info.assistantMessageIndex)
+          : undefined;
+      const preparedPayload = separateTool
+        ? resolvedPayload
+        : preview
+          ? preview.remaining
+          : streamController.preparePayload(resolvedPayload);
+      const native = !separateTool && streamController.claimNativeDelivery();
+      if (preparedPayload && !native && !holdTool && findPendingNativeDelivery()) {
         await settleDelivery();
       }
       const messages =
         preparedPayload && !streamController.wasCanceled()
           ? renderReplyPayload(preparedPayload)
           : [];
-      if (!native && messages.length === 0) {
+      if (!native && !preview && messages.length === 0) {
         return {
           visibleReplySent: false,
           suppression: { reason: "no_visible_result" },
@@ -376,7 +413,12 @@ export function createMSTeamsReplyDispatcher(params: {
       const pending: PendingDelivery = {
         messages,
         finalization: createDeferred<DeliveryOutcome>(),
-        content: payload.text,
+        content:
+          !native && !preview && preparedPayload !== resolvedPayload
+            ? preparedPayload?.text
+            : payload.text,
+        nativeResult: preview?.receipt,
+        waitForStream: native || holdTool,
         blockResults: [],
         nativeSettled: !native,
         blockSettled: messages.length === 0,
@@ -385,10 +427,13 @@ export function createMSTeamsReplyDispatcher(params: {
       };
       pendingDeliveries.push(pending);
 
-      if (blockStreamingEnabled) {
+      if (blockStreamingEnabled || separateTool) {
         await flushPendingMessages();
       }
       settlePendingDelivery(pending);
+      if (separateTool && !holdTool) {
+        return pending.finalization.promise;
+      }
       return {
         visibleReplySent: false,
         finalization: pending.finalization.promise,
@@ -412,17 +457,27 @@ export function createMSTeamsReplyDispatcher(params: {
       .then(async () => {
         await flushPendingMessages();
 
-        const nativeDelivery = findPendingNativeDelivery();
+        // Prefer an actual final from the same batch. If the producer is waiting for its
+        // tool before continuing, the first held tool must settle the native stream.
+        const waitingTool = pendingDeliveries.find(
+          (item) => item.waitForStream && !item.blockSettled,
+        );
+        const nativeDelivery =
+          findPendingNativeDelivery() ??
+          (waitingTool && streamController.claimNativeDelivery() ? waitingTool : undefined);
         if (!nativeDelivery) {
-          await streamController.finalize();
+          // Idle can mean an earlier batch drained while a tool is still running.
+          // Keep the preview and its acknowledgement listener for the eventual answer.
           return;
         }
+        nativeDelivery.nativeSettled = false;
         let nativeResult;
         try {
           nativeResult = await streamController.finalize();
         } catch (error) {
           nativeDelivery.errors.push(error);
           nativeDelivery.nativeSettled = true;
+          await flushPendingMessages(true);
           settlePendingDelivery(nativeDelivery);
           return;
         }
@@ -454,19 +509,9 @@ export function createMSTeamsReplyDispatcher(params: {
           nativeDelivery.blockSettled = nativeDelivery.messages.length === 0;
         }
         nativeDelivery.nativeSettled = true;
-        if (!nativeDelivery.blockSettled) {
-          await flushPendingMessages();
-        }
+        await flushPendingMessages(true);
         settlePendingDelivery(nativeDelivery);
-        if (nativeResult.messageId) {
-          try {
-            params.onSentMessageIds?.([nativeResult.messageId]);
-          } catch (error) {
-            params.log.warn?.("failed to record sent Teams message id", {
-              error: formatUnknownError(error),
-            });
-          }
-        }
+        recordStreamId(nativeResult.messageId ?? nativeResult.previewMessageId);
       })
       .finally(() => {
         pendingSettlement = undefined;
@@ -512,6 +557,11 @@ export function createMSTeamsReplyDispatcher(params: {
     : {};
 
   return {
+    finishStream: async () => {
+      await pendingSettlement;
+      const result = await streamController.finalize();
+      recordStreamId(result.messageId ?? result.previewMessageId);
+    },
     dispatcherOptions: {
       ...dispatcherOptions,
       onSettled: settleDelivery,
@@ -522,6 +572,12 @@ export function createMSTeamsReplyDispatcher(params: {
       commentaryProgressEnabled: shouldSuppressDefaultToolProgressMessages,
       ...(streamController.hasStream()
         ? {
+            // Keep an earlier partial ahead of the next segment even if typing is pending.
+            preserveProgressCallbackStartOrder: teamsStreamMode === "partial" ? true : undefined,
+            onAssistantMessageStart: (index?: number) => {
+              streamController.onAssistantMessageStart(index);
+              return false;
+            },
             onPartialReply: (payload: { text?: string }) => {
               streamController.onPartialReply(payload);
               return false;

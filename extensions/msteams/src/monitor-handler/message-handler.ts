@@ -569,7 +569,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       },
     });
 
-    const { dispatcherOptions, delivery, replyOptions } = createMSTeamsReplyDispatcher({
+    const teamsReply = createMSTeamsReplyDispatcher({
       cfg: currentCfg,
       agentId: route.agentId,
       sessionKey: route.sessionKey,
@@ -603,6 +603,13 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             textForCommands: commandBody,
             raw: activity,
           }),
+          onFinalize: async (result) => {
+            // Admission can return before the SDK sees any text. Only the completed
+            // turn knows a final payload won't follow the last tool.
+            if (!result.dispatched || !result.dispatchResult.deferredToActiveRun) {
+              await teamsReply.finishStream();
+            }
+          },
           resolveTurn: () => ({
             cfg: currentCfg,
             channel: "msteams",
@@ -623,10 +630,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               capturedEntries: capturedHistory,
               limit: historyLimit,
             },
-            dispatcherOptions,
-            delivery,
+            dispatcherOptions: teamsReply.dispatcherOptions,
+            delivery: teamsReply.delivery,
             replyOptions: {
-              ...replyOptions,
+              ...teamsReply.replyOptions,
               pendingGroupHistory,
               ...(facts.turnAdoptionLifecycle
                 ? bindIngressLifecycleToReplyOptions(facts.turnAdoptionLifecycle)

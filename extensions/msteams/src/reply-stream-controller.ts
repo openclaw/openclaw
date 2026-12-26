@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { MarkdownTableMode, MSTeamsConfig, ReplyPayload } from "../runtime-api.js";
 import { formatMSTeamsMarkdown } from "./format.js";
 import { flattenInformativeStatus } from "./informative-status.js";
@@ -29,12 +30,87 @@ type MSTeamsNativeDeliveryFinalization = {
   content?: string;
   logicalContent?: string;
   messageId?: string;
+  previewMessageId?: string;
   fallbackPayload?: ReplyPayload;
   postNativePayloads?: ReplyPayload[];
 };
 
 function hasUnstreamedContent(payload: ReplyPayload): boolean {
   return Boolean(payload.presentation || payload.mediaUrl || payload.mediaUrls?.length);
+}
+
+function retainedPrefix(text: string, previous: string): string | undefined {
+  if (text.startsWith(previous)) {
+    return previous;
+  }
+  const trimmed = previous.trimEnd();
+  return text.startsWith(trimmed) ? trimmed : undefined;
+}
+
+function streamablePartialLineLength(line: string): number {
+  if (line.includes("|") || /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line)) {
+    return 0;
+  }
+  let safe = 0;
+  let delimiter = "";
+  let brackets = 0;
+  let parens = 0;
+  for (let index = 0; index <= line.length; index += 1) {
+    const char = line[index];
+    if (!delimiter && brackets === 0 && parens === 0 && (char === " " || char === undefined)) {
+      safe = index;
+    }
+    if (
+      char === undefined ||
+      "|<>\\".includes(char) ||
+      ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[")
+    ) {
+      break;
+    }
+    if (char === "_" && /[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(line.slice(index - 1, index + 2))) {
+      continue;
+    }
+    if (char === "*" || char === "_" || char === "~" || char === "`") {
+      const start = index;
+      while (line[index + 1] === char) {
+        index += 1;
+      }
+      const run = line.slice(start, index + 1);
+      if (delimiter && run !== delimiter) {
+        break;
+      }
+      delimiter = delimiter ? "" : run;
+    }
+    brackets += char === "[" ? 1 : char === "]" ? -1 : 0;
+    parens += char === "(" && line[index - 1] === "]" ? 1 : char === ")" && parens > 0 ? -1 : 0;
+  }
+  return safe;
+}
+
+function streamableMarkdownLength(text: string): number {
+  const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
+  const end = lineStart + streamablePartialLineLength(text.slice(lineStart));
+  const preview = text.slice(0, end);
+  const openFenceLine = /`{3}|~{3}/u.test(preview)
+    ? markdownToIRWithMeta(preview, { autolink: false, linkify: false }).ir.blocks?.find(
+        (block) => block.codeClosed === false,
+      )?.sourceStartLine
+    : undefined;
+  if (openFenceLine === undefined && !preview.includes("|")) {
+    return end;
+  }
+  let safeEnd = 0;
+  let line = 0;
+  for (const match of preview.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/gu)) {
+    if (!match[0] || line === openFenceLine) {
+      break;
+    }
+    if (!match[0].includes("|")) {
+      safeEnd = match.index + match[0].length;
+    }
+    line += 1;
+  }
+  return safeEnd;
 }
 
 export function createTeamsReplyStreamController(params: {
@@ -61,11 +137,30 @@ export function createTeamsReplyStreamController(params: {
   let streamFinalizationPending = false;
   let pendingFinalPayload: ReplyPayload | undefined;
   let emittedText = "";
+  let emittedRawText = "";
+  const renderedSourceLengths = new Map<number, number>();
+  const recordEmission = (source: string, rendered: string) => {
+    if (!source.startsWith(emittedRawText)) {
+      const end = emittedRawText.trimEnd().length;
+      for (const [length, offset] of renderedSourceLengths) {
+        if (offset > end) {
+          renderedSourceLengths.set(length, end);
+        }
+      }
+    }
+    emittedText = rendered;
+    emittedRawText = source;
+    renderedSourceLengths.set(rendered.length, source.length);
+  };
+  let lastPartialText = "";
+  let streamSkipped = false;
   let acknowledgedText = "";
   let acknowledgedLogicalText = "";
   let acknowledgedStreamId: string | undefined;
   let replacementFinalPending = false;
   let replacementSettlementPending = false;
+  let previewMessageIndex: number | undefined;
+  let settledPreview: { text: string; messageId?: string } | undefined;
   let replacementTextAwaitingAcknowledgement: { text: string; logicalText: string } | undefined;
   let deferredReplacementEntries: { kind: "payload" | "replacement"; payload: ReplyPayload }[] = [];
   let queuedFinalActivity: ReturnType<typeof finalStreamActivity> | undefined;
@@ -74,33 +169,35 @@ export function createTeamsReplyStreamController(params: {
 
   if (typeof streamEvents?.on === "function" && typeof streamEvents.off === "function") {
     streamChunkSubscription = streamEvents.on("chunk", (activity) => {
-      const replacementAcknowledgementPending =
-        replacementTextAwaitingAcknowledgement !== undefined;
-      const replacementAcknowledgement =
-        typeof activity.text === "string" &&
-        replacementAcknowledgementPending &&
-        activity.text === replacementTextAwaitingAcknowledgement?.text;
+      const { text } = activity;
       if (
         activity.type !== "typing" ||
         activity.channelData?.streamType !== "streaming" ||
         !activity.id ||
-        !activity.text ||
-        (acknowledgedStreamId !== undefined && activity.id !== acknowledgedStreamId) ||
-        (replacementAcknowledgementPending
-          ? !replacementAcknowledgement
-          : !activity.text.startsWith(acknowledgedText)) ||
-        (!replacementAcknowledgement && !emittedText.startsWith(activity.text))
+        !text ||
+        (acknowledgedStreamId !== undefined && activity.id !== acknowledgedStreamId)
+      ) {
+        return;
+      }
+
+      // Clearing the SDK queue cannot retract a request already in flight. Keep the
+      // original offsets until Teams accepts the replacement, then retire them together.
+      const pending = replacementTextAwaitingAcknowledgement;
+      if (pending && text === pending.text) {
+        renderedSourceLengths.clear();
+        recordEmission(pending.logicalText, text);
+        replacementTextAwaitingAcknowledgement = undefined;
+      } else if (
+        !text.startsWith(acknowledgedText) ||
+        !emittedText.startsWith(text) ||
+        (pending && !renderedSourceLengths.has(text.length))
       ) {
         return;
       }
       acknowledgedStreamId = activity.id;
-      acknowledgedText = activity.text;
-      acknowledgedLogicalText = replacementAcknowledgement
-        ? replacementTextAwaitingAcknowledgement!.logicalText
-        : activity.text;
-      if (replacementAcknowledgement) {
-        replacementTextAwaitingAcknowledgement = undefined;
-      }
+      acknowledgedText = text;
+      acknowledgedLogicalText =
+        emittedRawText.slice(0, renderedSourceLengths.get(text.length) ?? 0) || text;
     });
   }
 
@@ -127,19 +224,20 @@ export function createTeamsReplyStreamController(params: {
 
   const fallbackPayloadAfterAcknowledgedText = (
     payload: ReplyPayload,
+    delivered = acknowledgedLogicalText,
   ): ReplyPayload | undefined => {
-    if (
-      !acknowledgedLogicalText ||
-      typeof payload.text !== "string" ||
-      !payload.text.startsWith(acknowledgedLogicalText)
-    ) {
+    if (!delivered || typeof payload.text !== "string") {
       return payload;
     }
-    const remainingText = payload.text.slice(acknowledgedLogicalText.length);
-    if (!remainingText && !hasUnstreamedContent(payload)) {
-      return undefined;
+    const prefix = retainedPrefix(payload.text, delivered);
+    if (!prefix) {
+      return payload;
     }
-    return { ...payload, text: remainingText || undefined };
+    const remainingText = payload.text.slice(prefix.length);
+    if (remainingText.trim()) {
+      return { ...payload, text: remainingText };
+    }
+    return hasUnstreamedContent(payload) ? { ...payload, text: undefined } : undefined;
   };
 
   const fallbackPayloadForSuppressedFinal = (payload: ReplyPayload): ReplyPayload => {
@@ -147,9 +245,11 @@ export function createTeamsReplyStreamController(params: {
     return hasMedia ? { ...payload, mediaUrl: undefined, mediaUrls: undefined } : payload;
   };
 
-  const finalStreamActivity = (text?: string) => ({
+  const finalStreamActivity = (text?: string, continuingLine = false) => ({
     ...buildMSTeamsMessageActivity(
-      text === undefined ? undefined : formatMSTeamsMarkdown(text, params.tableMode ?? "code"),
+      text === undefined
+        ? undefined
+        : formatMSTeamsMarkdown(text, params.tableMode ?? "code", continuingLine),
     ),
     channelData: params.feedbackLoopEnabled ? { feedbackLoopEnabled: true } : {},
   });
@@ -159,8 +259,9 @@ export function createTeamsReplyStreamController(params: {
     replacementTextAwaitingAcknowledgement = { text: activity.text!, logicalText: text };
     activeStream.emit(activity);
     queuedFinalActivity = activity;
-    emittedText = text;
   };
+
+  const renderStreamText = (text: string) => finalStreamActivity(text).text ?? "";
 
   const deferredReplacementLogicalContent = (): string | undefined => {
     const content = deferredReplacementEntries
@@ -184,10 +285,26 @@ export function createTeamsReplyStreamController(params: {
       return [{ ...entry.payload, text: text || undefined }];
     });
 
+  // A tool can drain the queue before the answer. Record the stream ID immediately,
+  // but keep its delivery receipt for the assistant payload that owns the preview.
+  const reservePreview = (text: string, messageId?: string): MSTeamsNativeDeliveryFinalization => {
+    settledPreview = { text, messageId };
+    return { visibleReplySent: false, previewMessageId: messageId };
+  };
+
   const finalizeWithoutReceipt = (
-    logicalContent?: string,
-    canceled = false,
+    logicalContent: string | undefined,
+    toolPreview: string | undefined,
+    canceled = wasCanceled(),
   ): MSTeamsNativeDeliveryFinalization => {
+    if (
+      !canceled &&
+      toolPreview &&
+      !replacementTextAwaitingAcknowledgement &&
+      acknowledgedLogicalText === toolPreview
+    ) {
+      return reservePreview(toolPreview, acknowledgedStreamId);
+    }
     const fallback =
       pendingFinalPayload && !canceled
         ? fallbackPayloadAfterAcknowledgedText(pendingFinalPayload)
@@ -219,8 +336,18 @@ export function createTeamsReplyStreamController(params: {
   });
 
   return {
+    onAssistantMessageStart(index?: number): void {
+      // A block for the preview can arrive after a later segment starts. Keep the first
+      // segment's identity until its own delivery consumes the settled text.
+      if (lastPartialText) {
+        streamSkipped = true;
+      } else {
+        previewMessageIndex = index;
+      }
+    },
+
     onPartialReply(payload: { text?: string }): void {
-      if (!stream || !payload.text || wasCanceled() || streamMode !== "partial") {
+      if (!stream || !payload.text || wasCanceled() || streamSkipped || streamMode !== "partial") {
         return;
       }
       if (replacementSettlementPending && replacementFinalPending) {
@@ -231,15 +358,22 @@ export function createTeamsReplyStreamController(params: {
         return;
       }
       const fullText = payload.text;
+      if (!lastPartialText.startsWith(fullText)) {
+        if (!nativeDispatchStarted && !fullText.trimEnd().startsWith(lastPartialText.trimEnd())) {
+          streamSkipped = true;
+          return;
+        }
+        lastPartialText = fullText;
+      }
       let prefixLength = 0;
       while (
-        prefixLength < emittedText.length &&
+        prefixLength < emittedRawText.length &&
         prefixLength < fullText.length &&
-        emittedText[prefixLength] === fullText[prefixLength]
+        emittedRawText[prefixLength] === fullText[prefixLength]
       ) {
         prefixLength += 1;
       }
-      const previousRemainder = emittedText.slice(prefixLength);
+      const previousRemainder = emittedRawText.slice(prefixLength);
       const delta = fullText.slice(prefixLength);
       if (!delta) {
         return;
@@ -252,8 +386,16 @@ export function createTeamsReplyStreamController(params: {
         streamFinalizationPending = true;
         return;
       }
-      stream.emit(delta);
-      emittedText = fullText;
+      if (fullText.length - emittedRawText.length < emittedRawText.length / 100) {
+        return;
+      }
+      const source = fullText.slice(0, streamableMarkdownLength(fullText));
+      const rendered = source ? renderStreamText(source) : "";
+      if (rendered.length <= emittedText.length || !rendered.startsWith(emittedText)) {
+        return;
+      }
+      stream.emit(rendered.slice(emittedText.length));
+      recordEmission(source, rendered);
       tokensEmitted = true;
       nativeDispatchStarted = true;
     },
@@ -265,6 +407,32 @@ export function createTeamsReplyStreamController(params: {
     resetReasoningProgress: progressDraft.resetReasoningProgress,
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),
     pushPlanProgress: progressDraft.pushPlanProgress.bind(progressDraft),
+
+    isReplacementPending(): boolean {
+      return replacementSettlementPending;
+    },
+
+    takeSettledPreview(payload: ReplyPayload, assistantMessageIndex?: number) {
+      if (!settledPreview || !payload.text || wasCanceled()) {
+        return undefined;
+      }
+      const sameSegment =
+        previewMessageIndex !== undefined && assistantMessageIndex !== undefined
+          ? assistantMessageIndex === previewMessageIndex
+          : !streamSkipped;
+      if (!sameSegment) {
+        return undefined;
+      }
+      const { text, messageId } = settledPreview;
+      settledPreview = undefined;
+      if (!retainedPrefix(payload.text, text)) {
+        return undefined;
+      }
+      return {
+        remaining: fallbackPayloadAfterAcknowledgedText(payload, text),
+        receipt: { content: text, messageIds: messageId ? [messageId] : [] },
+      };
+    },
 
     preparePayload(payload: ReplyPayload): ReplyPayload | undefined {
       if (!stream) {
@@ -308,11 +476,17 @@ export function createTeamsReplyStreamController(params: {
         } = payload;
         return { ...mediaPayload, text: undefined };
       }
+      if (payload.text && !nativeDispatchStarted) {
+        streamSkipped = true;
+      }
       return payload;
     },
 
     claimNativeDelivery(): boolean {
-      if (!nativeDispatchStarted || nativeDeliveryClaimed) {
+      if (
+        nativeDeliveryClaimed ||
+        (!streamFinalizationPending && !(wasCanceled() && acknowledgedStreamId))
+      ) {
         return false;
       }
       nativeDeliveryClaimed = true;
@@ -326,40 +500,100 @@ export function createTeamsReplyStreamController(params: {
         return { visibleReplySent: false };
       }
       let logicalContent: string | undefined;
+      let toolPreview: string | undefined;
       try {
-        if (wasCanceled() || !streamFinalizationPending) {
+        if (wasCanceled() || (!streamFinalizationPending && !tokensEmitted)) {
           return acknowledgedNativeDelivery();
+        }
+        if (!streamFinalizationPending) {
+          // With no final payload, close only what the SDK already holds. Replaying
+          // lastPartialText here would expose withheld markdown or a silent suffix.
+          // HttpStream takes entities and feedback from the last input. Emitting
+          // after an SDK close would open a second message.
+          if (!("closed" in stream && stream.closed)) {
+            stream.emit({ ...finalStreamActivity(emittedRawText), text: undefined });
+          }
+          const closed = await stream.close();
+          return closed
+            ? {
+                visibleReplySent: true,
+                messageId: extractMessageId(closed) ?? acknowledgedStreamId,
+                content: emittedText,
+              }
+            : acknowledgedNativeDelivery();
         }
         if (replacementSettlementPending && replacementFinalPending && pendingFinalPayload?.text) {
           replacementFinalPending = false;
-          deferredReplacementEntries.push({
-            kind: "replacement",
-            payload: pendingFinalPayload,
-          });
-          logicalContent = deferredReplacementLogicalContent();
+          // The reply queue can drain on a tool before the assistant finishes. Settle its
+          // preview now, but only a real answer may fall back to a separate text message.
+          if (deferredReplacementEntries.length === 0) {
+            toolPreview = pendingFinalPayload.text;
+          } else {
+            deferredReplacementEntries.push({
+              kind: "replacement",
+              payload: pendingFinalPayload,
+            });
+          }
           queueFinalReplacement(stream, pendingFinalPayload.text);
         }
-        logicalContent ??= replacementSettlementPending
+        logicalContent = replacementSettlementPending
           ? deferredReplacementLogicalContent()
           : undefined;
-        const logicalText = pendingFinalPayload?.text ?? (emittedText || undefined);
-        const finalActivity = queuedFinalActivity ?? finalStreamActivity(logicalText);
+        if (!replacementSettlementPending && !pendingFinalPayload?.text) {
+          logicalContent = lastPartialText.startsWith(emittedRawText.trimEnd())
+            ? lastPartialText
+            : emittedRawText;
+          pendingFinalPayload = { ...pendingFinalPayload, text: logicalContent };
+        }
+        const logicalText = pendingFinalPayload?.text;
+        const prefix = logicalText && retainedPrefix(logicalText, emittedRawText);
+        let finalActivity = queuedFinalActivity ?? finalStreamActivity(logicalText);
+        if (
+          !queuedFinalActivity &&
+          streamMode === "partial" &&
+          emittedText &&
+          logicalText &&
+          prefix &&
+          !finalActivity.text?.startsWith(emittedText)
+        ) {
+          const rest = logicalText.slice(prefix.length);
+          const gap = `${/\s*$/u.exec(prefix)![0]}${/^\s*/u.exec(rest)![0]}`;
+          const continuingLine = !prefix.endsWith("\n") && !rest.startsWith("\n");
+          const renderedRest = rest.trim()
+            ? finalStreamActivity(rest, continuingLine).text || rest.trim()
+            : "";
+          const space = gap && !/^\s/u.test(renderedRest) ? " " : "";
+          const separator = gap.includes("\n\n") ? "\n\n" : gap.includes("\n") ? "\n" : space;
+          finalActivity = {
+            ...finalActivity,
+            text: renderedRest ? `${emittedText}${separator}${renderedRest}` : emittedText,
+          };
+        }
         const content = finalActivity.text;
-        logicalContent ??= content !== logicalText ? logicalText : undefined;
+        if (!toolPreview && content !== logicalText) {
+          logicalContent ??= logicalText;
+        }
         if (!queuedFinalActivity) {
-          if (content !== undefined && content !== emittedText) {
+          if (content !== undefined && (!content.startsWith(emittedText) || prefix === undefined)) {
             stream.clearText();
             replacementTextAwaitingAcknowledgement = { text: content, logicalText: logicalText! };
             stream.emit(finalActivity);
           } else {
-            stream.emit({ ...finalActivity, text: undefined });
+            const suffix = content?.slice(emittedText.length);
+            if (content && logicalText) {
+              recordEmission(logicalText, content);
+            }
+            stream.emit({ ...finalActivity, text: suffix || undefined });
           }
         }
         const result = await stream.close();
         if (!result) {
-          return finalizeWithoutReceipt(logicalContent, wasCanceled());
+          return finalizeWithoutReceipt(logicalContent, toolPreview);
         }
         const messageId = extractMessageId(result) ?? acknowledgedStreamId;
+        if (toolPreview) {
+          return reservePreview(toolPreview, messageId);
+        }
         const postNativePayloads = replacementSettlementPending
           ? deferredReplacementPayloads(undefined)
           : pendingFinalPayload?.presentation
@@ -377,8 +611,9 @@ export function createTeamsReplyStreamController(params: {
           return acknowledgedNativeDelivery();
         }
         params.log?.warn?.(`msteams stream finalize failed: ${coerceErrorMessage(err)}`);
-        return finalizeWithoutReceipt(logicalContent);
+        return finalizeWithoutReceipt(logicalContent, toolPreview);
       } finally {
+        tokensEmitted = false;
         pendingFinalPayload = undefined;
         streamFinalizationPending = false;
         queuedFinalActivity = undefined;

@@ -38,6 +38,32 @@ const MSTEAMS_MARKERS = {
   strikethrough: { open: "~~", close: "~~" },
 } as const;
 
+const BLOCK_LINE_RE = /^(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]|#{1,6}[ \t]|[ \t]*$)/u;
+const QUOTE_PREFIX_RE = /^(?:> ?)*/u;
+
+function keepTeamsLineBreaks(text: string, isBlockLine: (line: string) => boolean): string {
+  const lines = text.split("\n");
+  return lines
+    .map((line, index) => {
+      const next = lines[index + 1];
+      if (next === undefined || isBlockLine(line) || isBlockLine(next)) {
+        return line;
+      }
+      const quote = QUOTE_PREFIX_RE.exec(line)![0];
+      const body = line.slice(quote.length);
+      const nextBody = next.slice(QUOTE_PREFIX_RE.exec(next)![0].length);
+      const sameQuote = quote.trim() === QUOTE_PREFIX_RE.exec(next)![0].trim();
+      return sameQuote &&
+        body.trim() &&
+        !/^#{1,6}[ \t]/u.test(body) &&
+        !/(?: {2}|\\)$/u.test(body) &&
+        !BLOCK_LINE_RE.test(nextBody)
+        ? `${line}  `
+        : line;
+    })
+    .join("\n");
+}
+
 function restoreTokens(text: string, prefix: string, values: readonly string[]): string {
   if (!text.includes(prefix)) {
     return text;
@@ -164,7 +190,11 @@ function protectDelimitedMarkdown(
   return protectedText + text.slice(cursor);
 }
 
-export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTableMode): string {
+export function formatMSTeamsMarkdown(
+  markdown: string,
+  tableMode: MarkdownTableMode,
+  continuingLine = false,
+): string {
   if (markdown === "") {
     return markdown;
   }
@@ -175,7 +205,8 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
   const mentions: string[] = [];
   const entities: string[] = [];
   const tokenPrefix = `\u{E000}msteamsformat-${randomUUID()}\u{E001}`;
-  const entitiesProtected = markdown.replace(MARKDOWN_ENTITY_RE, (entity) => {
+  const continuation = continuingLine ? `${tokenPrefix}p0${TOKEN_END}` : "";
+  const entitiesProtected = (continuation + markdown).replace(MARKDOWN_ENTITY_RE, (entity) => {
     const index = entities.push(entity) - 1;
     return `${tokenPrefix}h${index}${TOKEN_END}`;
   });
@@ -185,15 +216,9 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     `${tokenPrefix}i`,
     images,
   );
-  const mentionsProtected = protectDelimitedMarkdown(
-    imagesProtected,
-    "@[",
-    `${tokenPrefix}m`,
-    mentions,
-  );
-  const tableInput = convertMarkdownTables(mentionsProtected, tableMode);
+  const tableInput = protectDelimitedMarkdown(imagesProtected, "@[", `${tokenPrefix}m`, mentions);
   let converted = tableInput;
-  if (tableMode === "off" && tableInput.includes("|")) {
+  if ((tableMode === "off" || continuingLine) && tableInput.includes("|")) {
     const { tables } = markdownToIRWithMeta(tableInput, {
       autolink: false,
       linkify: false,
@@ -208,6 +233,9 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
           tableInput.lastIndexOf("\n", source.start - 1),
           tableInput.lastIndexOf("\r", source.start - 1),
         ) + 1;
+      if (tableMode !== "off" && lineStart !== 0) {
+        break;
+      }
       const quotePrefix =
         /^(?: {0,3}>[ \t]?)*/u.exec(tableInput.slice(lineStart, source.start))?.[0] ?? "";
       const start = lineStart + quotePrefix.length;
@@ -218,6 +246,7 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     }
     converted = result + tableInput.slice(cursor);
   }
+  converted = convertMarkdownTables(converted, tableMode);
   const protectedMarkdown = converted.replace(ESCAPED_MARKDOWN_RE, (escaped) => {
     const index = escapedMarkdown.push(escaped) - 1;
     return `${tokenPrefix}e${index}${TOKEN_END}`;
@@ -236,6 +265,7 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     { prefix: `${tokenPrefix}m`, values: mentions },
     { prefix: `${tokenPrefix}i`, values: images },
     { prefix: `${tokenPrefix}h`, values: entities },
+    { prefix: `${tokenPrefix}p`, values: [""] },
   ];
   const codeSpans = parsed.styles.filter(
     (span) => span.style === "code" || span.style === "code_block",
@@ -345,8 +375,17 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     },
     MSTEAMS_FORMAT_CAPABILITIES,
   );
+  const blockTokens = [
+    ...codeRegions.flatMap((region, index) =>
+      region.includes("\n") ? [`${tokenPrefix}c${index}${TOKEN_END}`] : [],
+    ),
+    `${tokenPrefix}t`,
+  ];
+  const withLineBreaks = keepTeamsLineBreaks(rendered, (line) =>
+    blockTokens.some((token) => line.includes(token)),
+  );
   return protectedValues.reduce(
     (text, { prefix, values }) => restoreTokens(text, prefix, values),
-    restoreTokens(rendered, `${tokenPrefix}c`, codeRegions),
+    restoreTokens(withLineBreaks, `${tokenPrefix}c`, codeRegions),
   );
 }

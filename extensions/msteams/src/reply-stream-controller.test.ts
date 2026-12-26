@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { formatMSTeamsMarkdown } from "./format.js";
 import { teamsQuotedTableReply } from "./format.test-fixtures.js";
 import { flattenInformativeStatus } from "./informative-status.js";
 import { createStreamMock as makeAcknowledgedStream } from "./reply-dispatcher.test-support.js";
@@ -46,7 +47,7 @@ const progressConfig = {
 
 describe("createTeamsReplyStreamController", () => {
   it.each([
-    ["normalizes cumulative whitespace", ["Intro\n\n ", "Intro\n\nNext"], ["Intro\n\n ", "Next"]],
+    ["normalizes cumulative whitespace", ["Intro\n\n ", "Intro\n\nNext"], ["Intro", "\n\nNext"]],
     ["ignores duplicate/shorter snapshots", ["abcdef", "abc", "abcdef"], ["abcdef"]],
   ] satisfies [string, string[], string[]][])("%s", (_name, partials, emitted) => {
     const stream = makeStream();
@@ -55,6 +56,259 @@ describe("createTeamsReplyStreamController", () => {
       ctrl.onPartialReply({ text });
     }
     expect(stream.emit.mock.calls).toEqual(emitted.map((text) => [text]));
+  });
+
+  it("streams formatted lines and recovers only unacknowledged source text", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Sta" });
+    ctrl.onPartialReply({ text: "# Status\n" });
+    expect(stream.emit.mock.calls).toEqual([["**Status**"]]);
+    stream.acknowledge("**Status**");
+    stream.close.mockRejectedValueOnce(new Error("network failure"));
+    expect(ctrl.preparePayload({ text: "# Status\nAll good" })).toBeUndefined();
+
+    await expect(ctrl.finalize()).resolves.toMatchObject({
+      ...acknowledged,
+      content: "**Status**",
+      fallbackPayload: { text: "All good" },
+    });
+  });
+
+  it("retains the card without repeating the heading when the final trims its newline", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Status\n" });
+    stream.acknowledge("**Status**");
+    const presentation = {
+      blocks: [{ type: "buttons" as const, buttons: [{ label: "Go", value: "go" }] }],
+    };
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    expect(ctrl.preparePayload({ text: "# Status", presentation })).toBeUndefined();
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: "**Status**",
+      logicalContent: "# Status",
+      fallbackPayload: { text: undefined, presentation },
+    });
+  });
+
+  it("does not credit a new word to a late receipt for trailing whitespace", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Done\n" });
+    ctrl.onPartialReply({ text: "Done! More" });
+    expect(stream.emit.mock.calls).toEqual([["Done"], ["! More"]]);
+    stream.acknowledge("Done");
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    expect(ctrl.preparePayload({ text: "Done! More" })).toBeUndefined();
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: "Done",
+      fallbackPayload: { text: "! More" },
+    });
+  });
+
+  it("does not reuse a preview offset across a source rewrite with the same rendered prefix", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "**Status**\n" });
+    expect(stream.emit.mock.calls).toEqual([["**Status**"]]);
+    const text = "# Status\nOK";
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    const finalizing = ctrl.finalize();
+    stream.acknowledge("**Status**");
+    await expect(finalizing).resolves.toEqual({
+      ...acknowledged,
+      content: "**Status**",
+      logicalContent: text,
+      fallbackPayload: { text },
+    });
+  });
+
+  it("credits a late original chunk while its replacement is queued", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Done" });
+    ctrl.onPartialReply({ text: "Done earlier" });
+    const text = "Done now";
+    ctrl.onPartialReply({ text });
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    stream.acknowledge("Done");
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: "Done",
+      logicalContent: text,
+      postNativePayloads: [{ text: " now" }],
+    });
+  });
+
+  it("retires the original offsets on a repeated replacement acknowledgement", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Status\n" });
+    const text = "**Status**";
+    expect(stream.emit.mock.calls).toEqual([[text]]);
+    ctrl.onPartialReply({ text });
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    stream.acknowledge(text);
+    stream.acknowledge(text);
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: text,
+      logicalContent: text,
+    });
+  });
+
+  it.each(["1", "1.", "1)", "1. First", "1) First", "* Item", "* * *", "___"])(
+    "holds a possible list marker or thematic break (%s)",
+    (text) => {
+      const stream = makeStream();
+      const ctrl = makeController(stream);
+      ctrl.onPartialReply({ text });
+      expect(stream.emit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["**", "__", "*", "_"])("streams prose after a closed %s opener", (marker) => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: `${marker}Summary:` });
+    expect(stream.emit).not.toHaveBeenCalled();
+    const text = `${marker}Summary:${marker} The deployment passed all checks`;
+    ctrl.onPartialReply({ text });
+    expect(stream.emit.mock.calls).toEqual([[formatMSTeamsMarkdown(text, "code")]]);
+  });
+
+  it("streams an unfinished line only up to closed inline markup", () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Use **bo" });
+    ctrl.onPartialReply({ text: "Use **bold*" });
+    expect(stream.emit.mock.calls).toEqual([["Use"]]);
+    ctrl.onPartialReply({ text: "Use **bold** and more" });
+    expect(stream.emit.mock.calls).toEqual([["Use"], [" **bold** and more"]]);
+  });
+
+  it.each(["success", "failure", "stop"])(
+    "keeps held text across a whitespace change and a media-only final (%s)",
+    async (outcome) => {
+      const stream = makeAcknowledgedStream();
+      const ctrl = makeController(stream);
+      ctrl.onPartialReply({ text: "Done\n" });
+      stream.acknowledge("Done");
+      const text = "Done | still pending";
+      ctrl.onPartialReply({ text });
+      expect(stream.emit.mock.calls).toEqual([["Done"]]);
+      const mediaUrl = media("final");
+      expect(ctrl.preparePayload({ mediaUrl })).toEqual({ mediaUrl, text: undefined });
+      if (outcome === "stop") {
+        stream.canceled = true;
+        await expect(ctrl.finalize()).resolves.toEqual({ ...acknowledged, content: "Done" });
+        expect(stream.close).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === "failure") {
+        stream.close.mockRejectedValueOnce(new Error("close failed"));
+      }
+      await expect(ctrl.finalize()).resolves.toEqual(
+        outcome === "success"
+          ? {
+              visibleReplySent: true,
+              messageId: "stream-final",
+              content: text,
+              logicalContent: text,
+            }
+          : {
+              ...acknowledged,
+              content: "Done",
+              logicalContent: text,
+              fallbackPayload: { text: " | still pending" },
+            },
+      );
+      expect(stream.emit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: " | still pending" }),
+      );
+      expect(stream.clearText).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves the turn to block delivery when held text was never streamed", () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Checking the logs now." });
+    expect(ctrl.preparePayload({ text: "# Checking the logs now." })).toEqual({
+      text: "# Checking the logs now.",
+    });
+    ctrl.onPartialReply({ text: "Here is what I found." });
+    expect(ctrl.preparePayload({ text: "Here is what I found." })).toEqual({
+      text: "Here is what I found.",
+    });
+    expect(stream.emit).not.toHaveBeenCalled();
+  });
+
+  it("does not start the stream on a second segment while the first is held", () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Checking the logs now." });
+    ctrl.onPartialReply({ text: "Here is what I found." });
+    expect(stream.emit).not.toHaveBeenCalled();
+    expect(ctrl.preparePayload({ text: "# Checking the logs now." })).toEqual({
+      text: "# Checking the logs now.",
+    });
+  });
+
+  it("holds an unfinished line that could become a table header", () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Totals:\nName | Ag" });
+    expect(stream.emit.mock.calls).toEqual([["Totals:"]]);
+  });
+
+  it("keeps one space at the join when an unfinished table header continues", async () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Team" });
+    const text = "Team name | Age\n---|---\nAda | 42";
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: text });
+    expect(stream.clearText).not.toHaveBeenCalled();
+  });
+
+  it.each(["```", "    ````", "\t````", "> ````", "- ````"])(
+    "keeps %j inside an unfinished four-backtick example",
+    (inner) => {
+      const stream = makeStream();
+      const ctrl = makeController(stream);
+      const open = `Example:\n\`\`\`\`md\n${inner}\ncode\n`;
+      ctrl.onPartialReply({ text: open });
+      expect(stream.emit.mock.calls).toEqual([["Example:"]]);
+      const closed = open + "````\n";
+      ctrl.onPartialReply({ text: closed });
+      expect(stream.emit.mock.calls.map(([text]) => text).join("")).toBe(
+        formatMSTeamsMarkdown(closed, "code"),
+      );
+      expect(stream.clearText).not.toHaveBeenCalled();
+    },
+  );
+
+  it("formats only the unstreamed rest when formatting would rewrite streamed text", async () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Revenue\n" });
+    const text = "Revenue\n---\nUp 4%";
+    expect(formatMSTeamsMarkdown(text, "code").startsWith("Revenue")).toBe(false);
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    const suffix = `\n${formatMSTeamsMarkdown("---\nUp 4%", "code")}`;
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: `Revenue${suffix}` });
+    expect(stream.emit.mock.calls).toEqual([
+      ["Revenue"],
+      [expect.objectContaining({ type: "message", text: suffix })],
+    ]);
+    expect(stream.clearText).not.toHaveBeenCalled();
   });
 
   it("retains an acknowledged replacement when stream close produces no activity", async () => {
@@ -147,10 +401,14 @@ describe("createTeamsReplyStreamController", () => {
 
     ctrl.onPartialReply({ text });
     expect(ctrl.preparePayload({ text })).toBeUndefined();
-    await ctrl.finalize();
-    expect(stream.emit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: "message", text: expected }),
-    );
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: expected });
+    const preview = formatMSTeamsMarkdown(text.slice(0, text.lastIndexOf("# Next")), "off");
+    expect(expected.startsWith(preview)).toBe(true);
+    expect(stream.emit.mock.calls).toEqual([
+      [preview],
+      [expect.objectContaining({ type: "message", text: expected.slice(preview.length) })],
+    ]);
+    expect(stream.clearText).not.toHaveBeenCalled();
   });
 
   it("cancels the pending progress gate at finalize so no stale card posts after close", async () => {
