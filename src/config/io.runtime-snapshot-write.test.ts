@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -33,12 +34,16 @@ it.each(["replace", "remove", "environment"] as const)(
   async (change) => {
     const { mcpConfigInternal } = await import("./mcp-config.js");
     const server = { command: "node", args: ["${MCP_SERVER_SCRIPT}"] };
+    const grant = mcpStdioTraceTarget("local", { command: "node", args: ["first.mjs"] });
+    if (!grant) {
+      throw new Error("Expected a stdio launch target");
+    }
     const remote = "https://mcp.example.test";
     const config = {
       env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
       mcp: {
         servers: { local: server, remote: { url: remote } },
-        traceContextTargets: { local: "stdio:" + "a".repeat(64), remote },
+        traceContextTargets: { local: grant, remote },
       },
     };
     await withTempHomeConfig(config, async ({ configPath }) => {

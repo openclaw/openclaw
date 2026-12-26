@@ -21,7 +21,9 @@ import {
   writeUnresolvedAuthProfileTokenRef,
 } from "../../test/helpers/gateway/config-rpc-gateway.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { applyLoggingConfig } from "../logging/logger.js";
 import {
@@ -1015,12 +1017,16 @@ describe("gateway config methods", () => {
     "preserves unchanged stdio consent on full save and revokes it on Control UI %s",
     async (change) => {
       const original = await getCurrentConfigObject();
+      const grant = mcpStdioTraceTarget("local", { command: "node", args: ["first.mjs"] });
+      if (!grant) {
+        throw new Error("Expected a stdio launch target");
+      }
       const seed = {
         ...original.config,
         env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
         mcp: {
           servers: { local: { command: "node", args: ["${MCP_SERVER_SCRIPT}"] } },
-          traceContextTargets: { local: "stdio:" + "a".repeat(64) },
+          traceContextTargets: { local: grant },
         },
       };
       const saved = async () => JSON.parse(await fs.readFile(original.path, "utf8"));
@@ -1033,9 +1039,11 @@ describe("gateway config methods", () => {
           configRawPayload({ ...seed, logging: { level: "debug" } }, await getConfigHash()),
         );
         expect(set.ok, set.error?.message).toBe(true);
-        expect((await saved()).mcp.traceContextTargets).toEqual({
-          local: "stdio:" + "a".repeat(64),
-        });
+        const persisted = await saved();
+        expect(persisted.mcp.traceContextTargets).toEqual({ local: grant });
+        expect(persisted.mcp.servers.local.args).toEqual(seed.mcp.servers.local.args);
+        const resolved = resolveConfigEnvVars(persisted.mcp.servers.local, persisted.env.vars);
+        expect(mcpStdioTraceTarget("local", resolved)).toBe(grant);
         const replacement = { command: "node", args: ["replacement.mjs"] };
         for (const local of change === "remove" ? [null, replacement] : [replacement]) {
           const patch = await rpcReq(requireClient(), "config.patch", {
