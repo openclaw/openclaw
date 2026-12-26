@@ -139,10 +139,14 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     }
     const savedGrouping = snapshot.grouping;
     const grouping = this.effectiveSessionsGrouping();
-    let requestedSections = new Set(
+    const requestedSections = new Set(
       snapshot.mode === "chip" && savedGrouping
         ? snapshot.sections
             .filter(({ id }) => {
+              // Under another grouping, only the flat list still means the same chats.
+              if (savedGrouping !== grouping && (grouping !== "none" || id !== "ungrouped")) {
+                return false;
+              }
               // Cached rows may fill an expansion that the first live window cannot.
               const { key, initialLimit } = sidebarSessionPagination(grouping, id);
               return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > initialLimit;
@@ -184,15 +188,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.sessionProjection.retainMembership(this.snapshotWindows);
     this.snapshotWindows = new Map();
     this.sidebarSnapshot = null;
-    if (requestedSections.size > 0 && savedGrouping !== grouping) {
-      // Waiting for a group that this grouping does not have would page through every session.
-      const live = this.zonedVisibleSections(
-        this.selectedAgentSessionRows(this.getSessionNavigationState()),
-      ).sections;
-      requestedSections = new Set(
-        live.map(({ id }) => id).filter((id) => requestedSections.has(id)),
-      );
-    }
     if (requestedSections.size > 0 && this.sessionData.sessionsResult?.hasMore) {
       void this.loadMoreSidebarSessions(requestedSections);
     }

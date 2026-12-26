@@ -1646,6 +1646,26 @@ describe("sidebar projection memo", () => {
     expect(sessions.refresh).not.toHaveBeenCalled();
   });
 
+  it("does not page the live Other for a flat list cached without grouping", async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
+    const mounted = await mount(rows.slice(0, 5));
+    const { sessions } = mounted;
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 60, visibleRowCount: 30, visibleLimit: 30, collapsedVisibleRowCount: 30 },
+      "none",
+    );
+    expect(owner.effectiveSessionsGrouping()).toBe("category");
+    owner.setVisibleSessionLimit("ungrouped", 45);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 5 },
+    });
+    const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+    owner.releaseSidebarSnapshot();
+    expect(loadMore).not.toHaveBeenCalled();
+  });
+
   it("collapses cached rows of a headerless Other despite a saved collapse", async () => {
     const rows = Array.from({ length: 45 }, (_, index) => session(`row-${index}`));
     const mounted = await mount(rows);
