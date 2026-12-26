@@ -474,7 +474,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
               }
               if (
                 !moveIntent &&
-                !request.automatic &&
+                request.discardUnsaved === true &&
                 !(failure instanceof WorkerTunnelOwnerDisconnectedError) &&
                 !isRetryableWorkspaceFenceError(failure) &&
                 !options.isShuttingDown?.() &&

@@ -403,7 +403,12 @@ export async function prepareSessionWorkerPlacementStop(params: {
       throw new Error(`Session ${sessionKey} cloud worker reclaim is unavailable.`);
     }
     const reclaimed = await context.workerPlacementDispatchService.reclaim(
-      { agentId, sessionId, sessionKey: expected.sessionKey },
+      {
+        agentId,
+        sessionId,
+        sessionKey: expected.sessionKey,
+        ...(params.action === "delete" ? { discardUnsaved: true } : {}),
+      },
       params.authorize,
       beforeDrain,
     );

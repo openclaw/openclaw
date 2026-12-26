@@ -47,6 +47,7 @@ import {
 } from "./tunnel-contract.js";
 import {
   hasAppliedWorkspaceSave,
+  hasUnfinishedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
 } from "./unsaved-device-workspace.js";
 import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
@@ -172,7 +173,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
           params.placement,
           pending,
         ) &&
-        !(await hasAppliedWorkspaceSave(params.placements, pending))
+        !(await hasUnfinishedWorkspaceSave(params.placements, pending))
       ) {
         await params.placements.abandonWorkspaceResult(pending, assertCurrent);
         return OUTDATED_WORKSPACE_NOTE;

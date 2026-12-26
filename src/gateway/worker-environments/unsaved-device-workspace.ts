@@ -66,6 +66,13 @@ export function holdsUnsavedDeviceWorkspace(
   );
 }
 
+export async function hasUnfinishedWorkspaceSave(
+  placements: Pick<WorkerSessionPlacementStore, "loadWorkspaceReconciliation">,
+  pending: WorkerWorkspacePendingResult,
+): Promise<boolean> {
+  return Boolean(await placements.loadWorkspaceReconciliation(pending));
+}
+
 export async function hasAppliedWorkspaceSave(
   placements: Pick<WorkerSessionPlacementStore, "loadWorkspaceReconciliation">,
   pending: WorkerWorkspacePendingResult,
@@ -94,7 +101,7 @@ export async function abandonUnsavedDeviceResult(params: {
       placement,
       pending,
     ) ||
-    (await hasAppliedWorkspaceSave(params.placements, pending))
+    (await hasUnfinishedWorkspaceSave(params.placements, pending))
   ) {
     return false;
   }
