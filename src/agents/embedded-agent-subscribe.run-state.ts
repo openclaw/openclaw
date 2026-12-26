@@ -204,7 +204,7 @@ export class EmbeddedAgentSubscribeState {
     settled: Deferred;
     deadlineArmed?: true;
   };
-  waitingForTerminal = false;
+  declare terminalPhase?: "queued" | "deciding";
   declare terminalApprovalWait?: Promise<void> | "expired";
   declare approvalDeliveryClosed?: "attempt" | "abort";
   pendingApprovalAtCutoff = false;
@@ -265,7 +265,7 @@ export class EmbeddedAgentSubscribeState {
     if (!delivery || runAbortSignal?.aborted) {
       return;
     }
-    const terminal = this.waitingForTerminal ? this.pendingEventChain : null;
+    const terminal = this.terminalPhase === "queued" ? this.pendingEventChain : null;
     if (terminal ? this.terminalApprovalWait : delivery.deadlineArmed) {
       return;
     }
@@ -282,7 +282,7 @@ export class EmbeddedAgentSubscribeState {
           this.terminalApprovalWait = undefined;
           return;
         }
-        if (this.waitingForTerminal) {
+        if (this.terminalPhase === "queued") {
           this.terminalApprovalWait = "expired";
         }
         void this.interruptApprovalDelivery("delivery");

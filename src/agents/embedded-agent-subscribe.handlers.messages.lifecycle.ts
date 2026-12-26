@@ -274,7 +274,9 @@ export function handleMessageEnd(
         assistant: applyAssistantDeliveryDirectives(
           snapshotAssistantMessage(assistantMessage, assistantReasoning).snapshot,
         ),
-        messageIndex: ctx.state.lastAssistantTextMessageIndex,
+        messageIndex: recordOnly
+          ? ctx.state.assistantMessageIndex
+          : ctx.state.lastAssistantTextMessageIndex,
       };
       const sourceReceipt = readAgentAssistantSource(assistantMessage);
       if (sourceReceipt) {

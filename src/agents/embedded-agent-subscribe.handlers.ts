@@ -38,6 +38,7 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         ctx.state.unsubscribed &&
         evt.type !== "tool_execution_end" &&
         evt.type !== "tool_execution_start" &&
+        evt.type !== "message_start" &&
         evt.type !== "message_end"
       ) {
         return undefined;
@@ -163,9 +164,9 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         void scheduleEvent(evt, () => handleCompactionEnd(ctx, evt));
         return;
       case "agent_end": {
-        ctx.state.waitingForTerminal = true;
+        ctx.state.terminalPhase = "queued";
         const terminal = scheduleEvent(evt, () => {
-          ctx.state.waitingForTerminal = false;
+          ctx.state.terminalPhase = "deciding";
           ctx.state.terminalApprovalWait = undefined;
           return handleAgentEnd(ctx, evt);
         });

@@ -509,7 +509,7 @@ export async function emitToolResultOutput(params: {
       state.approvalDelivery = delivery;
       const kind = approvalPending ? "prompts" : "notices";
       delivery[kind] += 1;
-      if (params.nested || state.waitingForTerminal) {
+      if (params.nested || state.terminalPhase === "queued") {
         state.boundApprovalWait(ctx.params.runAbortSignal);
       }
       try {

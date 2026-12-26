@@ -545,6 +545,7 @@ export function handleAgentEnd(
   };
 
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
+    ctx.state.terminalPhase = undefined;
     if (ctx.state.presentationClosed) {
       if (decision?.suppressTerminalDelivery === true) {
         ctx.clearDeferredBlockReplies();

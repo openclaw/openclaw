@@ -266,24 +266,33 @@ it.each(["release", "abort", "unsubscribe", "abort after deadline", "abort after
   },
 );
 
-it("returns staged media when unsubscribe discards a terminal queued behind approval", async () => {
-  const notice = createEnteredGate();
-  const decide = vi.fn();
-  const h = setup({ internalEvents, onToolResult: notice.hold, onBeforeTerminalDelivery: decide });
-  const reply = answer("Completed track.");
-  h.message(reply, false);
-  await h.drain();
-  expectMediaState(h, null, 0);
-  h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
-  await notice.entered;
-  h.end([reply]);
-  h.subscription.unsubscribe();
-  notice.release();
-  await h.drain();
-  expect(decide).not.toHaveBeenCalled();
-  expectNoReplies(h);
-  expectMediaState(h, generatedMedia, 0);
-});
+it.each([false, true])(
+  "returns staged media when unsubscribe interrupts approval (terminal queued: %s)",
+  async (queued) => {
+    const notice = createEnteredGate();
+    const decide = vi.fn();
+    const h = setup({
+      internalEvents,
+      onToolResult: notice.hold,
+      onBeforeTerminalDelivery: decide,
+    });
+    const reply = answer("Completed track.");
+    h.message(reply, false);
+    await h.drain();
+    expectMediaState(h, null, 0);
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    if (queued) {
+      h.end([reply]);
+    }
+    h.subscription.unsubscribe();
+    notice.release();
+    await h.drain();
+    expect(decide).not.toHaveBeenCalled();
+    expectNoReplies(h);
+    expectMediaState(h, generatedMedia, 0);
+  },
+);
 
 it.each([false, true])(
   "keeps continuation delivery independent of earlier approval status (expired: %s)",
@@ -423,6 +432,10 @@ it.each(["answer", "silent final", "answer and silent final"])(
     ]);
     expect(replies.every((reply) => getReplyPayloadMetadata(reply)?.precedingInputAnswer)).toBe(
       true,
+    );
+    const first = replies[0];
+    expect(first && getReplyPayloadMetadata(first)?.assistantMessageIndex).toBe(
+      queued === "silent final" ? 1 : 2,
     );
     expectNoReplies(h);
     expect(h.lifecycleEnded()).toBe(false);

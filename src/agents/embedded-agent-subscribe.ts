@@ -404,7 +404,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     }
     state.unsubscribed = true;
     void interruptApprovalDelivery();
-    if (state.waitingForTerminal && state.unconfirmedApproval === "current") {
+    if (state.terminalPhase !== "deciding" && state.unconfirmedApproval === "current") {
       releaseDeferredReplies();
     }
     removeSourceReplyTerminalHook();
