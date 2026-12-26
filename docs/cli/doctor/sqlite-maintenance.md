@@ -71,7 +71,7 @@ OpenClaw or restore a compatible backup. See
 
 A database registered to a configured agent can remain in another agent's default
 folder, for example after the agent was renamed or moved. `openclaw doctor --fix`
-renames it to `openclaw-agent.former.sqlite` in the same folder and removes it
+renames it to `openclaw-agent.former` in the same folder and removes it
 from the agent database registry. OpenClaw no longer reads it, so its chats are
 not shown. The file is kept. Folders that a configured agent uses are not touched.
 

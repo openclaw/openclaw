@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
@@ -8,6 +9,8 @@ import {
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import { readConfigMachineState } from "../state/config-machine-state.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../state/openclaw-agent-db-disposal.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
@@ -19,15 +22,19 @@ import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 
 const DATABASE_NAME = "openclaw-agent.sqlite";
-const PARKED_PATTERN = /^openclaw-agent\.former(-\d+)?\.sqlite$/;
+
+function moveReceiptKey(pathname: string): string {
+  return `doctor.former-agent-database.v1.${sha256Hex(pathname)}`;
+}
 
 function findFormerAgentDatabases(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const agentIds = new Set(listAgentIds(cfg));
   const agentsDir = path.join(resolveStateDir(env), "agents");
-  const rows = listOpenClawRegisteredAgentDatabases({
+  const registered = listOpenClawRegisteredAgentDatabases({
     env,
     includeIncompatibleSchemaVersions: true,
-  }).filter((row) => {
+  });
+  const rows = registered.filter((row) => {
     const directory = path.basename(path.dirname(path.dirname(row.path)));
     return (
       agentIds.has(row.agentId) &&
@@ -50,24 +57,34 @@ function findFormerAgentDatabases(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
     if (configured.some((pathname) => isSameOpenClawAgentDatabasePath(pathname, row.path))) {
       return false;
     }
-    if (!fs.existsSync(row.path)) {
-      return fs.existsSync(path.dirname(row.path))
-        ? fs.readdirSync(path.dirname(row.path)).some((name) => PARKED_PATTERN.test(name))
-        : false;
-    }
-    try {
-      return withOpenClawAgentDatabaseReadOnly(() => true, {
-        agentId: row.agentId,
-        path: row.path,
-        env,
-      }).found;
-    } catch {
+    if (
+      registered.some(
+        (other) =>
+          other.agentId !== row.agentId && isSameOpenClawAgentDatabasePath(other.path, row.path),
+      )
+    ) {
       return false;
     }
+    return (
+      fs.existsSync(row.path) ||
+      readConfigMachineState<string>(moveReceiptKey(row.path), { env }) !== undefined
+    );
   });
 }
 
-function parkDatabase(pathname: string): string {
+function isOwnedBy(row: { agentId: string; path: string }, env: NodeJS.ProcessEnv): boolean {
+  try {
+    return withOpenClawAgentDatabaseReadOnly(() => true, {
+      agentId: row.agentId,
+      path: row.path,
+      env,
+    }).found;
+  } catch {
+    return false;
+  }
+}
+
+function parkDatabase(pathname: string, env: NodeJS.ProcessEnv): string {
   const database = openNodeSqliteDatabase(pathname);
   try {
     const mode = database.prepare("PRAGMA journal_mode = DELETE").get();
@@ -80,8 +97,9 @@ function parkDatabase(pathname: string): string {
   const directory = path.dirname(pathname);
   for (let attempt = 1; ; attempt += 1) {
     const suffix = attempt === 1 ? "" : `-${attempt}`;
-    const parked = path.join(directory, `openclaw-agent.former${suffix}.sqlite`);
+    const parked = path.join(directory, `openclaw-agent.former${suffix}`);
     if (!fs.existsSync(parked)) {
+      writeConfigMachineState(moveReceiptKey(pathname), parked, { env });
       fs.renameSync(pathname, parked);
       return parked;
     }
@@ -109,8 +127,11 @@ export async function setAsideFormerAgentDatabases(cfg: OpenClawConfig, env: Nod
   for (const row of former) {
     maintenance.assertAdmission();
     if (fs.existsSync(row.path)) {
+      if (!isOwnedBy(row, env)) {
+        continue;
+      }
       await disposeOpenClawAgentDatabaseByPath(row.path);
-      const parked = parkDatabase(row.path);
+      const parked = parkDatabase(row.path, env);
       warnings.push(
         `Set aside former database of agent ${row.agentId}: ${row.path} is now ${parked}. Its chats are not shown; the file is kept unchanged for manual recovery.`,
       );
