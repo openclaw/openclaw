@@ -348,7 +348,7 @@ it("keeps peers on status reads and forgets overcount when the shared tree chang
     "/proc/100/task/100/children": "",
     "/proc/101/status": "VmRSS: 4 kB\n",
     "/proc/200/status": "VmRSS: 56 kB\n",
-    "/proc/200/smaps_rollup": "rollup\nPss: 56 kB\n",
+    "/proc/200/smaps_rollup": "rollup\nPss: 55 kB\n",
   };
   procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
   const reads = mockFiles(files);

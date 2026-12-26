@@ -83,7 +83,8 @@ type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemor
 const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
 type Watch = {
   due: number;
-  proportional?: "recheck" | "shared";
+  recheck?: boolean;
+  overcount?: HostExecMemoryUsage;
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -558,19 +559,30 @@ function sample() {
   }
   const now = performance.now();
   const due = Array.from(owner.watches).filter((watch) => watch.due <= now + 999);
-  const pressure = owner.budget && nearBudget(owner.total, owner.budget);
-  if (pressure && owner.recheckDue !== undefined && owner.recheckDue <= now) {
+  const { budget, total, watches } = owner;
+  if (
+    owner.recheckDue !== undefined &&
+    owner.recheckDue <= now &&
+    budget &&
+    nearBudget(total, budget)
+  ) {
     owner.recheckDue = now + quietIntervalMs;
-    for (const watch of owner.watches) {
-      watch.proportional ??= "recheck";
+    for (const watch of watches) {
+      watch.recheck = true;
     }
   }
   const { regular, exact } = createCensus();
   for (const watch of due) {
-    const census = watch.proportional ? exact : regular;
-    if (watch.proportional === "recheck") {
-      watch.proportional = undefined;
+    if (
+      watch.overcount &&
+      budget &&
+      watch.overcount.memoryBytes <= (budget.memoryBytes - total.memoryBytes) / watches.size &&
+      watch.overcount.swapBytes <= (budget.swapBytes - total.swapBytes) / watches.size
+    ) {
+      watch.overcount = undefined;
     }
+    const census = watch.recheck || watch.overcount ? exact : regular;
+    watch.recheck = false;
     watch.due = Infinity;
     void watch.sample(census).catch(() => {});
   }
@@ -623,14 +635,12 @@ export function watchHostExecMemory(
         const previousSize = watch.snapshot.pids.size;
         const newDescendant = replaceSnapshot(watch, snapshot, params.pid);
         if (newDescendant || previousSize !== snapshot.pids.size) {
-          if (watch.proportional === "shared") {
-            watch.proportional = undefined;
-          }
-        } else if (
-          preserveDue !== undefined &&
-          (watch.usage.memoryBytes < memoryBytes || watch.usage.swapBytes < swapBytes)
-        ) {
-          watch.proportional = "shared";
+          watch.overcount = undefined;
+        } else if (preserveDue !== undefined) {
+          watch.overcount = {
+            memoryBytes: Math.max(0, memoryBytes - watch.usage.memoryBytes),
+            swapBytes: Math.max(0, swapBytes - watch.usage.swapBytes),
+          };
         }
         intervalMs = newDescendant ? 1000 : quietIntervalMs;
         assess();
