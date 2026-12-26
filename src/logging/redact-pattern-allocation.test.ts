@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import * as configRegex from "../security/config-regex.js";
+import { compileSafeRegex } from "../security/safe-regex.js";
 import { applyLoggingConfig, resetLogger } from "./logger.js";
-import { redactSecrets, redactSensitiveText } from "./redact.js";
+import { getDefaultRedactPatterns, redactSecrets, redactSensitiveText } from "./redact.js";
 
 it("reuses matchers across distinct structured and text diagnostic values", () => {
   const redact = (index: number) => {
@@ -56,6 +57,28 @@ it("prepares only custom patterns again while they follow the current config", (
     expect(new Set(prepare.mock.calls.map(([source]) => source))).toEqual(new Set([alpha, beta]));
   } finally {
     prepare.mockRestore();
+    resetLogger();
+  }
+});
+
+it("keeps shell references when a custom pattern repeats a built-in after regex cache eviction", () => {
+  const assignment = getDefaultRedactPatterns().find(
+    (pattern) =>
+      typeof pattern === "string" &&
+      pattern.startsWith("(^|") &&
+      new RegExp(pattern, "gi").test("token=value"),
+  );
+  expect(assignment).toBeDefined();
+  const record = { command: "TOKEN=$TOKEN", assigned: "token=value" };
+  const kept = { command: "TOKEN=$TOKEN", assigned: "token=***" };
+  try {
+    applyLoggingConfig({ redactPatterns: [`/${String(assignment)}/gi`] });
+    expect(redactSecrets(record)).toEqual(kept);
+    for (let index = 0; index < 512; index++) {
+      compileSafeRegex(`evict-${index}`);
+    }
+    expect(redactSecrets(record)).toEqual(kept);
+  } finally {
     resetLogger();
   }
 });

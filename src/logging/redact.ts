@@ -155,6 +155,7 @@ type ResolvedRedactOptions = {
 };
 
 const builtInPatternsBySource = new Map<string, ResolvedRedactPattern | null>();
+const builtInRegexesByCompileInput = new Map<string, RegExp>();
 
 function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
   if (typeof raw !== "string" || !canonicalBuiltInSources.has(raw)) {
@@ -186,10 +187,17 @@ function preparePattern(raw: RedactPattern): ResolvedRedactPattern | null {
     }
   } else if (!pattern && raw.trim()) {
     const [source, flags] = parseRedactPatternSource(raw);
-    const optimized = canonicalBuiltInSources.has(raw)
-      ? rewriteOpenEndedRepeats(source, flags)
-      : source;
-    pattern = compileConfigRegex(optimized, flags)?.regex ?? null;
+    const isBuiltIn = canonicalBuiltInSources.has(raw);
+    const optimized = isBuiltIn ? rewriteOpenEndedRepeats(source, flags) : source;
+    const compileInput = `${flags}/${optimized.trim()}`;
+    const regex =
+      builtInRegexesByCompileInput.get(compileInput) ??
+      compileConfigRegex(optimized, flags)?.regex ??
+      null;
+    if (isBuiltIn && regex) {
+      builtInRegexesByCompileInput.set(compileInput, regex);
+    }
+    pattern = regex;
     canPrefilter =
       pattern !== null &&
       pattern.source === optimized &&
