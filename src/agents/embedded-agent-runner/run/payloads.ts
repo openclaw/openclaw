@@ -491,6 +491,8 @@ export function buildEmbeddedRunPayloads(params: {
     textStart = segment.textEnd;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
+  hasIntentionalSilentFinal ||=
+    !hasUserFacingReply && params.preparedTerminalReply?.terminalReply.disposition === "silent";
   replyItems.push(...sourceReplyStateFor([...pendingAuthoredReplies]).replyItems);
   const respectIntentionalSilence =
     hasIntentionalSilentFinal &&
