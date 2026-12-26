@@ -10,7 +10,10 @@ import { WorktreeRestoreError, WorktreeSlotLimitError } from "./errors.js";
 import { worktreePathExists, WORKTREE_CHECKOUT_TIMEOUT_MS } from "./git.js";
 import { oweRecreatedNotice, readOwedRecreatedNotice } from "./recreated-notice.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktree } from "./registry-read.js";
-import { retireMissingRegistryWorktree } from "./registry-retirement.js";
+import {
+  isWorktreeStorageAvailable,
+  retireMissingRegistryWorktree,
+} from "./registry-retirement.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import {
   observeMissingSessionWorktree,
@@ -30,14 +33,14 @@ export type SessionWorktreeObservation = {
   record: ManagedWorktreeRecord | undefined;
   missing?: true;
   freshRestorable?: true;
-  restoreBlockedBy?: "storage-unavailable" | "protected-projection";
+  restoreBlockedBy?: "storage-unavailable" | "local-workspace-projection";
 };
 
 export function sessionWorktreeAvailability(
   observation: SessionWorktreeObservation | null | undefined,
   sessionKey?: string,
 ): SessionWorktreeAvailability | undefined {
-  if (observation?.restoreBlockedBy === "protected-projection") {
+  if (observation?.restoreBlockedBy === "local-workspace-projection") {
     return "unavailable";
   }
   if (observation?.restoreBlockedBy === "storage-unavailable") {
@@ -103,7 +106,7 @@ export class SessionWorktreeUnavailableError extends SessionWorkStartInvalidated
   ) {
     const session = describeSession(label);
     super(
-      blockedBy === "protected-projection"
+      blockedBy === "local-workspace-projection"
         ? `${session} worktree was removed. A local copy may contain unsaved changes. Ask an admin to recover those files before continuing, or start a new session.`
         : blockedBy === "storage-unavailable"
           ? `${session} worktree storage is temporarily unavailable. Reconnect or mount the original storage, then retry. The registered checkout is retained.`
@@ -131,7 +134,13 @@ export async function reconcileSessionWorktreeAvailability(
     const protectedByProjection = await hasLocalWorkspaceProjection(record.id, env);
     assertCurrent();
     if (protectedByProjection) {
-      return { record, missing: true, restoreBlockedBy: "protected-projection" };
+      const online = await isWorktreeStorageAvailable(record);
+      assertCurrent();
+      return {
+        record,
+        missing: true,
+        restoreBlockedBy: online ? "local-workspace-projection" : "storage-unavailable",
+      };
     }
     const retirement = await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent);
     if (retirement.protection === "checkout-reappeared") {
@@ -140,9 +149,7 @@ export async function reconcileSessionWorktreeAvailability(
     return {
       record: retirement.record,
       missing: true,
-      ...(retirement.protection === "storage-unavailable"
-        ? { restoreBlockedBy: retirement.protection }
-        : {}),
+      restoreBlockedBy: retirement.protection,
     };
   }
   if (!record && recoveryTarget) {
@@ -234,7 +241,7 @@ export async function resolveSessionWorktree(params: {
     params.deferRestore &&
     (availability === "removed-snapshot" ||
       availability === "removed-fresh" ||
-      observation.restoreBlockedBy === "protected-projection")
+      observation.restoreBlockedBy === "local-workspace-projection")
   ) {
     return undefined;
   }

@@ -397,7 +397,16 @@ describe.each([
         expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
           session: { worktreeState: "ready" },
         });
-        await fs.rm(created.worktree.path, { recursive: true });
+        const parent = path.dirname(created.worktree.path);
+        await fs.rename(parent, `${parent}-offline`);
+        try {
+          await expect(client.request("sessions.diff", { sessionKey })).rejects.toThrow(
+            "Reconnect or mount the original storage",
+          );
+        } finally {
+          await fs.rename(`${parent}-offline`, parent);
+        }
+        await fs.rename(created.worktree.path, `${created.worktree.path}-held`);
       }
       const noticeLost =
         mode === "scheduled-restore-requeued" || mode === "scheduled-restore-cancelled";
@@ -825,6 +834,12 @@ describe.each([
       await expect(
         client.request("worktrees.restore", { id: created.worktree.id }),
       ).rejects.toThrow("local workspace projection");
+      expect(await fs.readFile(uniqueFile!, "utf8")).toBe("unique projection bytes\n");
+      await fs.rename(`${created.worktree.path}-held`, created.worktree.path);
+      await client.request("worktrees.restore", { id: created.worktree.id });
+      expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+        session: { worktreeState: "ready" },
+      });
       expect(await fs.readFile(uniqueFile!, "utf8")).toBe("unique projection bytes\n");
     } finally {
       shared.onRequest = undefined;
