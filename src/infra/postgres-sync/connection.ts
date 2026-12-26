@@ -71,6 +71,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
   private readonly admissionReadOnly: boolean;
+  private readonly store?: string;
   private maintenance = false;
 
   constructor(
@@ -82,11 +83,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       lockTimeoutMs?: number;
       statementTimeoutMs?: number;
       reuse?: boolean;
+      store?: string;
       readOnly?: boolean;
     },
   ) {
     assertEngineStoreExecutionAllowed();
     this.admissionReadOnly = options?.readOnly === true;
+    this.store = options?.store;
     Object.defineProperty(this, Symbol.for("openclaw.postgres-sync-connection"), { value: true });
     this.advisoryLockKey = createHash("sha256").update(storeId).digest().readBigInt64BE();
     this.bridgeParameters = { url, schema, storeId, ...options };
@@ -196,10 +199,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private request(
     request: Exclude<BridgeCommand, { operation: "recovery-generation" | "release" }>,
     outcomeUnknown?: boolean,
+    targets?: string[],
   ): PostgresResult;
   private request(
     request: BridgeCommand,
     outcomeUnknown = true,
+    targets?: string[],
   ): PostgresResult | string | boolean {
     if (this.mainThread && request.operation !== "close" && request.operation !== "release") {
       assertEngineStoreExecutionAllowed();
@@ -228,9 +233,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
     if (postgres && request.operation === "query") {
+      const remaining = MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length;
       request.trace = {
         ...postgres.trace,
-        remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
+        targets: targets && targets.length > remaining ? targets.slice(0, remaining) : targets,
+        store: this.store,
+        remaining,
       };
     }
     bridge.port.postMessage(
@@ -301,7 +309,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private execute(
-    { sql, mutation: hintedMutation }: ReturnType<typeof preparePostgresQuery>,
+    { sql, mutation: hintedMutation, targets }: ReturnType<typeof preparePostgresQuery>,
     parameters: readonly SQLInputValue[],
     readBigInts: boolean,
   ) {
@@ -313,6 +321,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const result = this.request(
       { operation: "query", schema: this.schema, sql, parameters },
       !wasTransaction || /^\s*COMMIT\b/i.test(sql),
+      targets,
     );
     const wasReadOnlyTransaction = this.readOnlyTransaction;
     this.isTransaction = result.inTransaction;

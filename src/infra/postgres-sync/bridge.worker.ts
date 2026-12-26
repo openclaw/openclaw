@@ -6,6 +6,8 @@ import {
   inspectPostgresGeneration,
   lockPostgresGeneration,
 } from "../../snapshot/postgres-generation.js";
+import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
+import { statePostgresRuntime } from "../../state/postgres-schema.generated/runtime.js";
 import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
@@ -50,17 +52,36 @@ const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
 
+const storeFamilies = new Set<string>(
+  listDatabaseEngineStores()
+    .filter((item) => item.postgres)
+    .map((item) => item.id),
+);
+
 function storeIdentity(namespace: string, label: string) {
   const match = /^([a-z_][a-z0-9_]{0,26})_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace);
   const prefix = label || match?.[1] || "openclaw";
-  const family =
-    listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === match?.[2])?.id ??
-    "other";
+  const family = match?.[2] && storeFamilies.has(match[2]) ? match[2] : "other";
   const suffix = `:${family}:${process.pid}`;
   return {
     family,
     applicationName: prefix.slice(0, APPLICATION_NAME_BYTES - suffix.length) + suffix,
   };
+}
+
+let traceTables: Set<string> | undefined;
+
+function statementCollection(target: string | undefined) {
+  if (!target) {
+    return undefined;
+  }
+  traceTables ??= new Set([
+    "openclaw_schema_meta",
+    "session_entries",
+    ...agentPostgresRuntime.expectedCatalog.map((fact) => fact.table),
+    ...statePostgresRuntime.expectedCatalog.map((fact) => fact.table),
+  ]);
+  return traceTables.has(target) ? target : undefined;
 }
 
 function statementOperation(command: string | undefined) {
@@ -313,13 +334,25 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   ) {
     const { sql, parameters } = request;
     const multi = !data.readOnly && parameters.length === 0 && sql.includes(";");
+    const registeredStore = trace.store && storeFamilies.has(trace.store) ? trace.store : undefined;
+    const namespace =
+      (registeredStore || schema === "public") && /^[a-z_][a-z0-9_-]{0,62}$/u.test(schema)
+        ? schema
+        : undefined;
     let start = performance.now();
     const record = (command: string | undefined, outcome: "ok" | "error") => {
       const end = performance.now();
       if (batch.statements.length < trace.remaining) {
+        const operation = statementOperation(command);
+        const collection =
+          operation === "OTHER"
+            ? undefined
+            : statementCollection(trace.targets?.[multi ? batch.statements.length : 0]);
         batch.statements.push({
-          operation: statementOperation(command),
-          store,
+          operation,
+          store: registeredStore ?? store,
+          ...(namespace ? { namespace } : {}),
+          ...(collection ? { collection } : {}),
           startedAt: performance.timeOrigin + start,
           durationMs: end - start,
           outcome,

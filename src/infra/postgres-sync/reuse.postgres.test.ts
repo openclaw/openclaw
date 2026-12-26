@@ -342,6 +342,42 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     return { result, batch };
   }
 
+  it("reports only known statement targets in a legacy store namespace", () => {
+    const db = open(connection!, schema, { store: "agent" });
+    exec(
+      db,
+      "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE private_123 (id integer)",
+    );
+    const { batch } = traced(() =>
+      run(() => {
+        db.exec("BEGIN");
+        db.prepare('insert into "session_nodes" (id) values (?)').run(73);
+        db.prepare("SELECT 'FROM session_inbox' AS label, id FROM session_nodes WHERE id = ?").get(
+          73,
+        );
+        db.exec('DELETE FROM pg_temp."session_nodes" WHERE id = 42');
+        db.exec("SELECT * FROM private_123");
+        db.exec(
+          "SELECT $$FROM session_nodes$$; /* FROM session_nodes */ UPDATE session_nodes SET id = 2; COMMIT",
+        );
+      }),
+    );
+    expect(batch.statements.map(({ operation, collection }) => [operation, collection])).toEqual([
+      ["BEGIN", undefined],
+      ["INSERT", "session_nodes"],
+      ["SELECT", "session_nodes"],
+      ["DELETE", "session_nodes"],
+      ["SELECT", undefined],
+      ["SELECT", undefined],
+      ["UPDATE", "session_nodes"],
+      ["COMMIT", undefined],
+    ]);
+    for (const statement of batch.statements) {
+      expect(statement).toMatchObject({ store: "agent", namespace: schema });
+    }
+    expect(JSON.stringify(batch)).not.toMatch(/private_123|session_inbox/);
+  });
+
   it("parses each parameterized SQL text once per connection and survives DDL elsewhere", async () => {
     const own = `${schema}_named`;
     const other = `${schema}_named_other`;
@@ -418,13 +454,16 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         [namespace("unknown"), "other", "test_agent"],
         ["public", "other", "openclaw"],
       ] as const) {
-        const db = open(dsn.href, target, options);
+        const db = open(dsn.href, target, index === 0 ? options : { ...options, store: family });
         expect(pid(db)).toBe(backend);
         const { result, batch } = traced(() => name(db));
         expect(result).toBe(expected(family, prefix));
         expect(batch.statements).toMatchObject([
           { operation: "SELECT", store: family, outcome: "ok" },
         ]);
+        expect(batch.statements[0]?.namespace).toBe(
+          (index !== 0 && family !== "other") || target === "public" ? target : undefined,
+        );
         close(db);
       }
     }

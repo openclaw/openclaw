@@ -43,7 +43,7 @@ export type BridgeCommand =
     }
   | {
       operation: "query";
-      trace?: PostgresTrace & { remaining: number };
+      trace?: PostgresTrace & { remaining: number; targets?: string[]; store?: string };
       schema: string;
       sql: string;
       parameters: readonly SQLInputValue[];
@@ -74,10 +74,15 @@ export type BridgeWorkerData = {
 export function preparePostgresQuery(sql: string): {
   sql: string;
   mutation?: PostgresResult["mutation"];
+  targets?: string[];
 } {
   let result = "";
   let parameter = 0;
   let statementStart = true;
+  let statement = 0;
+  let parenDepth = 0;
+  let command: string | undefined;
+  let targets: string[] | undefined;
   let previousToken: string | undefined;
   let mutation: PostgresResult["mutation"];
   for (let i = 0; i < sql.length;) {
@@ -132,6 +137,27 @@ export function preparePostgresQuery(sql: string): {
       const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
+        if (statementStart) {
+          command = keyword;
+        }
+        if (
+          parenDepth === 0 &&
+          ((keyword === "FROM" &&
+            previousToken !== "DISTINCT" &&
+            (command === "SELECT" || command === "DELETE")) ||
+            (keyword === "INTO" && (command === "INSERT" || command === "MERGE")) ||
+            (keyword === "UPDATE" && statementStart))
+        ) {
+          const relation =
+            /^\s+(?:ONLY\s+)?(?:(?:"[^"]+"|[a-z_][\w$]*)\s*\.\s*)?(?:"([a-z_][\w$]{0,62})"|([a-z_][\w$]{0,62}))(?=\s|[;(]|$)\s*(\()?/i.exec(
+              rest.slice(word.length),
+            );
+          const table = relation?.[1] ?? relation?.[2]?.toLowerCase();
+          if (table && !(keyword === "FROM" && relation?.[3])) {
+            (targets ??= [])[statement] = table;
+          }
+          command = undefined;
+        }
         if (previousToken !== "AS" && previousToken !== ".") {
           if (keyword === "INTO" && previousToken !== "INSERT" && previousToken !== "MERGE") {
             mutation = "unscoped";
@@ -164,13 +190,22 @@ export function preparePostgresQuery(sql: string): {
         i++;
       }
       if (character === ";") {
+        if (!statementStart) {
+          statement++;
+        }
+        command = undefined;
         statementStart = true;
       } else if (!/\s/.test(character)) {
+        if (character === "(") {
+          parenDepth++;
+        } else if (character === ")") {
+          parenDepth--;
+        }
         statementStart = false;
       }
     }
   }
-  return { sql: result, mutation };
+  return { sql: result, mutation, targets };
 }
 
 export function validatePostgresBindings(parameters: readonly unknown[]): void {
