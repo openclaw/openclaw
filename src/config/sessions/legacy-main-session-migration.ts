@@ -450,6 +450,7 @@ async function migrateLegacyMainSessionKeysInternal(
     }
   }
   if (!arming.armed) {
+    let former: LegacyMainSessionMigrationOutcome | undefined;
     if (arming.reason === "owner-unresolved") {
       let rowsMayExist: boolean;
       try {
@@ -457,16 +458,25 @@ async function migrateLegacyMainSessionKeysInternal(
           resolvePhysicalStores({ cfg, env, legacyAgentId, mode }),
         );
         base.warnings = resolved.warnings;
+        const formerRows = findFormerStoresWithLegacyRows({
+          env,
+          legacyAgentId,
+          stores: resolved.formerStores,
+        });
         rowsMayExist =
           resolved.unreadable.length > 0 ||
           resolved.jsonPaths.length > 0 ||
-          resolved.formerJsonPaths.length > 0 ||
-          findFormerStoresWithLegacyRows({
-            env,
-            legacyAgentId,
-            stores: resolved.formerStores,
-          }).length > 0 ||
           (await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores: resolved.stores }));
+        const formerPaths = [...resolved.formerJsonPaths, ...formerRows.map((row) => row.path)];
+        if (!rowsMayExist && formerPaths.length > 0) {
+          rowsMayExist = true;
+          former = {
+            formerStore: true,
+            kind: "not-armed",
+            detail: "history of a former agent database",
+            paths: formerPaths,
+          };
+        }
       } catch {
         rowsMayExist = true;
       }
@@ -486,13 +496,14 @@ async function migrateLegacyMainSessionKeysInternal(
       armed: false,
       complete: false,
       ledgerComplete: false,
-      outcomes: [{ kind: "not-armed", detail: arming.reason }],
-      warnings: unresolved
-        ? [
-            ...base.warnings,
-            `session: legacy ${legacyAgentId} rows have no unambiguous configured owner; preserve them and run openclaw doctor --fix after assigning agents.defaults.sessionStore.agentId`,
-          ]
-        : base.warnings,
+      outcomes: [former ?? { kind: "not-armed", detail: arming.reason }],
+      warnings:
+        unresolved && !former
+          ? [
+              ...base.warnings,
+              `session: legacy ${legacyAgentId} rows have no unambiguous configured owner; preserve them and run openclaw doctor --fix after assigning agents.defaults.sessionStore.agentId`,
+            ]
+          : base.warnings,
     };
   }
   const ownerAgentId = arming.ownerAgentId;

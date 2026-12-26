@@ -134,6 +134,20 @@ const retainedArchivePlans = new WeakMap<
   }
 >();
 
+function reportDeferredFormerStore(target: SessionStoreTarget, env: NodeJS.ProcessEnv) {
+  return createDoctorSessionSqliteTargetReport({
+    agentId: target.agentId,
+    issues: [
+      {
+        code: "former_store_deferred",
+        message: `${target.storePath} was not processed: its database belongs to another agent. The files are unchanged.`,
+      },
+    ],
+    sqlitePath: resolveTargetSqlitePath(target, env),
+    storePath: target.storePath,
+  });
+}
+
 export async function runDoctorSessionSqlite(
   options: DoctorSessionSqliteOptions,
   authority?: DoctorSqliteMaintenanceAuthority,
@@ -260,19 +274,7 @@ export async function runDoctorSessionSqlite(
     }
     const merged = summarizeDoctorSessionSqliteReport("recover", [
       ...recovered.targets,
-      ...former.deferred.map((target) =>
-        createDoctorSessionSqliteTargetReport({
-          agentId: target.agentId,
-          issues: [
-            {
-              code: "former_store_deferred",
-              message: `${target.storePath} was not recovered: its database belongs to another agent. The files are unchanged.`,
-            },
-          ],
-          sqlitePath: resolveTargetSqlitePath(target, env),
-          storePath: target.storePath,
-        }),
-      ),
+      ...former.deferred.map((target) => reportDeferredFormerStore(target, env)),
     ]);
     return { ...recovered, targets: merged.targets, totals: merged.totals };
   }
@@ -529,6 +531,9 @@ export async function runDoctorSessionSqlite(
       activeRun.manifest.failureReports = failureReports;
     }
     writeSessionSqliteMigrationManifest(activeRun);
+  }
+  if (options.mode === "dry-run" || options.mode === "validate") {
+    reports.push(...former.deferred.map((target) => reportDeferredFormerStore(target, env)));
   }
   const report = summarizeDoctorSessionSqliteReport(options.mode, reports, activeRun);
   if (activeRun) {

@@ -269,6 +269,24 @@ describe("legacy main session migration", () => {
     );
   });
 
+  it("names the former history that keeps unresolved ownership from being clear", async () => {
+    const { env, stateDir } = createFixture();
+    const cfg = { agents: { entries: { ops: {}, research: {} } } };
+    openOpenClawAgentDatabase({ agentId: "ops", env, path: databasePath(stateDir, "former") });
+    closeOpenClawAgentDatabasesForTest();
+    const store = path.join(stateDir, "agents", "former", "sessions", "sessions.json");
+    fs.mkdirSync(path.dirname(store), { recursive: true });
+    fs.writeFileSync(store, "{}");
+
+    const result = await migrate({ cfg, env });
+
+    expect(result).toMatchObject({
+      armed: false,
+      complete: false,
+      outcomes: [{ formerStore: true, kind: "not-armed", paths: [store] }],
+    });
+  });
+
   it("keeps detection non-throwing for unreadable stores", async () => {
     const unreadablePath = path.join(tempDirs.make("detect-unreadable-"), "sessions.sqlite");
     fs.symlinkSync(`${unreadablePath}.missing`, unreadablePath);

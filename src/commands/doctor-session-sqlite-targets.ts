@@ -112,7 +112,10 @@ export function deferFormerStoreImports(
       return true;
     }
     historical ??= collectHistoricalArchiveSources(params).sources;
-    if (filterLegacySessionStoreTargets([target], "import", historical, new Set()).length > 0) {
+    if (
+      filterLegacySessionStoreTargets([target], "import", historical, new Set()).length > 0 ||
+      historical.get(canonicalMigrationFilePath(target.storePath))?.stores.length
+    ) {
       deferred.push(target);
       note(
         `Did not import or recover ${target.storePath}: its database belongs to another agent. The file is unchanged.`,
