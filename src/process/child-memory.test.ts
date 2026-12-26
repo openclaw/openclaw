@@ -356,6 +356,24 @@ it("includes a child started before a delayed durable charge triggers confirmati
   expect(onLimit).not.toHaveBeenCalled();
 });
 
+it("confirms a near-limit estimate before a delayed durable unit can win", async () => {
+  mockFiles({
+    "/proc/100/status": "VmRSS: 120 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 135 kB\n",
+  });
+  const usage = createDeferred<HostExecMemoryUsage>();
+  const tree = watch();
+  const onLimit = vi.fn();
+  stops.push(
+    watchHostExecMemory({ readUsage: () => usage.promise, onLimit, onDiagnostic: vi.fn() }),
+  );
+  await vi.advanceTimersByTimeAsync(1100);
+  usage.resolve({ memoryBytes: 130 * 1024, swapBytes: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tree.onLimit).toHaveBeenCalledOnce();
+  expect(onLimit).not.toHaveBeenCalled();
+});
+
 it("keeps a slow tree's proportional check due while a durable unit samples", async () => {
   const blocked = createDeferred<string[]>();
   procfs.readdir.mockReturnValueOnce(blocked.promise);
@@ -470,6 +488,32 @@ it.each([
     }
   },
 );
+
+it("does not confirm cached swap charges for children that exited during a quiet poll", async () => {
+  let exiting = false;
+  let exited = false;
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  procfs.readFile.mockImplementation(async (file) => {
+    if (file.endsWith("/children")) {
+      return exited ? "101" : "101 102 103";
+    }
+    if (exiting && file.endsWith("/smaps_rollup")) {
+      exited = true;
+    }
+    if (exited && (file.startsWith("/proc/102/") || file.startsWith("/proc/103/"))) {
+      throw Object.assign(new Error("gone"), { code: "ENOENT" });
+    }
+    return file.endsWith("/status")
+      ? "VmRSS: 4 kB\nVmSwap: 24 kB\n"
+      : `rollup\nRss: 4 kB\nPss: 4 kB\nSwapPss: ${exited ? 12 : 6} kB\n`;
+  });
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(7000);
+  exiting = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(exited).toBe(true);
+  expect(onLimit).not.toHaveBeenCalled();
+});
 
 it("lets a quiet tree use headroom not needed by durable watches", async () => {
   let rss = 30;

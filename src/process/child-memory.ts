@@ -82,7 +82,7 @@ type SampledMemory = HostExecMemoryUsage & {
 };
 type Census = {
   memory: (pid: number) => Promise<SampledMemory>;
-  proportional?: (pid: number) => Promise<SampledMemory>;
+  proportional?: (pid: number) => Promise<SampledMemory | undefined>;
   children: (pid: number) => Promise<number[]>;
 };
 type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemoryUsage };
@@ -232,7 +232,7 @@ function createCensus(): { regular: Census; exact: Census } {
   });
   const children = shareReads(readChildren);
   return {
-    regular: { memory, proportional: exactMemory, children },
+    regular: { memory, proportional: readRollup, children },
     exact: { memory: exactMemory, children },
   };
 }
@@ -346,7 +346,10 @@ async function readTreeMemory(
         break;
       }
       if (!usage.exact && usage.swapBytes > 0) {
-        pids.set(pid, await census.proportional(pid));
+        const rollup = await census.proportional(pid);
+        if (rollup) {
+          pids.set(pid, { ...rollup, exact: false });
+        }
       }
     }
     watch.recheck = true;
@@ -551,11 +554,12 @@ function assess() {
             return false;
           }
           const estimate = watch.usage[confirmedDimension];
-          return (
-            estimate > confirmedLargest ||
-            (confirmedDimension === "memoryBytes" &&
-              estimate >= confirmedLargest * (1 - rssRankingMargin))
-          );
+          if (confirmedDimension === "swapBytes") {
+            return estimate > confirmedLargest;
+          }
+          return estimate <= budget.memoryBytes
+            ? estimate >= confirmedLargest / 2
+            : estimate >= confirmedLargest * (1 - rssRankingMargin);
         });
       }
       if (!confirmedDimension || needsRankConfirmation) {
