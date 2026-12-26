@@ -13,9 +13,18 @@ import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { writeExecApprovalsConfigRow } from "../../infra/exec-approvals-sqlite.js";
+import { prepareExecApprovalsCurrentRead } from "../../infra/exec-approvals-store.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
+import { isStateDatabaseReadAdmissionInvalidatedError } from "../../state/openclaw-state-db-async-lifecycle.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  openOpenClawStateDatabase,
+} from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { SystemAgentOperation } from "../../system-agent/operation-types.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import type { WorkerSessionTurnClaim } from "../worker-environments/placement-record.js";
 import { prepareDelegatedSystemAgentApproval } from "./system-agent-approval.js";
@@ -140,6 +149,130 @@ function pausedApply() {
 }
 
 describe("prepareDelegatedSystemAgentApproval", () => {
+  it("recovers a stale approval read through the production proposal owner", async (testContext) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
+      const database = openOpenClawStateDatabase({ env: fixture.env });
+      writeExecApprovalsConfigRow({
+        db: database.db,
+        file: { version: 1, defaults: { security: "full" } },
+      });
+      const staleReadContext = captureOpenClawStateWorkerContext({ env: fixture.env });
+      await closeOpenClawStateDatabaseAsync();
+
+      let admissionInvalidated = false;
+      let admissionRecaptured = false;
+      const assertCurrentPolicy = async () => {
+        try {
+          const readCurrent = await prepareExecApprovalsCurrentRead(staleReadContext, () => {
+            admissionRecaptured = true;
+          });
+          expect(readCurrent().defaults?.security).toBe("full");
+        } catch (error) {
+          const cause = error instanceof Error ? error.cause : undefined;
+          admissionInvalidated = isStateDatabaseReadAdmissionInvalidatedError(cause ?? error);
+          throw error;
+        }
+      };
+      const effect = vi.fn();
+      const resolveOperatorApproval = vi.fn(async (decision: ExecApprovalDecision | null) => {
+        if (!decision) {
+          return null;
+        }
+        effect();
+        return { text: "Applied the fresh proposal.", action: "none" as const, applied: true };
+      });
+      const proposal = {
+        operation: {
+          kind: "config-set" as const,
+          path: "messages.responsePrefix",
+          value: "stale-admission-proof",
+        },
+        hash: "b".repeat(64),
+      };
+      const session = approvalSession(proposal, resolveOperatorApproval);
+      const sessionId = "delegate-stale-admission";
+      const sessions = new Map([[sessionId, session]]);
+      const manager = createTestApprovalManager<SystemAgentApprovalRequestPayload>(testContext, {
+        approvalKind: "system-agent",
+        resolveAllowedDecisions: (request) => request.allowedDecisions,
+        validateAgentRuntimeDelegatedAuthority: validateAgentRunDelegatedAuthority,
+      });
+      const context = {
+        systemAgentApprovalManager: manager,
+        broadcast: vi.fn(),
+        approvalEvents: { publishRequested: vi.fn(), publishResolved: vi.fn() },
+      } as unknown as GatewayRequestContext;
+      const operationalRunInstance = createOperationalRunInstanceRef("stale-approval-read-run");
+      claimAgentRunDelegatedAuthority(operationalRunInstance);
+
+      try {
+        const resolution = await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            operationalRunInstance,
+            fullPermission: true,
+            assertAutoApproveChangesCurrent: assertCurrentPolicy,
+          },
+          () =>
+            resolveTestProposal({
+              context,
+              sessions,
+              session,
+              sessionId,
+              delegation: { agentId: "main", sessionKey: "agent:main:main" },
+              proposal,
+            }),
+        );
+        const expectAutomatic = process.env.PROOF_SIDE !== "base";
+        if (expectAutomatic) {
+          expect(resolution).toMatchObject({
+            kind: "completed",
+            reply: { text: "Applied the fresh proposal.", applied: true },
+          });
+          expect(admissionRecaptured).toBe(true);
+          expect(admissionInvalidated).toBe(false);
+        } else {
+          expect(resolution.kind).toBe("approval");
+          expect(admissionRecaptured).toBe(false);
+          expect(admissionInvalidated).toBe(true);
+          if (resolution.kind !== "approval") {
+            throw new Error("base unexpectedly auto-approved the stale proposal");
+          }
+          expect(await manager.resolve(resolution.id, "allow-once", "test-operator")).toBe(true);
+          await expect(resolution.completion).resolves.toMatchObject({
+            text: "Applied the fresh proposal.",
+            applied: true,
+          });
+        }
+        expect(effect).toHaveBeenCalledOnce();
+        expect(resolveOperatorApproval).toHaveBeenCalledWith(
+          "allow-once",
+          proposal.hash,
+          expect.any(Function),
+          undefined,
+        );
+        process.stderr.write(
+          `PR203858_SYSTEM_AGENT_APPROVAL_PROOF ${JSON.stringify({
+            side: process.env.PROOF_SIDE ?? "candidate",
+            testedSha: process.env.PROOF_HEAD_SHA ?? null,
+            owner: "prepareDelegatedSystemAgentApproval",
+            proposal: proposal.operation,
+            staleAdmission: admissionInvalidated || admissionRecaptured,
+            admissionInvalidated,
+            admissionRecaptured,
+            automatic: expectAutomatic,
+            effectApplied: true,
+            result: "Applied the fresh proposal.",
+          })}\n`,
+        );
+      } finally {
+        await manager.drain();
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  });
+
   const grantChanges: [SystemAgentOperation, OpenClawConfig | undefined, string[]][] = [
     [
       {
