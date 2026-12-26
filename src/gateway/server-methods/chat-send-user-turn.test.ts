@@ -194,6 +194,7 @@ describe("prepareChatSendUserTurn", () => {
       typed: true,
     },
     { name: "spoken in Talk", request: { p: { useTalkSettings: true } }, typed: false },
+    { name: "sent by a widget", request: { p: { widgetPrompt: true } }, typed: false },
     {
       name: "from a live Talk consult",
       request: {

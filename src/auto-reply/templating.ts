@@ -200,7 +200,6 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   MediaTypes?: string[];
   media?: MediaFact[];
   SourceModality?: InboundSourceModality;
-  TypedInChatWindow?: true;
   /** @deprecated Use each media fact's `workspaceDir`. */
   MediaWorkspaceDir?: string;
   /** @deprecated Use each media fact's `transcribed` field. */
@@ -318,7 +317,9 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
   CommandTurn?: CommandTurnContext;
 };
 
-export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey>;
+export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
+  TypedInChatWindow?: true;
+};
 
 export type FinalizedRuntimeMsgContext = Omit<
   RuntimeMsgContext,

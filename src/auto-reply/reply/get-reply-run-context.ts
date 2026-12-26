@@ -651,14 +651,13 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         : []),
     ];
     let currentInboundContext: CurrentInboundPromptContext | undefined =
-      !isBareSessionReset && (currentInboundContextText || ctx.TypedInChatWindow)
+      !isBareSessionReset && currentInboundContextText
         ? {
             text: currentInboundContextText,
             fragments,
             ...(resumableRoomEventContext ? { resumableText: resumableRoomEventContext } : {}),
             promptJoiner: inboundUserContextPromptJoiner,
             ...(activeGoalContext ? { injectedGoalContexts: [activeGoalContext] } : {}),
-            ...(ctx.TypedInChatWindow ? { typedInChatWindow: true as const } : {}),
           }
         : undefined;
     if (currentInboundContext && groupParticipation && optionalBotRequest) {

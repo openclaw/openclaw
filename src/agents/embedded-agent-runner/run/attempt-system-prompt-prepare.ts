@@ -291,7 +291,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     (params.isRawModelRun ? "none" : resolvePromptModeForSession(attempt.sessionKey));
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(attempt.sessionKey);
   const offersReminders =
-    attempt.currentInboundContext?.typedInChatWindow === true &&
+    attempt.typedInChatWindow === true &&
     runtimePrompt.runtimeInfo.channel === INTERNAL_MESSAGE_CHANNEL &&
     isOpenClawMainPromptSurface(promptSurface) &&
     params.capabilityToolNames.has("ask_user") &&

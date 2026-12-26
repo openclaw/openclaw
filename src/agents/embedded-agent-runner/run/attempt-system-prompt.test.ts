@@ -1269,10 +1269,10 @@ describe("embedded session prompt delivery", () => {
       });
       return (prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text);
     };
-    const typed = { currentInboundContext: { text: "context", typedInChatWindow: true as const } };
+    const typed = { typedInChatWindow: true as const };
     expect(await turnText(typed)).toContain(REMINDER_OFFERS_ON);
     for (const off of [
-      await turnText({ currentInboundContext: { text: "context" } }),
+      await turnText({}),
       await turnText(typed, ["ask_user"]),
       await turnText(typed, ["automations"]),
       await turnText({ ...typed, messageChannel: "telegram" }),

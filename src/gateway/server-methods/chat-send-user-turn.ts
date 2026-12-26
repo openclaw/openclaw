@@ -241,7 +241,7 @@ export function prepareChatSendUserTurn(params: {
     | "systemInputProvenance"
     | "systemProvenanceReceipt"
     | "toolBindings"
-  > & { p: Pick<NormalizedChatSendRequest["p"], "useTalkSettings"> };
+  > & { p: Pick<NormalizedChatSendRequest["p"], "useTalkSettings" | "widgetPrompt"> };
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey"> &
     Partial<Pick<PreparedChatSendSession, "cfg">>;
   admission: Pick<AdmittedChatSend, "originatingRoute"> & Partial<AdmittedChatSend>;
@@ -333,6 +333,7 @@ export function prepareChatSendUserTurn(params: {
       isControlUiClient(request.clientInfo) ||
       request.clientInfo?.id === GATEWAY_CLIENT_IDS.TUI) &&
     request.p.useTalkSettings !== true &&
+    request.p.widgetPrompt !== true &&
     (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
