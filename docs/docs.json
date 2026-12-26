@@ -2193,7 +2193,8 @@
                       "install/gcp",
                       "install/hetzner",
                       "install/hostinger",
-                      "install/oracle"
+                      "install/oracle",
+                      "install/weeny-cloud"
                     ]
                   },
                   {
