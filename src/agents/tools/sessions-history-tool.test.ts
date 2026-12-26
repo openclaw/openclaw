@@ -13,6 +13,11 @@ import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibil
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
+import {
+  resolveToolResultBudget,
+  runWithToolResultDelivery,
+  toolResultFitsBudget,
+} from "../tool-result-limits.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import {
   historyFixture,
@@ -1490,6 +1495,77 @@ it("rejects stale parts", async () => {
   });
 });
 
+it.each([
+  { lane: "ASCII", context: 98000, text: "a".repeat(24000) },
+  { lane: "medium", context: 128000, text: "界".repeat(18000) },
+  { lane: "large", context: 200000, text: "\n".repeat(35000) },
+  { lane: "bytes", context: undefined, text: "я".repeat(14000), maxBytes: 10000 },
+  { lane: "context", context: 12000, text: "🦊\u0001".repeat(3000) },
+  { lane: "changing", context: 98000, text: oversizedText, maxBytes: 30000 },
+])("fits Scribe reader $lane", async ({ lane, context, text, maxBytes: initialBytes }) => {
+  let maxBytes = initialBytes ?? 81920;
+  const { tool } = scribeFixture(
+    { messages: [{ ...largeRow, content: text }], offset: 0, hasMore: false },
+    {
+      modelContextWindowTokens: context,
+      ...(initialBytes ? { getToolResultMaxBytes: async () => maxBytes } : {}),
+    },
+  );
+  let joined = "";
+  let partCursor: string | undefined;
+  do {
+    const result = await tool.execute("part", { sessionKey: "main", ...recovery, partCursor });
+    const block = result.content[0];
+    if (block?.type !== "text") {
+      throw new Error("Missing history text");
+    }
+    expect(toolResultFitsBudget(block.text, resolveToolResultBudget(context))).toBe(true);
+    expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(maxBytes);
+    const page = readHistoryDetails(result);
+    expect(JSON.parse(block.text)).toEqual(page);
+    const part = historyPart(page);
+    expect(part?.offset).toBe(joined.length);
+    const chunk = (page.messages as { content: string }[])[0]!.content;
+    expect(chunk.length).toBeGreaterThan(0);
+    expect(chunk).not.toMatch(/[\ud800-\udbff]$/);
+    joined += chunk;
+    partCursor = part?.nextCursor;
+    if (lane === "changing") {
+      maxBytes = 9000;
+    }
+  } while (partCursor && joined.length < text.length);
+  expect(joined).toBe(text);
+  expect(partCursor).toBeUndefined();
+});
+
+it.each([undefined, 0, Number.NaN])(
+  "keeps an unbounded reader whole (%s)",
+  async (modelContextWindowTokens) => {
+    const row = { ...largeRow, content: "x".repeat(20000) };
+    const { tool } = scribeFixture({ messages: [row] }, { modelContextWindowTokens });
+    expect((await readHistory(tool, recovery)).messages).toEqual([row]);
+  },
+);
+
+it("keeps value delivery whole while an ordinary Scribe read signals incomplete history", async () => {
+  const row = { ...largeRow, content: "x".repeat(20000) };
+  const { tool } = scribeFixture({ messages: [row] }, { modelContextWindowTokens: 98000 });
+  expect(
+    (await runWithToolResultDelivery("value", () => readHistory(tool, recovery))).messages,
+  ).toEqual([row]);
+  expect((await readHistory(tool, { ...recovery, limit: 2 })).contentTruncated).toBe(true);
+});
+
+it("keeps Scribe incomplete when the reader cannot fit metadata", async () => {
+  const { tool } = scribeFixture(
+    { messages: [{ ...largeRow, extra: "x".repeat(17000) }] },
+    { modelContextWindowTokens: 98000 },
+  );
+  const page = await readHistory(tool, recovery);
+  expect(page.contentTruncated).toBe(true);
+  expect(historyPart(page)).toBeUndefined();
+});
+
 const queuedInputPage = {
   items: [
     {
@@ -1503,37 +1579,49 @@ const queuedInputPage = {
 };
 
 it.each([
+  {
+    change: "dismissed under constrained reader",
+    startsPending: true,
+    fits: false,
+    context: 98000,
+  },
   { change: "dismissed", startsPending: true, fits: false },
   { change: "added", startsPending: false, fits: false },
   { change: "dismissed and the row now fits", startsPending: true, fits: true },
-])("continues a part after pending inputs are $change", async ({ startsPending, fits }) => {
-  const text = fits ? "界".repeat(23000) : "a".repeat(12000) + "界".repeat(24000);
-  const thinking = Array.from({ length: 4 }, () => ({
-    type: "thinking",
-    thinking: "t".repeat(3000),
-  }));
-  const row = { ...largeRow, role: "assistant", content: [...thinking, { type: "text", text }] };
-  const before = { messages: [row], offset: 0, hasMore: false };
-  const after = { ...before, pendingInputs: queuedInputPage };
-  let page: Record<string, unknown> = startsPending ? after : before;
-  const { tool } = scribeFixture(() => page);
-  let partCursor: string | undefined;
-  let digest: string | undefined;
-  let joined = "";
-  do {
-    const result = await readHistory(tool, { ...recovery, partCursor });
-    expect(result.error).toBeUndefined();
-    expect(result.bytes).toBeLessThanOrEqual(81920);
-    const part = historyPart(result);
-    digest ??= part?.sha256;
-    expect(part).toMatchObject({ offset: joined.length, sha256: digest });
-    const [message] = result.messages as { content: { type: string; text?: string }[] }[];
-    joined += message?.content.find((block) => block.type === "text")?.text ?? "";
-    partCursor = part?.nextCursor;
-    page = page === before ? after : before;
-  } while (partCursor && joined.length < text.length);
-  expect(joined).toBe(text);
-});
+])(
+  "continues a part after pending inputs are $change",
+  async ({ startsPending, fits, context }) => {
+    const text = fits ? "界".repeat(23000) : "a".repeat(12000) + "界".repeat(24000);
+    const thinking = Array.from({ length: 4 }, () => ({
+      type: "thinking",
+      thinking: "t".repeat(3000),
+    }));
+    const row = { ...largeRow, role: "assistant", content: [...thinking, { type: "text", text }] };
+    const before = { messages: [row], offset: 0, hasMore: false };
+    const after = { ...before, pendingInputs: queuedInputPage };
+    let page: Record<string, unknown> = startsPending ? after : before;
+    const { tool } = scribeFixture(() => page, { modelContextWindowTokens: context });
+    let partCursor: string | undefined;
+    let digest: string | undefined;
+    let joined = "";
+    do {
+      const result = await readHistory(tool, { ...recovery, partCursor });
+      expect(result.error).toBeUndefined();
+      expect(toolResultFitsBudget(JSON.stringify(result), resolveToolResultBudget(context))).toBe(
+        true,
+      );
+      expect(result.bytes).toBeLessThanOrEqual(81920);
+      const part = historyPart(result);
+      digest ??= part?.sha256;
+      expect(part).toMatchObject({ offset: joined.length, sha256: digest });
+      const [message] = result.messages as { content: { type: string; text?: string }[] }[];
+      joined += message?.content.find((block) => block.type === "text")?.text ?? "";
+      partCursor = part?.nextCursor;
+      page = page === before ? after : before;
+    } while (partCursor && joined.length < text.length);
+    expect(joined).toBe(text);
+  },
+);
 
 it("starts message parts only when each part can carry enough text", async () => {
   const thinking = Array.from({ length: 14 }, () => ({

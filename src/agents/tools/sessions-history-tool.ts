@@ -37,6 +37,11 @@ import {
   SESSION_LINK_RULE_DESCRIPTION,
   SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
 } from "../tool-description-presets.js";
+import {
+  isToolResultValueDelivery,
+  resolveToolResultBudget,
+  toolResultFitsReader,
+} from "../tool-result-limits.js";
 import { stripToolMessages } from "./chat-history-text.js";
 import type { AnyAgentTool } from "./common.js";
 import {
@@ -297,6 +302,7 @@ function sanitizeHistoryMessage(
 function readConversationPart(
   payload: { messages: unknown[] },
   identity: unknown[],
+  fits: HistoryPageBudget["fits"],
   cursor?: string,
 ) {
   const row = asOptionalRecord(payload.messages[0]);
@@ -363,16 +369,24 @@ function readConversationPart(
   ) {
     return undefined;
   }
-  const end = offset + truncateUtf16Safe(combined.slice(offset), partLength).length;
-  let position = 0;
-  for (const { field, key, text } of fields) {
-    field[key] = text.slice(Math.max(0, offset - position), Math.max(0, end - position));
-    position += text.length;
+  for (let width = partLength; width >= 1; width = Math.floor(width / 2)) {
+    const end = offset + truncateUtf16Safe(combined.slice(offset), width).length;
+    if (end === offset) {
+      break;
+    }
+    let position = 0;
+    for (const { field, key, text } of fields) {
+      field[key] = text.slice(Math.max(0, offset - position), Math.max(0, end - position));
+      position += text.length;
+    }
+    const nextCursor = end < combined.length ? `${sha256}.${end}` : undefined;
+    const part = { offset, sha256, ...(nextCursor ? { nextCursor } : {}) };
+    copy["__openclaw"] = { ...asOptionalRecord(row["__openclaw"]), part };
+    if (fits({ ...payload, messages: [copy] })) {
+      return { message: copy, nextCursor };
+    }
   }
-  const nextCursor = end < combined.length ? `${sha256}.${end}` : undefined;
-  const part = { offset, sha256, ...(nextCursor ? { nextCursor } : {}) };
-  copy["__openclaw"] = { ...asOptionalRecord(row["__openclaw"]), part };
-  return { message: copy, nextCursor };
+  return undefined;
 }
 
 function boundPendingInputs(page: ChatPendingInputsPage) {
@@ -427,6 +441,27 @@ function measureHistoryPayload(payload: { bytes: number }, boundProjection = fal
   }
   payload.bytes = bytes;
   return bytes;
+}
+
+type HistoryPageBudget = { maxBytes: number; fits: (payload: object) => boolean };
+
+async function resolveHistoryPageBudget(opts?: {
+  modelContextWindowTokens?: number;
+  getToolResultMaxBytes?: () => number | Promise<number>;
+}): Promise<HistoryPageBudget> {
+  if (isToolResultValueDelivery()) {
+    return { maxBytes: SESSIONS_HISTORY_MAX_BYTES, fits: () => true };
+  }
+  const budget = resolveToolResultBudget(opts?.modelContextWindowTokens);
+  const readerMaxBytes = await opts?.getToolResultMaxBytes?.();
+  return {
+    maxBytes: Math.min(
+      SESSIONS_HISTORY_MAX_BYTES,
+      budget?.maxChars ?? Infinity,
+      readerMaxBytes ?? Infinity,
+    ),
+    fits: (payload) => toolResultFitsReader(JSON.stringify(payload), budget, readerMaxBytes),
+  };
 }
 
 function historyWindow(messages: unknown[], after: number | undefined, recoverBoundary = false) {
@@ -596,6 +631,8 @@ export function createSessionsHistoryTool(opts?: {
   config?: OpenClawConfig;
   callGateway?: AgentToolGatewayRequestCaller;
   sessionLinkBase?: string;
+  modelContextWindowTokens?: number;
+  getToolResultMaxBytes?: () => number | Promise<number>;
 }): AnyAgentTool {
   return {
     label: "Session History",
@@ -799,6 +836,8 @@ export function createSessionsHistoryTool(opts?: {
         run: async () => {
           const read = !messageId && opts?.historyAfter ? { sessionKey: displayKey } : undefined;
           const after = read ? opts?.historyAfter?.(displayKey, read) : undefined;
+          const pageBudget =
+            read && conversationOnly ? await resolveHistoryPageBudget(opts) : undefined;
           let pageLimit = limit;
           let initialVisibleCount: number | undefined;
           let windowReset = false;
@@ -931,11 +970,14 @@ export function createSessionsHistoryTool(opts?: {
               return jsonResult(read ? Object.assign(read, payload) : payload);
             };
             const bytes = measureHistoryPayload(payload, view === "files");
+            const fitsPage =
+              bytes <= SESSIONS_HISTORY_MAX_BYTES && (!pageBudget || pageBudget.fits(payload));
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
             if (
               canPageText &&
+              pageBudget &&
               pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES &&
-              (partCursor !== undefined || bytes > SESSIONS_HISTORY_MAX_BYTES) &&
+              (partCursor !== undefined || !fitsPage) &&
               !contentTruncated &&
               !windowReset &&
               raw.length === 1 &&
@@ -944,6 +986,7 @@ export function createSessionsHistoryTool(opts?: {
               const fragment = readConversationPart(
                 payload,
                 [targetAgentId, resolvedKey, access.expectedSessionId, offset],
+                pageBudget.fits,
                 partCursor,
               );
               if (fragment) {
@@ -955,7 +998,10 @@ export function createSessionsHistoryTool(opts?: {
                   delete result.olderCursor;
                   delete result.newerCursor;
                 }
-                if (measureHistoryPayload(result) <= SESSIONS_HISTORY_MAX_BYTES) {
+                if (
+                  measureHistoryPayload(result) <= SESSIONS_HISTORY_MAX_BYTES &&
+                  pageBudget.fits(result)
+                ) {
                   return jsonResult(read ? Object.assign(read, result) : result);
                 }
               }
@@ -967,10 +1013,7 @@ export function createSessionsHistoryTool(opts?: {
                 error: "Conversation part unavailable or changed. Discard the incomplete window.",
               });
             }
-            if (
-              bytes <= SESSIONS_HISTORY_MAX_BYTES &&
-              pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES
-            ) {
+            if (fitsPage && pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES) {
               return historyResult();
             }
             if (pageLimit !== 1 && (raw.length || pendingBytes)) {
@@ -978,7 +1021,7 @@ export function createSessionsHistoryTool(opts?: {
                 pending && pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES
                   ? (pending.pendingInputs.items.length * SESSIONS_HISTORY_PENDING_MAX_BYTES) /
                     pendingBytes
-                  : (raw.length * SESSIONS_HISTORY_MAX_BYTES) / bytes;
+                  : (raw.length * (pageBudget?.maxBytes ?? SESSIONS_HISTORY_MAX_BYTES)) / bytes;
               pageLimit = Math.max(
                 1,
                 Math.min(Math.floor((pageLimit ?? 200) / 2), Math.floor(estimate)),
@@ -1019,7 +1062,10 @@ export function createSessionsHistoryTool(opts?: {
             });
             payload.messages = placeholders;
             payload.contentTruncated = payload.truncated = payload.droppedMessages = true;
-            if (measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES) {
+            const placeholderFits = () =>
+              measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES &&
+              (!pageBudget || pageBudget.fits(payload));
+            if (placeholderFits()) {
               return historyResult();
             }
             for (const placeholder of placeholders) {
@@ -1027,7 +1073,7 @@ export function createSessionsHistoryTool(opts?: {
                 delete placeholder["__openclaw"].transport;
               }
             }
-            return measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES
+            return placeholderFits()
               ? historyResult()
               : jsonResult({
                   status: "error",
