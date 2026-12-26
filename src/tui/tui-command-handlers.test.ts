@@ -923,7 +923,7 @@ describe("tui command handlers", () => {
       { ok: true },
       { sessionKey: "global", agentId: "work" },
     );
-    expect(h.loadHistory).toHaveBeenCalledOnce();
+    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith("reset");
   });
 
   it("preserves the canonical transcript when the selected session reset fails", async () => {
@@ -1054,7 +1054,7 @@ describe("tui command handlers", () => {
     });
     const pending = h.handleCommand("/verbose full");
     await entered.promise;
-    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith("refresh");
+    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith();
     expectUnused(h.refreshSessionInfo, h.clearTools);
     h.addSystem.mockClear();
     h.state.currentAgentId = "ops";

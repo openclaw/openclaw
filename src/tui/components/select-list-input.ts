@@ -1,4 +1,5 @@
 import { Input, sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stableWindowStart } from "./list-window.js";
 
 export function renderScreenReaderOption(
   width: number,
@@ -28,19 +29,28 @@ export function renderScreenReaderOption(
 export class SelectListInput {
   protected readonly input = new Input();
 
-  constructor(public screenReaderRows?: () => number) {}
+  screenReaderRows?: () => number;
+  protected windowStart?: number;
 
   protected get screenReader() {
     return this.screenReaderRows !== undefined;
   }
 
-  protected fitOptionWindow(header: string[], limit: number) {
-    if (!this.screenReaderRows) {
-      return limit;
+  protected optionWindow(header: string[], maxVisible: number, selected: number, total: number) {
+    let size = maxVisible;
+    if (this.screenReaderRows) {
+      const height = Math.max(1, this.screenReaderRows());
+      header.length = Math.min(header.length, height - 1);
+      size = Math.min(size, height - header.length);
     }
-    const height = Math.max(1, this.screenReaderRows());
-    header.length = Math.min(header.length, height - 1);
-    return Math.min(limit, height - header.length);
+    const start = stableWindowStart(
+      this.screenReader ? this.windowStart : undefined,
+      selected,
+      total,
+      size,
+    );
+    this.windowStart = start;
+    return { start, end: Math.min(start + size, total) };
   }
 
   get focused(): boolean {

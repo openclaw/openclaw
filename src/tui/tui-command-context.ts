@@ -14,11 +14,10 @@ export type CommandHandlerContext = {
   opts: TuiOptions;
   state: TuiStateAccess;
   deliverDefault: boolean;
-  screenReader?: boolean;
   openOverlay: (component: Component) => OverlayHandle;
   closeOverlay: (handle: OverlayHandle) => void;
   refreshSessionInfo: () => Promise<void>;
-  loadHistory: (reason?: "refresh" | "toggle-thinking") => Promise<unknown>;
+  loadHistory: (reason?: "reset" | "toggle-thinking") => Promise<unknown>;
   setSession: (key: string, agentId?: string) => Promise<void>;
   beginNewSessionDraft?: () => (createdKey?: string) => void;
   refreshAgents: (ownsRefresh?: () => boolean) => Promise<boolean>;

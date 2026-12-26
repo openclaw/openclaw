@@ -25,6 +25,7 @@ describe("createOverlayHandlers", () => {
     const overlay = createComponent();
 
     expect(openOverlay(overlay)).toBe(handle);
+    expect(host.setShowHardwareCursor).not.toHaveBeenCalled();
     expect(host.showOverlay).toHaveBeenCalledWith(overlay);
 
     closeOverlay(handle);
@@ -61,8 +62,8 @@ describe("createOverlayHandlers", () => {
 });
 
 describe("createOverlayHandlers in screen reader mode", () => {
-  it("rings the bell, shows the real cursor and wraps overlays", () => {
-    const shown: Component[] = [];
+  function readerHost() {
+    const shown: Array<Component & Partial<Focusable>> = [];
     const host = {
       showOverlay: vi.fn((component: Component) => {
         shown.push(component);
@@ -72,6 +73,11 @@ describe("createOverlayHandlers in screen reader mode", () => {
       setFocus: vi.fn(),
       setShowHardwareCursor: vi.fn(),
     };
+    return { host, shown };
+  }
+
+  it("rings the bell, shows the real cursor and wraps overlays", () => {
+    const { host, shown } = readerHost();
     const bell = vi.fn();
     const { openOverlay } = createOverlayHandlers(host, createComponent, bell);
     expect(host.setShowHardwareCursor).toHaveBeenCalledWith(true);
@@ -88,16 +94,7 @@ describe("createOverlayHandlers in screen reader mode", () => {
   });
 
   it("keeps the btw answer cursor on the answer when a line starts with an arrow", () => {
-    const shown: Array<Component & Partial<Focusable>> = [];
-    const host = {
-      showOverlay: vi.fn((component: Component) => {
-        shown.push(component);
-        return createOverlayHandle();
-      }),
-      hasOverlay: () => false,
-      setFocus: vi.fn(),
-      setShowHardwareCursor: vi.fn(),
-    };
+    const { host, shown } = readerHost();
     const { openOverlay } = createOverlayHandlers(host, createComponent, vi.fn());
     const overlay = new BtwOverlay(
       { question: "flow?", text: "Steps:\n→ build\n→ ship" },
@@ -112,18 +109,5 @@ describe("createOverlayHandlers in screen reader mode", () => {
     const lines = opened.render(60).map((line) => line.trimEnd());
     expect(lines[0]).toBe(`${CURSOR_MARKER}Your btw answer: Steps:`);
     expect(lines).toContain("→ build");
-  });
-
-  it("leaves the cursor and overlays alone by default", () => {
-    const host = {
-      showOverlay: vi.fn(() => createOverlayHandle()),
-      hasOverlay: () => false,
-      setFocus: vi.fn(),
-      setShowHardwareCursor: vi.fn(),
-    };
-    const overlay = createComponent();
-    createOverlayHandlers(host, createComponent).openOverlay(overlay);
-    expect(host.setShowHardwareCursor).not.toHaveBeenCalled();
-    expect(host.showOverlay).toHaveBeenCalledWith(overlay);
   });
 });

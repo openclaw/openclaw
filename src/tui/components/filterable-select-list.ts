@@ -10,7 +10,6 @@ import {
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
-import { stableWindowStart } from "./list-window.js";
 import { renderScreenReaderOption, SelectListInput } from "./select-list-input.js";
 
 export interface FilterableSelectItem extends SelectItem {
@@ -23,7 +22,6 @@ interface FilterableSelectListTheme extends SelectListTheme {
 
 export class FilterableSelectList extends SelectListInput implements Component, Focusable {
   private visibleItems: FilterableSelectItem[] = [];
-  private windowStart?: number;
   private selectList?: SelectList;
   private allItems: Array<{ item: FilterableSelectItem; searchText: string }> = [];
 
@@ -33,9 +31,8 @@ export class FilterableSelectList extends SelectListInput implements Component, 
   constructor(
     private readonly maxVisible: number,
     private readonly theme: FilterableSelectListTheme,
-    screenReaderRows?: () => number,
   ) {
-    super(screenReaderRows);
+    super();
     this.input.onEscape = () => {
       if (this.input.getValue()) {
         this.input.setValue("");
@@ -82,32 +79,26 @@ export class FilterableSelectList extends SelectListInput implements Component, 
       this.renderInput(safeWidth, this.theme.filterLabel("Filter: ")),
       ...(this.screenReader ? [] : [chalk.dim("─".repeat(safeWidth))]),
     ];
-    const size = this.fitOptionWindow(header, this.maxVisible);
     const selected = this.screenReader && this.selectList?.getSelectedItem();
-    let rows: string[];
-    if (selected) {
-      const selectedIndex = this.visibleItems.indexOf(selected);
-      const start = stableWindowStart(
-        this.windowStart,
-        selectedIndex,
-        this.visibleItems.length,
-        size,
-      );
-      this.windowStart = start;
-      rows = this.visibleItems
-        .slice(start, start + size)
-        .map((item, offset) =>
-          renderScreenReaderOption(
-            safeWidth,
-            item === selected,
-            start + offset + 1,
-            item.label,
-            item.description,
-          ),
-        );
-    } else {
-      rows = this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
-    }
+    const { start, end } = this.optionWindow(
+      header,
+      this.maxVisible,
+      selected ? this.visibleItems.indexOf(selected) : 0,
+      this.visibleItems.length,
+    );
+    const rows = selected
+      ? this.visibleItems
+          .slice(start, end)
+          .map((item, offset) =>
+            renderScreenReaderOption(
+              safeWidth,
+              item === selected,
+              start + offset + 1,
+              item.label,
+              item.description,
+            ),
+          )
+      : (this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")]);
     return [...header, ...rows.map((line) => truncateToWidth(line, safeWidth, ""))];
   }
 

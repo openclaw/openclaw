@@ -10,13 +10,15 @@ const lines = (log: ChatLog) =>
     .filter(Boolean);
 
 describe("ChatLog screen reader mode", () => {
-  it("labels messages and drops decoration", () => {
+  it("labels plain messages, preserves indentation and strips terminal controls", () => {
     const log = new ChatLog(50, undefined, true);
     log.addSystem("connected");
-    log.addUser("hi");
-    log.finalizeAssistant("hello", "r1");
-    expect(lines(log)).toEqual(["System: connected", "You: hi", "Assistant: hello"]);
-    expect(log.render(80).join("\n")).not.toContain("\x1b[");
+    log.addUser("    code");
+    log.finalizeAssistant("before\u001b[2J\u001b]52;c;ZXZpbA==\u0007after", "r1");
+    expect(lines(log)).toEqual(["System: connected", "You:     code", "Assistant: beforeafter"]);
+    const raw = log.render(80).join("\n");
+    expect(raw).not.toContain("\u001b");
+    expect(raw).not.toContain("\u0007");
   });
 
   it("streams append-only: earlier lines never change and the partial line waits", () => {
@@ -54,16 +56,13 @@ describe("ChatLog screen reader mode", () => {
     expect(lines(log).join(" ")).toContain("Third one ends.");
   });
 
-  it("shows literal text unchanged", () => {
+  it("preserves literal punctuation, list markers and abbreviations", () => {
     const log = new ChatLog(50, undefined, true);
-    log.finalizeAssistant('print("Hello! world")', "r1");
-    expect(lines(log)).toEqual(['Assistant: print("Hello! world")']);
-  });
-
-  it("keeps numbered list items and abbreviations on one line", () => {
-    const log = new ChatLog(50, undefined, true);
-    log.finalizeAssistant("1. Install it\n2. Run it, e.g. now", "r1");
-    expect(lines(log)).toEqual(["Assistant: 1. Install it", "2. Run it, e.g. now"]);
+    log.finalizeAssistant('1. Install it\n2. Run it, e.g. print("Hello! world")', "r1");
+    expect(lines(log)).toEqual([
+      "Assistant: 1. Install it",
+      '2. Run it, e.g. print("Hello! world")',
+    ]);
   });
 
   it("reveals the held-back sentence when the run fails", () => {

@@ -410,11 +410,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const awaitingStartup =
       state.currentSessionId === null && !state.isConnected && !state.historyLoaded;
     const picker = beginSelector(awaitingStartup);
-    const selector = new FilterableSelectList(
-      9,
-      filterableSelectListTheme,
-      context.screenReader ? () => tui.terminal.rows : undefined,
-    );
+    const selector = new FilterableSelectList(9, filterableSelectListTheme);
     openSelector(selector, setSession, picker);
     try {
       const { buildSessionChoices, loadRecentSessions } = await import("./tui-session-picker.js");
@@ -538,7 +534,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           incarnation = captureTuiSessionIncarnation(state);
           await refreshSessionInfo();
         } else {
-          await loadHistory();
+          await loadHistory("reset");
         }
         if (incarnation.isCurrent()) {
           chatLog.addSystem(`session ${state.currentSessionKey} reset`);
@@ -772,7 +768,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           chatLog.clearTools();
           await refreshSessionInfo();
         } else {
-          await loadHistory("refresh");
+          await loadHistory();
         }
       },
     ),
@@ -1115,7 +1111,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (state.activeChatRunId === acceptedRunId) {
           state.activeChatRunId = null;
         }
-        await loadHistory("refresh");
+        await loadHistory();
         if (!isCurrentSendViewport()) {
           return;
         }

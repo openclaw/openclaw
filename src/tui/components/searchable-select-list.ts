@@ -15,7 +15,6 @@ import { iterateAnsiSegments } from "../../../packages/terminal-core/src/ansi-se
 import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
-import { stableWindowStart } from "./list-window.js";
 import { renderScreenReaderOption, SelectListInput } from "./select-list-input.js";
 
 export interface SearchableSelectListTheme extends SelectListTheme {
@@ -40,7 +39,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
   }>;
   private filteredItems: SearchableSelectItem[];
   private selectedIndex = 0;
-  private windowStart?: number;
   private retainedSelection?: string;
   private highlightPatterns?: RegExp[];
   private emptyMessage = "No matches";
@@ -179,7 +177,12 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       ),
     );
     lines.push("");
-    const size = this.fitOptionWindow(lines, this.maxVisible);
+    const { start, end } = this.optionWindow(
+      lines,
+      this.maxVisible,
+      this.selectedIndex,
+      this.filteredItems.length,
+    );
 
     const query = this.input.getValue().trim();
 
@@ -198,19 +201,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       .toSorted((a, b) => b.length - a.length)
       .map((token) => new RegExp(escapeRegExp(token), "gi")));
 
-    const startIndex = this.screenReader
-      ? stableWindowStart(this.windowStart, this.selectedIndex, this.filteredItems.length, size)
-      : Math.max(
-          0,
-          Math.min(
-            this.selectedIndex - Math.floor(this.maxVisible / 2),
-            this.filteredItems.length - this.maxVisible,
-          ),
-        );
-    this.windowStart = startIndex;
-    const endIndex = Math.min(startIndex + size, this.filteredItems.length);
-
-    for (let i = startIndex; i < endIndex; i++) {
+    for (let i = start; i < end; i++) {
       const item = this.filteredItems[i];
       if (!item) {
         continue;

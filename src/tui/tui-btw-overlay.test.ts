@@ -121,7 +121,11 @@ describe("side question presentation", () => {
     vi.mocked(copyToClipboard).mockClear();
     try {
       const { presenter, openOverlay } = setup();
-      deliverSideEvents(presenter, "  \x1b[31mשלום\x1b[0m\n  x\t\n");
+      if (local) {
+        deliverSideEvents(presenter, "  \x1b[31mשלום\x1b[0m\n  x\t\n");
+      } else {
+        presenter.showResult(answer);
+      }
       presenter.openNext();
       const overlay = openOverlay.mock.calls[0]?.[0];
       if (!(overlay instanceof BtwOverlay)) {
@@ -166,6 +170,7 @@ describe("side question presentation", () => {
     presenter.noteRunId("answered");
     vi.advanceTimersByTime(55_000);
     presenter.noteRunId("empty");
+    expect(vi.getTimerCount()).toBe(1);
     presenter.showResult({ ...answer, runId: "answered" });
     presenter.forgetRunId("answered", "empty");
     vi.advanceTimersByTime(5_000);
@@ -175,6 +180,7 @@ describe("side question presentation", () => {
       [ready],
     ]);
     vi.advanceTimersByTime(55_000);
+    expect(vi.getTimerCount()).toBe(0);
     presenter.forgetRunId("empty", "empty");
     presenter.forgetRunId("empty", "empty");
     expect(chatLog.addSystem.mock.calls).toEqual([

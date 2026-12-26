@@ -1496,11 +1496,11 @@ async function runConfiguredTui(
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reason?: "refresh" | "reconnect" | "toggle-thinking") => {
+  const loadHistory = async (reason?: "reset" | "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
-      preserveBtw: reason === "refresh" ? screenReader : reason !== undefined,
+      preserveBtw: reason !== "reset" && (screenReader || reason !== undefined),
     });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
@@ -1568,7 +1568,7 @@ async function runConfiguredTui(
     updateFooter,
     refreshSessionInfo,
     applySessionEventRow,
-    loadHistory: () => loadHistory("refresh"),
+    loadHistory,
     noteLocalRunId: localRunIds.note,
     isLocalRunId: localRunIds.has,
     forgetLocalRunId: localRunIds.forget,
@@ -2122,7 +2122,6 @@ async function runConfiguredTui(
     clearMessageQueue: () => busyQueue.clear(),
     pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
-    screenReader,
     onEmojiShortcodesChanged: applyAutocompleteProvider,
     noteLocalRunId: localRunIds.note,
     noteLocalBtwRunId: btw.noteRunId,
@@ -2516,7 +2515,7 @@ async function runConfiguredTui(
       void refreshQuestions(isCurrent);
       void refreshPendingPrompts(isCurrent);
 
-      const historyResult = await loadHistory(reconnected ? "reconnect" : "refresh");
+      const historyResult = await loadHistory(reconnected ? "reconnect" : undefined);
       if (!isCurrent()) {
         return;
       }

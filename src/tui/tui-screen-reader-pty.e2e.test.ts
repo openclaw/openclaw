@@ -12,44 +12,6 @@ function countBells(output: string) {
 }
 
 it(
-  "rings once and keeps chat output plain when a screen reader run finishes",
-  {
-    timeout: 40_000,
-  },
-  async ({ signal }) => {
-    const message = "screen reader probe";
-    const fixture = await startTuiFixture({ screenReader: true });
-    try {
-      await fixture.run.waitForOutput("local ready", 20_000);
-      expect(fixture.run.output()).toContain("Screen reader mode on");
-      expect(countBells(fixture.run.output())).toBe(0);
-      await fixture.run.write(`${message}\r`, { delay: false });
-      await fixture.waitForLogEntry(
-        (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", message),
-        signal,
-      );
-      await fixture.run.waitForOutput("PTY_RESPONSE:", 20_000);
-      const rows = await waitForSynchronizedFrameRows(
-        fixture.run,
-        (frame) => frame.some((row) => row.includes("Done in")),
-        20_000,
-      );
-      const text = rows.join("\n");
-      const prompt = `You: ${message}`;
-      expect(text).toContain(prompt);
-      expect(fixture.run.visibleOutput().split(prompt).length - 1).toBe(1);
-      expect(text).toContain("Assistant: ");
-      expect(rows.some((row) => row.startsWith("$"))).toBe(true);
-      expect(countBells(fixture.run.output())).toBe(1);
-      await fixture.run.write("/exit\r", { delay: false });
-      expect((await fixture.run.waitForExit()).exitCode).toBe(0);
-    } finally {
-      await fixture.cleanup();
-    }
-  },
-);
-
-it(
   "opens unread answers in order after a history refresh and sends the original draft",
   { timeout: 40_000 },
   async ({ signal }) => {
@@ -141,11 +103,11 @@ it(
 );
 
 it(
-  "draws picker rows over whole chat rows so earlier messages are not read with the options",
+  "rings once per plain reply without reprinting prompts or mixing picker rows with chat",
   {
     timeout: 90_000,
   },
-  async () => {
+  async ({ signal }) => {
     const fixture = await startTuiFixture({
       screenReader: true,
       env: {
@@ -156,14 +118,28 @@ it(
     });
     try {
       await fixture.run.waitForOutput("local ready", 20_000);
+      expect(fixture.run.output()).toContain("Screen reader mode on");
+      expect(countBells(fixture.run.output())).toBe(0);
       for (let i = 1; i <= 4; i += 1) {
-        await fixture.run.write(`kitties number ${i}.\r`, { delay: false });
-        await waitForSynchronizedFrameRows(
+        const message = `kitties number ${i}.`;
+        await fixture.run.write(`${message}\r`, { delay: false });
+        const frame = await waitForSynchronizedFrameRows(
           fixture.run,
-          (frame) => frame.filter((row) => row.includes("Done in")).length === i,
+          (rows) => rows.filter((row) => row.includes("Done in")).length === i,
           20_000,
         );
+        expect(frame.join("\n")).toContain(`Assistant: PTY_RESPONSE: ${message}`);
+        const prompt = `You: ${message}`;
+        expect(frame.join("\n")).toContain(prompt);
+        expect(fixture.run.visibleOutput().split(prompt)).toHaveLength(2);
+        expect(frame.some((row) => row.startsWith("$"))).toBe(true);
+        expect(countBells(fixture.run.output())).toBe(i);
       }
+      await fixture.waitForLogEntry(
+        (entry) =>
+          entry.method === "sendChat" && objectFieldEquals(entry, "message", "kitties number 4."),
+        signal,
+      );
       await fixture.run.write("/models\r", { delay: false });
       const rows = await waitForSynchronizedFrameRows(
         fixture.run,
@@ -175,6 +151,7 @@ it(
       expect(optionRows.filter((row) => /You:|Assistant:|System:|kitties/.test(row))).toEqual([]);
       await fixture.run.write("\x1b", { delay: false });
       await fixture.run.write("/exit\r", { delay: false });
+      expect((await fixture.run.waitForExit()).exitCode).toBe(0);
     } finally {
       await fixture.cleanup();
     }

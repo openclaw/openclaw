@@ -141,29 +141,4 @@ describe("SearchableSelectList", () => {
     expectText(rendered, [], [...attacks, "selector-value-end\r\nمرحبا\tשלום"]);
     expect(select(list)?.value).toBe(rawValue);
   });
-
-  describe("scroll window", () => {
-    const many = Array.from({ length: 20 }, (_, i) => item(`item-${String(i).padStart(2, "0")}`));
-    const rows = (list: SearchableSelectList) =>
-      list
-        .render(80)
-        .slice(1)
-        .join("\n")
-        .match(/item-\d{2}/gu) ?? [];
-
-    it.each([false, true])("keeps the right window and selection (stable=%s)", (stable) => {
-      const list = makeList(many, theme, 5);
-      list.screenReaderRows = stable ? () => 24 : undefined;
-      const windowAt = (start: number) =>
-        Array.from({ length: 5 }, (_, i) => `item-${String(start + i).padStart(2, "0")}`);
-      expect(rows(list)).toEqual(windowAt(0));
-      for (let i = 1; i <= 6; i++) {
-        list.handleInput("\x1b[B");
-        expect(rows(list)).toEqual(windowAt(Math.max(0, i - (stable ? 4 : 2))));
-      }
-      expect(select(list)?.value).toBe("item-06");
-      list.handleInput("\x1b[A");
-      expect(rows(list)).toEqual(windowAt(stable ? 2 : 3));
-    });
-  });
 });

@@ -1,12 +1,14 @@
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
+import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { BtwOverlay } from "./components/btw-overlay.js";
-import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
+import { createTuiRunIdTracker, MAX_TRACKED_RUNS } from "./tui-session-run-coordinator.js";
 
 type BtwResult = { question: string; text: string; isError?: boolean; runId?: string };
 
 const MAX_UNREAD_ANSWERS = 200;
 const OPEN_KEYS = "Ctrl+X then Ctrl+O";
 const BTW_ANSWER_TIMEOUT_MS = 60_000;
+const NO_REMINDER = Infinity;
 
 function needsTerminalSelection(env: NodeJS.ProcessEnv) {
   const term = env.TERM?.toLowerCase() ?? "";
@@ -46,31 +48,30 @@ export function createBtwPresenter(deps: {
   closeOverlay: (handle: OverlayHandle) => void;
   onUnreadHint?: (text: string) => void;
 }) {
-  const runs = createTuiRunIdTracker<{ remindAt?: number }>();
+  const remindAtByRun = new Map<string, number>();
   const answered = createTuiRunIdTracker();
   const unread: BtwResult[] = [];
   let handle: OverlayHandle | undefined;
   let waiting: ReturnType<typeof setTimeout> | undefined;
 
-  const stopWaiting = () => {
-    clearTimeout(waiting);
-    waiting = undefined;
+  const track = (runId: string, remindAt: number) => {
+    if (runId) {
+      remindAtByRun.set(runId, remindAt);
+      pruneMapToMaxSize(remindAtByRun, MAX_TRACKED_RUNS);
+    }
   };
   const scheduleNotice = () => {
-    stopWaiting();
-    let next = Infinity;
-    for (const run of runs.values()) {
-      next = Math.min(next, run?.remindAt ?? Infinity);
-    }
-    if (!Number.isFinite(next)) {
+    clearTimeout(waiting);
+    const next = Math.min(...remindAtByRun.values());
+    if (next === NO_REMINDER) {
       return;
     }
     waiting = setTimeout(
       () => {
         const now = Date.now();
-        for (const run of runs.values()) {
-          if (run?.remindAt !== undefined && run.remindAt <= now) {
-            delete run.remindAt;
+        for (const [runId, remindAt] of remindAtByRun) {
+          if (remindAt <= now) {
+            remindAtByRun.set(runId, NO_REMINDER);
             deps.chatLog.addSystem("Still waiting for a side answer.");
           }
         }
@@ -78,8 +79,7 @@ export function createBtwPresenter(deps: {
         scheduleNotice();
       },
       Math.max(0, next - Date.now()),
-    );
-    waiting.unref();
+    ).unref();
   };
   const updateUnreadHint = () => {
     const count = unread.length;
@@ -121,48 +121,44 @@ export function createBtwPresenter(deps: {
       updateUnreadHint();
       return true;
     },
-    isRunId: runs.has,
+    isRunId: (runId: string) => remindAtByRun.has(runId),
     noteRunId: (runId: string, previousRunId?: string) => {
       if (previousRunId) {
         if (answered.has(previousRunId)) {
           answered.note(runId);
         }
-        if (runs.has(previousRunId)) {
-          const run = runs.get(previousRunId);
-          runs.forget(previousRunId);
-          if (run && answered.has(runId)) {
-            delete run.remindAt;
+        const deadline = remindAtByRun.get(previousRunId);
+        if (deadline !== undefined) {
+          remindAtByRun.delete(previousRunId);
+          track(runId, answered.has(runId) ? NO_REMINDER : deadline);
+          if (deadline !== NO_REMINDER && answered.has(runId)) {
             scheduleNotice();
           }
-          runs.note(runId, run);
         }
-        return;
+      } else if (!remindAtByRun.has(runId)) {
+        track(runId, deps.screenReader ? Date.now() + BTW_ANSWER_TIMEOUT_MS : NO_REMINDER);
+        if (deps.screenReader) {
+          deps.chatLog.addSystem("Asking side question");
+          scheduleNotice();
+        }
       }
-      if (runs.has(runId)) {
-        return;
-      }
-      if (!deps.screenReader) {
-        runs.note(runId);
-        return;
-      }
-      runs.note(runId, { remindAt: Date.now() + BTW_ANSWER_TIMEOUT_MS });
-      deps.chatLog.addSystem("Asking side question");
-      scheduleNotice();
     },
     forgetRunId: (runId: string, outcome?: "empty") => {
-      const run = runs.get(runId);
-      if (outcome === "empty" && run && !answered.has(runId)) {
+      const deadline = remindAtByRun.get(runId);
+      if (!remindAtByRun.delete(runId)) {
+        return;
+      }
+      if (deps.screenReader && outcome === "empty" && !answered.has(runId)) {
         deps.chatLog.addSystem("btw ended without an answer.");
       }
-      runs.forget(runId);
-      if (run?.remindAt !== undefined) {
+      if (deadline !== NO_REMINDER) {
         scheduleNotice();
       }
     },
     clearRunIds: () => {
-      runs.clear();
+      remindAtByRun.clear();
       answered.clear();
-      stopWaiting();
+      clearTimeout(waiting);
     },
     showResult({ runId, ...params }: BtwResult) {
       if (!deps.screenReader) {
@@ -174,9 +170,8 @@ export function createBtwPresenter(deps: {
           return;
         }
         answered.note(runId);
-        const run = runs.get(runId);
-        if (run) {
-          delete run.remindAt;
+        if (remindAtByRun.has(runId)) {
+          remindAtByRun.set(runId, NO_REMINDER);
           scheduleNotice();
         }
       }
