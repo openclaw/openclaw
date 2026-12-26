@@ -966,6 +966,55 @@ it.each(["worker", "actor"] as const)(
   },
 );
 
+it("refreshes a stale view after its append commits without replaying a failed read", async () => {
+  const { dir, scope, openDatabase, appendText } = await createSessionScope("stale-view-append");
+  await appendText("first", "user", "first");
+  await withSelectedTranscriptReader(
+    scope,
+    async () => {
+      const limits = { cwd: dir, maxBytes: 64 * 1024, maxEvents: 20 };
+      const manager = await SessionManager.openBoundedAsync(scope, limits);
+      await appendText("other", "assistant", "from another writer");
+      const read = reloads.readCommittedSessionManagerReload;
+      using reload = vi
+        .spyOn(reloads, "readCommittedSessionManagerReload")
+        .mockImplementationOnce(async (...args) => {
+          expect(openDatabase().db.isTransaction).toBe(false);
+          await appendText("later", "assistant", "after the commit");
+          return read(...args);
+        });
+      const saved = await manager.appendMessageAsync(makeUserMessage("saved", 2));
+      expect(reload).toHaveBeenCalledOnce();
+      expect(manager.getBranch().map(({ id }) => id)).toEqual(["first", "other", saved, "later"]);
+      const next = await manager.appendMessageAsync(makeUserMessage("next", 3));
+      expect(reload).toHaveBeenCalledOnce();
+      expect(manager.getEntry(next!)).toMatchObject({ parentId: "later" });
+
+      await appendText("last", "assistant", "from another writer");
+      const cause = new Error("reader stopped");
+      reload.mockRejectedValueOnce(cause);
+      await expect(manager.appendMessageAsync(makeUserMessage("kept", 4))).rejects.toMatchObject({
+        name: "SessionMessageCommittedError",
+        cause,
+      });
+      expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(7);
+    },
+    true,
+  );
+});
+
+it("reads a complete stale view while its branch projection rebuilds", async () => {
+  const { scope, appendText } = await createSessionScope("stale-full-view");
+  await appendText("first", "user", "first");
+  await appendText("second", "assistant", "second");
+  const manager = await SessionManager.openAsync(scope);
+  await manager.branchAsync("first");
+  await appendText("other", "assistant", "from another writer");
+  const append = () => manager.appendMessageAsync(toolResult("saved"));
+  const saved = await withSelectedTranscriptReader(scope, append, true);
+  expect(manager.getBranch().map(({ id }) => id)).toEqual(["first", saved]);
+});
+
 it("adopts a staged user message under its stored ID when the branch projection rebuilds", async () => {
   const { manager, root, scope } = await prepareBoundedBranch();
   const staged = await stageSessionPendingInput(scope, {
