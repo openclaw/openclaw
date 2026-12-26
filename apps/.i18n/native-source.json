@@ -7758,6 +7758,7 @@
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e8d288100633bc0a","source":"Edit proxy login"},
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9e32d9e6ac78bffc","source":"Request ID: %@"},
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.cd9ae440aaf50e01","source":"Request ID: check `openclaw devices list`."},
+    {"path":"apps/ios/Sources/Onboarding/OnboardingWizardView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.af34d14c9073490b","source":"This setup code has expired. Generate a new code and paste it here."},
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardView.swift","kind":"ui-localized-call-multiline","surface":"apple","id":"native.apple.6e23a0a7025417cc","source":"Approve this device on the gateway.\n1) `%1$@`\n2) `/pair approve` in your OpenClaw chat\n%2$@\nOpenClaw will also retry automatically when you return to this app."},
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.50ae97042e9ad1b0","source":"Close"},
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.662db843d07b3f19","source":"Dismiss Keyboard"},

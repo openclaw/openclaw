@@ -495,6 +495,32 @@ private func agentAction(
         #expect(GatewayConnectDeepLink.fromSetupCode(setupCode(from: payload)) == nil)
     }
 
+    @Test func setupInputReportsExpiryOnlyForOtherwiseValidCodes() {
+        let payload = #"{"url":"wss://example.org","expiresAtMs":1}"#
+        let code = setupCode(from: payload)
+        for input in [payload, code, "oc-pair://" + code, "Setup code: " + code] {
+            #expect(GatewayConnectDeepLink.parseSetupInput(input) == .failure(.expired))
+            #expect(GatewayConnectDeepLink.fromSetupInput(input) == nil)
+        }
+        for invalid in [
+            "not a code",
+            #"{"expiresAtMs":1}"#,
+            #"{"url":"ws://example.org","expiresAtMs":1}"#,
+            #"{"url":"wss://example.org","tlsFingerprint":"invalid","expiresAtMs":1}"#,
+            #"{"url":"wss://example.org","expiresAtMs":"invalid"}"#,
+        ] {
+            #expect(GatewayConnectDeepLink.parseSetupInput(invalid) == .failure(.invalid))
+        }
+    }
+
+    @Test func setupInputUsesLaterValidCodeAfterExpiredCandidate() throws {
+        let old = setupCode(from: #"{"url":"wss://old.example.org","expiresAtMs":1}"#)
+        let fresh = setupCode(from: #"{"url":"wss://new.example.org","expiresAtMs":4102444800000}"#)
+        let link = try GatewayConnectDeepLink.parseSetupInput("Old: \(old) New: \(fresh)").get()
+        #expect(link.host == "new.example.org")
+        #expect(link.expiresAtMs == 4_102_444_800_000)
+    }
+
     @Test func publicInitializerRejectsMalformedTLSFingerprint() {
         let link = GatewayConnectDeepLink(
             host: "gateway.example.com",
