@@ -452,7 +452,7 @@ export function createCallDeliveryRuntime(params: {
       return Promise.resolve();
     }
     if (sessionKey && callResultTargets.has(call)) {
-      track(
+      void track(
         resumeRequester(call, sessionKey).catch(() => {
           params.logger.warn(`[voice-call] Requester continuation failed for ${call.callId}`);
         }),

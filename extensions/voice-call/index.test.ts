@@ -468,6 +468,7 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
 );
 
 it("captures only the invoking session before dialing with resumeOnEnd", async () => {
+  const initiateCall = vi.spyOn(runtimeStub.manager, "initiateCall");
   const { system } = createPluginRuntimeMock();
   const sessionKey = "agent:support:main";
   const sessionId = "requester-session";
@@ -502,7 +503,7 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
     "call not placed",
   );
   expect(system.captureSessionEventTarget).not.toHaveBeenCalled();
-  expect(runtimeStub.manager.initiateCall).not.toHaveBeenCalled();
+  expect(initiateCall).not.toHaveBeenCalled();
   const unbound = toolFactory({ agentId: "support", sessionKey });
   expect((await unbound.execute("unbound", args)).details.error).toContain(
     "requires a requesting session",
@@ -512,7 +513,7 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   expect(capture).toHaveBeenCalledWith("support", sessionKey, sessionId);
   const target = await vi.mocked(system.captureSessionEventTarget).mock.results[0]?.value;
   expect(target).toBeDefined();
-  expect(vi.mocked(runtimeStub.manager.initiateCall).mock.calls[0]?.[2]?.resultTarget).toBe(target);
+  expect(initiateCall.mock.calls[0]?.[2]?.resultTarget).toBe(target);
   vi.mocked(system.captureSessionEventTarget).mockRejectedValueOnce(
     new Error("session unavailable"),
   );
@@ -525,7 +526,7 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   expect((await tool.execute("replaced", args)).details.error).toContain("call not placed");
   delete sessionStore[sessionKey];
   expect((await tool.execute("missing", args)).details.error).toContain("call not placed");
-  expect(runtimeStub.manager.initiateCall).toHaveBeenCalledOnce();
+  expect(initiateCall).toHaveBeenCalledOnce();
 });
 
 it("does not expose call or requester session keys to the model", () => {
