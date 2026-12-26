@@ -356,13 +356,14 @@ describe("runNodeDaemonInstall", () => {
     ["does not save a standalone build", "standalone", {}],
     ["refuses a missing launcher", "missing", {}],
     ["refuses an unidentified launcher", "bad-manifest", {}],
+    ["clears an unidentified launcher", "cleared", {}],
   ] as const)("%s from an earlier install", async (_case, kind, opts) => {
     const dir = launcherDirs.make("openclaw-node-launcher-");
     const launcher = path.join(dir, "openclaw");
-    if (kind === "standalone" || kind === "bad-manifest") {
+    if (kind !== "wrapper" && kind !== "missing") {
       writeFileSync(
         path.join(dir, "manifest.json"),
-        kind === "bad-manifest"
+        kind !== "standalone"
           ? "{}"
           : JSON.stringify({
               schemaVersion: 1,
@@ -376,6 +377,9 @@ describe("runNodeDaemonInstall", () => {
     }
     if (kind === "missing") {
       vi.spyOn(fs, "stat").mockRejectedValueOnce(new Error("ENOENT"));
+    }
+    if (kind === "cleared") {
+      vi.stubEnv("OPENCLAW_WRAPPER", "");
     }
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
@@ -392,8 +396,8 @@ describe("runNodeDaemonInstall", () => {
       expect(mocks.service.install).not.toHaveBeenCalled();
       return;
     }
-    if (kind === "wrapper") {
-      expect(installedCommand()[0]).toBe(launcher);
+    if (kind !== "standalone") {
+      expect(installedCommand()[0] === launcher).toBe(kind === "wrapper");
     }
     expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
       kind === "wrapper" ? launcher : undefined,

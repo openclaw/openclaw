@@ -316,7 +316,15 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
 
   const recordedRuntime =
     opts.runtime === undefined && !pinnedRuntimePath && !installEnv.OPENCLAW_WRAPPER?.trim()
-      ? await resolveRecordedDaemonRuntime(existingManagedCommand?.programArguments[0], installEnv)
+      ? await resolveRecordedDaemonRuntime(
+          existingManagedCommand?.programArguments[0],
+          installEnv,
+        ).catch((error: unknown) => {
+          if (process.env.OPENCLAW_WRAPPER === undefined) {
+            throw error;
+          }
+          return undefined;
+        })
       : undefined;
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
