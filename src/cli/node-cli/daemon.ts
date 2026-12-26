@@ -44,10 +44,7 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
-import {
-  hasEnvironmentFileSource,
-  omitProcessLocalServiceEnv,
-} from "../../daemon/service-managed-env.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
@@ -474,11 +471,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     runtime,
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
-  if (
-    hasEnvironmentFileSource(existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH)
-  ) {
-    delete environment.OPENCLAW_CONFIG_PATH;
-  }
   if (gatewayTarget?.kind === "openclaw-id") {
     delete environment.OPENCLAW_GATEWAY_TOKEN;
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
@@ -523,6 +515,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
   const installedCaSource =
     existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
+  const installedConfigSource =
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline";
   const updateSelectors =
     process.platform === "win32"
       ? []
@@ -586,6 +580,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               environment.NODE_EXTRA_CA_CERTS ===
                 existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
                 ? { NODE_EXTRA_CA_CERTS: installedCaSource }
+                : {}),
+              ...(installedConfigSource !== "inline" && environment.OPENCLAW_CONFIG_PATH
+                ? { OPENCLAW_CONFIG_PATH: installedConfigSource }
                 : {}),
               ...(retainsPrivateWs && installedPrivateWsSource !== "inline"
                 ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installedPrivateWsSource }

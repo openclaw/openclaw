@@ -350,7 +350,7 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
-  it("leaves a config path set in an env file to that file", async () => {
+  it("keeps a config path read from an env file in that file", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
@@ -359,7 +359,8 @@ describe("runNodeDaemonInstall", () => {
       environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBeUndefined();
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
     expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
   });
 
