@@ -1,4 +1,9 @@
-import { isSettingsTakeover, pageTitleForRoute, sidebarViewForPage } from "../app-navigation.ts";
+import {
+  isSettingsNavigationRoute,
+  isSettingsTakeover,
+  pageTitleForRoute,
+  sidebarViewForPage,
+} from "../app-navigation.ts";
 import {
   isSessionRouteId,
   pluginTabForLocation,
@@ -382,12 +387,18 @@ export function readShellView(host: ShellViewHost) {
     onNavigate: host.shellNavigation.navigate,
   };
   const registeredPluginTitle = () => pluginPageLabel(context, host.routeState.location);
+  const pendingSettingsRoute =
+    host.routeState.pendingRouteId && isSettingsNavigationRoute(host.routeState.pendingRouteId)
+      ? host.routeState.pendingRouteId
+      : undefined;
+  const settingsTitleRoute = pendingSettingsRoute ?? activeRoute;
   const settingsSidebarProps: SettingsSidebarFallbackProps = {
     get embeddedPluginTitle() {
       return nativeEmbed && activeRoute === "plugin" ? registeredPluginTitle() : undefined;
     },
     presentation: nativeEmbed ? (embedSettingsRoot ? "embed-list" : "embed-page") : "sidebar",
     activeRouteId: activeRoute,
+    pendingRouteId: pendingSettingsRoute,
     pluginTabs: gatewaySnapshot.hello?.controlUiTabs?.filter((tab) => tab.placement === "settings"),
     activePluginTab:
       activeRoute === "plugin"
@@ -475,10 +486,10 @@ export function readShellView(host: ShellViewHost) {
       if (host.routeState.routeFailed && !host.routeState.routeId) {
         return "";
       }
-      return activeRoute === "custodian"
+      return settingsTitleRoute === "custodian"
         ? currentThemeBranding().brandName
         : pageTitleForRoute(
-            activeRoute,
+            settingsTitleRoute,
             context.nativeDeviceSettings?.snapshot,
             registeredPluginTitle,
           );

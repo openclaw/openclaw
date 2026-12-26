@@ -5,6 +5,7 @@ import { selectRenderedRouteMatch } from "./router-outlet-presentation.ts";
 
 export type ShellRouteState = {
   routeId?: RouteId;
+  pendingRouteId?: RouteId;
   routeFailed?: boolean;
   renderedSessionKey?: string | null;
   location?: RouteLocation;
@@ -39,6 +40,7 @@ export function selectShellRouteState(routerState: RouterState<RouteId>): ShellR
       : match && sessionFromRouteData(match.routeId, match.data)?.sessionKey.trim();
   return {
     routeId: match?.routeId,
+    pendingRouteId: routerState.pendingMatches[0]?.routeId,
     location: match?.location ?? routerState.location ?? undefined,
     routeFailed: match
       ? match.status === "error" || match.status === "notFound"
@@ -57,6 +59,7 @@ export function selectShellRouteState(routerState: RouterState<RouteId>): ShellR
 export function equalShellRouteState(previous: ShellRouteState, next: ShellRouteState): boolean {
   return (
     previous.routeId === next.routeId &&
+    previous.pendingRouteId === next.pendingRouteId &&
     previous.routeFailed === next.routeFailed &&
     previous.renderedSessionKey === next.renderedSessionKey &&
     sameRouteLocation(previous.location, next.location) &&

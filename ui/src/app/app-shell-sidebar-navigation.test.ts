@@ -1,10 +1,12 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { AppSidebarElement } from "../components/app-sidebar.tsx";
+import { pathForRoute, type RouteId } from "../app-route-paths.ts";
 import "../components/app-sidebar.tsx";
+import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
+import { readShellView } from "./app-shell-view-state.ts";
 import { mountShell } from "./app-shell-view.test-support.ts";
 
 setupSidebarTest();
@@ -192,3 +194,76 @@ it.each(["pages", "online"] as const)(
     }
   },
 );
+
+function mockSettingsPhone() {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => Object.assign(new EventTarget(), { matches: true })),
+  );
+}
+
+it("marks the pending Settings row and phone header while the next page loads", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  mockSettingsPhone();
+  const { owner, runtime, query, settle } = await mountShell();
+  owner.connect();
+  const holdComponent = (routeId: RouteId) => {
+    const module = Promise.withResolvers<{ renderSolid: () => null }>();
+    vi.spyOn(runtime.router.getRoute(routeId)!, "component").mockReturnValue(module.promise);
+    onTestFinished(() => module.resolve({ renderSolid: () => null }));
+  };
+  vi.spyOn(runtime.router.getRoute("appearance")!, "component").mockResolvedValue({
+    renderSolid: () => null,
+  });
+  await runtime.router.navigate("appearance", runtime.context);
+  await vi.dynamicImportSettled();
+  await settle(true);
+  const row = (routeId: RouteId) =>
+    query<HTMLAnchorElement>(
+      `.settings-sidebar__item[href="${pathForRoute(routeId, runtime.context.basePath)}"]`,
+    )!;
+  const activeRow = () => query(".settings-sidebar__item--active");
+  await vi.waitFor(() => expect(row("appearance")).not.toBeNull());
+  expect(activeRow()).toBe(row("appearance"));
+  expect(query(".topbar-page-title")?.textContent).toBe("Appearance");
+  expect(readShellView(owner).settingsSidebarProps.activeRouteId).toBe("appearance");
+
+  holdComponent("about");
+  row("about").click();
+  await vi.waitFor(() =>
+    expect(runtime.router.getState().pendingMatches[0]?.routeId).toBe("about"),
+  );
+  await settle(true);
+  await vi.waitFor(() => expect(activeRow()).toBe(row("about")));
+  expect(row("about").getAttribute("aria-current")).toBe("page");
+  expect(row("appearance").hasAttribute("aria-current")).toBe(false);
+  expect(query(".topbar-page-title")?.textContent).toBe("About");
+  expect(readShellView(owner).settingsSidebarProps.activeRouteId).toBe("appearance");
+  expect(readShellView(owner).settingsSidebarProps.pendingRouteId).toBe("about");
+
+  holdComponent("secrets");
+  row("secrets").click();
+  await vi.waitFor(() =>
+    expect(runtime.router.getState().pendingMatches[0]?.routeId).toBe("secrets"),
+  );
+  await settle(true);
+  await vi.waitFor(() => expect(activeRow()).toBe(row("secrets")));
+  expect(row("about").hasAttribute("aria-current")).toBe(false);
+  expect(query(".topbar-page-title")?.textContent).toBe("Secrets");
+  expect(readShellView(owner).settingsSidebarProps.activeRouteId).toBe("appearance");
+
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  onTestFinished(() => consoleError.mockRestore());
+  vi.spyOn(runtime.router.getRoute("logs")!, "component").mockRejectedValue(
+    new Error("Logs chunk unavailable"),
+  );
+  row("logs").click();
+  await vi.waitFor(() => expect(runtime.router.getState().status).toBe("error"));
+  await settle(true);
+  await vi.waitFor(() => expect(activeRow()).toBe(row("logs")));
+  expect(row("logs").getAttribute("aria-current")).toBe("page");
+  expect(row("secrets").hasAttribute("aria-current")).toBe(false);
+  expect(query(".topbar-page-title")?.textContent).toBe("Logs");
+  expect(owner.routeState.routeId).toBe("logs");
+  expect(owner.routeState.pendingRouteId).toBeUndefined();
+});

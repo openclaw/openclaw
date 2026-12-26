@@ -1,0 +1,3 @@
+# Covers the pending Settings row and phone header title while the next
+# Settings page loads, a second pending selection, and a failed load.
+75

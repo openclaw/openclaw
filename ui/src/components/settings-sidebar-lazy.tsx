@@ -16,6 +16,7 @@ export type SettingsSidebarFallbackProps = Pick<
   SettingsSidebarProps,
   | "presentation"
   | "activeRouteId"
+  | "pendingRouteId"
   | "pluginTabs"
   | "activePluginTab"
   | "embeddedPluginTitle"

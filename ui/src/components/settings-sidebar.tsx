@@ -67,6 +67,7 @@ export type SettingsSidebarProps = {
   presentation?: "sidebar" | "embed-list" | "embed-page";
   basePath: string;
   activeRouteId: RouteId;
+  pendingRouteId?: RouteId;
   pluginTabs?: readonly GatewayControlUiPluginTab[];
   activePluginTab?: GatewayControlUiPluginTab;
   embeddedPluginTitle?: string;
@@ -171,7 +172,9 @@ function SettingsNavigationItem(props: {
     props.tab
       ? props.sidebar.activePluginTab?.pluginId === props.tab.pluginId &&
         props.sidebar.activePluginTab?.id === props.tab.id
-      : settingsNavigationOwnerRoute(props.sidebar.activeRouteId) === props.routeId;
+      : settingsNavigationOwnerRoute(
+          props.sidebar.pendingRouteId ?? props.sidebar.activeRouteId,
+        ) === props.routeId;
   const icon = () =>
     isIconName(props.tab?.icon) ? props.tab.icon : navigationIconForRoute(props.routeId);
   const navigate = () =>
