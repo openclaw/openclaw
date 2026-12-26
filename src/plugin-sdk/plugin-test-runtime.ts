@@ -123,6 +123,7 @@ async function admitPluginHarnessRunForTest(params: {
 export async function createAgentHarnessHostCapabilitiesForTest(params: {
   attempt: AgentHarnessHostTestAttempt;
   pluginId: string;
+  readAudio?: boolean;
   nativeModelPolicySupport?: "exact";
   operatorSource?: PluginHarnessTestOperatorSource;
 }) {
@@ -135,6 +136,7 @@ export async function createAgentHarnessHostCapabilitiesForTest(params: {
   const host = createAgentHarnessHostCapabilities({
     attempt: { ...params.attempt, admittedRunContext },
     pluginId: params.pluginId,
+    readAudio: params.readAudio,
     nativeModelPolicySupport: params.nativeModelPolicySupport,
   });
   harnessHostAdmissionsForTest.set(host.capabilities, admission);

@@ -234,6 +234,64 @@ class BrowserSessionLifecycleTest {
       assertTrue(prefs.hasGatewayProxyCredentials(basic.stableId))
     }
 
+  @Test
+  fun coldStartAsksWebViewOnlyWhileABrowserProfileMayExist() {
+    var asked = 0
+    var deletable = true
+    val counting =
+      object : BrowserProfileAccess by backend {
+        override fun supported() = true.also { asked++ }
+
+        override fun delete(name: String) = if (deletable) backend.delete(name) else error("profile is still loaded")
+      }
+
+    fun coldStart(): ReverseProxyBrowserSessions {
+      asked = 0
+      return ReverseProxyBrowserSessions(prefs, counting)
+    }
+
+    backend.cookies("openclaw-proxy-before-update", true)
+    coldStart()
+    assertEquals("The first start after an update has to look for leftovers", 1, asked)
+    assertTrue(backend.names().isEmpty())
+    coldStart()
+    assertEquals("A start that deleted something has to be confirmed", 1, asked)
+    val clean = coldStart()
+    assertEquals(0, asked)
+
+    deletable = false
+    val login = clean.begin(target)
+    clean.cancel(login)
+    assertTrue(prefs.loadBrowserSessionProfiles().isEmpty())
+    coldStart()
+    assertTrue("A failed cleanup must be retried", login.profileName in backend.names())
+    deletable = true
+    coldStart()
+    assertEquals(1, asked)
+    assertFalse(login.profileName in backend.names())
+    coldStart()
+    assertEquals(1, asked)
+    val confirmed = coldStart()
+    assertEquals(0, asked)
+
+    val interrupted = confirmed.begin(target)
+    val restarted = coldStart()
+    assertFalse("A sign-in cut off by a restart must be cleaned up", interrupted.profileName in backend.names())
+    runBlocking { restarted.admitBrowserOperator(restarted.begin(target, endpoint), endpoint) }
+    repeat(2) {
+      assertTrue("A saved sign-in must be restored on every start", coldStart().hasSession(target))
+      assertEquals(1, asked)
+    }
+
+    coldStart().signOut(target)
+    coldStart()
+    assertEquals(1, asked)
+    val signedOut = coldStart()
+    assertEquals(0, asked)
+    assertTrue("A signed-out gateway keeps its browser identity", signedOut.hasConfiguredOrigins())
+    assertFalse(signedOut.hasSession(target))
+  }
+
   @Test fun loadedProfileLosesCookiesBeforeDeletionCanBeRetriedOnColdStart() =
     runBlocking {
       val loaded =
