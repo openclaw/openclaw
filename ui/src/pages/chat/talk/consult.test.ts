@@ -329,6 +329,24 @@ describe("RealtimeTalkSession consult handoff", () => {
     });
   });
 
+  it("submits the run's reply when its final leaves out text already in the chat", async () => {
+    const answer = "The violet badger is ready.";
+    const { submit, start } = consultFixture(
+      (events) => {
+        setImmediate(() => events.final());
+      },
+      () => ({
+        runId: "run-1",
+        status: "ok",
+        terminalReply: { disposition: "visible", text: answer },
+      }),
+    );
+
+    await start();
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: answer });
+  });
+
   it("submits the no-text fallback after an empty final and completed Gateway run", async () => {
     vi.useFakeTimers();
     const { request, submit, start } = consultFixture(

@@ -116,7 +116,11 @@ function resolveFollowupCompletion(
       ...(classification === "timeout" ? { errorKind: "timeout" } : {}),
     };
   }
-  return { kind: "completed", ...stopReason };
+  return {
+    kind: "completed",
+    ...stopReason,
+    ...(meta?.terminalReply ? { terminalReply: meta.terminalReply } : {}),
+  };
 }
 
 export function createFollowupTyping(

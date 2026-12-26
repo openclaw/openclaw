@@ -506,6 +506,24 @@ describe("createFollowupRunner", () => {
     },
   );
 
+  it("hands the queued run's visible reply to the source that waits for it", async () => {
+    const deliver = attachSource(turn);
+    const execution = createExecution();
+    const terminalReply = { disposition: "visible", text: "The violet badger is ready." } as const;
+    if (execution.execution.outcome.kind === "settled") {
+      execution.execution.outcome.result.meta = { durationMs: 1, terminalReply };
+    }
+    admitTurn(turn, execution);
+
+    await createRunner()(turn.queued);
+
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        completion: expect.objectContaining({ kind: "completed", terminalReply }),
+      }),
+    );
+  });
+
   it("retains its Gateway and drops caller authority through the delivery retry handoff", async () => {
     const resolveGatewayContext = () => undefined;
     const otherGatewayContext = () => undefined;

@@ -107,6 +107,9 @@ export function createChatSendTurnAdoptionLifecycle(params: {
                   status: failed ? (completion.errorKind ?? "error") : "completed",
                   endedAt: now,
                   stopReason: completion.stopReason,
+                  ...(completion.kind === "completed" && completion.terminalReply
+                    ? { terminalReply: completion.terminalReply }
+                    : {}),
                   ...(failed ? { summary: completion.error } : {}),
                 },
         },

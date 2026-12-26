@@ -1,5 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
+import type { AgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.types.js";
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
@@ -104,7 +105,12 @@ export type QueuedFollowupReplyBatch = {
   payloads: ReplyPayload[];
   completion:
     | { kind: "progress"; toolResult?: true }
-    | { kind: "completed"; stopReason?: string; allowCanvasOnly?: true }
+    | {
+        kind: "completed";
+        stopReason?: string;
+        allowCanvasOnly?: true;
+        terminalReply?: AgentRunTerminalReplySnapshot;
+      }
     | {
         kind: "failed";
         error: string;

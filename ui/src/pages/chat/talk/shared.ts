@@ -225,6 +225,11 @@ export function waitForChatResult(params: {
           if (result?.status === "timeout") {
             return;
           }
+          const reply = result?.terminalReply;
+          if (reply?.disposition === "visible" && reply.text.trim()) {
+            settle(reply.text);
+            return;
+          }
           emptyFinalFallbackTimer = window.setTimeout(() => {
             settle("OpenClaw finished with no text.");
           }, EMPTY_FINAL_FALLBACK_GRACE_MS);

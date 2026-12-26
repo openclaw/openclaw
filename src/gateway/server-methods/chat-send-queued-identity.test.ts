@@ -5,6 +5,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../agents/internal-runtime-context.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { admitFollowupRunLifecycle } from "../../auto-reply/reply/queue/lifecycle.js";
@@ -207,6 +208,32 @@ it("settles failed progress without retiring its transferred recovery delivery",
     { runId: "progress-failure-B", state: "error" },
     { runId: "recovery-C", state: "final" },
   ]);
+});
+
+it("reports a queued answer kept out of its final to the source run's waiter", async () => {
+  const { enqueue, terminals, execution, waitResult } = fixture();
+  const runId = "queued-lookup";
+  const answer = "The violet badger is ready.";
+  const source = enqueue(runId);
+  await execution([source]);
+  await admitFollowupRunLifecycle(source.run);
+  source.adoption.onRunStarted("queued-lookup-run");
+
+  await source.adoption.onQueuedFollowupReplyBatch(
+    replyBatch(
+      "queued-lookup-run",
+      { kind: "completed", terminalReply: { disposition: "visible", text: answer } },
+      [setReplyPayloadMetadata({ text: answer }, { assistantMessageIndex: 1 })],
+    ),
+  );
+
+  expect(terminals()).toMatchObject([{ runId, state: "final" }]);
+  expect(JSON.stringify(terminals())).not.toContain(answer);
+  expect(await waitResult(runId)).toMatchObject({
+    runId,
+    status: "ok",
+    terminalReply: { disposition: "visible", text: answer },
+  });
 });
 
 it("withdraws only the selected input before consumption", async () => {
