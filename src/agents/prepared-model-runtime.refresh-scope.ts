@@ -408,7 +408,7 @@ export function createPreparedModelRuntimeRecovery(host: {
       });
     recovery.pending = publication;
     recovery.replacementGateId = host.getReplacement()?.gateId;
-    await racePromiseWithAbortSignal(publication, abortSignal);
+    await waitForPublication(publication);
     assertLifetime();
   }
 

@@ -168,7 +168,9 @@ export class PreparedReplyDispatchPublicationOwner {
       if (!demandPrepared) {
         await this.host.ensureReady(params);
         demandPrepared = true;
-        continue;
+        if (!replacement || !params.waitForReplacement) {
+          continue;
+        }
       }
       if (replacement && params.waitForReplacement) {
         await params.waitForReplacement(

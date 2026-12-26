@@ -82,6 +82,7 @@ async function runPreparedReplyWithOwner(
       {
         catalogMode: "static",
         selectedPluginGeneration: dispatchRuntime.pluginGeneration,
+        waitForReplacement: params.opts?.scheduledAutomation?.waitForReplacement,
         abortSignal: params.opts?.abortSignal,
       },
     );
