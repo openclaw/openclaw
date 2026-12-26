@@ -1718,6 +1718,45 @@ it("updates a remote admin's reconnect list while it stays open", async () => {
   expect(request).toHaveBeenCalledTimes(reads);
 });
 
+it("only touches the reconnect rows that changed", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const remote = { ...active, channel: null, remoteAccessSetup: "personal_admin" } as const;
+  const people = (state: "waiting" | "paired"): setup.FormerPeople => ({
+    ownerDevices: [{ label: "Phone", state: "waiting" }],
+    members: [{ accountId: "sam", label: "Sam", role: "reader", state: "not_invited" }],
+    nodes: [{ name: "worker-17", state }],
+    pendingInvites: 0,
+  });
+  const { request } = open(remote, remote, people("waiting"));
+  await shows("worker-17");
+  const read = request.getMockImplementation()!;
+  let state: "waiting" | "paired" = "waiting";
+  request.mockImplementation(async (method, params) =>
+    method === "openclawId.formerPeople" ? people(state) : read(method, params),
+  );
+  const list = document.querySelector(".remote-setup__rows")!;
+  const rows = [...list.children];
+  expect(rows).toHaveLength(3);
+  const changed: Node[] = [];
+  const observer = new MutationObserver((records) =>
+    changed.push(...records.map((record) => record.target)),
+  );
+  observer.observe(list, { attributes: true, characterData: true, childList: true, subtree: true });
+  const reads = request.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(10_000);
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(reads + 2));
+  flush();
+  await Promise.resolve();
+  expect(changed).toEqual([]);
+  state = "paired";
+  await vi.advanceTimersByTimeAsync(5_000);
+  await shows("Paired");
+  observer.disconnect();
+  expect([...list.children]).toEqual(rows);
+  expect(changed.length).toBeGreaterThan(0);
+  expect(changed.every((node) => rows[2]!.contains(node))).toBe(true);
+});
+
 it.each([
   ["people", "the browser that ran the upgrade", true],
   ["people", "another admin's browser", false],
