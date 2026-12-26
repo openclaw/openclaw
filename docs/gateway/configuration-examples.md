@@ -696,7 +696,7 @@ Channels match senders by ID. `dangerouslyAllowNameMatching: true` also matches 
 
 ## Tips
 
-- `dmPolicy: "open"` admits everyone only when `allowFrom` includes `"*"`. Otherwise only listed senders can DM.
+- `dmPolicy: "open"` admits everyone only when `allowFrom` includes `"*"`. Otherwise that list decides who can DM.
 - Each channel uses its own ID format. Check the [channel page](/channels).
 - For help, see [Providers](/providers) and [Troubleshooting](/gateway/troubleshooting).
 
