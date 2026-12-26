@@ -389,6 +389,7 @@ export async function executePluginOwnedProcess(params: {
               : run.replyOperation?.requesterPrincipalKey,
             recorder && getUserTurnTranscriptAdmissionOwner(recorder),
             run.senderIsOwner === true,
+            imageOrigin ?? run.requesterOrigin,
           );
           params.mcpCapture?.onInputSubmitted?.(recorder);
         },

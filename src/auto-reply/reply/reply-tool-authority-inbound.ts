@@ -13,6 +13,7 @@ import {
   type ReplyToolAuthorityCallerBinding,
   type ReplyToolAuthorityCaller,
 } from "../../agents/harness/host-private-capabilities.js";
+import { matchesImageSender } from "../../agents/image-completion-steering.js";
 import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
@@ -182,8 +183,11 @@ export function captureReplyToolAuthorityContinuation({
         messageChannel: continuation.caller.originatingChannel,
       });
   if (
-    continuation?.imageRequesterOnly &&
-    (!completionRequester || provenance?.sourceTool !== "image_generate")
+    continuation &&
+    ((continuation.imageRequesterOnly &&
+      (!completionRequester || provenance?.sourceTool !== "image_generate")) ||
+      (provenance?.sourceTool === "image_generate" &&
+        !matchesImageSender(wakeRequesterOrigin, continuation.caller.senderId)))
   ) {
     throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
   }

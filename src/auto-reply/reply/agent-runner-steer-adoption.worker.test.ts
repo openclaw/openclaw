@@ -421,7 +421,15 @@ it.for([
           sourceSessionKey,
         };
       }
+      const owner = image
+        ? createTestOperatorAuthority({
+            profileId: "gateway-owner",
+            scopes: ["operator.admin"],
+            source: {},
+          })
+        : undefined;
       const origin = {
+        operatorProfileId: owner?.profileId,
         sessionKey: key,
         messageProvider: "discord",
         conversationId: "room",
@@ -441,6 +449,7 @@ it.for([
         messageId: "correction",
         originatingChannel: "discord",
       });
+      run.operatorAuthority = owner;
       run.run = { ...original.run, senderId: sender, inputProvenance: undefined };
       const followed = createDeferred();
       try {

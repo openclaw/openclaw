@@ -39,3 +39,13 @@ export function imageCompletionSteeringOrigin(run: {
     ? scope.origin
     : undefined;
 }
+
+export function matchesImageSender(
+  origin: RequesterOrigin | undefined,
+  senderId: string | null | undefined,
+): boolean {
+  return (
+    origin?.messageProvider !== "discord" ||
+    Boolean(origin.senderId?.trim() && origin.senderId === senderId)
+  );
+}
