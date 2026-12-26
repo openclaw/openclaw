@@ -182,15 +182,17 @@ export async function processCompletionsStream(
     | { mode?: "managed"; beforeContentBlock?: never }
   ),
 ) {
-  const { createReasoningTagTextPartitioner } = await (reasoningParserModule ??=
-    import("../utils/reasoning-tag-text-partitioner.js"));
+  const { createReasoningTagTextPartitioner, findMarkdownCodeRegions } =
+    await (reasoningParserModule ??= import("../utils/reasoning-tag-text-partitioner.js"));
   const MAX_POST_TOOL_CALL_BUFFER_BYTES = 256_000;
   const directMode = options?.mode === "direct";
   const emitReasoning = options?.emitReasoning ?? true;
   const openAIModel = model as OpenAIModeModel;
   const compat = getCompat(openAIModel);
   const visibleReasoningDetailTypes = new Set(compat.visibleReasoningDetailTypes);
-  const deepSeekTextFilter = compat.emitsDsmlToolCalls ? createDeepSeekTextFilter() : null;
+  const deepSeekTextFilter = compat.emitsDsmlToolCalls
+    ? createDeepSeekTextFilter(findMarkdownCodeRegions)
+    : null;
   const deepSeekToolCallRecoverer =
     !directMode && compat.emitsDsmlToolCalls ? createDsmlRecoverer() : null;
   const gemmaToolCallRecoverer =

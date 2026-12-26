@@ -98,11 +98,11 @@ it("keeps DeepSeek DSML state across native tool-call chunks", async () => {
 
 it("delivers a complete inline code span before a native tool call", async () => {
   const { output } = await runDsml([
-    makeCompletionsChunk({ content: "Checking `status`" }),
+    makeCompletionsChunk({ content: "Checking `</|DSML|parameter>`" }),
     makeCompletionsChunk({ tool_calls: [nativeTool] }, "tool_calls"),
   ]);
 
-  expect(output.content).toEqual([text("Checking `status`"), nativeCall]);
+  expect(output.content).toEqual([text("Checking `</|DSML|parameter>`"), nativeCall]);
 });
 
 it("settles text held for an unclosed code span before a native tool call", async () => {

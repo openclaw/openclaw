@@ -1,4 +1,3 @@
-import { findMarkdownCodeRegions } from "../../../markdown-core/src/reasoning-tags.js";
 import {
   DEEPSEEK_DSML_MARKERS,
   DEEPSEEK_DSML_MARKER_PATTERN,
@@ -24,6 +23,7 @@ const MAX_PENDING_CODE_DECISION = 2_048;
 
 type DsmlTag = { index: number; length: number; closing: boolean; marker: string; name: string };
 type CodeDecision = "code" | "text" | "pending";
+type FindCodeRegions = (text: string) => readonly { start: number; end: number }[];
 
 function findDsmlTag(text: string, matches: (tag: DsmlTag) => boolean = () => true) {
   DSML_TAG_RE.lastIndex = 0;
@@ -73,9 +73,14 @@ function findPartialDsmlTagStart(text: string, final: boolean): number | undefin
   return undefined;
 }
 
-function classifyCode(text: string, index: number, decide: boolean): CodeDecision {
+function classifyCode(
+  text: string,
+  index: number,
+  decide: boolean,
+  findCodeRegions: FindCodeRegions,
+): CodeDecision {
   const covers = (source: string) =>
-    findMarkdownCodeRegions(source).some((region) => region.start <= index && index < region.end);
+    findCodeRegions(source).some((region) => region.start <= index && index < region.end);
   if (covers(text)) {
     return "code";
   }
@@ -96,7 +101,7 @@ function classifyCode(text: string, index: number, decide: boolean): CodeDecisio
   return "text";
 }
 
-export function createDeepSeekTextFilter() {
+export function createDeepSeekTextFilter(findCodeRegions: FindCodeRegions = () => []) {
   let buffer = "";
   let source = "";
   let open: DsmlTag | undefined;
@@ -118,6 +123,7 @@ export function createDeepSeekTextFilter() {
         source + buffer,
         source.length + index,
         final || settle || buffer.length - index > MAX_PENDING_CODE_DECISION,
+        findCodeRegions,
       );
 
     for (;;) {

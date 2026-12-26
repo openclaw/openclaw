@@ -1,8 +1,9 @@
 import { createDeepSeekTextFilter } from "@openclaw/ai/transports";
 import { describe, expect, it } from "vitest";
+import { findMarkdownCodeRegions } from "../../packages/markdown-core/src/reasoning-tags.js";
 
 function filteredText(chunks: readonly string[]) {
-  const filter = createDeepSeekTextFilter();
+  const filter = createDeepSeekTextFilter(findMarkdownCodeRegions);
   return [...chunks.flatMap((chunk) => filter.push(chunk)), ...filter.flush()].join("");
 }
 
@@ -133,7 +134,7 @@ describe("createDeepSeekTextFilter", () => {
   });
 
   it("holds a partial open token until it can classify it", () => {
-    const filter = createDeepSeekTextFilter();
+    const filter = createDeepSeekTextFilter(findMarkdownCodeRegions);
     const mid = filter.push("safe text<｜DSM");
     expect(mid.join("")).toBe("safe text");
 
@@ -162,7 +163,7 @@ describe("createDeepSeekTextFilter", () => {
   });
 
   it("stops holding a paragraph after an unmatched backtick once the code decision is overdue", () => {
-    const filter = createDeepSeekTextFilter();
+    const filter = createDeepSeekTextFilter(findMarkdownCodeRegions);
     const paragraph = "word ".repeat(1_000);
     const streamed = [
       ...filter.push("Use the ` key. </|DSML|parameter>"),
@@ -174,7 +175,7 @@ describe("createDeepSeekTextFilter", () => {
   });
 
   it("emits normal short text immediately", () => {
-    const filter = createDeepSeekTextFilter();
+    const filter = createDeepSeekTextFilter(findMarkdownCodeRegions);
     expect(filter.push("hello")).toEqual(["hello"]);
     expect(filter.flush()).toEqual([]);
   });
