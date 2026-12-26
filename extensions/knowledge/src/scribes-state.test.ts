@@ -4,6 +4,7 @@ import { locationParams, readLocation } from "./page-location.js";
 import {
   checkRunMessage,
   defaultOptions,
+  ongoingPrompt,
   rescheduledRunMessage,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
@@ -270,16 +271,22 @@ describe("scribes catalog", () => {
         const saveOnly =
           previous +
           "\nA retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
-        expect(checkRunMessage(id, saveOnly)).toEqual({
-          state: "outdated",
-          current: message,
-          options,
-        });
-        expect(checkRunMessage(id, previous)).toEqual({
-          state: "outdated",
-          current: message,
-          options,
-        });
+        for (const prompt of [saveOnly, previous]) {
+          if ("since" in options && options.since === "all") {
+            expect(checkRunMessage(id, prompt)).toEqual({ state: "current", options });
+            expect(checkRunMessage(id, prompt, undefined, true)).toEqual({
+              state: "differs",
+              current: ongoingPrompt(setup),
+              options,
+            });
+          } else {
+            expect(checkRunMessage(id, prompt)).toEqual({
+              state: "outdated",
+              current: message,
+              options,
+            });
+          }
+        }
         expect(checkRunMessage(id, message + "\nKeep my custom scope.")).toEqual({
           state: "custom",
         });
