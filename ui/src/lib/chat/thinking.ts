@@ -31,7 +31,7 @@ export type ChatThinkingSelectState = {
   options: Array<{ value: string; label: string }>;
 };
 
-function hasConfirmedThinkingLevels(levels: ChatThinkingTarget["thinkingLevels"]): boolean {
+export function hasConfirmedThinkingLevels(levels: ChatThinkingTarget["thinkingLevels"]): boolean {
   return Boolean(
     levels &&
     (levels.every((level) => !level.fallback) ||

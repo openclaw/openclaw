@@ -361,7 +361,7 @@ export abstract class NewSessionModelSelection {
     const selection = reconcileDraftModelSelection({
       model,
       agentRuntime,
-      thinkingLevel: this.thinkingLevel,
+      thinkingLevel: this.rememberedThinkingLevel,
       fastMode: this.fastMode,
       ...options,
       modelSwitch: model !== effectiveModel || agentRuntime !== this.agentRuntime,

@@ -262,7 +262,7 @@ function rememberedCatalog(ids: string[], fallback: string[] = []) {
     },
   ];
 }
-function setupRemembered() {
+function setupRemembered(agent: GatewayAgentRow = rememberedAgent) {
   const gatewayUrl = "ws://remembered-effort";
   const state = contextWith(rememberedCatalog(["low", "high"]));
   state.context.config.current.newSessionModelDefaults = "last-used";
@@ -277,7 +277,7 @@ function setupRemembered() {
   onTestFinished(() => localStorage.clear());
   const load = () =>
     control.load(state.context, "main", true, {
-      agent: rememberedAgent,
+      agent,
       preference: loadNewSessionPreference(gatewayUrl, "main"),
     });
   const publish = async (models: ModelCatalogEntry[]) => {
@@ -290,7 +290,7 @@ function setupRemembered() {
   const choose = (level: string) => {
     const props = control.renderProps({
       context: state.context,
-      agent: rememberedAgent,
+      agent,
       agentId: "main",
       sending: false,
     });
@@ -356,6 +356,41 @@ it("withholds an effort the newly chosen model lists only as fallback", async ()
   expect(control.selected).toBe("demo/limited");
   expect(control.thinkingLevel).toBe("");
   expect(stored()).toBe("high");
+});
+
+it("restores a withheld effort when switching to a model that confirms it", async () => {
+  const { control, load, publish, stored, save } = setupRemembered();
+  save({ thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  await publish([
+    ...rememberedCatalog(["low", "medium"]),
+    testModel("demo", "deep", { reasoning: true, thinkingLevels: levels(["low", "high"]) }),
+  ]);
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+
+  control.selectModel("demo/deep");
+
+  expect(control.selected).toBe("demo/deep");
+  expect(control.thinkingLevel).toBe("high");
+  expect(stored()).toBe("high");
+});
+
+it("withholds an inherited effort the refreshed catalog drops from a confirmed roster", async () => {
+  const { control, load, publish, stored, save } = setupRemembered({
+    ...rememberedAgent,
+    thinkingLevels: levels(["low", "high"]),
+  });
+  save({ thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+  await publish(rememberedCatalog(["low", "medium"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+  expect(stored()).toBe("high");
+
+  await publish(rememberedCatalog(["low", "high"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
 });
 
 it("keeps a withheld effort out of the draft when a later refresh fails", async () => {
