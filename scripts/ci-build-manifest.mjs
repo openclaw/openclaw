@@ -1360,6 +1360,8 @@ const schemaReaderFloorPaths = [
   "src/state/openclaw-agent-db-metadata.ts",
   "src/state/openclaw-agent-db-metadata-write.ts",
   "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-transcript-v2-schema.ts",
+  "src/infra/database-engine/postgres-schema-fragment.ts",
   "src/state/openclaw-agent-db-schema.ts",
   "src/state/openclaw-state-schema-publication.ts",
 ];
