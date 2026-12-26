@@ -715,6 +715,67 @@ it("refreshes only native command channels when an unrelated plugin reloads", as
   await expect(runRetained()).resolves.toEqual({ text: "ok" });
 });
 
+async function reloadWithChatPlugin(
+  plugins: NonNullable<OpenClawConfig["plugins"]>,
+  installedBefore = false,
+) {
+  const chatPlugin = (id: string, channel: string) => ({
+    id,
+    origin: "global" as const,
+    channels: [channel],
+    enabledByDefault: false,
+  });
+  const metadata = (withChat: boolean) =>
+    Object.assign(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: "first" },
+          { id: "sibling" },
+          chatPlugin("old-plugin", "old-chat"),
+          ...(withChat ? [chatPlugin("chat-plugin", "new-chat")] : []),
+        ],
+      }),
+      { discovery: { candidates: [], diagnostics: [] } },
+    );
+  mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(() => metadata(true));
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    config: {
+      channels: { "new-chat": { enabled: true }, "old-chat": { enabled: true } },
+      plugins,
+    },
+    pluginMetadataSnapshot: metadata(installedBefore),
+  });
+  await fixture.reload();
+  await fixture.reload();
+  return mocks.log.warn.mock.calls
+    .flat()
+    .filter((message) => String(message).includes("configured channel warning"));
+}
+
+it.each([
+  {
+    state: "is not enabled",
+    plugins: {},
+    fix: "Add plugins.entries.chat-plugin.enabled=true.",
+  },
+  {
+    state: "is missing from plugins.allow",
+    plugins: { allow: ["first", "sibling"] },
+    fix: 'Include "chat-plugin" in plugins.allow.',
+  },
+])("says once how to turn on a new channel plugin that $state", async ({ plugins, fix }) => {
+  expect(await reloadWithChatPlugin(plugins)).toEqual([expect.stringContaining(fix)]);
+});
+
+it.each([
+  { state: "is disabled", plugins: { entries: { "chat-plugin": { enabled: false } } } },
+  { state: "is denied", plugins: { deny: ["chat-plugin"] } },
+  { state: "was installed before", plugins: {}, installedBefore: true },
+])("adds no advice for a channel plugin that $state", async ({ plugins, installedBefore }) => {
+  expect(await reloadWithChatPlugin(plugins, installedBefore)).toEqual([]);
+});
+
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>
   verifyColdAccountReplacement(createRecoveryFixture));
 
