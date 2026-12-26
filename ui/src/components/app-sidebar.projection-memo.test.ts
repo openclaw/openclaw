@@ -49,6 +49,7 @@ import {
   SidebarProjectionMemo,
   SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
+import { removeSidebarSnapshotSession } from "./sidebar-snapshot-data.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
@@ -1140,7 +1141,7 @@ describe("sidebar projection memo", () => {
         session(`${category}-${String(index).padStart(2, "0")}`, { category }),
       ),
     );
-    const { sidebar, sessions } = await mount(rows);
+    const { sidebar, sessions, gateway } = await mount(rows);
     const owner = getAppSidebarOwner(sidebar.hostElement)!;
     const navigation = sidebar.getSessionNavigationState();
     vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
@@ -1172,7 +1173,7 @@ describe("sidebar projection memo", () => {
         .zonedVisibleSections([])
         .sections.find(({ id }) => id === `category:${category}`)!
         .rows.map((row) => row.key);
-    return { sidebar, sessions, owner, keys, shown };
+    return { sidebar, sessions, gateway, owner, keys, shown };
   }
 
   it("keeps a visited off-page chat in one cached group while another group changes", async () => {
@@ -1224,6 +1225,30 @@ describe("sidebar projection memo", () => {
     await update(sidebar, { activeRouteId: "chat", sessionKey: key("main") });
     await update(sidebar, { sessionKey: a[19]! });
     expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+  });
+
+  it("keeps a visited off-page chat when another cached chat is deleted", async () => {
+    const { sidebar, owner, keys, shown } = await restoreGroups();
+    const a = keys("A");
+    for (const sessionKey of [a[0]!, a[19]!, a[0]!]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey });
+    }
+    owner.restoreSidebarSnapshot(
+      removeSidebarSnapshotSession(owner.sidebarSnapshot!, keys("B")[3]!),
+    );
+    expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+  });
+
+  it("keeps a cached group expanded when the signed-in profile loads", async () => {
+    const { sidebar, gateway, owner, shown } = await restoreGroups();
+    owner.setVisibleSessionLimit("category:A", 45);
+    await update(sidebar, () => gateway.publish({ selfUser: { id: "ada", name: "Ada" } }));
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(owner.sessionData.visibleSessionLimits.get("category:category:A")).toBe(45);
+    expect(shown("A")).toHaveLength(20);
+
+    await update(sidebar, () => gateway.publish({ selfUser: { id: "bob", name: "Bob" } }));
+    expect(owner.sessionData.visibleSessionLimits.size).toBe(0);
   });
 
   it("does not call the archived view empty while its cached groups are closed", async () => {

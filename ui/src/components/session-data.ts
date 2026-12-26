@@ -881,11 +881,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.requestSessionDataUpdate();
   };
 
-  resetSessionList(): void {
+  resetSessionList(keepLimits = false): void {
     this.sidebarContinuation?.dispose();
     this.retireFilteredSessions();
     this.sessionsLoading = false;
-    this.visibleSessionLimits = new Map();
+    if (!keepLimits) {
+      this.visibleSessionLimits = new Map();
+    }
     this.resetChildSessionState();
     this.sessionResultsByAgent = {};
     if (!hasSidebarListFilter(this.inputs)) {

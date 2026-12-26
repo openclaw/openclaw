@@ -119,8 +119,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
+    if (!this.sidebarSnapshot) {
+      this.sessionProjection.resetMembership();
+    }
     this.sidebarSnapshot = model;
-    this.sessionProjection.resetMembership();
     this.navigationView = model.navigationView;
     const rows = [...model.pinnedSessions, ...model.sections.flatMap((section) => section.rows)];
     for (const row of rows) {
