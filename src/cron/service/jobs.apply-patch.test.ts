@@ -373,6 +373,56 @@ describe("skill reference semantics marker", () => {
     expect(job.skillReferenceSemantics).toBeUndefined();
   });
 
+  it.each(["main", "session:agent:main:main"] as const)(
+    "invalidates the opt-in when the message is replaced while %s (patch)",
+    (sessionTarget) => {
+      const job = makeJob({
+        sessionTarget: "isolated",
+        skillReferenceSemantics: "explicit-v1",
+        payload: { kind: "agentTurn", message: "Run $manual-skill." },
+      });
+      applyJobPatch(job, { sessionTarget });
+      expect(job.skillReferenceSemantics).toBe("explicit-v1");
+      applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $hidden-skill." } });
+      expect(job.skillReferenceSemantics).toBeUndefined();
+      applyJobPatch(job, { sessionTarget: "isolated" });
+      expect(job.skillReferenceSemantics).toBeUndefined();
+    },
+  );
+
+  it("keeps the opt-in when a session-targeted edit leaves the message unchanged", () => {
+    const job = makeJob({
+      sessionTarget: "main",
+      skillReferenceSemantics: "explicit-v1",
+      payload: { kind: "agentTurn", message: "Run $manual-skill." },
+    });
+    applyJobPatch(job, { name: "Renamed" });
+    applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill." } });
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+  });
+
+  it("invalidates the opt-in when the payload stops being an agentTurn", () => {
+    const job = makeJob({
+      skillReferenceSemantics: "explicit-v1",
+      payload: { kind: "agentTurn", message: "Run $manual-skill." },
+    });
+    applyJobPatch(job, { payload: { kind: "command", argv: ["true"] } });
+    expect(job.skillReferenceSemantics).toBeUndefined();
+  });
+
+  it("declarative replacement while session-targeted invalidates the opt-in", () => {
+    const job = makeJob({
+      sessionTarget: "main",
+      skillReferenceSemantics: "explicit-v1",
+      payload: { kind: "agentTurn", message: "Run $manual-skill." },
+    });
+    const opts = { enabledExplicit: false, nowMs: 1_700_000_000_000 };
+    applyDeclarativeJobSpec(job, createInput("Run $manual-skill.", "main"), opts);
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    applyDeclarativeJobSpec(job, createInput("Run $hidden-skill.", "main"), opts);
+    expect(job.skillReferenceSemantics).toBeUndefined();
+  });
+
   it("declarative sync stamps only on message change", () => {
     const job = makeJob({ payload: { kind: "agentTurn", message: "Run $manual-skill." } });
     const opts = { enabledExplicit: false, nowMs: 1_700_000_000_000 };

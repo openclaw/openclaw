@@ -13,6 +13,7 @@ import {
   startPluginServices,
   type PluginServicesHandle,
 } from "./services.test-support.js";
+import { createPluginHookCronService } from "./service-cron.js";
 import type { OpenClawPluginServiceContext } from "./types.js";
 
 const { makeStorePath } = createCronStoreHarness({ prefix: "plugin-service-cron-" });
@@ -196,4 +197,48 @@ it("shares the canonical runtime identity only while the exporter lease is activ
   });
   await handle.stop();
   expect(() => readIdentity?.()).toThrow("no longer active");
+});
+
+it("keeps the stored skill marker out of plugin-facing job responses", async () => {
+  const { cron } = await createScheduler();
+  const { service } = await startService(() => cron);
+  const input = {
+    declarationKey: "test-plugin:skill-job",
+    name: "Skill job",
+    description: family.ownerPluginTag,
+    enabled: false,
+    schedule: { kind: "cron" as const, expr: "0 2 * * *" },
+    sessionTarget: "isolated" as const,
+    wakeMode: "now" as const,
+    payload: { kind: "agentTurn" as const, message: "Run $manual-skill." },
+  };
+  const added = (await service.add(input)) as Record<string, unknown>;
+  expect(added).not.toHaveProperty("skillReferenceSemantics");
+  expect(added.created).toBe(true);
+  expect(added.job).not.toHaveProperty("skillReferenceSemantics");
+  const jobId = added.id as string;
+  const updated = (await service.update(jobId, {
+    payload: { kind: "agentTurn", message: "Run $manual-skill now." },
+  } as unknown as Parameters<typeof service.update>[1])) as Record<string, unknown>;
+  expect(updated).not.toHaveProperty("skillReferenceSemantics");
+  expect(updated.payload).toMatchObject({ message: "Run $manual-skill now." });
+  const listed = await service.list({ includeDisabled: true });
+  expect(listed[0]).not.toHaveProperty("skillReferenceSemantics");
+
+  const hookCron = createPluginHookCronService(
+    cron as unknown as Parameters<typeof createPluginHookCronService>[0],
+  );
+  const hookListed = await hookCron.list({ includeDisabled: true });
+  expect(hookListed[0]).not.toHaveProperty("skillReferenceSemantics");
+  const hookAdded = (await hookCron.add({
+    ...input,
+    declarationKey: "test-plugin:skill-job-2",
+    name: "Skill job 2",
+  } as unknown as Parameters<typeof hookCron.add>[0])) as Record<string, unknown>;
+  expect(hookAdded).not.toHaveProperty("skillReferenceSemantics");
+  expect(hookAdded.job).not.toHaveProperty("skillReferenceSemantics");
+  const hookUpdated = (await hookCron.update(hookAdded.id as string, {
+    payload: { kind: "agentTurn", message: "Run $manual-skill again." },
+  } as unknown as Parameters<typeof hookCron.update>[1])) as Record<string, unknown>;
+  expect(hookUpdated).not.toHaveProperty("skillReferenceSemantics");
 });

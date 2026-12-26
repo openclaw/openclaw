@@ -8,6 +8,7 @@ import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { prepareGatewayPluginMetadataSnapshotPublication } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
+import { createPluginHookCronService } from "../plugins/service-cron.js";
 import { withPluginHostCleanupTimeout } from "../plugins/host-hook-cleanup-timeout.js";
 import { artifactKey } from "../plugins/installs.js";
 import {
@@ -237,7 +238,10 @@ export async function reloadGatewayPlugins(
     abortSignal: AbortSignal.any([runtime.requestEntryLifetime.signal, restartDrainSignal]),
     log,
     // SAFETY: Gateway cron implements the SDK hook surface, which erases core-only job fields.
-    getCron: kernel.getCronService as () => PluginHookGatewayCronService,
+    getCron: () =>
+      createPluginHookCronService(
+        kernel.getCronService() as PluginHookGatewayCronService,
+      ),
     recordCleanup,
     recordWarning,
     retainRetirement: (retire) => kernel.pluginMetadata.retire(cache, retire),

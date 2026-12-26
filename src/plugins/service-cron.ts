@@ -1,5 +1,5 @@
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize.js";
-import { toPublicCronJob } from "../cron/public-job.js";
+import { stripSkillReferenceSemantics, toPublicCronJob } from "../cron/public-job.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
@@ -107,7 +107,7 @@ export function createPluginServiceCronGetter(params: {
         if (!normalized) {
           throw new Error("Plugin service cron create input is invalid");
         }
-        return await cron.add(normalized, { commitGuard });
+        return stripSkillReferenceSemantics(await cron.add(normalized, { commitGuard }));
       },
       update: async (id, patch) => {
         commitGuard();
@@ -115,7 +115,7 @@ export function createPluginServiceCronGetter(params: {
         if (!normalized) {
           throw new Error("Plugin service cron update input is invalid");
         }
-        return await cron.update(id, normalized, { commitGuard });
+        return stripSkillReferenceSemantics(await cron.update(id, normalized, { commitGuard }));
       },
       remove: async (id) => {
         commitGuard();
@@ -128,5 +128,19 @@ export function createPluginServiceCronGetter(params: {
     };
     current = { cron, service };
     return service;
+  };
+}
+
+export function createPluginHookCronService(
+  cron: PluginHookGatewayCronService,
+): PluginHookGatewayCronService {
+  return {
+    ...(cron.isEnabled ? { isEnabled: () => cron.isEnabled!() } : {}),
+    list: async (opts) =>
+      (await cron.list(opts)).map((job) => stripSkillReferenceSemantics(job)),
+    add: async (input) => stripSkillReferenceSemantics(await cron.add(input)),
+    update: async (id, patch) => stripSkillReferenceSemantics(await cron.update(id, patch)),
+    remove: (id) => cron.remove(id),
+    removeStaleJobFamily: (family) => cron.removeStaleJobFamily(family),
   };
 }

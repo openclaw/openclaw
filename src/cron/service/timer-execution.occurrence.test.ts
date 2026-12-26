@@ -240,10 +240,11 @@ describe("trigger saved-message wiring", () => {
       fire: true,
       message: "Condition data: $hidden-skill",
     }));
-    state.deps.runIsolatedAgentJob = vi.fn(async (params: { message: string; savedMessage?: string }) => {
+    const runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"] = async (params) => {
       captured.push({ message: params.message, savedMessage: params.savedMessage });
-      return { status: "ok" as const };
-    }) as never;
+      return { status: "ok" };
+    };
+    state.deps.runIsolatedAgentJob = vi.fn(runIsolatedAgentJob);
     const job: CronStoredJob = {
       ...makeCronJob({ payload: { kind: "agentTurn", message: saved } }),
       skillReferenceSemantics: "explicit-v1",
