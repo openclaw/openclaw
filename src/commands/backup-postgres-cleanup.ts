@@ -173,7 +173,7 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
 
 type StoreInventory = Awaited<ReturnType<typeof readStores>>;
 
-async function recoveryBlock(env: NodeJS.ProcessEnv) {
+async function recoveryBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | undefined> {
   await assertUpdateRecoveryAdmission({ env });
   const facts = await readUpdateRecoveryAdmissionFactsAsync({ env });
   if (!facts) {
@@ -243,7 +243,7 @@ async function inventory(
         let newest = -Infinity;
         for (const entry of entries) {
           signal.throwIfAborted();
-          const { schema, directory, captureId, capture, legacy } = entry;
+          const { schema, directory, captureId, capture, legacy, origin } = entry;
           const copy: Copy = {
             captureId,
             schema,
@@ -292,11 +292,13 @@ async function inventory(
               continue;
             }
             copy.bytes = await inspectDoctorPostgresCapture(client, schema, directory);
-            if (capture.update === true) {
-              copy.reason = "update-capture";
-              continue;
-            }
-            if (!legacy && capture.update !== false) {
+            if (!legacy && origin !== "standalone") {
+              copy.reason =
+                origin === "update"
+                  ? "update-capture"
+                  : origin === "startup"
+                    ? "startup-capture"
+                    : "unknown-origin";
               continue;
             }
             await verifyPostgresCaptureOnConnection(client, manifest, config, signal);
@@ -326,17 +328,26 @@ async function inventory(
   );
 }
 
-const pendingUpdateAdvice = "Settle the update or recovery before previewing again with --dry-run.";
+const recoveryAdvice = {
+  "update-or-recovery-pending":
+    "Settle the update or recovery before previewing again with --dry-run.",
+  "unverified-update":
+    "Run openclaw update status and follow its recovery steps. Verify the update before previewing again with --dry-run.",
+  "unreadable-update-history":
+    "Restore access to the update history and run openclaw update status before previewing again with --dry-run.",
+};
+
+type RecoveryBlock = keyof typeof recoveryAdvice;
 
 type ReportCopy = Omit<Copy, "store" | "directory" | "schema"> &
   Partial<Pick<Copy, "store" | "directory" | "schema">>;
 
-function pendingUpdateOutcome(captureId: string): ReportCopy {
+function blockedUpdateOutcome(captureId: string, reason: RecoveryBlock): ReportCopy {
   return {
     captureId,
     status: "not-attempted",
-    reason: "update-or-recovery-pending",
-    nextStep: pendingUpdateAdvice,
+    reason,
+    nextStep: recoveryAdvice[reason],
   };
 }
 
@@ -369,17 +380,14 @@ async function removeSelected(
         continue;
       }
       const block = await recoveryBlock(env);
-      if (block === "update-or-recovery-pending") {
+      if (block) {
         for (const copy of selected) {
           if (copy.status === "not-attempted") {
             copy.reason = block;
-            copy.nextStep = pendingUpdateAdvice;
+            copy.nextStep = recoveryAdvice[block];
           }
         }
-        return pendingUpdateAdvice;
-      }
-      if (block) {
-        return "Update recovery must be settled before removing historical copies.";
+        return recoveryAdvice[block];
       }
       const assertCurrent = async () => {
         authority.assertCurrent();
@@ -538,16 +546,16 @@ export async function backupPostgresCleanupCommand(
       const block = selection.postgres?.serverRecoveryCaptures
         ? await recoveryBlock(env)
         : "server-captures-disabled";
-      if (authority && block === "update-or-recovery-pending") {
+      if (authority && block && block !== "server-captures-disabled") {
         return {
           stateDir,
           excludedStores: [],
           dryRun: false,
           complete: false,
-          error: pendingUpdateAdvice,
+          error: recoveryAdvice[block],
           reclaimableBytes: 0,
           removedBytes: 0,
-          copies: Array.from(ids, pendingUpdateOutcome),
+          copies: Array.from(ids, (id) => blockedUpdateOutcome(id, block)),
         };
       }
       const scope = await readStores(config, env);

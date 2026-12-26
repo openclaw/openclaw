@@ -464,7 +464,7 @@ Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Eac
 
 Automatic cleanup requires standalone Doctor, two connections, directory sync and `track_counts=on`. Startup can reclaim manually deleted copies without directory sync. Single-connection lock waits: one second.
 
-Update-time and legacy copies don’t count. [Review legacy copies](/cli/backup#review-historical-postgresql-copies) with `openclaw backup cleanup-postgres --dry-run`. Match `openclawCapture.captureId` in `\dn+ restore_*` to `*.pre-startup-migration-<captureId>.postgres.bak` beside the anchor. Stop writers before deleting unwanted directories. The store’s next capture can reclaim their schemas. Never drop schemas by prefix: restored stores can be live.
+Startup, update and legacy copies don’t count. [Review legacy copies](/cli/backup#review-historical-postgresql-copies) with `openclaw backup cleanup-postgres --dry-run`. Match `openclawCapture.captureId` in `\dn+ restore_*` to `*.pre-startup-migration-<captureId>.postgres.bak` beside the anchor. Stop writers before deleting unwanted directories. The next capture can reclaim their schemas. Never drop schemas by prefix: restored stores can be live.
 
 **Before downgrading**, stop writers. An older Doctor can delete a recoverable schema after interrupted retirement.
 

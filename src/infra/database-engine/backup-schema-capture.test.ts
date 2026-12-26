@@ -1138,7 +1138,18 @@ it.skipIf(!connection)(
       const old = await captureDoctorServer(seeded);
       await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
       await omitCaptureOrigin(seeded.client, old.schema);
+      const ambiguous = await captureDoctorServer(seeded);
+      await dateCapture(ambiguous.directory, "2000-01-01T00:00:00.000Z");
+      const { rows } = await seeded.client.query<{ note: string }>(
+        "SELECT jsonb_set(obj_description(to_regnamespace($1),'pg_namespace')::jsonb #- '{openclawCapture,origin}', '{openclawCapture,update}', 'false')::text AS note",
+        [ambiguous.schema],
+      );
+      await seeded.client.query(
+        `COMMENT ON SCHEMA "${ambiguous.schema}" IS ${seeded.client.escapeLiteral(rows[0]!.note)}`,
+      );
       const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+      expect(await present(ambiguous.directory)).toBe(true);
+      expect(await schemaExists(seeded.client, ambiguous.schema)).toBe(true);
       expect(saved.cleanupWarnings).toEqual([]);
       expect(await present(old.directory)).toBe(true);
       expect(await schemaExists(seeded.client, old.schema)).toBe(true);
@@ -1713,13 +1724,8 @@ it.skipIf(!connection).each(["supervised", "environment", "startup"])(
       for (const copy of [interrupted, marked, saved]) {
         expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
       }
-      if (mode !== "startup") {
-        await dateCapture(saved.directory, "2000-01-01T00:00:00.000Z");
-      }
-      const retried = await withDoctorRetention(
-        mode === "startup" ? {} : { maxAgeDays: 1 },
-        capture,
-      );
+      await dateCapture(saved.directory, "2000-01-01T00:00:00.000Z");
+      const retried = await withDoctorRetention({ maxAgeDays: 1 }, capture);
       expect(retried.cleanupWarnings).toEqual([]);
       expect(await present(saved.directory)).toBe(true);
       expect(await present(staged)).toBe(false);
@@ -2515,7 +2521,7 @@ function readBackupEngineNamespace(anchorPath: string) {
 
 async function omitCaptureOrigin(client: Client, schema: string) {
   const { rows } = await client.query<{ note: string; id: string }>(
-    "SELECT (note #- '{openclawCapture,update}')::text AS note, note #>> '{openclawCapture,captureId}' AS id FROM (SELECT obj_description(to_regnamespace($1),'pg_namespace')::jsonb AS note) AS marker",
+    "SELECT (note #- '{openclawCapture,update}' #- '{openclawCapture,origin}')::text AS note, note #>> '{openclawCapture,captureId}' AS id FROM (SELECT obj_description(to_regnamespace($1),'pg_namespace')::jsonb AS note) AS marker",
     [schema],
   );
   await client.query(`COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(rows[0]!.note)}`);
@@ -3074,9 +3080,9 @@ it.skipIf(!connection)(
     }),
 );
 
-it.skipIf(!connection)(
-  "reports every confirmed legacy ID as not attempted during an active update",
-  () =>
+it.skipIf(!connection).each(["running", "failed", "rolled-back", "succeeded"] as const)(
+  "reports every confirmed legacy ID as not attempted for unverified or active update history (%s)",
+  (status) =>
     withSeededAgent(async (seeded) => {
       const { state, client, config, agentPath, namespaces } = seeded;
       await state.writeConfig({
@@ -3093,6 +3099,10 @@ it.skipIf(!connection)(
       const remove = selected.map((copy) => copy.id);
       const ledger = { env: state.env };
       const { runId } = createUpdateRun({ trigger: "cli" }, ledger);
+      const active = status === "running";
+      if (!active) {
+        finishUpdateRun(runId, { status }, ledger);
+      }
       await closeOpenClawStateDatabaseAsync();
       for (const json of [true, false]) {
         const runtime = createTestRuntime();
@@ -3105,7 +3115,7 @@ it.skipIf(!connection)(
           dryRun: false,
           complete: false,
           removedBytes: 0,
-          error: expect.stringContaining("update or recovery"),
+          error: expect.stringContaining(active ? "update or recovery" : "openclaw update status"),
         });
         expect(result.copies.filter((copy) => copy.status === "removed")).toHaveLength(0);
         expect(
@@ -3116,19 +3126,20 @@ it.skipIf(!connection)(
         ).toEqual(remove.toSorted());
         for (const copy of selected) {
           expect(result.copies.find((item) => item.captureId === copy.id)).toMatchObject({
-            reason: "update-or-recovery-pending",
+            reason: active ? "update-or-recovery-pending" : "unverified-update",
             nextStep: expect.stringContaining("preview"),
           });
           expect(await present(copy.directory)).toBe(true);
           expect(await schemaExists(client, copy.schema)).toBe(true);
         }
         expect(runtime.log).toHaveBeenCalledWith(
-          expect.stringContaining("update-or-recovery-pending"),
+          expect.stringContaining(active ? "update-or-recovery-pending" : "unverified-update"),
         );
         expect(runtime.exit).toHaveBeenCalledWith(1);
       }
+      const verifiedRunId = active ? runId : createUpdateRun({ trigger: "cli" }, ledger).runId;
       recordUpdateRunVerification(
-        runId,
+        verifiedRunId,
         {
           serviceRunning: true,
           versionMatch: true,
@@ -3138,7 +3149,7 @@ it.skipIf(!connection)(
         },
         ledger,
       );
-      finishUpdateRun(runId, { status: "succeeded" }, ledger);
+      finishUpdateRun(verifiedRunId, { status: "succeeded" }, ledger);
       await closeOpenClawStateDatabaseAsync();
       const retry = await backupPostgresCleanupCommand(
         createTestRuntime(),

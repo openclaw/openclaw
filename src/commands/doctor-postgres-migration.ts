@@ -280,7 +280,11 @@ export async function backupDoctorPostgresMigration(
     ...(input.serverRecoveryCaptures
       ? {
           carrier: "postgres-schema" as const,
-          prune: { directoryPrefix: prefix, captureId, update },
+          prune: {
+            directoryPrefix: prefix,
+            captureId,
+            origin: update ? "update" : limits ? "standalone" : "startup",
+          },
         }
       : {}),
     config,

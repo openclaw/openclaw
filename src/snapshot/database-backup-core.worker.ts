@@ -183,7 +183,11 @@ export async function capturePostgresSchema(params: {
   descriptor: PortDescriptor;
   anchor: Anchor;
   directory: string;
-  prune?: { directoryPrefix: string; captureId: string; update?: boolean };
+  prune?: {
+    directoryPrefix: string;
+    captureId: string;
+    origin?: "standalone" | "startup" | "update";
+  };
   assertCurrent: () => void;
 }): Promise<PostgresExportEnvelope> {
   const { client, descriptor, anchor } = params;
@@ -194,7 +198,9 @@ export async function capturePostgresSchema(params: {
         openclawCapture: {
           prefixHash: createHash("sha256").update(params.prune.directoryPrefix).digest("hex"),
           captureId: params.prune.captureId,
-          update: params.prune.update,
+          ...(params.prune.origin === "update"
+            ? { update: true }
+            : { origin: params.prune.origin }),
         },
       })
     : undefined;
@@ -624,6 +630,12 @@ export async function listDoctorPostgresCaptures(
     }
     const directory = `${directoryPrefix}${capture.captureId}.postgres.bak`;
     const legacy = Object.keys(capture).length === 2 && Object.keys(marker).length === 1;
+    const origin =
+      capture.update === true
+        ? "update"
+        : capture.update === undefined
+          ? capture.origin
+          : undefined;
     entries.push({
       schema,
       note,
@@ -633,6 +645,7 @@ export async function listDoctorPostgresCaptures(
       directoryPrefix,
       directory,
       legacy,
+      origin,
     });
   }
   return entries;
@@ -744,7 +757,7 @@ export async function pruneOrphanedPostgresCaptures(
   const dropped = params.dropped ?? [];
   const deferred = new Map<string, "capture" | "retirement">();
   const selected = params.legacySelection ?? params.selected;
-  for (const { schema, note, marker, capture, directory, legacy } of marked) {
+  for (const { schema, note, marker, capture, directory, legacy, origin } of marked) {
     params.signal?.throwIfAborted();
     if (schema === params.namespace || (params.legacySelection && !legacy)) {
       continue;
@@ -774,8 +787,8 @@ export async function pruneOrphanedPostgresCaptures(
         continue;
       }
       if (
-        (existing && !params.legacySelection && capture.update !== false) ||
-        (automatic && capture.update === true)
+        (existing && !params.legacySelection && origin !== "standalone") ||
+        (automatic && (origin === "update" || origin === "startup"))
       ) {
         if (existing) {
           params.retained?.set(directory, { schema, excluded: true });
