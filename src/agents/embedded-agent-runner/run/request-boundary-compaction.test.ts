@@ -2496,6 +2496,7 @@ describe("idle summary held by keep-warm", () => {
   async function idleSession(
     options: {
       endedAt?: number;
+      tokensBefore?: number;
       firstKeptEntryId?: string;
       callableToolNames?: ReadonlySet<string>;
       config?: OpenClawConfig;
@@ -2530,7 +2531,7 @@ describe("idle summary held by keep-warm", () => {
         result: {
           summary: heldSummary,
           firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
-          tokensBefore: 150_000,
+          tokensBefore: options.tokensBefore ?? 150_000,
         },
       });
     return {
@@ -2647,6 +2648,14 @@ describe("idle summary held by keep-warm", () => {
     } finally {
       promptCacheKeepWarmState.early.delete(idleKey);
     }
+  });
+
+  it("saves missing notes on a cold return when only an early summary can be this small", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const f = await idleSession({ tokensBefore: 100_000, beforeBoundaryCompaction: checkpoint });
+    await f.submit("back again");
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compactionEntries(f.manager)).toHaveLength(1);
   });
 
   it("records an ordinary compaction for the running turn", async () => {

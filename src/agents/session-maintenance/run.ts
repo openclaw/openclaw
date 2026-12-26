@@ -1,5 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import type { CapturedSessionEntryCurrentRead } from "../../config/sessions/session-entry-current.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import {
@@ -69,8 +70,8 @@ export type SessionMaintenanceRequest = {
   startedAt: number;
   oneShotCliRun?: boolean;
   compactionPending?: true;
-  /** An early compaction summary is ready, so the notes of the history it replaces are due. */
-  earlySummaryReady?: true;
+  /** Compaction count of a ready early summary: the notes of the history it replaces are due. */
+  earlySummaryReady?: number;
 };
 
 export async function prepareSessionMaintenanceRequest(
@@ -257,7 +258,7 @@ export function scheduleSessionMaintenance(
           );
           return;
         }
-        if (!request.compactionPending && !request.earlySummaryReady) {
+        if (!request.compactionPending && request.earlySummaryReady === undefined) {
           const { startEarlySummary } = await import("../prompt-cache-keep-warm.js");
           void runOutsideAsyncWorkScope(() =>
             startEarlySummary(
@@ -268,12 +269,13 @@ export function scheduleSessionMaintenance(
               },
               getGatewayRestartDrainSignal(),
             )
-              .then((ready) => {
-                if (ready) {
+              .then((earlySummaryReady) => {
+                if (earlySummaryReady !== undefined) {
                   scheduleSessionMaintenance({
                     ...request,
+                    prepared: { ...prepared, cfg: getRuntimeConfig() },
                     startedAt: Date.now(),
-                    earlySummaryReady: true,
+                    earlySummaryReady,
                   });
                 }
               })
@@ -410,7 +412,8 @@ export function scheduleSessionMaintenance(
                                 followupRun,
                                 promptForEstimate: "",
                                 compactionPending: request.compactionPending,
-                                earlySummaryReady: request.earlySummaryReady,
+                                earlySummaryReady:
+                                  request.earlySummaryReady === (entry.compactionCount ?? 0),
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,

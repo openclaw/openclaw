@@ -1527,24 +1527,27 @@ async function writeEarlySummary(
 
 /**
  * Starts the summary in the background once a settled reply nears the compaction trigger, so the
- * request that reaches the trigger applies it instead of waiting for one. Resolves to whether a
- * summary is ready.
+ * request that reaches the trigger applies it instead of waiting for one. Resolves to
+ * the compaction count that a ready summary belongs to.
  */
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
   if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
-    return false;
+    return undefined;
   }
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   const promptTokens = resolveFreshSessionTotalTokens(session?.entry);
   const contextWindow = session?.entry.contextTokens;
   if (!session || !contextWindow || !promptTokens || promptTokens < MIN_PROMPT_TOKENS) {
-    return false;
+    return undefined;
   }
+  const compactionCount = session.entry.compactionCount ?? 0;
+  const ready = async (summary: Promise<boolean>) =>
+    (await summary) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
   const { reserveTokens } = readCompactionSettings(
     cfg,
     candidate,
@@ -1556,7 +1559,7 @@ export async function startEarlySummary(
     resolveCompactionTrigger(contextWindow, reserveTokens) -
       2 * resolveEarlySummaryLead(contextWindow)
   ) {
-    return false;
+    return undefined;
   }
   const { model } = resolveSessionForkModel({
     cfg,
@@ -1564,16 +1567,16 @@ export async function startEarlySummary(
     entry: session.entry,
   });
   if (!model) {
-    return false;
+    return undefined;
   }
   const running = state.early.get(key);
   if (running) {
     return running.route.provider === model.provider && running.route.model === model.model
-      ? running.done
-      : false;
+      ? ready(running.done)
+      : undefined;
   }
   if (state.early.size >= MAX_EARLY_SUMMARIES) {
-    return false;
+    return undefined;
   }
   const cancelled = new AbortController();
   const work = AbortSignal.any([signal, cancelled.signal]);
@@ -1602,7 +1605,7 @@ export async function startEarlySummary(
     done,
   };
   state.early.set(key, early);
-  return done;
+  return ready(done);
 }
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {

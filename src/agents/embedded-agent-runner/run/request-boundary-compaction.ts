@@ -20,6 +20,7 @@ import {
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import {
+  IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   coversCompactionTrigger,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -486,7 +487,11 @@ export function createRequestBoundaryCompaction(params: {
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
-          if (active || getMemoryProviderRuntime()) {
+          if (
+            active ||
+            getMemoryProviderRuntime() ||
+            idle.result.tokensBefore < IDLE_COMPACTION_MIN_PROMPT_TOKENS
+          ) {
             await runBoundaryMemoryCheckpoint();
           }
           idle.applicationAttempted = true;

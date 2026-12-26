@@ -12,6 +12,7 @@ import {
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
+import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -297,9 +298,9 @@ it("uses the smaller window that the chat selected", async () => {
     storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
   };
   const signal = AbortSignal.timeout(60_000);
-  expect(await startEarlySummary(candidate, signal)).toBe(false);
+  expect(await startEarlySummary(candidate, signal)).toBeUndefined();
   await patchSessionEntryCore(candidate, () => ({ contextTokens: 120_000 }));
-  expect(await startEarlySummary(candidate, signal)).toBe(true);
+  expect(await startEarlySummary(candidate, signal)).toBe(0);
   expect(requests).toEqual(["answer", "summary"]);
 }, 180_000);
 
@@ -504,4 +505,26 @@ it("sends no queued summary after background summaries are turned off", async ()
   await settled();
   expect(requests).toEqual([]);
   expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+}, 180_000);
+
+it("saves notes once when the chat reaches the trigger during the summary", async () => {
+  await start("memory");
+  const key = "agent:main:notes-once";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  measured = 5_000;
+  const next = sendChatAndWait(
+    chat.client,
+    key,
+    `Asked at the trigger ${"detail ".repeat(25_000)}`,
+    AbortSignal.timeout(120_000),
+  );
+  await sleep(1_000);
+  held.shift()?.();
+  await next;
+  await settled();
+  await waitForSessionMaintenance(key);
+  expect(requests.toSorted()).toEqual(["answer", "answer", "notes", "summary"]);
+  expect(compactions(key)).toBe(1);
+  expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
 }, 180_000);
