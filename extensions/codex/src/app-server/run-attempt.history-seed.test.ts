@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -9,6 +10,7 @@ import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtim
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import { prepareCodexContextEngineHistory } from "./context-engine-history.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
   assistantMessage,
@@ -553,17 +555,260 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
 });
 
-it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
-  const { params, transcript, previous } = hostSeedParams();
-  const harness = selectedHarness();
+const missedCall = {
+  ...assistantMessage("", 2),
+  content: [{ type: "toolCall" as const, id: "missed-call", name: "read", arguments: {} }],
+  stopReason: "toolUse" as const,
+};
+const missedResult = (text: string) => ({
+  role: "toolResult" as const,
+  toolCallId: "missed-call",
+  toolName: "read",
+  content: [{ type: "text" as const, text }],
+  isError: false,
+  timestamp: 3,
+});
+
+async function prepareMissed(
+  rows: AgentMessage[],
+  historyTokenBudget: number,
+  images: Array<{ type: "image"; mimeType: string; data: string }> = [],
+) {
+  const { params } = hostSeedParams();
+  const { promptState } = await prepareCodexContextEngineHistory({
+    assembled: { messages: [] },
+    runtimeParams: params,
+    startupBinding: undefined,
+    toolSpecs: [],
+    hasContinuation: false,
+    continuationMessages: undefined,
+    preserveToolPayload: true,
+    projectionParams: {
+      prompt: params.prompt,
+      prepareFileContext: async (message) => ({
+        images: JSON.stringify(message).includes("SCREENSHOT") ? images : [],
+      }),
+    },
+    historyTokenBudget,
+    missedHistory: () => rows,
+    baseDeveloperInstructions: "",
+    assertCurrent: () => {},
+  });
+  return JSON.stringify(promptState.historyDeltaItems);
+}
+
+it.each([
+  { kind: "user", row: userMessage(`HEAD ${"x".repeat(40_000)}`, 1) },
+  { kind: "assistant", row: assistantMessage(`HEAD ${"x".repeat(40_000)}`, 1) },
+  {
+    kind: "custom",
+    row: {
+      role: "custom" as const,
+      customType: "report",
+      content: `HEAD ${"x".repeat(40_000)}`,
+      display: true,
+      timestamp: 1,
+    },
+  },
+  {
+    kind: "tool-calling assistant",
+    row: {
+      ...assistantMessage("", 1),
+      content: [
+        { type: "text" as const, text: `HEAD ${"x".repeat(40_000)}` },
+        { type: "toolCall" as const, id: "own-call", name: "read", arguments: {} },
+      ],
+    },
+  },
+])("shortens a missed $kind message and keeps tool work whole", async ({ kind, row }) => {
+  const result = `RESULT ${"r".repeat(1_000)} END`;
+  const delivered = await prepareMissed(
+    [row, userMessage("SHORT_NOTE", 1), missedCall, missedResult(result)],
+    1_000,
+  );
+  expect(delivered).toContain("HEAD");
+  expect(delivered).toContain("[truncated ");
+  expect(delivered).toContain("SHORT_NOTE");
+  expect(delivered).toContain(result);
+  expect(delivered.split("tool call: read")).toHaveLength(
+    kind === "tool-calling assistant" ? 3 : 2,
+  );
+  expect(delivered).not.toContain("left out");
+});
+
+it("keeps the newest missed messages when all of them cannot fit", async () => {
+  const warn = vi.spyOn(embeddedAgentLog, "warn");
+  const rows = Array.from({ length: 40 }, (_, index) =>
+    userMessage(`ROW-${index}; ${"x".repeat(300)}`, index),
+  );
+  const delivered = await prepareMissed(rows, 500);
+  expect(delivered).toContain("32 earlier messages were left out");
+  expect(delivered).toContain("ROW-39;");
+  expect(delivered).toContain("ROW-32;");
+  expect(delivered).not.toContain("ROW-31;");
+  expect(warn).toHaveBeenCalledWith(
+    "codex app-server left out chat messages that do not fit",
+    expect.objectContaining({ messages: 32 }),
+  );
+});
+
+it("keeps a newer missed message that fits only without the notice", async () => {
+  const warn = vi.spyOn(embeddedAgentLog, "warn");
+  const newer = `NEWER ${"n".repeat(64)}`;
+  const delivered = await prepareMissed(
+    [userMessage(`OLDER ${"o".repeat(294)}`, 1), userMessage(newer, 2)],
+    25,
+  );
+  expect(delivered).toContain(newer);
+  expect(delivered).not.toContain("OLDER");
+  expect(delivered).not.toContain("left out");
+  expect(warn).toHaveBeenCalledWith(
+    "codex app-server left out chat messages that do not fit",
+    expect.objectContaining({ messages: 1 }),
+  );
+});
+
+const proseWithCall = (text: string, id: string) => ({
+  ...missedCall,
+  content: [
+    { type: "thinking" as const, thinking: "PRIVATE" },
+    { type: "text" as const, text },
+    { ...missedCall.content[0]!, id },
+  ],
+});
+const renderedCall = (id: string) =>
+  JSON.stringify(
+    `tool call: read\n{\n  "type": "toolCall",\n  "name": "read",\n  "id": "${id}",\n  "inputShape": {}\n}`,
+  ).slice(1, -1);
+
+it.each([
+  {
+    room: "an excerpt",
+    resultChars: 170,
+    prose: `PROSE ${"p".repeat(19)}\\n[truncated 39975 chars]\\n`,
+  },
+  { room: "only the marker", resultChars: 215, prose: "[truncated 40000 chars]\\n" },
+  { room: "no prose", resultChars: 240, prose: "" },
+])(
+  "keeps a missed tool call and result whole with room for $room",
+  async ({ resultChars, prose }) => {
+    const result = "r".repeat(resultChars);
+    const delivered = await prepareMissed(
+      [proseWithCall(`PROSE ${"p".repeat(39_994)}`, "missed-call"), missedResult(result)],
+      100,
+    );
+    expect(delivered).toContain(`[assistant]\\n${prose}${renderedCall("missed-call")}`);
+    expect(delivered).toContain(result);
+  },
+);
+
+it("shortens prose beside tool calls before leaving out only the oldest message", async () => {
+  const newer = `NEWER ${"n".repeat(64)}`;
+  const results = ["r".repeat(170), "s".repeat(20)] as const;
+  const delivered = await prepareMissed(
+    [
+      userMessage(`OLDER ${"o".repeat(294)}`, 1),
+      proseWithCall(`PROSE ${"p".repeat(39_994)}`, "missed-call"),
+      missedResult(results[0]),
+      proseWithCall("Checking.", "second-call"),
+      { ...missedResult(results[1]), toolCallId: "second-call" },
+      userMessage(newer, 4),
+    ],
+    177,
+  );
+  expect(delivered).toContain("1 earlier message was left out");
+  expect(delivered).not.toContain("OLDER");
+  for (const kept of [
+    "[truncated 40000 chars]",
+    renderedCall("missed-call"),
+    results[0],
+    "Checking.",
+    renderedCall("second-call"),
+    results[1],
+    newer,
+  ]) {
+    expect(delivered).toContain(kept);
+  }
+});
+
+it("leaves out messages, not tool work, when both cannot fit", async () => {
+  const rows = Array.from({ length: 40 }, (_, index) =>
+    userMessage(`ROW-${index}; ${"x".repeat(300)}`, index),
+  );
+  const delivered = await prepareMissed([missedCall, missedResult("TOOL_RESULT"), ...rows], 500);
+  expect(delivered).toContain("TOOL_RESULT");
+  expect(delivered).toContain("earlier messages were left out");
+  expect(delivered).toContain("ROW-39;");
+  expect(delivered).not.toContain("ROW-0;");
+});
+
+it.each([
+  { historyTokenBudget: 45, expected: "1 earlier message was left out" },
+  { historyTokenBudget: 1, expected: "[]" },
+])(
+  "leaves out a message that fits in no form (allowance $historyTokenBudget)",
+  async ({ historyTokenBudget, expected }) => {
+    const rows = [userMessage("x".repeat(1_000), 1)];
+    expect(await prepareMissed(rows, historyTokenBudget)).toContain(expected);
+  },
+);
+
+const ONE_PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+it("keeps a missed image when shortened text leaves room for it", async () => {
+  const delivered = await prepareMissed(
+    [userMessage(`SCREENSHOT ${"x".repeat(40_000)}`, 1)],
+    5_000,
+    [{ type: "image", mimeType: "image/png", data: ONE_PIXEL }],
+  );
+  expect(delivered).toContain("[truncated ");
+  expect(delivered).toContain(`data:image/png;base64,${ONE_PIXEL}`);
+});
+
+it("fails a resume whose missed tool work fits in no form instead of dropping it", async () => {
+  await expect(
+    prepareMissed([missedCall, missedResult("a".repeat(40_000))], 2_000),
+  ).rejects.toThrow("exceed their rendered allowance");
+});
+
+it("shortens missed messages again after a stopped turn", async () => {
+  const { params, transcript } = hostSeedParams();
+  const harness = createStartedThreadHarness(
+    async (method) =>
+      method === "thread/start" || method === "thread/resume"
+        ? threadStartResult("thread-selected-1", { cwd: params.workspaceDir })
+        : undefined,
+    { persistedThreads: [] },
+  );
   await runTurn(params, harness, "codex-first");
   const later = Date.now() + 60_000;
-  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
-  await transcript.appendMessageAsync(previous(`LONG_ANSWER ${"a".repeat(40_000)}`, later + 1));
-  params.contextTokenBudget = 2_000;
-  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
-    "exceed their rendered allowance",
+  const names = ["OLDEST", "MIDDLE", "NEWEST"];
+  for (const [index, name] of names.entries()) {
+    await transcript.appendMessageAsync(
+      userMessage(`${name} ${"x".repeat(200_000)}`, later + index),
+    );
+  }
+  params.contextTokenBudget = 100_000;
+  const before = await readCodexAppServerBinding(params.sessionFile);
+  const run = runCodexAppServerAttempt({ ...params, runId: "codex-stopped" });
+  await run.waitForTurnAccepted();
+  await harness.notify({
+    method: "turn/completed",
+    params: {
+      threadId: "thread-selected-1",
+      turn: { id: "turn-1", status: "interrupted", items: [] },
+    },
+  });
+  await run;
+  expect((await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough).toBe(
+    before?.historyCoveredThrough,
   );
+  const resumed = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-next")));
+  for (const name of names) {
+    expect(resumed.split(name)).toHaveLength(2);
+  }
+  expect(resumed).toContain("[truncated ");
 });
 
 it("delivers a missed tool result with its call to a reused host-seeded thread", async () => {
