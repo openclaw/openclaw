@@ -28,6 +28,7 @@ async function resolveTextSlashDirective(
     native?: boolean;
     authorized?: boolean;
     admin?: boolean;
+    asMessage?: boolean;
   } = {},
 ) {
   const { native = false, authorized = true, admin = true } = options;
@@ -44,6 +45,9 @@ async function resolveTextSlashDirective(
     GatewayClientScopes: admin ? ["operator.admin"] : [],
     SessionKey: sessionKey,
   });
+  if (options.asMessage) {
+    ctx.CommandTurn = { kind: "normal", source: "message", authorized: false };
+  }
   const sessionEntry = { sessionId: "session-1", updatedAt: 1 };
   await replaceSessionEntry({ sessionKey, storePath }, sessionEntry);
   const read = () => loadExactSessionEntry({ sessionKey, storePath })?.entry;
@@ -69,7 +73,42 @@ async function resolveTextSlashDirective(
   return { result, read, storedBefore };
 }
 
+it.each([
+  ["--ſession", false],
+  ["--ſession", true],
+  ["-ſ", false],
+  ["--runtime K", false],
+] as const)(
+  "rejects unconsumed model options before changing the session: %s, as message: %s",
+  async (arg, asMessage) => {
+    const { result, read, storedBefore } = await resolveTextSlashDirective(
+      `/model openai/gpt-5.5 ${arg}`,
+      { asMessage },
+    );
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: { text: `Unexpected argument "${arg.split(" ")[0]}" for /model.` },
+    });
+    expect(read()).toEqual(storedBefore);
+  },
+);
+
 const codeTask = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
+it.each([
+  String.raw`/model "openai/gpt-5.5"@"openai:work\U0041" -g`,
+  String.raw`/model fable@"demo\U0041"`,
+  '  /MODEL: fable@""',
+])("rejects a malformed profile before selecting a model: %s", async (body) => {
+  const { result, read, storedBefore } = await resolveTextSlashDirective(body);
+  expect(result).toMatchObject({
+    kind: "reply",
+    reply: {
+      text: "Invalid quoted profile for /model. Fix the account quoting and retry, or omit the account suffix.",
+    },
+  });
+  expect(read()).toEqual(storedBefore);
+});
+
 it("ignores mixed model information metadata without persisting it", async () => {
   const body = "/model list@work --runtime codex -g Review this";
   for (const authorized of [true, false]) {
@@ -100,6 +139,12 @@ it.each([
   ["", "/unknown@openclaw explain  this\n    unchanged", {}, undefined],
   ["/verbose@openclaw:\r\n", "    if ready:\n        run('a  b')  \n", {}, undefined],
   ["/think: high\n", codeTask, { resolvedThinkLevel: "high" }, "thinkingLevel"],
+  [
+    "/think high ",
+    String.raw`Explain why /model fable@"demo\U0041" fails`,
+    { resolvedThinkLevel: "high", directives: { hasModelDirective: false } },
+    "thinkingLevel",
+  ],
   ["/think extra high\n", codeTask, { resolvedThinkLevel: "xhigh" }, "thinkingLevel"],
   ["/fast on ", codeTask, { resolvedFastMode: true, resolvedFastModeOverride: true }, "fastMode"],
 ] as const)("preserves addressed task bytes after %s", async (prefix, task, expected, field) => {

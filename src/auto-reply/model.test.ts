@@ -3,8 +3,15 @@ import { extractModelDirective } from "./model.js";
 
 describe("extractModelDirective", () => {
   it.each([
+    ["fable --ſession", "fable", undefined, "--ſession"],
+    ["ریاضی\u200cدان", "ریاضی\u200cدان", undefined, ""],
+    ["lab/क्\u200dष --runtime codex", "lab/क्\u200dष", "codex", ""],
+    ["数学 -ſ", "数学", undefined, "-ſ"],
+    ["模型 --runtime K", "模型", undefined, "--runtime K"],
     ["-s opus", undefined, undefined, "opus"],
     ['"openrouter/free"', "openrouter/free", undefined, ""],
+    ["lab/模型２ --runtime codex", "lab/模型２", "codex", ""],
+    ["cafe\u0301，继续", "cafe\u0301", undefined, "，继续"],
     ["--runtime codex", undefined, "codex", ""],
     ["runtime=codex", undefined, "codex", ""],
     ["harness=codex", undefined, "codex", ""],
@@ -25,6 +32,7 @@ describe("extractModelDirective", () => {
     "vllm/qwen --agent",
     "vllm/qwen --runtime codex",
     "vllm/qwen@work",
+    "vllm/qwen@",
     'vllm/qwen "quoted"\\name\n-g',
   ])("preserves JSON-quoted model data: %j", (rawModel) => {
     expect(
@@ -36,6 +44,61 @@ describe("extractModelDirective", () => {
       rawRuntime: "auto",
       scope: undefined,
       scopeConflict: false,
+      cleaned: "",
+    });
+  });
+
+  it.each([
+    ["数学🚀", "数学🚀", undefined],
+    ["数学🚀@work", "数学🚀", "work"],
+    ['数学🚀@"my work"', "数学🚀", "my work"],
+    ["数学", "数学", undefined],
+    ["数学/模型", "数学/模型", undefined],
+    ["ریاضی\u200cدان", "ریاضی\u200cدان", undefined],
+  ])("matches the full configured alias or provider path: %s", (arg, rawModel, rawProfile) => {
+    const aliases = ["数学", "数学🚀", "ریاضی", "ریاضی\u200cدان"];
+    expect(extractModelDirective(`/model ${arg} -s`, { aliases })).toMatchObject({
+      rawModel,
+      rawProfile,
+      scope: "session",
+      cleaned: "",
+    });
+  });
+
+  it("keeps ASCII options case-insensitive after a Unicode name", () => {
+    expect(extractModelDirective("/MODEL 数学 --SeSSion --RUNTIME codex")).toMatchObject({
+      rawModel: "数学",
+      scope: "session",
+      rawRuntime: "codex",
+      cleaned: "",
+    });
+  });
+
+  it.each([
+    String.raw`"openai/gpt-5.5"@"openai:work\U0041"`,
+    String.raw`数学@"openai:work\U0041"`,
+    String.raw`"数学"@"bad\q"`,
+    '"数学"@"unfinished',
+    '数学@""',
+  ])("rejects the entire reference with a malformed profile: %s", (ref) => {
+    const body = `/model ${ref} --global`;
+    expect(extractModelDirective(body)).toMatchObject({
+      hasDirective: false,
+      cleaned: body,
+      invalidQuotedProfile: true,
+    });
+    const mention = `Explain ${body}`;
+    const parsed = extractModelDirective(mention);
+    expect(parsed).toMatchObject({ hasDirective: false, cleaned: mention });
+    expect(parsed.invalidQuotedProfile).toBeFalsy();
+  });
+
+  it.each(['"数学"', "数学"])("decodes valid quoted profiles after %s", (ref) => {
+    expect(extractModelDirective(String.raw`/model ${ref}@"openai:work\u0041" -s`)).toMatchObject({
+      hasDirective: true,
+      rawModel: "数学",
+      rawProfile: "openai:workA",
+      scope: "session",
       cleaned: "",
     });
   });

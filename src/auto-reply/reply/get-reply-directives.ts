@@ -279,6 +279,19 @@ export async function resolveReplyDirectives(params: {
   const cleanStatus = (text: string, onRemove?: DirectiveRemoval) =>
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
+  if (
+    directives.invalidModelProfile &&
+    (canInterpretMessageDirectives || routingCommand?.kind === "native")
+  ) {
+    typing.cleanup();
+    recordReplyPreRunRejection(resolveReplyOperationRunState(opts), "session-directive-rejected");
+    return {
+      kind: "reply" as const,
+      reply: markCommandReplyForDelivery({
+        text: "Invalid quoted profile for /model. Fix the account quoting and retry, or omit the account suffix.",
+      }),
+    };
+  }
   const rawModel = directives.rawModelDirective?.trim();
   if (
     canInterpretMessageDirectives &&
@@ -298,6 +311,9 @@ export async function resolveReplyDirectives(params: {
       preparedModelCatalog,
     }));
     directives = parseDirectives(directiveCommandText);
+  }
+  if (canInterpretMessageDirectives && !directives.command && directives.unexpectedModelOption) {
+    directives.command = { name: "model", unconsumedArguments: directives.unexpectedModelOption };
   }
   const inlineStatusRequested =
     directives.hasStatusDirective && directives.cleaned.trim().length > 0;

@@ -297,6 +297,12 @@ describe("reply directive resolution", () => {
       expected: { rawModelDirective: "localfast" },
     },
     {
+      body: "/model 数学",
+      cfg: configWithModelAlias("数学"),
+      cleaned: "",
+      expected: { rawModelDirective: "数学", modelDirectiveSource: "model" },
+    },
+    {
       body: "/default",
       cfg: { commands: { text: true } },
       cleaned: "",
@@ -320,6 +326,23 @@ describe("reply directive resolution", () => {
       expect(sessionEntry).toEqual(createSessionEntry());
     },
   );
+
+  it.each([
+    [
+      "/model anthropic/claude-opus-4-6 -2 + 5: explain the result",
+      "-2 + 5: explain the result",
+      true,
+    ],
+    ["/model fable -- explain this", "-- explain this", true],
+    ["/model options -- how does this work?", "/model options -- how does this work?", false],
+    ["/model options --ſession", "/model options --ſession", false],
+  ] as const)("preserves dash-led tasks and prose: %s", async (body, cleaned, selected) => {
+    const { result } = await resolveModelDirective({ body });
+    const turn = continued(result);
+    expect(turn.directives.command).toBeUndefined();
+    expect(turn.directives.hasModelDirective).toBe(selected);
+    expect(turn.cleanedBody).toBe(cleaned);
+  });
 
   it.each(["/defaults please", "see https://example.test/default now"])(
     "does not treat %s as the /default shortcut",

@@ -147,6 +147,8 @@ export function parseInlineSessionDirectives(
     invalidExecAsk: exec.invalidAsk,
     invalidExecNode: exec.invalidNode,
     hasStatusDirective,
+    ...(model.invalidQuotedProfile ? { invalidModelProfile: true } : {}),
+    ...(model.unexpectedOption ? { unexpectedModelOption: model.unexpectedOption } : {}),
     hasModelDirective: model.hasDirective,
     rawModelDirective: model.rawModel,
     rawModelProfile: model.rawProfile,
