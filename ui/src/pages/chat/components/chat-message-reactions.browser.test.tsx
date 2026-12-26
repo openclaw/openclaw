@@ -67,9 +67,10 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     await openPicker();
     await userEvent.click(picker.getByRole("button", { name: "👍" }));
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("👍", false);
-    const beforeScroll = firstIndex();
-    viewport.scrollTop += 360;
-    await expect.poll(firstIndex).toBeGreaterThan(beforeScroll);
+    const triggerTop = () => trigger.getBoundingClientRect().top;
+    const beforeScroll = triggerTop();
+    viewport.scrollTop += 80;
+    await expect.poll(() => beforeScroll - triggerTop()).toBeCloseTo(80, 0);
     await openPicker();
   } finally {
     session.dispose();
