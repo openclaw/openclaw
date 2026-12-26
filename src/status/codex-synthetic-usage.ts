@@ -76,6 +76,25 @@ function billingEntryKey(entry: ProviderUsageBilling): string {
   return [entry.type, entry.label ?? "", entry.unit, period].join("\0");
 }
 
+function canCombineAccountScopedFields(
+  left: ProviderUsageSnapshot,
+  right: ProviderUsageSnapshot,
+): boolean {
+  const leftProfile = left.authProfileId?.trim();
+  const rightProfile = right.authProfileId?.trim();
+  const leftEmail = normalizeOptionalLowercaseString(left.accountEmail);
+  const rightEmail = normalizeOptionalLowercaseString(right.accountEmail);
+  if (!leftProfile && !rightProfile && !leftEmail && !rightEmail) {
+    return true;
+  }
+  return Boolean(
+    leftProfile &&
+    rightProfile &&
+    leftProfile === rightProfile &&
+    !(leftEmail && rightEmail && leftEmail !== rightEmail),
+  );
+}
+
 function mergeUsageSnapshots(
   candidate: ProviderUsageSnapshot,
   existing: ProviderUsageSnapshot,
@@ -86,6 +105,12 @@ function mergeUsageSnapshots(
     candidateRank >= existingRank && !(candidateRank === 0 && existingRank === 0);
   const preferred = preferCandidate ? candidate : existing;
   const secondary = preferCandidate ? existing : candidate;
+  if (!canCombineAccountScopedFields(preferred, secondary)) {
+    return {
+      ...preferred,
+      ...(!preferred.error ? { error: undefined } : {}),
+    };
+  }
   const entries = new Map<string, ProviderUsageBilling>();
   for (const entry of secondary.billing ?? []) {
     entries.set(billingEntryKey(entry), entry);

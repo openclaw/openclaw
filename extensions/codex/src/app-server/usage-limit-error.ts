@@ -21,6 +21,7 @@ import {
   formatCodexUsageLimitErrorMessage,
   isCodexOrdinaryUsageConfirmedAvailable,
   readCodexRateLimitReachedType,
+  resolveCodexBlockingReset,
   resolveCodexRateLimitsReadParams,
   resolveCodexUsageLimitResetAtMs,
 } from "./rate-limits.js";
@@ -325,10 +326,12 @@ async function refreshCodexUsageLimitError(params: {
   const trustedRateLimits = params.source.rateLimitsTrustedForProfile
     ? params.source.rateLimits
     : undefined;
+  const trustedBlock = resolveCodexBlockingReset(trustedRateLimits);
+  const refreshedBlock = resolveCodexBlockingReset(rateLimits);
   const preserveBlockingLimits =
     rateLimits !== undefined &&
-    resolveCodexUsageLimitResetAtMs(trustedRateLimits) !== undefined &&
-    resolveCodexUsageLimitResetAtMs(rateLimits) === undefined &&
+    trustedBlock !== undefined &&
+    (refreshedBlock === undefined || refreshedBlock.limitId !== trustedBlock.limitId) &&
     !isCodexOrdinaryUsageConfirmedAvailable(rateLimits);
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??

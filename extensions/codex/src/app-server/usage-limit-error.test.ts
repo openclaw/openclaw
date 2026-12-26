@@ -90,20 +90,48 @@ it.each<JsonValue>([null, { availableCount: 0 }])(
   },
 );
 
-it.each(["workspace_owner_credits_depleted", "workspace_member_credits_depleted"])(
-  "keeps %s when a refresh omits the rejection reason",
-  async (rateLimitReachedType) => {
-    const { startup } = quotaFailure({
-      ordinaryUsageAllowed: false,
-      rateLimits: exhaustedLimit(),
-      rateLimitResetCredits: { availableCount: 1 },
-    });
-    const result = await startup({ rateLimits: { rateLimitReachedType } });
-    expect(result?.promptError).toMatchObject({ code: rateLimitReachedType });
-    expect(result?.message).toContain("Next reset in");
-    expect(result?.message).not.toMatch(/banked reset|redeem/i);
-  },
-);
+it.each([
+  "workspace_owner_credits_depleted",
+  "workspace_member_credits_depleted",
+  "workspace_owner_usage_limit_reached",
+  "workspace_member_usage_limit_reached",
+])("keeps %s when a refresh omits the rejection reason", async (rateLimitReachedType) => {
+  const { startup } = quotaFailure({
+    ordinaryUsageAllowed: false,
+    rateLimits: exhaustedLimit(),
+    rateLimitResetCredits: { availableCount: 1 },
+  });
+  const result = await startup({ rateLimits: { rateLimitReachedType } });
+  expect(result?.promptError).toMatchObject({ code: rateLimitReachedType });
+  expect(result?.message).toContain("Next reset in");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+});
+
+it("preserves the failed bucket reset when a count refresh reports a different exhausted bucket", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const refreshed = {
+    ordinaryUsageAllowed: null,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+      other: {
+        limitId: "other",
+        primary: { usedPercent: 100, resetsAt: nowSec + 7 * 24 * 3600 },
+      },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { streamed, client, read } = quotaFailure(refreshed);
+  rememberCodexRateLimitsRead(client, original);
+  const result = await streamed(original);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.rateLimitsForProfile).toEqual(original);
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).toContain("2 banked resets are available.");
+  expect(result?.message).not.toContain("7 days");
+});
 
 it.each([null, undefined, true, false])(
   "keeps trusted reset evidence unless the account confirms recovery (%s)",
@@ -175,3 +203,29 @@ it.each([false, true])(
     expect(result?.message).not.toMatch(/banked reset|redeem/i);
   },
 );
+
+it("preserves the failed bucket reset when a count refresh reports a different exhausted bucket", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const refreshed = {
+    ordinaryUsageAllowed: null,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+      other: {
+        limitId: "other",
+        primary: { usedPercent: 100, resetsAt: nowSec + 7 * 24 * 3600 },
+      },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { streamed, client, read } = quotaFailure(refreshed);
+  rememberCodexRateLimitsRead(client, original);
+  const result = await streamed(original);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.rateLimitsForProfile).toEqual(original);
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).toContain("2 banked resets are available.");
+  expect(result?.message).not.toContain("7 days");
+});

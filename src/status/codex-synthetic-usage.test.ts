@@ -48,6 +48,30 @@ describe("mergeUsageSummaries", () => {
     expect(merged.providers[0]).not.toHaveProperty("resetCredits");
   });
 
+  it("keeps balances and account metadata with the winning login when accounts are unverified", () => {
+    const merged = mergeOpenAIUsage(
+      {
+        ...week,
+        authProfileId: "openai:saved-a",
+        accountEmail: "a@example.com",
+        plan: "Plus",
+        billing: [balance],
+        resetCredits: { availableCount: 2 },
+      },
+      {
+        ...shortWindow,
+        resetCredits: { availableCount: 1 },
+      },
+    );
+    expect(merged.providers[0]).toEqual({
+      provider: "openai",
+      displayName: "Codex",
+      ...shortWindow,
+      resetCredits: { availableCount: 1 },
+      error: undefined,
+    });
+  });
+
   it("uses the preferred snapshot's banked resets", () => {
     const merged = mergeOpenAIUsage(
       { ...week, resetCredits: { availableCount: 2 } },

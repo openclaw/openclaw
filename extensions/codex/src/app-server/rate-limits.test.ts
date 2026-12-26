@@ -114,6 +114,8 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     { spendControlReached: true },
     { rateLimitReachedType: "workspace_owner_credits_depleted" },
     { rateLimitReachedType: "workspace_member_credits_depleted" },
+    { rateLimitReachedType: "workspace_owner_usage_limit_reached" },
+    { rateLimitReachedType: "workspace_member_usage_limit_reached" },
   ])("does not offer banked resets for workspace or spend-control blocks %j", (block) => {
     const rateLimits = {
       ordinaryUsageAllowed: false,
