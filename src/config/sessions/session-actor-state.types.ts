@@ -21,7 +21,11 @@ export type SessionActorTarget = Readonly<{
   sessionKey: string;
 }>;
 
-export type SessionActorVersion = Readonly<{ epoch: string; sequence: number }>;
+export type SessionActorVersion = Readonly<{
+  epoch: string;
+  sequence: number;
+  postgresWriter?: number;
+}>;
 
 export type SessionActorLifetime = {
   assertAdmission?(): void;

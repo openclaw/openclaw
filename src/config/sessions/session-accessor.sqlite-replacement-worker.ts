@@ -88,6 +88,7 @@ export async function withSessionEntryWorker<T>(
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
   chatKeys?: readonly string[],
+  postgresWriter?: number,
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -244,7 +245,9 @@ export async function withSessionEntryWorker<T>(
   };
   let preparation: ReturnType<SessionEntryWorkerPreparation> | undefined;
   let outcome: Result<T, unknown>;
-  const reservation = chatKeys ? { ...options, admissionScope: { chatKeys } } : options;
+  const reservation = chatKeys
+    ? { ...options, admissionScope: { chatKeys, postgresWriter } }
+    : options;
   try {
     if (operationMode === "write" && prepare) {
       const opened = await runOpenClawAgentWorkerWrite(

@@ -88,6 +88,7 @@ export type AgentDatabaseNativeGeneration = {
 
 export type AgentDatabaseFileExecutionOpen = {
   kind?: "file";
+  postgresWriter?: number;
   leaseId: string;
   agentId: string;
   databasePath: string;

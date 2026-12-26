@@ -1,4 +1,5 @@
 import { channel } from "node:diagnostics_channel";
+import { addAbortListener } from "node:events";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -40,6 +41,7 @@ import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import {
   agentDatabaseWriteAdmissionState as admission,
   type AgentDatabaseWriteTiming,
+  postgresWriterIndices,
 } from "./openclaw-agent-write-admission-state.js";
 
 type ReservationTiming = AgentDatabaseWriteTiming & {
@@ -88,13 +90,41 @@ async function withAvailableWriter<T>(
   signal?: AbortSignal,
   required?: number,
 ): Promise<T> {
+  signal?.throwIfAborted();
   const { available, waiting, writer } = admission;
+  if (required !== undefined && !postgresWriterIndices.some((index) => index === required)) {
+    throw new Error("Unknown PostgreSQL writer");
+  }
+  const held = writer.getStore();
+  if (held?.active && (required === undefined || held.index === required)) {
+    return run();
+  }
   const position = required === undefined ? 0 : available.indexOf(required);
   const index =
     position >= 0 && position < available.length
       ? available.splice(position, 1)[0]!
-      : await new Promise<number>((grant) => {
-          waiting.push({ required, grant });
+      : await new Promise<number>((resolve, reject) => {
+          const entry = {
+            required,
+            grant(value: number) {
+              listener?.[Symbol.dispose]();
+              resolve(value);
+            },
+          };
+          const listener =
+            signal &&
+            addAbortListener(signal, () => {
+              const at = waiting.indexOf(entry);
+              if (at !== -1) {
+                waiting.splice(at, 1);
+                reject(
+                  signal.reason instanceof Error
+                    ? signal.reason
+                    : new Error("PostgreSQL writer wait aborted", { cause: signal.reason }),
+                );
+              }
+            });
+          waiting.push(entry);
         });
   const reservation = { index, active: true };
   try {
@@ -115,7 +145,7 @@ async function withAvailableWriter<T>(
 
 type AdmissionScope =
   | "store"
-  | { chatKeys: readonly string[] }
+  | { chatKeys: readonly string[]; postgresWriter?: number }
   | { resource: "preparation" | "usage-cache" };
 type ScopedDatabase = OpenClawAgentDatabaseOptions & { admissionScope?: AdmissionScope };
 
@@ -450,7 +480,8 @@ async function runAgentDatabasePathWriteAdmission<T>(
               if (!worker || retained) {
                 assertCurrent();
               }
-              return keys && (worker || observed.operation === "ordered-read")
+              return (worker && getDatabaseEngineInput("agent")) ||
+                (observed.operation === "ordered-read" && (keys || readWriter !== undefined))
                 ? await withAvailableWriter(
                     () => run(currentIdentity, assertCurrent),
                     signal,
@@ -570,6 +601,12 @@ export async function runOpenClawAgentWorkerWrite<T>(
         true,
         undefined,
         keys,
+        keys &&
+          options.admissionScope &&
+          options.admissionScope !== "store" &&
+          "chatKeys" in options.admissionScope
+          ? options.admissionScope.postgresWriter
+          : undefined,
       ),
     caller,
     worker,
@@ -577,7 +614,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
 }
 
 export function runOpenClawAgentBoardReadAdmission<T>(
-  options: OpenClawAgentDatabaseOptions,
+  options: OpenClawAgentDatabaseOptions & { sessionKey?: string },
   run: () => Promise<T>,
   snapshotOnly = false,
 ): Promise<T> {
@@ -596,7 +633,11 @@ export function runOpenClawAgentBoardReadAdmission<T>(
             queues: admission.queues,
             storePath: identity.canonicalPath,
             label: "agent database board read admission",
-            keys: ["board"],
+            keys: getDatabaseEngineInput("agent")
+              ? options.sessionKey
+                ? admissionKeys({ chatKeys: [options.sessionKey] })
+                : undefined
+              : ["board"],
             reentrant: !currentHolder(identity.canonicalPath)?.worker,
             fn: run,
           }),
@@ -733,7 +774,10 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                   label: "agent database ordered read admission",
                   keys,
                   reentrant: true,
-                  fn: keys ? () => withAvailableWriter(next, signal, readWriter) : next,
+                  fn:
+                    keys || readWriter !== undefined
+                      ? () => withAvailableWriter(next, signal, readWriter)
+                      : next,
                   timing,
                   signal,
                 });

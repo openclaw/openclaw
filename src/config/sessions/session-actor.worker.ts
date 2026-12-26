@@ -373,7 +373,11 @@ export function createSessionActorWorker(
     const hydrated = hydrateSessionActorState(
       database,
       target,
-      { epoch: randomUUID(), sequence: 0 },
+      {
+        epoch: randomUUID(),
+        sequence: 0,
+        ...(context.postgresWriter !== undefined && { postgresWriter: context.postgresWriter }),
+      },
       currentToken,
       resident,
     );
@@ -555,7 +559,7 @@ export function createSessionActorWorker(
             const applied = changes.result;
             const { value } = applied;
             state.hot.version = {
-              epoch: before.hot.version.epoch,
+              ...before.hot.version,
               sequence: before.hot.version.sequence + 1,
             };
             initializeSessionActorContextStats(opened, state);

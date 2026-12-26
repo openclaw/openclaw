@@ -107,7 +107,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
       };
       const read =
         params.generation.postgresWriter !== undefined
-          ? await cohort.withRead(request, assertCallerCurrent, (result) => result)
+          ? await cohort.withRead(request, assertOwnerCurrent, (result) => result)
           : await readSessionEntriesWithRetainedFacts(database, request, () =>
               withSessionHistoryWorkerDatabase(
                 database,
@@ -193,7 +193,16 @@ export function createAdmittedSessionEntryCohortReader(params: {
                 }
               },
               signal,
-              [params.sessionKey],
+              [
+                params.sessionKey,
+                ...captured.sessionKeys,
+                ...expected.sessions.map(({ sessionKey }) => sessionKey),
+                ...(captured.lifecycleSessionKey ? [captured.lifecycleSessionKey] : []),
+                ...(captured.replyInitializationSessionKey
+                  ? [captured.replyInitializationSessionKey]
+                  : []),
+                ...(captured.transcript ? [captured.transcript.sessionKey] : []),
+              ],
               params.generation.postgresWriter,
             ),
         },

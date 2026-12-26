@@ -8,6 +8,7 @@ import type {
 import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
 
 export type AgentWorkerOperationContext = {
+  postgresWriter?: number;
   open: () => OpenClawAgentDatabase;
   options: OpenClawAgentDatabaseOptions & { path: string };
   admit: (

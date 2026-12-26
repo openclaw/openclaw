@@ -96,8 +96,7 @@ export function createAgentDatabaseNativeGeneration(
   const expectedIdentity = args[7];
   const purpose = args[12];
   const acceptedIdentity = args[14];
-  let prepared = purpose === "shutdown-checkpoint";
-  let opening: Promise<boolean> | undefined;
+  let creator: AgentDatabaseNativeGeneration | undefined;
   function current(index = currentWriterIndex()) {
     let writer = writers.get(index);
     if (!writer) {
@@ -114,12 +113,19 @@ export function createAgentDatabaseNativeGeneration(
   ) {
     const admit = async () => true;
     if (!expectedIdentity && !acceptedIdentity?.()) {
-      if (!(await current().run(source, admit, check, create, signal))) {
+      creator ??= current();
+      if (!(await creator.run(source, admit, check, create, signal))) {
         return false;
       }
     }
     const results = await Promise.allSettled(
       postgresWriterIndices.map((index) => {
+        if (
+          index !== currentWriterIndex() &&
+          !agentDatabaseWriteAdmissionState.available.includes(index)
+        ) {
+          return Promise.resolve(true);
+        }
         const writer = current(index);
         return writer.isPrepared()
           ? Promise.resolve(true)
@@ -134,7 +140,6 @@ export function createAgentDatabaseNativeGeneration(
         throw new Error("PostgreSQL writer lost the admitted database during preparation");
       }
     }
-    prepared = true;
     return true;
   }
   return {
@@ -147,10 +152,14 @@ export function createAgentDatabaseNativeGeneration(
       }
       return undefined;
     },
-    isPrepared: () => prepared && current().isPrepared(),
+    isPrepared: () => writers.get(currentWriterIndex())?.isPrepared() ?? false,
     getPendingNativeOpen: () => writers.get(currentWriterIndex())?.getPendingNativeOpen(),
-    getPendingPreparation: () =>
-      opening?.then(() => {}) ?? writers.get(currentWriterIndex())?.getPendingPreparation(),
+    getPendingPreparation() {
+      const pending = [...writers.values()]
+        .map((writer) => writer.getPendingPreparation())
+        .filter((opening) => opening !== undefined);
+      return pending.length ? Promise.all(pending).then(() => {}) : undefined;
+    },
     captureClaim(assertBorrowed, previous) {
       if (previous?.postgresWriter === undefined) {
         return current().captureClaim(assertBorrowed);
@@ -163,13 +172,12 @@ export function createAgentDatabaseNativeGeneration(
       return claim;
     },
     async run(source, operation, check, create, signal) {
-      if (!prepared) {
-        opening ??= openWriters(source, check, create, signal).finally(() => {
-          opening = undefined;
-        });
-        if (!(await opening)) {
-          return undefined;
-        }
+      if (
+        purpose !== "shutdown-checkpoint" &&
+        !writers.get(currentWriterIndex())?.isPrepared() &&
+        !(await openWriters(source, check, create, signal))
+      ) {
+        return undefined;
       }
       return current().run(source, operation, check, create, signal);
     },
@@ -237,6 +245,7 @@ function createWriter(
   const startupAbort = startupSignal && addAbortListener(startupSignal, cancelStartup);
   const input: AgentDatabaseFileExecutionOpen = {
     leaseId: randomUUID(),
+    ...(postgresWriter === undefined ? {} : { postgresWriter }),
     agentId,
     databasePath: pathname,
     stateDatabasePath: context.admission.databasePath,

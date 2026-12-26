@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getRuntimeConfig } from "../../config/config.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import {
   createConformanceWorker,
@@ -21,6 +22,11 @@ import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agen
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { prepareOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
+import {
+  runOpenClawAgentBoardReadAdmission,
+  runOpenClawAgentWorkerWrite,
+  runOpenClawAgentWriteAdmissions,
+} from "../../state/openclaw-agent-write-admission.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
@@ -38,9 +44,9 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const tasks: Promise<unknown>[] = [];
   const deadline = { timeout: 8_000 };
 
-  function chat(runId?: string) {
+  function chat(runId?: string, agentId = "main") {
     return withEngineStoreAdmission(() => {
-      const database = openOpenClawAgentDatabase({ agentId: "main" });
+      const database = openOpenClawAgentDatabase({ agentId });
       const facts = getPostgresPhysicalFacts(database.db);
       const namespace = facts?.namespace;
       if (!namespace || !/^[a-z0-9_]+$/.test(namespace) || !isPostgresSqlConnection(database.db)) {
@@ -48,8 +54,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       }
       const sessionId = randomUUID();
       const scope = {
-        agentId: "main",
-        sessionKey: "agent:main:" + sessionId,
+        agentId,
+        sessionKey: `agent:${agentId}:${sessionId}`,
         sessionId,
         storePath: database.path,
       };
@@ -143,6 +149,177 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       expect(result.entries[0]?.entry?.sessionId).toBe(b.scope.sessionId);
     } finally {
       await databaseClaim.release();
+    }
+  });
+
+  function reserve(target: Chat) {
+    const entered = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const done = runOpenClawAgentWorkerWrite(
+      {
+        agentId: target.scope.agentId,
+        path: target.scope.storePath,
+        admissionScope: { chatKeys: [target.scope.sessionKey] },
+      },
+      async () => {
+        entered.resolve(agentDatabaseWriteAdmissionState.writer.getStore()!.index);
+        await release.promise;
+      },
+    );
+    tasks.push(done);
+    return { entered: entered.promise, release: release.resolve, done };
+  }
+
+  it("opens a cold agent on a free writer while another agent is blocked", async () => {
+    const a = chat();
+    const b = chat(undefined, "secondary");
+    const blocked = await hold(a);
+    void send(a, "blocked");
+    await expect.poll(blocked, deadline).toBe(1);
+    const independent = send(b, "independent");
+    await expect.poll(() => ids(b), deadline).toHaveLength(1);
+    expect(await ids(b)).toEqual([await independent]);
+    expect(await blocked()).toBe(1);
+  });
+
+  it("releases a cancelled pinned reader without a grant", async () => {
+    const a = chat();
+    const b = chat();
+    const held = reserve(a);
+    try {
+      const writer = await held.entered;
+      const abort = new AbortController();
+      const read = runOpenClawAgentWriteAdmissions(
+        [{ agentId: "main", path: b.scope.storePath }],
+        () => {
+          throw new Error("cancelled operation ran");
+        },
+        abort.signal,
+        [b.scope.sessionKey],
+        writer,
+      ).catch((error: unknown) => error);
+      tasks.push(read);
+      await expect.poll(() => agentDatabaseWriteAdmissionState.waiting.length, deadline).toBe(1);
+      abort.abort(new Error("reader released"));
+      await expect.poll(() => agentDatabaseWriteAdmissionState.waiting.length, deadline).toBe(0);
+      expect(await read).toBe(abort.signal.reason);
+    } finally {
+      held.release();
+      await held.done;
+    }
+  });
+
+  it("reuses a matching writer on ordered read reentry", async () => {
+    const a = chat();
+    const databases = [{ agentId: "main", path: a.scope.storePath }];
+    const keys = [a.scope.sessionKey];
+    await runOpenClawAgentWriteAdmissions(
+      databases,
+      async () => {
+        const held = agentDatabaseWriteAdmissionState.writer.getStore();
+        const read = runOpenClawAgentWriteAdmissions(
+          databases,
+          () => agentDatabaseWriteAdmissionState.writer.getStore(),
+          undefined,
+          keys,
+          held!.index,
+        );
+        tasks.push(read);
+        let finished = false;
+        void read.then(
+          () => {
+            finished = true;
+          },
+          () => {},
+        );
+        await expect
+          .poll(() => finished || agentDatabaseWriteAdmissionState.waiting.length > 0, deadline)
+          .toBe(true);
+        expect(agentDatabaseWriteAdmissionState.waiting).toHaveLength(0);
+        expect(await read).toBe(held);
+        expect(held?.active).toBe(true);
+      },
+      undefined,
+      keys,
+    );
+  });
+
+  it("orders board and cohort reads after an earlier write to a selected chat", async () => {
+    const a = chat();
+    const b = chat();
+    const { databaseClaim } = await loadSessionEntryForAdmission(a.scope);
+    const held = reserve(b);
+    try {
+      if (!("reader" in databaseClaim) || !databaseClaim.reader) {
+        throw new Error("Expected a durable reader");
+      }
+      await held.entered;
+      const events: string[] = [];
+      const options = { agentId: "main", path: b.scope.storePath, sessionKey: b.scope.sessionKey };
+      const board = runOpenClawAgentBoardReadAdmission(options, async () => events.push("board"));
+      const cohort = databaseClaim.reader.withRead(
+        { sessionKeys: [a.scope.sessionKey, b.scope.sessionKey] },
+        () => databaseClaim.assertCurrent(),
+        (result) => events.push("cohort:" + result.entries.length),
+      );
+      tasks.push(board, cohort);
+      await runOpenClawAgentWorkerWrite(
+        { ...options, admissionScope: { chatKeys: ["agent:main:independent"] } },
+        async () => events.push("independent"),
+      );
+      expect(events).toEqual(["independent"]);
+      await expect
+        .poll(
+          () => agentDatabaseWriteAdmissionState.queues.get(b.scope.storePath)?.pending.length,
+          deadline,
+        )
+        .toBe(2);
+      held.release();
+      await Promise.all([board, cohort]);
+      expect(events.toSorted()).toEqual(["board", "cohort:2", "independent"]);
+    } finally {
+      held.release();
+      await held.done;
+      await databaseClaim.release();
+    }
+  });
+
+  it("retains the actor version when another writer becomes available first", async () => {
+    const a = chat();
+    const b = chat();
+    const actor = await createSessionActorFactory({
+      agentId: "main",
+      path: a.scope.storePath,
+    }).acquire(
+      { sessionKey: a.scope.sessionKey, database: { kind: "file" } },
+      { assertCurrent() {}, assertReadable() {} },
+    );
+    const authority = { assertCurrent() {}, authorize() {} };
+    try {
+      const before = await actor.read(authority);
+      const held = reserve(b);
+      const other = reserve(chat());
+      try {
+        expect(await held.entered).not.toBe(await other.entered);
+        held.release();
+        await held.done;
+      } finally {
+        held.release();
+        other.release();
+        await Promise.all([held.done, other.done]);
+      }
+      const patch = {
+        commandId: randomUUID(),
+        phaseId: "turn",
+        expected: before.version,
+        reducers: [{ kind: "activity" as const, updatedAt: Date.now() + 1 }],
+      };
+      expect((await actor.patch(patch, authority)).kind).toBe("committed");
+      expect((await actor.patch({ ...patch, commandId: randomUUID() }, authority)).kind).toBe(
+        "stale-version",
+      );
+    } finally {
+      await actor.release();
     }
   });
 

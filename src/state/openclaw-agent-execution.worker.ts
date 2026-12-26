@@ -430,6 +430,7 @@ function openAgentDatabaseBackend(
     keyof RegisteredAgentWorkerOperations
   >(createAgentWorkerOperationLoaders(maintenance.operations));
   const context: AgentWorkerOperationContext = {
+    postgresWriter: input.postgresWriter,
     open: openWriter,
     options,
     admit,
