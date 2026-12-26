@@ -41,6 +41,9 @@ export type SessionModelContextLimits = {
   maxBytes: number;
   maxEvents: number;
   toolResultOverflow?: "omit";
+};
+
+export type SessionHistoryReadLimits = SessionModelContextLimits & {
   startAtSecondNewest?: { idPrefix: string; recordedBy: number };
 };
 

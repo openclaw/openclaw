@@ -33,7 +33,7 @@ import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-rese
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
-import type { SessionModelContextLimits } from "./session-history-read.types.js";
+import type { SessionHistoryReadLimits } from "./session-history-read.types.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
@@ -122,7 +122,7 @@ function readCompactedModelContextPageSequences(
 export function readSecondNewestMarkerSeq(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  marker: NonNullable<SessionModelContextLimits["startAtSecondNewest"]>,
+  marker: NonNullable<SessionHistoryReadLimits["startAtSecondNewest"]>,
   lastSeq: number,
 ): number | undefined {
   const rows = iterateSqliteQuerySync(

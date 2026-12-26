@@ -52,7 +52,7 @@ import { readTranscriptContextVersionInTransaction } from "./session-accessor.sq
 import { readSessionContextSeed } from "./session-context-seed.js";
 import type {
   SessionContextSeedRequest,
-  SessionModelContextLimits,
+  SessionHistoryReadLimits,
   SessionTranscriptContextSnapshot,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
@@ -413,7 +413,7 @@ function modelContextBatchSql(
 export function readSessionTranscriptModelContext(
   scope: SessionTranscriptReadScope,
   through?: TranscriptEntryAnchor,
-  limits?: SessionModelContextLimits,
+  limits?: SessionHistoryReadLimits,
   kind: "model" | "fork" = "model",
 ): SessionTranscriptModelContext {
   if (
@@ -541,7 +541,7 @@ function withTranscriptContextSnapshot<T>(
     | {
         kind: "model" | "fork";
         through?: TranscriptEntryAnchor;
-        limits?: SessionModelContextLimits;
+        limits?: SessionHistoryReadLimits;
       }
     | { kind: "messages"; seed?: SessionContextSeedRequest },
 ): { found: true; value: T } | { found: false } {
