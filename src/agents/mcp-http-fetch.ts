@@ -26,7 +26,7 @@ type McpHttpFetchParams = {
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
   dedicatedConnection?: boolean;
-  requireHttpsOrHttpLoopback?: boolean;
+  rejectHttpDowngrade?: boolean;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -94,14 +94,18 @@ function buildMcpHttpFetchWithRedirectPolicy(
     init?: RequestInit,
   ): Promise<Response> {
     const url = input instanceof Request ? input.url : input;
-    if (params.requireHttpsOrHttpLoopback && !isHttpsOrHttpLoopback(new URL(url))) {
-      throw new Error("Pre-registered OAuth discovery URLs must use https or http loopback");
-    }
     const requestInit =
       propagateTraceparent && scopedOrigin ? withMcpTraceparent(url, init, scopedOrigin) : init;
     const { fetch } = loadUndiciRuntimeDeps();
     return (await fetch(url, requestInit as Parameters<typeof fetch>[1])) as unknown as Response;
   }
+
+  const fetchWithoutDowngrade: typeof fetchWithUndiciGuard = async (input, init) => {
+    if (!isHttpsOrHttpLoopback(new URL(input instanceof Request ? input.url : input))) {
+      throw new Error("Pre-registered OAuth discovery URLs must use https or http loopback");
+    }
+    return await fetchWithUndiciGuard(input, init);
+  };
 
   let customConnect: Record<string, unknown> | undefined;
   const resolveCustomDispatcherPolicy = (url: URL): PinnedDispatcherPolicy | undefined => {
@@ -131,7 +135,10 @@ function buildMcpHttpFetchWithRedirectPolicy(
       outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
-      fetchImpl: fetchWithUndiciGuard,
+      fetchImpl:
+        params.rejectHttpDowngrade && isHttpsOrHttpLoopback(new URL(request.url))
+          ? fetchWithoutDowngrade
+          : fetchWithUndiciGuard,
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
@@ -223,6 +230,6 @@ export function buildMcpOAuthAuthorizationFetch(
     timeoutMs: config.requestTimeoutMs,
     beforeRequest,
     headers: config.headers,
-    requireHttpsOrHttpLoopback: Boolean(config.oauth?.clientId),
+    rejectHttpDowngrade: Boolean(config.oauth?.clientId),
   });
 }

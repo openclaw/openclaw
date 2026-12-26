@@ -235,7 +235,12 @@ describe("MCP HTTP fetch helpers", () => {
         ? new Response(null, { status: 302, headers: { location } })
         : Response.json({ issuer: "https://auth.example.com" });
     });
-    const read = async (target: string, clientId?: string, resourceUrl?: string) => {
+    const read = async (
+      target: string,
+      clientId?: string,
+      resourceUrl?: string,
+      start = metadata,
+    ) => {
       requested.length = 0;
       location = target;
       const config = resolvedOAuthConfig(
@@ -244,7 +249,7 @@ describe("MCP HTTP fetch helpers", () => {
       const response = await buildMcpOAuthAuthorizationFetch({
         ...config,
         oauth: { clientId, issuer: "https://auth.example.com" },
-      })(metadata, { redirect: "manual" });
+      })(start, { redirect: "manual" });
       return response.status;
     };
     const plain = "http://auth.example.com/metadata";
@@ -261,6 +266,11 @@ describe("MCP HTTP fetch helpers", () => {
     expect(requested).toEqual([metadata, secure]);
     await expect(read(plain)).resolves.toBe(200);
     expect(requested).toEqual([metadata, plain]);
+
+    const plainServer = "http://mcp.example.com/mcp";
+    const resourceMetadata = "http://mcp.example.com/.well-known/oauth-protected-resource/mcp";
+    await expect(read(secure, "docs-app", plainServer, resourceMetadata)).resolves.toBe(200);
+    expect(requested).toEqual([resourceMetadata, secure]);
   });
 
   it("never materializes a body-less foreign response with a lying safe length", async () => {

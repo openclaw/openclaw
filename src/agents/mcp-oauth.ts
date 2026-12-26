@@ -217,7 +217,7 @@ export async function resolveMcpOAuthAccessToken(
         params.fetchFn ??
         buildMcpOAuthHttpFetch({
           resourceUrl: params.identity.serverUrl,
-          requireHttpsOrHttpLoopback: client !== undefined,
+          rejectHttpDowngrade: client !== undefined,
         });
       let result: Awaited<ReturnType<typeof auth>>;
       try {
