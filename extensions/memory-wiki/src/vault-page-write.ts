@@ -7,9 +7,25 @@ import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtim
 import { decodeWikiPageUtf8, parseWikiMarkdown } from "./markdown.js";
 
 type VaultRoot = Awaited<ReturnType<typeof fsRoot>>;
+type VaultPageStat = Awaited<ReturnType<VaultRoot["stat"]>>;
 
 const isConcurrentRewriteRace = (error: unknown): boolean =>
   error instanceof FsSafeError && error.code === "path-mismatch";
+
+function isSameHardlinkTarget(original: VaultPageStat, current: VaultPageStat): boolean {
+  const a = original.exactIdentity ?? original;
+  const b = current.isFile && current.nlink > 1 ? (current.exactIdentity ?? current) : null;
+  const ok = (v: number | bigint) => typeof v === "bigint" || Number.isSafeInteger(v);
+  if (!b || !ok(a.dev) || !ok(a.ino) || !ok(b.dev) || !ok(b.ino)) {
+    return false;
+  }
+  return (
+    BigInt(a.ino) !== 0n &&
+    (process.platform !== "win32" || BigInt(a.dev) !== 0n) &&
+    BigInt(a.dev) === BigInt(b.dev) &&
+    BigInt(a.ino) === BigInt(b.ino)
+  );
+}
 
 export async function readWikiPageStat(vault: VaultRoot, pagePath: string) {
   return vault.stat(pagePath).catch((error: unknown) => {
@@ -99,11 +115,27 @@ export async function writeGuardedVaultPage(params: {
   pageStat: Awaited<ReturnType<VaultRoot["stat"]>> | null;
   pageLabel: string;
 }): Promise<void> {
+  let pendingHardlink =
+    params.pageStat?.isFile && params.pageStat.nlink > 1 ? params.pageStat : null;
   try {
     await retryAsync(
       async () => {
-        if (params.pageStat?.isFile && params.pageStat.nlink > 1) {
-          await params.vault.remove(params.pagePath);
+        if (pendingHardlink) {
+          const target = pendingHardlink;
+          pendingHardlink = null;
+          try {
+            await params.vault.remove(params.pagePath, {
+              mutationSymlinks: "follow-parents-within-root",
+            });
+          } catch (error) {
+            if (isConcurrentRewriteRace(error)) {
+              const nextStat = await readWikiPageStat(params.vault, params.pagePath);
+              pendingHardlink = nextStat && isSameHardlinkTarget(target, nextStat) ? target : null;
+            }
+            if (!isMissingWikiPageError(error)) {
+              throw error;
+            }
+          }
         }
         await params.vault.write(params.pagePath, params.content);
       },
