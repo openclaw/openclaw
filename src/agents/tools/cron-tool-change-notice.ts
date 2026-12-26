@@ -23,18 +23,21 @@ export async function postChatAutomationChangeNotice(params: {
   }[params.change];
   try {
     const generation = await captureSessionGeneration(params);
-    const result = generation
-      ? await postSessionNotice({
-          config: params.config,
-          pluginId: "cron",
-          generation,
-          notice: { type: "system-notice", text, data: {} },
-          idempotencyKey: `cron-chat-change:${randomUUID()}`,
-          ...(params.replyTo?.channel && params.replyTo.to
-            ? { deliver: {}, onlyTo: params.replyTo }
-            : {}),
-        })
-      : undefined;
+    const post = async (replyTo?: DeliveryContext) =>
+      generation
+        ? await postSessionNotice({
+            config: params.config,
+            pluginId: "cron",
+            generation,
+            notice: { type: "system-notice", text, data: {} },
+            idempotencyKey: `cron-chat-change:${randomUUID()}`,
+            ...(replyTo?.channel && replyTo.to ? { deliver: {}, onlyTo: replyTo } : {}),
+          })
+        : undefined;
+    let result = await post(params.replyTo);
+    if (result?.status === "failed" && result.stage === "delivery") {
+      result = await post();
+    }
     if (result?.status !== "posted") {
       log.warn(
         `automation change notice was not posted: ${JSON.stringify(result ?? "no session")}`,

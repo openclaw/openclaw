@@ -325,6 +325,33 @@ it.each([
   expect(post.mock.calls[0]?.[0].onlyTo).toEqual(onlyTo);
 });
 
+it("keeps the chat notice in the chat when the chat app send fails", async () => {
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue({
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  });
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValueOnce({ status: "failed", stage: "delivery", error: "offline" })
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
+    },
+    undefined,
+    { currentChatType: "direct", currentDeliveryContext: { channel: "telegram", to: "42" } },
+  );
+  expect(post.mock.calls.map(([call]) => call.onlyTo)).toEqual([
+    { channel: "telegram", to: "42" },
+    undefined,
+  ]);
+});
+
 it("limits management authority to its admitted actions", async () => {
   await withAdminTool(
     "unknown",
