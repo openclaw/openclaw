@@ -253,7 +253,12 @@ export function createTelegramInboundPipeline({
           : Promise.resolve(false);
 
       const cancelledQueuedCount = (await abortControlAuthorized)
-        ? cancelPending({ chatId, threadSpec, senderId })
+        ? cancelPending({
+            chatId,
+            threadSpec,
+            senderId,
+            stopUpdateId: syntheticContext.update?.update_id,
+          })
         : 0;
 
       if (

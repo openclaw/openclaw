@@ -3,10 +3,13 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
+import { expectedCliError } from "../cli/expected-cli-error.js";
+import * as installation from "../cli/install-completeness.js";
 import * as stateOwner from "../cli/local-state-owner.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { setupCommand } from "./setup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
@@ -75,6 +78,55 @@ afterEach(() => {
 });
 
 describe("setupCommand", () => {
+  it("reports the missing npx helper before acquiring the offline setup lock", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const original = await writeConfig({ gateway: { mode: "local" } });
+      const missing = expectedCliError("npm cache npx rm 3f9c1a2b4d5e6789");
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(missing);
+      const acquire = vi
+        .spyOn(gatewayLock, "acquireGatewayLock")
+        .mockRejectedValue(
+          new gatewayLock.GatewayLockError("native fs-safe helper is unavailable"),
+        );
+      const effects = await observeSetupOwners();
+
+      await expect(setupCommand(undefined, runtime)).rejects.toBe(missing);
+
+      expect(acquire).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+      expectNoSetupEffects(effects, home);
+    });
+  });
+
+  it("routes baseline setup to the running Gateway without checking the local helper", async () => {
+    await withSetupHome(async (home, { runtime, configPath, writeConfig, readConfig }) => {
+      const original = await writeConfig({
+        agents: { defaults: { workspace: path.join(home, "ws") }, entries: { main: {} } },
+        gateway: { mode: "local" },
+      });
+      const check = vi
+        .spyOn(installation, "assertNpxSetupReady")
+        .mockRejectedValue(new Error("missing helper"));
+      vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
+        pid: process.pid,
+        ownerId: "setup-owner",
+        createdAt: new Date().toISOString(),
+        port: 18789,
+      });
+      const request = vi
+        .spyOn(await import("../gateway/call.js"), "callGateway")
+        .mockResolvedValue({ path: configPath });
+
+      await setupCommand(undefined, runtime);
+
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ method: "config.get", localPortOverride: 18789 }),
+      );
+      expect(check).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
   it.each([false, true])(
     "creates a missing link target only for the first agent (nested: %s)",
     async (nested) => {
