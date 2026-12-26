@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
-import { listTranscriptArchivesFromDatabase } from "../config/sessions/session-accessor.sqlite-archive-metadata.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
@@ -39,7 +38,6 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 import {
-  collectSessionKeyColumns,
   deleteRepairJournal,
   listSessionKeyColumns,
   readReservedIncognitoKeyRepairState,
@@ -54,6 +52,12 @@ export type ReservedIncognitoKeyRepairReport = {
   found: number;
   repaired: number;
 };
+
+const UNRENAMED_TABLES = new Set([
+  "session_canonical_validation_pending",
+  "session_goal_operations",
+  "session_transcript_archives",
+]);
 
 class ReservedIncognitoSessionKeyRepairError extends DoctorStateMigrationRefusalError {
   readonly code = "RESERVED_INCOGNITO_SESSION_KEYS";
@@ -241,7 +245,7 @@ function applyReservedIncognitoKeyRenameColumns(
     return;
   }
   const columns = [
-    ...listSessionKeyColumns(database.db),
+    ...listSessionKeyColumns(database.db).filter(({ table }) => !UNRENAMED_TABLES.has(table)),
     { table: "session_nodes", column: "spawned_by" },
     { table: "session_windows", column: "spawned_by" },
   ];
@@ -261,13 +265,7 @@ function applyReservedIncognitoKeyRenameColumns(
           ]),
         ),
     ).rows;
-    const movesArchives =
-      affected.some((row) => row.session_key === rename.from) &&
-      listTranscriptArchivesFromDatabase(database, undefined, [rename.to], []).length === 0;
     for (const column of columns) {
-      if (!movesArchives && column.table === "session_transcript_archives") {
-        continue;
-      }
       renameSessionKeyColumn(database.db, column, new Map([[rename.from, rename.to]]));
     }
     for (const sessionKey of new Set([rename.to, ...affected.map((row) => row.session_key)])) {
@@ -331,15 +329,6 @@ function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
   collectColumns(db.selectFrom("board_tabs").select("session_key"));
   collectColumns(db.selectFrom("board_widgets").select("session_key"));
   collectColumns(db.selectFrom("heartbeat_outcomes").select(["session_key", "run_session_key"]));
-  if ([...keys].some(isIncognitoSessionKey)) {
-    const storedKeys = new Set<string>();
-    collectSessionKeyColumns(database, storedKeys);
-    for (const key of storedKeys) {
-      if (!isIncognitoSessionKey(key)) {
-        keys.add(key);
-      }
-    }
-  }
   return keys;
 }
 

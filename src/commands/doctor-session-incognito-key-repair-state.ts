@@ -78,8 +78,9 @@ export function listSessionKeyColumns(database: EngineConnection): SessionKeyCol
   });
 }
 
-export function collectSessionKeyColumns(database: EngineConnection, keys: Set<string>): void {
+function collectSharedStateSessionKeys(database: EngineConnection): Set<string> {
   const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
+  const keys = new Set<string>();
   for (const { table, column, json } of listSessionKeyColumns(database)) {
     const columnId = schemaIdentifier(column);
     const rows = executeSqliteQuerySync(
@@ -87,7 +88,6 @@ export function collectSessionKeyColumns(database: EngineConnection, keys: Set<s
       db
         .selectFrom(sql`${schemaIdentifier(table)}`.as("session_key_table"))
         .select(columnId.as("value"))
-        .distinct()
         .where(columnId, "is not", null),
     ).rows as Array<{ value: unknown }>;
     for (const { value } of rows) {
@@ -100,11 +100,6 @@ export function collectSessionKeyColumns(database: EngineConnection, keys: Set<s
       }
     }
   }
-}
-
-function collectSharedStateSessionKeys(database: EngineConnection): Set<string> {
-  const keys = new Set<string>();
-  collectSessionKeyColumns(database, keys);
   for (const row of listTuiLastSessionStateRows(database)) {
     const sessionKey: unknown = JSON.parse(row.value_json);
     if (typeof sessionKey === "string") {
