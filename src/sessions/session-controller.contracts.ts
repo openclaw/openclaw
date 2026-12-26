@@ -105,6 +105,7 @@ type ReplyMessageInjectionOwner = {
     options?: ReplyBackendQueueMessageOptions;
     personalToolParticipant?: ReplyTurnParticipantInput;
     inboundAudio?: boolean;
+    fromChatWindow?: true;
     allowPendingUserInputAnswer?: false;
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
