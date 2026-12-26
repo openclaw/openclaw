@@ -249,6 +249,9 @@ export function usesProviderSetupWizard(choice: ProviderChannelLoginChoice): boo
   return Boolean(choice.appGuidedDiscovery || choice.appSetupWizardOnly);
 }
 
+export const PROVIDER_LOGIN_CONTROLS =
+  "Open Settings → Models and select Connect on the provider’s card in the catalog. On an existing provider row, select Add account.";
+
 export function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {
   if (usesProviderSetupWizard(choice)) {
     return `In the OpenClaw app, open Settings → Models → Find local models, then choose “${choice.label}”.`;
@@ -259,7 +262,7 @@ export function formatProviderLoginControlUiHandoff(choice: ProviderChannelLogin
       : choice.mode === "setup"
         ? "needs provider setup"
         : "needs provider sign-in";
-  return `${choice.label} ${reason}. In the OpenClaw app, open Settings → Models and select Connect on the provider’s card.`;
+  return `${choice.label} ${reason}. ${PROVIDER_LOGIN_CONTROLS}`;
 }
 
 function normalizeInput(value: string | undefined): string {

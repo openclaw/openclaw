@@ -37,6 +37,43 @@ function mockApprovedOperation(execute: typeof nativeExecuteOperation) {
 }
 
 describe("SystemAgentChatEngine operations", () => {
+  it.each(["yes", "no"])(
+    "requires confirmation for an exact operator reference (%s)",
+    async (answer) => {
+      useTempStateDir();
+      const runAgentTurn = vi.fn(async () => ({ text: "model must not run" }));
+      const engine = createEngine({ runAgentTurn });
+      const path = "models.providers.fireworks.apiKey";
+      const id = "providers/test/key";
+      const proposed = await engine.handle(`config set-ref ${path} exec ${id} provider fixture`);
+      expect(proposed.question?.question).toContain("exec SecretRef <redacted>");
+      expect(JSON.stringify(proposed)).not.toContain(id);
+      expect(engine.getPendingOperatorProposal()?.operation).toEqual({
+        kind: "config-set-ref",
+        path,
+        source: "exec",
+        provider: "fixture",
+        id,
+      });
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+
+      const result = await engine.handle(answer);
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(JSON.stringify([result, engine.historySince(0)])).not.toContain(id);
+      if (answer === "yes") {
+        expect(operationMocks.runConfigSet).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            path,
+            cliOptions: { refSource: "exec", refProvider: "fixture", refId: id },
+          }),
+        );
+      } else {
+        expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("retains a host-seeded proposal through a conversational follow-up", async () => {
     const engine = createEngine({
       runAgentTurn: async () => ({ text: "This changes the Gateway port." }),

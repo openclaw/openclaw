@@ -157,6 +157,19 @@ describe("runSystemAgent", () => {
     );
   });
 
+  it("keeps an exact operator reference private and pending without --yes", async () => {
+    const id = "providers/test/key";
+    await runMessage(
+      `config set-ref models.providers.fireworks.apiKey exec ${id} provider fixture`,
+    );
+    expect(plannerMock).not.toHaveBeenCalled();
+    const output = lines.join("\n");
+    expect(output).toContain("exec SecretRef <redacted>");
+    expect(output).toContain("Say yes to apply");
+    expect(output).not.toContain(id);
+    expect((await configFixture.read()).hash).toBe(configFixture.snapshot.hash);
+  });
+
   it.each([
     ["exec", "providers/test/key", false],
     ["file", "/synthetic/mounted/key", true],

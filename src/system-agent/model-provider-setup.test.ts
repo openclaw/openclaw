@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it } from "vitest";
+import { resolveDefaultTokenProfileId } from "../agents/auth-profiles/identity.js";
 import {
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
@@ -21,6 +22,7 @@ import {
 import type { PluginManifestProviderAuthChoice } from "../plugins/manifest-types.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { applyAuthProfileConfig } from "../plugins/provider-auth-helpers.js";
 import {
   formatProviderLoginControlUiHandoff,
   resolveProviderChannelLoginChoice,
@@ -86,6 +88,7 @@ it("routes installed providers before the CLI has an active metadata snapshot", 
     for (const provider of ["xai", "openrouter"]) {
       const message = formatModelProviderSetup(provider);
       expect(message).toContain("OAuth");
+      expect(message).toContain("The next steps apply only to");
       expect(message).toContain(`paste-api-key --provider ${provider} --agent AGENT_ID`);
       expect(message).toContain(`models.providers.${provider}.apiKey`);
     }
@@ -155,6 +158,25 @@ it("keeps a token connection on its setup-token method", async () => {
     expect(token).toContain("Find local models");
     expect(token).not.toMatch(/paste-api-key|SecretRef|API key|Claude CLI/u);
     expect(formatModelProviderSetup("anthropic")).toBe(token);
+  });
+});
+
+it("offers the saved manual token method without a provider auth setting", async () => {
+  await using cache = createPluginCache();
+  withPluginCache(cache, () => {
+    const config = applyAuthProfileConfig(
+      {},
+      {
+        profileId: resolveDefaultTokenProfileId("anthropic"),
+        provider: "anthropic",
+        mode: "token",
+      },
+    );
+    setRuntimeConfigSnapshot(config, config);
+    const message = formatModelProviderSetup("anthropic");
+    expect(message).toContain("Anthropic setup-token");
+    expect(message).toContain("Find local models");
+    expect(message).not.toMatch(/paste-api-key|SecretRef|API key|Claude CLI|anthropic:manual/u);
   });
 });
 
@@ -416,6 +438,8 @@ it("recognizes installed model providers and preserves channels with the same na
 it("resolves an installed provider alias to its canonical key path and protected input", () => {
   const message = guidance("fireworks", {}, "Fireworks AI");
   expect(message).toContain("fireworks API key");
+  expect(message).toContain("select Connect on the provider’s card in the catalog");
+  expect(message).toContain("Add account");
   expect(message).toContain("models.providers.fireworks.apiKey");
   expect(message).toContain(
     "openclaw models auth paste-api-key --provider fireworks --agent AGENT_ID",
@@ -659,7 +683,12 @@ it.each([
   });
   expect(message).toContain("for all agents");
   expect(message).toContain("Settings → Models");
-  expect(message).not.toMatch(/paste-api-key|SecretRef|SAVED_KEY|synthetic-shared-key/u);
+  expect(message).toContain("Replace");
+  expect(message).toContain("Set API key → Choose account");
+  expect(message).toContain("Add account");
+  expect(message).not.toMatch(
+    /select Connect|paste-api-key|SecretRef|SAVED_KEY|synthetic-shared-key/u,
+  );
   expect(guidance("fireworks", { models: { providers } })).toContain(
     "paste-api-key --provider fireworks ",
   );

@@ -3,6 +3,7 @@ import {
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 import { listAgentIds } from "../agents/agent-roster.js";
+import { resolveDefaultTokenProfileId } from "../agents/auth-profiles/identity.js";
 import { resolveProviderConfigSecretInput } from "../agents/model-auth-provider-config.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { isBuiltInModelProviderOverlayId } from "../config/model-provider-overlay-ids.js";
@@ -17,6 +18,7 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import {
   formatProviderLoginControlUiHandoff,
   isInstallableProviderLoginChoice,
+  PROVIDER_LOGIN_CONTROLS,
   type ProviderChannelLoginChoice,
   resolveProviderChannelLoginChoice,
   usesProviderSetupWizard,
@@ -24,7 +26,8 @@ import {
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { formatHumanList } from "../shared/human-list.js";
 
-const CONNECT = "Open Settings → Models and select Connect on the provider’s card.";
+const REPLACE_KEY =
+  "In Settings → Models, expand the provider. For one saved key, choose Replace. For multiple keys, use Set API key → Choose account. Check who shares the key before saving. Rotate external keys at their source.";
 
 function setupAlias(
   id: string,
@@ -97,7 +100,7 @@ function signInSteps(choices: ProviderChannelLoginChoice[]): string {
     steps.push(`Open Settings → Models → Find local models and choose ${labels(wizard)}.`);
   }
   if (connect.length) {
-    steps.push(CONNECT);
+    steps.push(PROVIDER_LOGIN_CONTROLS);
     steps.push(`Choose ${labels(connect)}.`);
   }
   return steps.join(" ");
@@ -177,14 +180,26 @@ function providerSteps(input: string): string {
       return "This connection uses another sign-in method. Check the provider’s sign-in options in Settings → Models.";
     }
     if (stored && config && listAgentIds(config).length > 1 && hasKeyBinding(config, stored)) {
-      return `This provider already has a key in Gateway config for all agents. Review it in Settings → Models before changing it. The CLI cannot replace it for just one agent. ${signInSteps(choices)}`;
+      return `Gateway config already sets a key for all agents. The CLI cannot replace it for just one agent. ${REPLACE_KEY} Select Add account on the provider row to see sign-in options.`;
+    }
+    const manual = config?.auth?.profiles?.[resolveDefaultTokenProfileId(providerId)];
+    const sameProvider = manual && normalizeProviderId(manual.provider) === providerId;
+    if (manual && (!sameProvider || manual.mode !== "api_key")) {
+      const token =
+        manual.mode === "token" &&
+        sameProvider &&
+        choices.find((choice) => choice.methodId === "setup-token");
+      return token
+        ? `If this agent uses the saved token, renew it here. ${signInSteps([token])}`
+        : "The default manual profile belongs to another sign-in. Check this agent’s accounts in Settings → Models before adding a key.";
     }
     const path = formatConcreteConfigPath(["models", "providers", stored ?? providerId, "apiKey"]);
     const reference =
       stored || isBuiltInModelProviderOverlayId(providerId)
         ? ` A saved profile or environment key can take precedence over a new SecretRef. To rotate a key, update the credential in use. For a shared Gateway key, set \`${path}\` to its SecretRef.`
         : "";
-    return `${signInSteps(choices)}${reference} For masked input on the Gateway host, run \`openclaw models auth paste-api-key --provider ${providerId} --agent AGENT_ID\`. Replace AGENT_ID with the intended agent’s id. Other agents can inherit credentials saved for \`main\`.`;
+    const keyOnly = choices.length > 1 ? ` The next steps apply only to “${key.label}”.` : "";
+    return `${signInSteps(choices)}${keyOnly} ${REPLACE_KEY}${reference} For masked input on the Gateway host, run \`openclaw models auth paste-api-key --provider ${providerId} --agent AGENT_ID\`. Replace AGENT_ID with the intended agent’s id. Other agents can inherit credentials saved for \`main\`.`;
   }
   if (alias === "endpoint" && official?.id !== id) {
     return "This connection needs its own endpoint. Check the provider’s endpoint and credential source in Settings → Models before changing its key.";
@@ -213,7 +228,7 @@ function providerSteps(input: string): string {
 
 export function formatModelProviderSetup(provider?: string): string {
   return [
-    provider ? providerSteps(provider) : CONNECT,
+    provider ? providerSteps(provider) : PROVIDER_LOGIN_CONTROLS,
     "Check the connected Gateway and selected System or agent scope first. Keep keys out of chat. To keep your current model, use sign-in only. Completing a setup wizard can change the selected model. Replacing credentials for a provider already in use can affect current work. Nothing has changed.",
   ].join(" ");
 }

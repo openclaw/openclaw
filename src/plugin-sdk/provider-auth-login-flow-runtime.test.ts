@@ -176,6 +176,9 @@ describe("provider channel login runtime", () => {
       });
       const text = (prepared?.status === "reply" ? prepared.reply : expect.unreachable()).text;
       expect(text).toContain(target);
+      if (target !== "Find local models") {
+        expect(text).toContain("Add account");
+      }
       expect(text).not.toContain(
         target === "Find local models" ? "select Connect" : "Find local models",
       );

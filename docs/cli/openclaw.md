@@ -103,7 +103,7 @@ conversation and approves nothing.
 | `config set`, `config unset`    | Validated before saving. `unset` restores the default; setting `null` does not. A saved key or model route is not tested.                                               |
 | `set default model <ref>`       | Tests the model before it saves. Add `for agent <id>` to change one agent only.                                                                                         |
 | `configure gateway`             | Sets port, bind address, auth, and Tailscale for a local Gateway. Run `restart gateway` to apply it.                                                                    |
-| `configure model provider [id]` | Shows how to connect the provider. Check the Gateway and scope in **Settings → Models**, then select **Connect** on the provider card.                                  |
+| `configure model provider [id]` | Shows how to sign in. In **Settings → Models**, check the Gateway and scope. Use **Connect** in the catalog or **Add account** on a provider row.                       |
 | `import memory`                 | Copies memory files into the default agent's workspace. For another agent, use the Control UI's [Import Memory page](/web/control-ui/settings#import-assistant-memory). |
 | `plugin install`                | Accepts ClawHub, npm, bundled, official, and remote `git:` sources. Sources other than ClawHub need an extra confirmation.                                              |
 | `create agent`                  | Uses your current default model. The IDs `openclaw` and `crestodian` are reserved.                                                                                      |
@@ -127,6 +127,9 @@ intended agent's ID. Other agents can inherit credentials saved for `main`. Savi
 keeps your model selection. Completing a setup wizard can change it.
 
 To [rotate a key](/cli/models#replace-an-api-key), update the credential the agent uses.
+In **Settings → Models**, expand the provider and choose **Replace** beside the saved key.
+For multiple keys, use **Set API key → Choose account**. If another service manages the key,
+rotate it there.
 A saved profile or environment key can [take precedence](/auth-credential-semantics#which-credential-a-request-uses)
 over a new [SecretRef](/gateway/secrets/secretref-contract). This example points Fireworks at a key in
 the Gateway’s shared secret store. Check the active account after approval.
@@ -136,9 +139,14 @@ config set-ref models.providers.fireworks.apiKey store FIREWORKS_API_KEY provide
 ```
 
 Use the provider alias and entry name returned by the [secrets tool](/tools/secrets). For a Gateway
-environment variable, use `config set-ref <path> env <ENV_VAR>`. If a private file or exec reference
-cannot be shown safely for approval, an administrator must configure it on the Gateway host.
-An exact `config set` on a sensitive path also never reaches the model.
+environment variable, use `config set-ref <path> env <ENV_VAR>`. If the assistant proposes a file or
+exec reference that approval can't safely show, OpenClaw asks an administrator to configure it
+on the Gateway host. Keep private reference IDs out of ordinary chat.
+
+For local recovery, an operator can type the exact `config set-ref` command in terminal setup
+chat. OpenClaw keeps the command out of model requests, hides the private ID and waits for
+confirmation. In one-shot setup, omit `--yes` to preview the change. An exact `config set`
+on a sensitive path also stays out of the model request.
 
 <Warning>
 If you paste a key into the chat as ordinary text, it reaches the model provider and the transcript.
