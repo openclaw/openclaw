@@ -213,7 +213,7 @@ openclaw models fallbacks remove <model-or-alias>
 openclaw models fallbacks clear
 ```
 
-These commands manage `agents.defaults.model.fallbacks`. `openclaw models image-fallbacks` has the same subcommands for `agents.defaults.imageModel.fallbacks`.
+Manage `agents.defaults.model.fallbacks`; `models image-fallbacks` manages `agents.defaults.imageModel.fallbacks`. Both accept `--json` for add/remove/clear.
 
 ## Personal model accounts
 
