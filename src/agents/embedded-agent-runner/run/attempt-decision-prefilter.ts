@@ -262,13 +262,18 @@ export async function evaluateAttemptDecisionToolPrefilter(
       break;
     }
   }
-  if (pending.length || (lower > 0 && recentConversation.length === 0)) {
-    if (recentConversation.length === 0) {
-      return skip();
-    }
-    facts.olderContextOmitted = true;
+  const incompleteHistory = pending.length > 0 || lower > 0;
+  if (
+    (recentConversation.length === 0 && incompleteHistory) ||
+    pending.some(
+      (reply) =>
+        reply.role === "toolResult" ||
+        (reply.role === "assistant" && reply.stopReason === "toolUse"),
+    )
+  ) {
+    return skip();
   }
-  facts.olderContextOmitted ||= lower > 0;
+  facts.olderContextOmitted ||= incompleteHistory;
   // A genuinely fresh session needs no historical referent. Existing incomplete
   // exchanges have already abstained above; do not disable first-turn filtering.
   const promptBuildFields = params.promptBuildFields;
