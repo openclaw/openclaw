@@ -353,7 +353,7 @@ it("keeps append receipts independent of retained transcript length", async () =
   expect(Math.max(...receiptBytes) - Math.min(...receiptBytes)).toBeLessThan(128);
 });
 
-it.each([16, 512])("encodes a required full reload once with %s resident events", async (count) => {
+it.each([16, 512])("commits a stale view compactly with %s stored events", async (count) => {
   await withActor(async (f) => {
     const history = Array.from({ length: count }, (_, index) => ({
       type: "custom",
@@ -368,7 +368,6 @@ it.each([16, 512])("encodes a required full reload once with %s resident events"
     );
     const before = f.read();
     const event = { ...history[0]!, id: "appended", parentId: `history-${count - 1}` };
-    vi.mocked(serialize).mockClear();
     const outcome = f.mutate({
       type: "session.actor.appendTranscriptEvent",
       input: {
@@ -390,22 +389,8 @@ it.each([16, 512])("encodes a required full reload once with %s resident events"
     assert(outcome.kind === "committed");
     const appended = outcome.receipt.transcript.append;
     assert(appended?.kind === "metadata");
-    expect(appended.value.reload).toMatchObject({
-      ok: true,
-      value: {
-        kind: "full",
-        snapshot: { events: [...history, event] },
-      },
-    });
-    const reloadEncodings = vi
-      .mocked(serialize)
-      .mock.calls.filter(
-        ([value]) =>
-          value === appended.value ||
-          value?.reload?.ok ||
-          value?.receipt?.transcript?.append?.value?.reload?.ok,
-      );
-    expect(reloadEncodings).toHaveLength(1);
+    expect(appended.value.reload).toBeUndefined();
+    expect(serialize(outcome).byteLength).toBeLessThan(16 * 1024);
     expect(
       readTranscriptEventRows(f.database, f.scope.sessionId).map((row) => row.eventJson),
     ).toEqual([...history, event].map((row) => JSON.stringify(row)));
@@ -460,12 +445,7 @@ it("commits an append when deep historical JSON cannot cross the reload transpor
     assert(outcome.kind === "committed");
     const appended = outcome.receipt.transcript.append;
     assert(appended?.kind === "metadata");
-    expect(appended.value.reload).toMatchObject({
-      ok: false,
-      error: {
-        nodes: [expect.objectContaining({ name: "RangeError" })],
-      },
-    });
+    expect(appended.value.reload).toBeUndefined();
     const stored = readTranscriptEventRows(f.database, f.scope.sessionId);
     expect(stored).toHaveLength(515);
     expect(stored[0]?.eventJson).toBe(deepJson);
