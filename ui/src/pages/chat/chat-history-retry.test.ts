@@ -1112,7 +1112,7 @@ describe("shared chat history transient recovery", () => {
         finish();
         expect(state.chatMessages.at(-1)).toMatchObject({ content: "Saved reply" });
       }
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(client.connected).toBe(true);
       await loading;
       expect(getChatHistoryLoadState(state).phase).toBe("failed");
@@ -2269,7 +2269,7 @@ describe("shared chat history transient recovery", () => {
         await vi.advanceTimersByTimeAsync(afterRetry);
         reply(history()[window || discovers ? 0 : 1].id, []);
         if (discovers) {
-          await vi.advanceTimersByTimeAsync(untilDeadline);
+          await vi.advanceTimersByTimeAsync(29_000);
           await attempt;
           expect(getChatHistoryLoadState(state)).toMatchObject({
             phase: "failed",
@@ -2287,7 +2287,7 @@ describe("shared chat history transient recovery", () => {
             ? { role: "assistant", content: "7:30", stopReason: "stop" }
             : live,
       });
-      await vi.advanceTimersByTimeAsync(first || discovers ? 15_000 : untilDeadline);
+      await vi.advanceTimersByTimeAsync(first || discovers ? 15_000 : 29_000);
       if (first) {
         expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
         expect(history()).toHaveLength(initialCursorReset ? 2 : 1);
@@ -2748,7 +2748,7 @@ describe("shared chat history transient recovery", () => {
         finish();
       }
       if (!immediate) {
-        await vi.advanceTimersByTimeAsync(untilDeadline + 125);
+        await vi.advanceTimersByTimeAsync(29_125);
         await loading;
         expect(getChatHistoryLoadState(state).phase).toBe(
           cursor || local || scenario === "after deadline" ? "failed" : "idle",
@@ -2881,7 +2881,7 @@ describe("shared chat history transient recovery", () => {
     if (final === "before") {
       finish();
     }
-    await vi.advanceTimersByTimeAsync(untilDeadline + 125);
+    await vi.advanceTimersByTimeAsync(29_125);
     await loading;
     expect(getChatHistoryLoadState(state).phase).toBe(final === "before" ? "idle" : "failed");
     if (final === "after") {

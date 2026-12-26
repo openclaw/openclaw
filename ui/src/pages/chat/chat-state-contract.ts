@@ -87,6 +87,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatError?: string | null;
   chatRunError?: ChatRunError | null;
   lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
+  activeRunHistory?: { sessionInfo?: GatewaySessionRow };
   chatReplyTarget?: ChatReplyTarget | null;
   agentsError?: string | null;
   resetChatInputHistoryNavigation?: () => void;

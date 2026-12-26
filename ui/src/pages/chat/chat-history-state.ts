@@ -281,6 +281,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
     requests.acceptedHistory = load;
+    state.activeRunHistory = load.sessionInfo?.hasActiveRun ? load : undefined;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
       requests.sendTarget = load;
@@ -415,7 +416,7 @@ export function getChatRefreshSendTarget(state: ChatState): ChatRefreshSendTarge
   if (!accepted?.sessionId || accepted.sessionId !== state.currentSessionId) {
     return undefined;
   }
-  const pending = getChatPendingInputs(state);
+  const pending = state.chatRunId ? undefined : getChatPendingInputs(state);
   const leaf = displayedSendLeaf(state);
   if (
     !history ||
@@ -580,6 +581,7 @@ export function resetChatHistoryProjection(
   delete requests.sendTarget;
   delete requests.historyBackoff;
   requests.acceptedHistory = undefined;
+  delete state.activeRunHistory;
   requests.retireOlderPages?.();
   state.chatHistoryPagination = { hasMore: false };
   setChatHistoryLoad(state, { phase: "idle" });

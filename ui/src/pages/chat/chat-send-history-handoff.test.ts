@@ -18,7 +18,7 @@ import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.tes
 import { resumeStoredChatOutboxes as drain } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { queued } from "./chat-thread-fixtures.test-support.ts";
+import { pendingText, queued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useChatSendBrowserFixture();
 function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHost>[0] = {}) {
@@ -50,24 +50,29 @@ function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHo
   return { history, result, host, loading: loadChatHistory(host, { deferBranches: true }) };
 }
 
-it.each(["in progress", "superseding", "starting at admission", "finished"] as const)(
+it.each(["in progress", "superseding", "starting at admission", "finished", "steer"] as const)(
   "sends once on the displayed branch before an established chat finishes refreshing (%s)",
   async (timing) => {
     const initial = idleChatHistory();
     initial.sessionInfo.sessionId = "conversation";
     initial.sessionInfo.activeLeafEntryId = "displayed";
-    const active = timing === "finished" ? activeHistory("run") : undefined;
+    const steer = timing === "steer";
+    const active = timing === "finished" || steer ? activeHistory("run") : undefined;
     const sessionInfo = { ...initial.sessionInfo, ...active?.sessionInfo };
     const refresh = createDeferred<ChatHistoryResult>();
     const history = vi.fn().mockReturnValue(refresh.promise);
-    history.mockResolvedValueOnce({ ...initial, ...active, sessionInfo });
+    const items = [{ ...pendingText("Waiting", 1), queued: true }];
+    const pendingInputs = steer ? { items, total: 1, queuedCount: 1 } : undefined;
+    history.mockResolvedValueOnce({ ...initial, ...active, sessionInfo, pendingInputs });
     const host = makeChatHost({
       sessionKey: sessionInfo.key,
       requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
     });
     await loadChatHistory(host, { deferBranches: true });
-    if (active) {
-      expect(host.chatRunId).toBe("run");
+    expect(host.chatRunId).toBe(active ? "run" : null);
+    if (steer) {
+      expect(host.chatPendingInputs?.queuedInputs).toHaveLength(1);
+    } else if (active) {
       emit(host, "run", { state: "final", message: message("assistant", "Done") });
       expect(host.chatRunId).toBeNull();
     }
@@ -76,6 +81,7 @@ it.each(["in progress", "superseding", "starting at admission", "finished"] as c
     const trailing = timing === "superseding" ? reload() : undefined;
     host.chatMessage = "Continue here";
     const sending = handleSendChat(host, undefined, {
+      followUpMode: steer ? "steer" : undefined,
       onOutboxAdmitted: () => {
         loading ??= reload();
       },
@@ -86,7 +92,7 @@ it.each(["in progress", "superseding", "starting at admission", "finished"] as c
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(findChatSendPayload(host)).toMatchObject({
         sessionId: "conversation",
-        expectedLeafEntryId: "displayed",
+        ...(steer ? { queueMode: "steer" } : { expectedLeafEntryId: "displayed" }),
         message: "Continue here",
       });
     } finally {

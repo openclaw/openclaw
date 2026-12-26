@@ -247,13 +247,11 @@ function handleSessionMessageEvent(
   );
   const sameConversationAppend =
     idleAppend ||
-    Boolean(
-      message?.id &&
+    (message?.id &&
       !message.isImported &&
       event.sessionId &&
       event.sessionId === state.currentSessionId &&
-      (event.clientRunId || event.runId),
-    );
+      (event.clientRunId || event.runId));
   if (matchesChat) {
     invalidateChatBranches(state);
     if (load?.phase === "in-flight") {

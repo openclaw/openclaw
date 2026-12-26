@@ -45,7 +45,6 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -122,6 +121,7 @@ type RunLifecycleHost = ToolStreamState &
     chatRunStatusClearTimer?: TimerHandle | number | null;
     sessionsResult?: SessionsListResult | null;
     sessions?: Partial<Pick<SessionCapability, "reconcileRunTerminal">>;
+    activeRunHistory?: { sessionInfo?: GatewaySessionRow };
     lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
   };
 
@@ -543,7 +543,7 @@ function reconcileSessionRows(
       : {}),
     endedAt: occurredAt,
   };
-  const history = chatHistoryRequests(host).acceptedHistory;
+  const history = host.activeRunHistory;
   if (options.outcome && history?.sessionInfo?.hasActiveRun) {
     history.sessionInfo = createSessionRunTerminalReconciler(terminal)(history.sessionInfo);
   }
