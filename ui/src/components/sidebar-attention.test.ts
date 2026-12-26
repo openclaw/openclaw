@@ -13,6 +13,7 @@ import {
   type SidebarAttentionStore,
 } from "../app/sidebar-attention-store.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
+import { loadModelAuthStatus } from "../lib/model-auth.ts";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createStorageMock as createTestStorageMock } from "../test-helpers/storage.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
@@ -24,7 +25,6 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import { cronPage } from "./sidebar-attention-store.test-support.ts";
-import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { resolveSidebarUpdateAttention } from "./sidebar-attention-update.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import "./sidebar-attention.tsx";
@@ -319,6 +319,7 @@ describe("sidebar attention refresh ownership", () => {
     overrides: Partial<
       Pick<ApplicationContext, "agentSelection" | "settingsAgentSelection" | "gateway" | "overlays">
     > = {},
+    activeRouteId?: string,
   ) {
     const sources = {
       config: { current: { openclawIdEnabled: false }, subscribe: () => () => undefined },
@@ -337,13 +338,13 @@ describe("sidebar attention refresh ownership", () => {
       agents: { state: { agentsList: null }, subscribe: () => () => undefined },
     } as unknown as Parameters<typeof createSidebarAttentionStore>[0];
     const store = createSidebarAttentionStore(sources);
-    store.activate(SidebarAttentionStoreOwner);
     stores.add(store);
     const provider = createApplicationContextProvider({
       ...sources,
       sidebarAttention: store,
     } as unknown as ApplicationContext);
     const element = document.createElement("openclaw-sidebar-attention");
+    Reflect.set(element, "activeRouteId", activeRouteId);
     provider.append(element);
     document.body.append(provider);
 
@@ -351,6 +352,26 @@ describe("sidebar attention refresh ownership", () => {
     const trigger = element.querySelector<HTMLButtonElement>(".sidebar-issues-button")!;
     return { element, provider, store, trigger };
   }
+
+  it.each(["chat", "dashboard"])("only shows cached auth in %s", async (route) => {
+    const auth = vi.fn(() => authStatus(1));
+    const request = respond({ "cron.list": cronResponse(), "models.authStatus": auth });
+    const client = mockClient(request);
+    const { gateway, emitEvent } = createGatewayHarness(client);
+    const sources = { gateway, agentSelection: selection("main") };
+    const { element, trigger } = await mountAttention(sources, route);
+    await openPanel(element, trigger);
+    expect(auth).not.toHaveBeenCalled();
+    await loadModelAuthStatus(client, { agentId: "main" });
+    await waitForFast(() => expect(authText(element)).toContain("OpenAI"));
+    Reflect.set(element, "activeRouteId", "usage");
+    Reflect.set(element, "activeRouteId", route);
+    invalidateModelAuthStatusRequests(client);
+    emitEvent("chat.metadata.changed", { authChanged: true });
+    await openPanel(element, trigger);
+    expect(authText(element)).toBeUndefined();
+    expect(auth).toHaveBeenCalledOnce();
+  });
 
   it("prewarms without opening and keeps the attention panel inside its top-layer menu surface", async () => {
     const { element, trigger } = await mountAttention();

@@ -65,7 +65,7 @@ import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
-import { readChatModelCatalogState } from "./chat-state-refresh.ts";
+import { readChatModelCatalogState, readChatUsage } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
@@ -623,7 +623,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined,
       providerUsage: {
         basePath: state.basePath,
-        modelAuthStatusResult: state.modelAuthStatusResult,
+        readStatus: () => readChatUsage(state),
       },
       composerControls: composerControls?.composerControls,
       permissionPicker: composerControls?.permissionPicker,

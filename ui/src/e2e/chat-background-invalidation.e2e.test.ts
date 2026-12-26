@@ -111,6 +111,8 @@ suite.define(() => {
       expect(await mountedPane.evaluate((pane) => pane?.state.chatAvatarStatus)).toBeNull();
       await gateway.resolveDeferred("agent.identity.get");
       await page.waitForFunction((pane) => pane?.state.chatAvatarStatus === "none", mountedPane);
+      expect(await gateway.getRequests("models.authStatus")).toHaveLength(0);
+      await page.locator("[data-chat-model-select]:visible").click();
       await gateway.waitForRequest("models.authStatus", { match: { agentId: "main" } });
       expect(await mountedPane.evaluate((pane) => pane?.state.modelAuthStatusResult)).toBeNull();
       await gateway.resolveDeferred("models.authStatus");
@@ -118,6 +120,7 @@ suite.define(() => {
         (pane) => pane?.state.modelAuthStatusResult?.providers.length === 0,
         mountedPane,
       );
+      await page.keyboard.press("Escape");
       await waitForChatMenuWarmup(page);
       await pauseVirtualClock(page);
       await page.clock.runFor(1_000);

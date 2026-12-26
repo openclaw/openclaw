@@ -90,6 +90,7 @@ it.each([
       },
     );
     try {
+      state.chatModelPickerOpenSessionKey = state.sessionKey;
       const pending = refreshPageChat(state, {
         startup: true,
         awaitHistory: true,

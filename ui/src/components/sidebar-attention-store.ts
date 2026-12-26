@@ -26,9 +26,10 @@ import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
-import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
+import { modelAuthChanges, modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import {
   loadModelAuthStatus,
+  peekModelAuthStatus,
   needsAccountReconnect,
   nextModelAuthStatusRefreshAt,
 } from "../lib/model-auth.ts";
@@ -151,6 +152,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
     private readonly onChange: () => void,
+    private modelAuthActive: boolean,
   ) {
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
@@ -158,6 +160,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
+      modelAuthChanges.subscribe(() => {
+        if (!this.modelAuthActive) {
+          this.#load(true, false);
+        }
+      }),
       sources.config.subscribe(() => {
         this.refreshOpenClawId();
         this.#requestAutomationRecovery();
@@ -550,6 +557,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.onChange();
   }
 
+  setModelAuthActive(active: boolean): void {
+    if (this.modelAuthActive === active) {
+      return;
+    }
+    this.modelAuthActive = active;
+    this.#modelAuthRefresh = null;
+    this.#load(true, false);
+  }
+
   #load(refreshModelAuth = true, refreshCron = true): void {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
@@ -634,7 +650,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       };
       void (this.sources.connectionBootstrap?.run(refresh, run, { background: true }) ?? run());
     }
+    const cached = agentScope.selectedId && peekModelAuthStatus(client, agentScope.selectedId);
+    if (!this.modelAuthActive && cached !== this.#modelAuthStatus) {
+      this.#modelAuthRefresh = null;
+      this.#modelAuthRefreshAt = undefined;
+      this.#modelAuthStatus = null;
+      this.onChange();
+    }
     if (
+      (this.modelAuthActive || cached) &&
       (refreshModelAuth || agentScope.selectedId !== this.#modelAuthAgentId) &&
       agentScope.selectedId
     ) {
@@ -660,7 +684,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             }
             while (refresh.requested && currentAuth()) {
               refresh.requested = false;
-              const status = await loadModelAuthStatus(client, { agentId }).catch(() => null);
+              const status = this.modelAuthActive
+                ? await loadModelAuthStatus(client, { agentId }).catch(() => null)
+                : cached;
               if (currentAuth() && status && !status.unavailable) {
                 if (
                   !this.#buildAccountEntries &&

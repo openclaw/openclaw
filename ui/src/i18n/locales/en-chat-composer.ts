@@ -106,6 +106,7 @@ const catalog = {
         sessionTotal: "Session total",
         unpriced: "Unpriced",
         quotaAccountUnknown: "Quota account unknown",
+        checkQuota: "Open the model picker to check plan quota.",
         openUsage: "Open usage dashboard",
         resets: "Resets {time}",
         usageCredits: "Usage credits",

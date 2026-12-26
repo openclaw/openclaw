@@ -52,7 +52,8 @@ export function readChatFailurePresentation(
   return {
     ...rendered,
     description:
-      cause.failoverReason === "rate_limit" && cause.rateLimitResetAt === undefined && !modelName
+      (!provider && cause.failoverReason === "auth") ||
+      (cause.failoverReason === "rate_limit" && cause.rateLimitResetAt === undefined && !modelName)
         ? (presentation?.description ?? rendered.description)
         : rendered.description,
     details: presentation?.details,

@@ -161,6 +161,13 @@ suite.define(() => {
         await gateway.closeLatest();
         await gateway.waitForRequest("connect", { after: connections.length });
         await page.locator(".sidebar-issues-button").waitFor();
+        await expectInboxOnNextFrame(page, false);
+        await page.locator("[data-chat-model-select]:visible").click();
+        await gateway.waitForRequest("models.authStatus", { after: 1 });
+        await page.keyboard.press("Escape");
+        if (populated) {
+          await page.locator(".sidebar-issues-button__count").waitFor();
+        }
         await expectInboxOnNextFrame(page, populated);
 
         const reads = await gateway.getRequests("cron.list");

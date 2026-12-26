@@ -242,18 +242,18 @@ suite.define(() => {
           const action = row.getByRole("button", { name: "Open Models", exact: true });
           const writer = { agentId: "writer" };
           if (holdAuthRefresh) {
-            await gateway.waitForRequest("models.authStatus", { match: writer });
-            const after = (await gateway.getRequests("models.authStatus", writer)).length;
+            expect(await gateway.getRequests("models.authStatus", writer)).toHaveLength(0);
             await gateway.deferNext("models.authStatus", writer);
             await gateway.emitGatewayEvent("chat.metadata.changed", {
               ...writer,
               authChanged: true,
             });
-            await gateway.waitForRequest("models.authStatus", { match: writer, after });
+            expect(await gateway.getRequests("models.authStatus", writer)).toHaveLength(0);
           }
           await action.focus();
           await action.press(width === 1280 ? "Enter" : "Space");
           if (holdAuthRefresh) {
+            await gateway.waitForRequest("models.authStatus", { match: writer });
             await gateway.resolveDeferred("models.authStatus", undefined, { match: writer });
           }
           await page.getByText("Accounts for Writer", { exact: false }).first().waitFor();

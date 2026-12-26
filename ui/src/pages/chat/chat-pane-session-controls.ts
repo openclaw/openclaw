@@ -36,6 +36,7 @@ import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   readChatModelCatalogState,
+  refreshChatModelAuthStatus,
   refreshChatModelCatalogOnDemand,
 } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -305,9 +306,13 @@ export function renderChatPaneComposerControls(params: {
     sessionKey,
   })?.composer;
   const snapshot =
-    !cachedSessionStatePending && state.chatModelCatalogInitialized
+    !cachedSessionStatePending && (state.connected || state.chatModelCatalogInitialized)
       ? undefined
       : (savedComposer ?? undefined);
+  const fallback =
+    selectedSession?.model || Object.hasOwn(state.sessions.state.modelOverrides, sessionKey)
+      ? undefined
+      : savedComposer;
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
   const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
   const canOpenFailureModelPicker = () =>
@@ -333,6 +338,8 @@ export function renderChatPaneComposerControls(params: {
       component: ChatPaneModelControl,
       model: {
         snapshot,
+        fallbackModelLabel: fallback?.name || fallback?.id,
+        fastModeDisplay: state.chatModelCatalogInitialized ? undefined : fallback?.speed,
         modelAuthStatusResult: state.modelAuthStatusResult,
         accountSelection,
         renderAccountSection: (accountModel) =>
@@ -434,6 +441,10 @@ export function renderChatPaneComposerControls(params: {
             ? switchChatSetting(state, { kind: "contextWindow", value: next }, targetSessionKey)
             : Promise.resolve(false),
         onModelPickerOpen: () => {
+          if (!ownsRoute()) {
+            return Promise.resolve();
+          }
+          void refreshChatModelAuthStatus(state);
           if (
             canListAccounts &&
             modelAccess.allowed &&
@@ -444,7 +455,9 @@ export function renderChatPaneComposerControls(params: {
           return refreshChatModelCatalogOnDemand(state);
         },
         onModelPickerOpenChange: (open) => {
-          state.chatModelPickerOpenSessionKey = open ? state.sessionKey : null;
+          if (ownsRoute()) {
+            state.chatModelPickerOpenSessionKey = open ? state.sessionKey : null;
+          }
         },
         onModelSelect: (next, targetSessionKey, agentRuntime) =>
           modelAccess.allowed && canPatch({ model: next, agentRuntime }, targetSessionKey)

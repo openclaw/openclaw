@@ -1912,6 +1912,7 @@ describe("refreshChatMetadata", () => {
       client: { request },
       hello: { features: { methods: ["chat.metadata"] } },
       sessionKey: "agent:work:main",
+      chatModelPickerOpenSessionKey: "agent:work:main",
       ...overrides,
     }) as unknown as ChatPageHost;
   }
@@ -2407,6 +2408,7 @@ describe("refreshChatMetadata", () => {
 
     const workRefresh = refreshChatMetadata(state);
     state.sessionKey = "agent:other:main";
+    state.chatModelPickerOpenSessionKey = state.sessionKey;
     const otherRefresh = refreshChatMetadata(state);
     resolveWork({
       commands: [],
@@ -2512,6 +2514,7 @@ describe("refreshChatModelAuthStatus", () => {
       const staleMainStatus = { ts: 1, providers: [] };
       const workStatus = { ts: 2, providers: [] };
       const { request, state } = createAuthState("global", staleMainStatus);
+      state.chatModelPickerOpenSessionKey = state.sessionKey;
       state.assistantIdentityRequestVersion = 0;
       state.loadAssistantIdentity = async () => undefined;
       state.chatModelSwitchPromises = {};

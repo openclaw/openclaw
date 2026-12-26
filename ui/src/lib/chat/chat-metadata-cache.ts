@@ -71,7 +71,7 @@ export type ChatMetadataEntry = {
   refreshAfter?: number;
   catalogRevision: number;
   refresh?: ChatMetadataRefreshRecord;
-  listeners: Map<(update: ChatMetadataUpdate) => void, () => boolean>;
+  listeners: Map<(update: ChatMetadataUpdate) => void, () => boolean | "commands">;
   release: () => void;
 };
 

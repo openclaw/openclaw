@@ -662,14 +662,11 @@ describe("chat pane initialization", () => {
     const models: ModelCatalogEntry[] = [
       { id: "fixture-model", name: "Fixture model", provider: "test", available: true },
     ];
-    const authStatus = { ts: 1, providers: [] };
     const request = createGatewayRequestMock(async (method) => {
       switch (method) {
         case "models.list":
         case "chat.metadata":
           return { commands: [], models, swarmEnabled: false };
-        case "models.authStatus":
-          return authStatus;
         default:
           throw new Error(`Unexpected gateway request: ${method}`);
       }
@@ -710,12 +707,11 @@ describe("chat pane initialization", () => {
       }
     ).willUpdate(new Map([["sessionKey", "main"]]));
 
-    expect(state.chatModelsLoading).toBe(true);
-    await vi.waitFor(() => expect(state.chatModelsLoading).toBe(false));
+    expect(state.chatModelsLoading).toBe(false);
     expect(consoleError).not.toHaveBeenCalled();
-    expect(state.chatModelCatalog).toEqual(models);
+    expect(state.chatModelCatalog).toEqual([]);
     expect(state.chatModelCatalogError).toBeNull();
-    expect(state.modelAuthStatusResult).toEqual(authStatus);
+    expect(state.modelAuthStatusResult).toBeNull();
     expect(state.sessionKey).toBe(canonicalSessionKey);
     expect(state.chatRunId).toBe("run-reconnected");
     expect(state.chatStream).toBe("The response survived navigation.");

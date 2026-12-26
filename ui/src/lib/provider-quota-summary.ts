@@ -2,6 +2,7 @@ import type { ModelAuthStatusResult } from "../api/types.ts";
 
 export type ProviderUsageDisplayProps = {
   basePath?: string;
+  readStatus?: () => ModelAuthStatusResult | undefined;
   modelAuthStatusResult?: ModelAuthStatusResult | null;
 };
 

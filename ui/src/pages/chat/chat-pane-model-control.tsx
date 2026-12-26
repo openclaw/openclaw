@@ -20,7 +20,7 @@ export function ChatPaneModelControl(props: {
         modelCatalog={savedModel()?.catalog ?? props.model.modelCatalog}
         modelCatalogState={savedModel()?.catalogState ?? props.model.modelCatalogState}
         thinkingSession={savedModel()?.thinkingSession ?? props.model.thinkingSession}
-        fastModeDisplay={snapshot()?.speed}
+        fastModeDisplay={snapshot()?.speed ?? props.model.fastModeDisplay}
         selectedSession={savedModel()?.session ?? props.model.selectedSession}
       />
     </div>

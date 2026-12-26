@@ -7,7 +7,7 @@ import type {
   ModelAuthStatusResult,
 } from "../api/types.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
-import { authReads, type ModelAuthRequest } from "./model-auth-request-state.ts";
+import { authReads, modelAuthChanges, type ModelAuthRequest } from "./model-auth-request-state.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
 
 export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
@@ -106,6 +106,13 @@ export function nextModelAuthStatusRefreshAt(result: ModelAuthStatusResult): num
   return authRefreshDeadlines.get(result);
 }
 
+export function peekModelAuthStatus(client: GatewayBrowserClient, agentId: string) {
+  const entry = authReads.get(client)?.entries.get(JSON.stringify([agentId, false]));
+  return hasOperatorReadAccess(client.auth) && (entry?.refreshAt ?? Infinity) > Date.now()
+    ? entry?.result
+    : undefined;
+}
+
 export async function loadModelAuthStatus(
   client: GatewayBrowserClient,
   opts: { agentId: string; refresh?: boolean; refreshUsage?: boolean; signal?: AbortSignal },
@@ -157,6 +164,7 @@ export async function loadModelAuthStatus(
   }
   if (opts.refresh) {
     state.entries.clear();
+    modelAuthChanges.publish();
     state.refreshes += 1;
     try {
       return await request(opts.signal);
@@ -194,6 +202,8 @@ export async function loadModelAuthStatus(
             requestedAt + (result.usageRefreshAt - result.ts),
           );
         }
+        shared.result = result;
+        modelAuthChanges.publish();
       }
     }, finish);
     pending = shared;

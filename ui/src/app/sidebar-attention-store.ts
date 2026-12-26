@@ -29,6 +29,7 @@ export type SidebarAttentionStoreOwner = {
   isAutomationResultRead(jobId: string, atMs: number): boolean;
   markAutomationResultRead(jobId: string, atMs: number): void;
   syncDismissals(): void;
+  setModelAuthActive(active: boolean): void;
   refreshOpenClawId(): void;
   dispose(): void;
 };
@@ -36,6 +37,7 @@ export type SidebarAttentionStoreOwner = {
 type SidebarAttentionStoreOwnerConstructor = new (
   sources: SidebarAttentionStoreSources,
   onChange: () => void,
+  modelAuthActive: boolean,
 ) => SidebarAttentionStoreOwner;
 
 export type SidebarAttentionStore = ReturnType<typeof createSidebarAttentionStore>;
@@ -54,8 +56,11 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     get hasFailedAutomation() {
       return owner?.hasFailedAutomation ?? false;
     },
-    activate(Owner: SidebarAttentionStoreOwnerConstructor) {
-      owner ??= new Owner(sources, listeners.publish);
+    activate(Owner: SidebarAttentionStoreOwnerConstructor, modelAuthActive?: boolean) {
+      owner ??= new Owner(sources, listeners.publish, modelAuthActive ?? true);
+      if (modelAuthActive !== undefined) {
+        owner.setModelAuthActive(modelAuthActive);
+      }
       return owner.mentions;
     },
     refreshOpenClawId() {

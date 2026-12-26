@@ -29,6 +29,7 @@ import { installModelPickerLayout } from "../../test-helpers/model-picker-layout
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { startModelProvidersData } from "../model-providers/load.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderPaneModelControl } from "./chat-pane-model-control.test-support.ts";
@@ -44,6 +45,7 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(installModelPickerLayout);
 
@@ -100,6 +102,12 @@ describe("chat pane composer controls", () => {
   const cachedModel = { id: "cached-model", name: "Cached Model", provider: "openai" };
   const cachedModels = [cachedModel];
   const freshModel = { id: "fresh-model", name: "Fresh Model", provider: "openai" };
+  function saveSnapshot(state: ChatPageHost) {
+    const scope = { sessionKey: state.sessionKey };
+    const composer = cachedModel;
+    const content = { messages: [], pagination: { hasMore: false }, sessionId: "s", composer };
+    cacheChatSessionSnapshot(state.chatMessagesBySession, state, scope, content);
+  }
 
   it("uses the current row's name, not its choices, before a scoped catalog arrives", async () => {
     const htmlStyle = document.documentElement.style.cssText;
@@ -133,6 +141,12 @@ describe("chat pane composer controls", () => {
     await waitForSolid(() => expect(label()).toBe("Default model"));
     present(false);
     await waitForSolid(() => expect(label()).toBe("Orchard Chat"));
+    saveSnapshot(state);
+    present(false);
+    await waitForSolid(() => expect(label()).toBe("Orchard Chat"));
+    selectedSession.modelDisplayName = undefined;
+    present(false);
+    await waitForSolid(() => expect(label()).toContain("fixture/s-42"));
     state.chatModelCatalogRetired = true;
     present(false);
     await waitForSolid(() => expect(label()).toBe("Default model"));
@@ -141,6 +155,54 @@ describe("chat pane composer controls", () => {
     await menuReady(container);
     expect(container.querySelector('[data-chat-model-option="fixture/s-42"]')).toBeNull();
   });
+
+  it.each(["none", "same", "other"] as const)(
+    "defers cold or invalidated chat model reads (cached=%s)",
+    async (cached) => {
+      const catalog = createDeferred<ModelCatalogResult>();
+      const auth = { ts: 1, providers: [] };
+      const request = makeRequestMock({
+        "models.list": () => catalog.promise,
+        "models.authStatus": auth,
+        "chat.metadata": { commands: [] },
+      });
+      const client = createTestGatewayClient(request);
+      const { state } = createRefreshChatPane(client);
+      state.sessionKey = "main";
+      saveSnapshot(state);
+      const container = mountPicker(state);
+      if (cached !== "none") {
+        const key = cached === "same" ? state.sessionKey : "other";
+        invalidateChatMetadataStore(client, seedCatalog(client, key, { models: cachedModels }));
+      }
+      await refreshChatMetadata(state, { startup: true });
+      await refreshChatMetadata(state);
+      expect(requestCalls(request, "models.list")).toHaveLength(0);
+      expect(requestCalls(request, "models.authStatus")).toHaveLength(0);
+      expect(state.chatModelCatalog).toEqual(cached === "same" ? cachedModels : []);
+      expect(state.chatModelCatalogInitialized).toBe(cached === "same");
+      const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]")!;
+      expect(trigger.textContent).toContain(cachedModel.name);
+      expect(trigger.getAttribute("aria-disabled")).toBe("false");
+      trigger.click();
+      await waitForFast(() => expect(requestCalls(request, "models.list")).toHaveLength(1));
+      if (cached !== "same") {
+        expect(
+          container.querySelector('[data-chat-model-option="openai/cached-model"]'),
+        ).toBeNull();
+      }
+      const picker = composerControls(state).model.onModelPickerOpen?.();
+      const settings = startModelProvidersData(client, { agentId: "main" });
+      catalog.resolve({ models: [freshModel] });
+      await Promise.all([picker, settings.auth, settings.catalog]);
+      expect(requestCalls(request, "models.list")).toHaveLength(2);
+      expect(requestCalls(request, "models.authStatus")).toHaveLength(1);
+      expect(requestCalls(request, "sessions.patch")).toHaveLength(0);
+      expect(state.modelAuthStatusResult).toEqual(auth);
+      const choice = '[data-chat-model-option="openai/fresh-model"]';
+      await waitForSolid(() => expect(container.querySelector(choice)).not.toBeNull());
+    },
+  );
 
   it("shares a pending picker catalog when session facts change before reopening", async () => {
     const htmlStyle = document.documentElement.style.cssText;
@@ -249,7 +311,8 @@ describe("chat pane composer controls", () => {
           options: [{ value: "test/mock-1", label: "Mock 1" }],
         });
       };
-      await refreshChatMetadata(state);
+      await refreshChatModelCatalogOnDemand(state);
+      state.chatModelPickerOpenSessionKey = state.sessionKey;
       expectOriginal();
       invalidateModelCatalogCache(client);
       const pending =
@@ -305,6 +368,7 @@ describe("chat pane composer controls", () => {
           authProfileId: "openai:personal",
         },
       }),
+      "models.authStatus": { ts: 1, providers: [] },
       "users.listModelAccounts": () => accounts.promise,
     });
     const { state } = createRefreshChatPane(createTestGatewayClient(request));
@@ -426,6 +490,7 @@ describe("chat pane composer controls", () => {
         contextTokens: 8192,
       };
       const request = makeRequestMock({
+        "models.authStatus": { ts: 1, providers: [] },
         "sessions.describe": { session: { ...session, contextTokens: 262144 } },
         "models.list": () => catalog.promise,
       });
