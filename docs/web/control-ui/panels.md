@@ -91,7 +91,12 @@ Your other draft stays in the original chat.
 
 **Add context from another chat.** With the dock open, highlight text in the chat and
 choose **Add to Home agent**. You can add a comment. Home sends the quote with your
-next message. The dock never attaches the current page by itself.
+next message.
+
+**Current page.** Messages you send from the dock tell the agent which page or session
+is open beside it, including the session's title, workspace, and open file. The
+conversation doesn't show this. Commands that start with `/` or `!` don't include the
+current page. Beside an incognito chat, the agent isn't told which chat it is.
 
 ## Plugin conversation docks
 
@@ -101,6 +106,7 @@ Home, Ask OpenClaw, or another conversation dock.
 
 An attached reference shows its title below your sent message, or **Context attached**
 if it has no title. Select it to inspect the context captured when you sent the message.
+In your agent's main conversation, these labels don't appear.
 
 ## Operator terminal
 
