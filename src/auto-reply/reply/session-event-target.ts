@@ -650,6 +650,7 @@ export async function prepareSessionEventTargetForHost(
           storePath: target.storePath,
           profileId: admitted.authority.profileId,
           preserveRecordedSource: true,
+          requireCurrentSessionAccess: true,
           participationCeiling: admitted.authority.participationCeiling,
           restored: admitted,
           assertCurrent: assertAcceptance,

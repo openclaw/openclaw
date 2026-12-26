@@ -99,6 +99,7 @@ type SessionPrincipalRunParams = {
   operation?: "activity-summary";
   sessionPrincipal?: true;
   preserveRecordedSource?: true;
+  requireCurrentSessionAccess?: true;
   restored?: RestoredGatewayOperatorAuthority;
   participationCeiling?: import("../agents/participation-ceiling.js").ParticipationCeiling;
   assertCurrent?: () => void;
@@ -293,7 +294,9 @@ export async function prepareSessionPrincipalRunAuthority(
     ) {
       throw new SessionAccessRefusedError("Session is unavailable for this principal.");
     }
-    const sharingSource = sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent;
+    const sharingSource = params.requireCurrentSessionAccess
+      ? sharing.assertCurrent
+      : (sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent);
     bindSynchronousSessionSource(sharingSource);
     const assertAccessCurrent = composeSessionSourceAssertion(
       [assertPrincipalCurrent, sharingSource],

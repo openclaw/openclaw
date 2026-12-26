@@ -82,6 +82,7 @@ it("denies a queued result after send access becomes read-only on the same trans
         profileId,
         context,
         preserveRecordedSource: true,
+        requireCurrentSessionAccess: true,
         restored: { authority, release: () => {} },
       });
     const queued = await prepare();

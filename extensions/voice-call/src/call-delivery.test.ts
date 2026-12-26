@@ -231,48 +231,58 @@ describe("requester call delivery", () => {
     }
   });
 
-  it("settles an accepted call on the carrier callback after provider binding persistence fails", async () => {
-    const { manager, provider } = await createManagerHarness({ agentId: "owner" });
-    const runtime = createPluginRuntimeMock();
-    const delivery = createDelivery(
-      manager,
-      normalizeVoiceCallConfig({ reports: { enabled: false } }),
-      [],
-      undefined,
-      runtime,
-    );
-    const resultTarget = await runtime.system.captureSessionEventTarget("owner", requester);
-    using persist = vi.spyOn(callStore, "persistCallRecord");
-    const providerCallId = "accepted-call";
-    const dial = vi.spyOn(provider, "initiateCall").mockImplementationOnce(async () => {
-      persist.mockRejectedValueOnce(new Error("binding write failed"));
-      return { providerCallId, status: "initiated" };
-    });
-    const result = await manager.initiateCall("+15550000001", undefined, {
-      requesterSessionKey: requester,
-      resultTarget,
-    });
-    expect(result.success).toBe(true);
-    expect(dial).toHaveBeenCalledOnce();
-    expect(runtime.system.enqueueSessionEvent).not.toHaveBeenCalled();
-    await manager.processEvent({
-      id: "ended",
-      type: "call.ended",
-      timestamp: Date.now(),
-      callId: providerCallId,
-      providerCallId,
-      reason: "hangup-user",
-    });
-    await delivery.stop();
-    expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();
-    expect(manager.getCall(result.callId)).toBeUndefined();
-    const saved = await manager.getCallFromMemoryOrStore(result.callId);
-    expect(saved).toMatchObject({
-      providerCallId,
-      endReason: "hangup-user",
-      metadata: { requesterContinuation: { status: "completed" } },
-    });
-  });
+  it.each(["callback", "hangup"] as const)(
+    "settles an accepted call by %s after provider binding persistence fails",
+    async (finishBy) => {
+      const { manager, provider } = await createManagerHarness({ agentId: "owner" });
+      const runtime = createPluginRuntimeMock();
+      const delivery = createDelivery(
+        manager,
+        normalizeVoiceCallConfig({ reports: { enabled: false } }),
+        [],
+        undefined,
+        runtime,
+      );
+      const resultTarget = await runtime.system.captureSessionEventTarget("owner", requester);
+      using persist = vi.spyOn(callStore, "persistCallRecord");
+      const providerCallId = "accepted-call";
+      const dial = vi.spyOn(provider, "initiateCall").mockImplementationOnce(async () => {
+        persist.mockRejectedValueOnce(new Error("binding write failed"));
+        return { providerCallId, status: "initiated" };
+      });
+      const result = await manager.initiateCall("+15550000001", undefined, {
+        requesterSessionKey: requester,
+        resultTarget,
+      });
+      expect(result.success).toBe(true);
+      expect(dial).toHaveBeenCalledOnce();
+      expect(runtime.system.enqueueSessionEvent).not.toHaveBeenCalled();
+      expect(manager.getCall(result.callId)?.providerCallId).toBe(providerCallId);
+      if (finishBy === "hangup") {
+        await expect(manager.endCall(result.callId)).resolves.toMatchObject({ success: true });
+        expect(provider.hangupCalls).toEqual([
+          { callId: result.callId, providerCallId, reason: "hangup-bot" },
+        ]);
+      }
+      await manager.processEvent({
+        id: "ended",
+        type: "call.ended",
+        timestamp: Date.now(),
+        callId: providerCallId,
+        providerCallId,
+        reason: "hangup-user",
+      });
+      await delivery.stop();
+      expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();
+      expect(manager.getCall(result.callId)).toBeUndefined();
+      const saved = await manager.getCallFromMemoryOrStore(result.callId);
+      expect(saved).toMatchObject({
+        providerCallId,
+        endReason: finishBy === "hangup" ? "hangup-bot" : "hangup-user",
+        metadata: { requesterContinuation: { status: "completed" } },
+      });
+    },
+  );
 
   function setupLive() {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

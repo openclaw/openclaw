@@ -253,11 +253,9 @@ export async function initiateCall(
         if (!opts.resultTarget) {
           throw error;
         }
-        ctx.providerCallIdMap.set(result.providerCallId, callId);
         console.warn(
-          `[voice-call] Carrier accepted ${callId}; awaiting callback to persist its provider binding.`,
+          `[voice-call] Carrier accepted ${callId}; keeping the binding in memory until the next call update.`,
         );
-        return;
       }
       Object.assign(callRecord, next);
       ctx.providerCallIdMap.set(result.providerCallId, callId);
