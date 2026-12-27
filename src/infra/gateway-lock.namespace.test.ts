@@ -19,6 +19,7 @@ import {
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
 import * as gatewayLockProcessModule from "./gateway-lock-process.js";
+import * as recoveryNamespace from "./gateway-lock-recovery-namespace.js";
 import { shippedLockPayloadSchema } from "./gateway-lock-rollback.test-support.js";
 import {
   acquireGatewayLock,
@@ -597,6 +598,42 @@ describe("gateway lock namespaces", () => {
     } finally {
       await acquired?.release();
     }
+  });
+
+  it.each([
+    { owner: "reused by a foreign thread", tgid: 41, startTime: 222, status: "dead" },
+    { owner: "reused by a foreign process", tgid: 42, startTime: 222, status: "dead" },
+    { owner: "live under another user", tgid: 42, startTime: 111, status: "alive" },
+    { owner: "hidden by unreadable procfs", status: "unknown" },
+  ])("checks a PID it may not signal: $owner", async ({ tgid, startTime, status }) => {
+    vi.spyOn(recoveryNamespace, "classifyGatewayLockProcessNamespace").mockReturnValue("same");
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+    });
+    const readFile = fsSync.readFileSync.bind(fsSync);
+    vi.spyOn(fsSync, "readFileSync").mockImplementation((file, options) => {
+      if (file === "/proc/self/status") {
+        return `NSpid:\t${process.pid}\n`;
+      }
+      if (typeof file !== "string" || !file.startsWith("/proc/")) {
+        return readFile(file, options);
+      }
+      if (tgid !== undefined && file === "/proc/42/status") {
+        return `State:\tS (sleeping)\nTgid:\t${tgid}\nThreads:\t2\n`;
+      }
+      if (tgid !== undefined && file === "/proc/42/stat") {
+        return `42 (other) S ${"0 ".repeat(18)}${startTime}`;
+      }
+      throw Object.assign(new Error("not readable"), { code: "EACCES" });
+    });
+    const payload = {
+      pid: 42,
+      createdAt: new Date(0).toISOString(),
+      configPath: "/synthetic/openclaw.json",
+      startTime: 111,
+    };
+    await expect(resolveGatewayOwnerStatus(42, payload, "linux")).resolves.toBe(status);
   });
 
   it("recovers automatically after a verified boot change on the same non-Windows host", async () => {
