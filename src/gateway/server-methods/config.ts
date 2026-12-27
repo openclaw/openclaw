@@ -456,9 +456,15 @@ async function commitGatewayConfigWriteOrRespond(
     return null;
   }
   for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
-    if (isDeepStrictEqual(settings, params.snapshot.config.gateway?.nodes?.ssh?.[name])) {
+    const { config, authoredConfig } = params.snapshot;
+    if (
+      [config, authoredConfig].some((saved) =>
+        isDeepStrictEqual(settings, saved?.gateway?.nodes?.ssh?.[name]),
+      )
+    ) {
       continue;
     }
+    params.writeOptions.assertBeforePublish?.();
     const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
     const { SshMachineCredentialError } = await import("../../agents/ssh-machine-credentials.js");
     const checked = await runSshMachineCommand({

@@ -218,6 +218,59 @@ it.each(["config.patch", "config.set", "config.apply"])(
   },
 );
 
+it.each(["config.set", "config.apply"])(
+  "%s saves unrelated settings without signing in to an unchanged SSH machine",
+  async (method) => {
+    const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+    using verify = vi.spyOn(ssh, "runSshMachineCommand");
+    verify.mockResolvedValue({ success: false, timedOut: true });
+    const withPassword = (password: string): OpenClawConfig => ({
+      gateway: {
+        nodes: { ssh: { Lab: { host: "lab.example", user: "operator", port: 22, password } } },
+      },
+    });
+    const authoredConfig = withPassword("${LAB_PASSWORD}");
+    const previous = createConfigWriteSnapshot(withPassword("resolved-placeholder"));
+    readConfigFileSnapshotForWriteMock.mockResolvedValue({
+      ...previous,
+      snapshot: { ...previous.snapshot, authoredConfig },
+    });
+    await runWrite(method, { ...authoredConfig, logging: { level: "debug" } });
+    expect(verify).not.toHaveBeenCalled();
+    expect(writeConfigFileMock).toHaveBeenCalledOnce();
+    await runWrite(method, withPassword("${OTHER_PASSWORD}"));
+    expect(verify).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not sign in to an SSH machine after the config writer loses access", async () => {
+  const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+  using verify = vi.spyOn(ssh, "runSshMachineCommand");
+  verify.mockResolvedValue({ success: true, exitCode: 0, stdout: "", stderr: "" });
+  mockPreviousConfig({});
+  const access = new AbortController();
+  prepareSecretsRuntimeSnapshotMock.mockImplementationOnce(
+    async ({ config }: { config: OpenClawConfig }) => {
+      access.abort(new Error("access revoked"));
+      return { config };
+    },
+  );
+  const { options } = prepareWrite("config.patch", {
+    gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "operator", port: 22 } } } },
+  });
+  await expect(
+    expectDefined(
+      configHandlers["config.patch"],
+      "config.patch",
+    )({
+      ...options,
+      signal: access.signal,
+    }),
+  ).rejects.toThrow("access revoked");
+  expect(verify).not.toHaveBeenCalled();
+  expect(writeConfigFileMock).not.toHaveBeenCalled();
+});
+
 it.each(["config.patch", "config.set", "config.apply"])(
   "%s verifies an SSH machine with its resolved secret",
   async (method) => {

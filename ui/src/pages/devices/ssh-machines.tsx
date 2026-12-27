@@ -4,7 +4,6 @@ import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
 import { formatHostForUrl } from "../../../../src/infra/net/hostname.ts";
 import { allowsSshMachine } from "../../../../src/shared/ssh-nodes.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
-import { secretInputProps } from "../../components/config-form.secret-field.tsx";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -17,6 +16,15 @@ import { DeviceDisclosure, readAllowedSshMachines, resolveConfigAgents } from ".
 
 const CREDENTIALS = ["password", "identityData", "identityPassphrase"] as const;
 type Credential = (typeof CREDENTIALS)[number];
+const SECRET_INPUT_PROPS = {
+  autocomplete: "off",
+  autocapitalize: "off",
+  spellcheck: false,
+  "data-1p-ignore": "",
+  "data-lpignore": "true",
+  "data-bwignore": "",
+  "data-form-type": "other",
+} as const;
 type CredentialEdits = Partial<Record<Credential, string | null>>;
 
 export type Machine = {
@@ -92,7 +100,6 @@ function CredentialField(props: {
   saved: boolean;
   onRemove: () => void;
 }) {
-  const secret = secretInputProps(() => true);
   const placeholder = () => (props.saved ? t("devices.ssh.credentialSaved") : "");
   return (
     <div class="ssh-machine-credential">
@@ -102,7 +109,7 @@ function CredentialField(props: {
           when={props.multiline}
           fallback={
             <input
-              {...secret}
+              {...SECRET_INPUT_PROPS}
               class="settings-input"
               type="password"
               name={props.name}
@@ -112,7 +119,7 @@ function CredentialField(props: {
           }
         >
           <textarea
-            {...secret}
+            {...SECRET_INPUT_PROPS}
             class="settings-input"
             rows={4}
             name={props.name}
