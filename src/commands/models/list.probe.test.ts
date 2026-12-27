@@ -108,16 +108,11 @@ it("reports failover reasons through probe results", async () => {
   }
 });
 
-it("checks the memory embedding model with an embeddings request bound to the selected credential", async () => {
+it("checks the Memory embedding model with an embeddings request when its credential is configured or absent", async () => {
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url} ${req.headers.authorization ?? "no-auth"}`);
     req.resume();
-    if (req.headers.authorization !== "Bearer synthetic-embedding-key") {
-      res.writeHead(401, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "invalid api key" } }));
-      return;
-    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }));
   });
@@ -125,54 +120,66 @@ it("checks the memory embedding model with an embeddings request bound to the se
   await once(server, "listening");
   const address = server.address();
   assert(address && typeof address !== "string");
-  await state.writeAuthProfiles({
-    version: 1,
-    profiles: {
-      "embedding:saved": { type: "api_key", provider: "embedding", key: "stale-embedding-key" },
-    },
-  });
-  const embeddingCall = "POST /v1/embeddings";
-  const cfg = (memoryModel: string): OpenClawConfig => ({
+  const cfg = (params: {
+    apiKey?: string;
+    memoryModel?: string;
+    primary?: string;
+  }): OpenClawConfig => ({
+    ...(params.primary ? { agents: { defaults: { model: params.primary } } } : {}),
     models: {
       providers: {
         embedding: {
           baseUrl: `http://127.0.0.1:${address.port}/v1`,
           api: "openai-completions",
-          apiKey: "synthetic-embedding-key",
+          ...(params.apiKey ? { apiKey: params.apiKey } : {}),
           models: [modelDefinition("bge-m3")],
         },
       },
     },
-    memory: { search: { provider: "embedding", model: memoryModel } },
+    memory: { search: { provider: "embedding", model: params.memoryModel ?? "bge-m3" } },
   });
-  const check = async (
-    probeConfig: OpenClawConfig,
-    options: Partial<ProbeParams["options"]>,
-    modelCandidates = ["openai/gpt-5.5"],
-  ) =>
-    (
+  const check = async (probeConfig: OpenClawConfig, options: Partial<ProbeParams["options"]>) => {
+    requests.length = 0;
+    mocks.runner.mockClear();
+    return (
       await probe.runAuthProbes({
         ...probeInput(probeConfig, { provider: "embedding", ...options }),
         providers: ["embedding"],
-        modelCandidates,
+        modelCandidates: ["embedding/bge-m3"],
       })
     ).results;
+  };
   try {
-    const expected = [
-      { profileId: "embedding:saved", model: "embedding/bge-m3", status: "auth" },
-      { source: "models.json", model: "embedding/bge-m3", status: "ok" },
-    ];
-    expect(await check(cfg("bge-m3"), { includeDirectKeys: true })).toMatchObject(expected);
-    expect(
-      await check(cfg("embedding/bge-m3"), { includeDirectKeys: true }, ["embedding/bge-m3"]),
-    ).toMatchObject(expected);
-    expect(requests.toSorted()).toEqual([
-      `${embeddingCall} Bearer stale-embedding-key`,
-      `${embeddingCall} Bearer stale-embedding-key`,
-      `${embeddingCall} Bearer synthetic-embedding-key`,
-      `${embeddingCall} Bearer synthetic-embedding-key`,
+    const keyless = await check(cfg({}), {});
+    expect(keyless).toMatchObject([{ model: "embedding/bge-m3", status: "ok" }]);
+    expect(keyless[0]?.latencyMs).toBeUndefined();
+    expect([requests, mocks.runner.mock.calls.length]).toEqual([
+      ["POST /v1/embeddings no-auth"],
+      0,
     ]);
-    expect(mocks.runner).not.toHaveBeenCalled();
+
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "embedding:saved": { type: "api_key", provider: "embedding", key: "saved-embedding-key" },
+      },
+    });
+    expect(
+      await check(cfg({ apiKey: "configured-embedding-key", memoryModel: "embedding/bge-m3" }), {
+        includeDirectKeys: true,
+      }),
+    ).toMatchObject([
+      { profileId: "embedding:saved", status: "ok" },
+      { source: "models.json", status: "ok" },
+    ]);
+    expect(requests).toEqual(["POST /v1/embeddings Bearer configured-embedding-key"]);
+    expect(mocks.runner).toHaveBeenCalledOnce();
+    expect(mocks.runner.mock.calls[0]?.[0].authProfileId).toBe("embedding:saved");
+
+    expect(await check(cfg({ primary: "embedding/bge-m3" }), {})).toMatchObject([
+      { model: "embedding/bge-m3", status: "ok" },
+    ]);
+    expect([requests, mocks.runner.mock.calls.length]).toEqual([[], 1]);
   } finally {
     server.close();
   }

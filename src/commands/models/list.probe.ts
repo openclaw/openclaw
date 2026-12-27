@@ -70,6 +70,7 @@ import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cle
 import {
   buildProbeCandidateMap,
   loadProbeModelCatalog,
+  resolveChatModelRefs,
   selectProbeModel,
 } from "./list.probe.models.js";
 import { formatMs } from "./shared.js";
@@ -673,16 +674,24 @@ export async function buildProbeTargets(params: {
 
 type MemoryEmbeddingSelection = ReturnType<typeof resolveMemorySearchEmbeddingSelection>;
 
-function isMemoryEmbeddingModel(
-  cfg: OpenClawConfig,
-  selection: MemoryEmbeddingSelection,
-  model: { provider: string; model: string },
-): boolean {
-  const configured = selection.model?.trim();
+function isEmbeddingCheckTarget(params: {
+  cfg: OpenClawConfig;
+  selection: MemoryEmbeddingSelection;
+  chatModels: ReadonlySet<string>;
+  target: AuthProbeTarget;
+  model: { provider: string; model: string };
+}): boolean {
+  const { model, target } = params;
+  const configured = params.selection.model?.trim();
   if (
     !configured ||
-    normalizeProviderId(selection.provider) !== model.provider ||
-    !resolveMergedModelProviderEntry(cfg, model.provider)
+    target.profileId ||
+    target.mode === "oauth" ||
+    target.onVerified ||
+    target.recovery ||
+    normalizeProviderId(params.selection.provider) !== model.provider ||
+    params.chatModels.has(`${model.provider}/${model.model}`) ||
+    !resolveMergedModelProviderEntry(params.cfg, model.provider)
   ) {
     return false;
   }
@@ -695,52 +704,6 @@ function isMemoryEmbeddingModel(
   );
 }
 
-async function resolveEmbeddingProbeConfig(params: {
-  cfg: OpenClawConfig;
-  agentDir: string;
-  target: AuthProbeTarget;
-}): Promise<OpenClawConfig | undefined> {
-  const { cfg, target } = params;
-  if (!target.profileId || target.boundValue || target.useRuntimeAuth) {
-    return createProbeConfig(cfg, target);
-  }
-  const entry = resolveMergedModelProviderEntry(cfg, target.provider);
-  if (!entry) {
-    return undefined;
-  }
-  const store = await ensureAuthProfileStoreAsync(params.agentDir, {
-    externalCli: externalCliDiscoveryScoped({
-      config: cfg,
-      allowKeychainPrompt: false,
-      providerIds: [target.provider],
-      profileIds: [target.profileId],
-    }),
-  });
-  const binding = await resolveProviderEntryApiKeyBinding({
-    cfg: {
-      ...cfg,
-      models: {
-        ...cfg.models,
-        providers: {
-          ...cfg.models?.providers,
-          [entry.providerKey]: { ...entry.providerConfig, apiKey: target.profileId },
-        },
-      },
-    },
-    provider: target.provider,
-    store,
-    agentDir: params.agentDir,
-  });
-  if (binding.kind !== "profile-resolved" || !binding.auth.apiKey) {
-    return undefined;
-  }
-  return createProbeConfig(cfg, {
-    ...target,
-    mode: binding.auth.mode,
-    boundValue: binding.auth.apiKey,
-  });
-}
-
 async function runEmbeddingCheck(params: {
   config: OpenClawConfig;
   agentDir: string;
@@ -748,7 +711,6 @@ async function runEmbeddingCheck(params: {
   selection: MemoryEmbeddingSelection;
   timeoutMs: number;
   abortSignal?: AbortSignal;
-  onRequestComplete: (durationMs: number) => void;
 }): Promise<number[][]> {
   const timeout = new AbortController();
   const signal = params.abortSignal
@@ -759,36 +721,53 @@ async function runEmbeddingCheck(params: {
     () => timeout.abort(new DOMException("The embeddings check timed out.", "TimeoutError")),
     () => performance.now(),
   );
+  let stopWaiting = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    const abort = () =>
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("The embeddings check was cancelled."),
+      );
+    signal.addEventListener("abort", abort, { once: true });
+    stopWaiting = () => signal.removeEventListener("abort", abort);
+    if (signal.aborted) {
+      abort();
+    }
+  });
+  aborted.catch(() => {});
+  const creating = import("../../plugin-sdk/memory-core-bundled-runtime.js").then(
+    ({ createEmbeddingProvider }) =>
+      createEmbeddingProvider({
+        config: params.config,
+        agentDir: params.agentDir,
+        provider: params.model.provider,
+        model: params.model.model,
+        fallback: "none",
+        inputType: params.selection.inputType,
+        queryInputType: params.selection.queryInputType,
+        documentInputType: params.selection.documentInputType,
+        outputDimensionality: params.selection.outputDimensionality,
+      }),
+  );
   try {
-    const { createEmbeddingProvider } =
-      await import("../../plugin-sdk/memory-core-bundled-runtime.js");
-    const created = await createEmbeddingProvider({
-      config: params.config,
-      agentDir: params.agentDir,
-      provider: params.model.provider,
-      model: params.model.model,
-      fallback: "none",
-      inputType: params.selection.inputType,
-      queryInputType: params.selection.queryInputType,
-      documentInputType: params.selection.documentInputType,
-      outputDimensionality: params.selection.outputDimensionality,
+    const created = await Promise.race([creating, aborted]).catch(async (err: unknown) => {
+      void creating.then((late) => late.provider?.close?.()).catch(() => {});
+      throw err;
     });
     if (!created.provider) {
       throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
     }
     try {
-      signal.throwIfAborted();
-      const startedAt = performance.now();
-      const embeddings = await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
+      return await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
         inputType: "query",
         signal,
       });
-      params.onRequestComplete(performance.now() - startedAt);
-      return embeddings;
     } finally {
       await Promise.resolve(created.provider.close?.()).catch(() => {});
     }
   } finally {
+    stopWaiting();
     cancelDeadline();
   }
 }
@@ -859,6 +838,7 @@ export async function runAuthProbes(
       }
 
       const memoryEmbedding = resolveMemorySearchEmbeddingSelection(cfg, agentId);
+      const chatModels = new Set(resolveChatModelRefs(cfg, agentId));
 
       await fs.mkdir(workspaceDir, { recursive: true });
 
@@ -933,31 +913,23 @@ export async function runAuthProbes(
                   throw new Error("Could not prepare isolated auth check profile");
                 }
               }
-              if (isMemoryEmbeddingModel(cfg, memoryEmbedding, model)) {
-                const embeddingAgentDir = isolatedAgentDir ?? agentDir;
-                const embeddingConfig = await resolveEmbeddingProbeConfig({
+              if (
+                isEmbeddingCheckTarget({
                   cfg,
-                  agentDir: embeddingAgentDir,
+                  selection: memoryEmbedding,
+                  chatModels,
                   target,
-                });
-                if (!embeddingConfig) {
-                  return buildProbeResult(target, {
-                    status: "unknown",
-                    reasonCode: "ineligible_profile",
-                    error: "This saved credential could not be used for an embeddings check.",
-                  });
-                }
+                  model,
+                })
+              ) {
                 const embedding = await work.run(() =>
                   runEmbeddingCheck({
-                    config: embeddingConfig,
-                    agentDir: embeddingAgentDir,
+                    config: probeConfig,
+                    agentDir: isolatedAgentDir ?? agentDir,
                     model,
                     selection: memoryEmbedding,
                     timeoutMs,
                     abortSignal: probeAbortSignal,
-                    onRequestComplete: (durationMs) => {
-                      latencyMs = Math.round(durationMs);
-                    },
                   }),
                 );
                 if (!embedding[0]?.length) {

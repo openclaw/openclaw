@@ -197,7 +197,10 @@ export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agent
     : undefined;
   return {
     provider,
-    model: overrides?.model ?? providerDefaults?.model,
+    model:
+      overrides?.model ??
+      providerDefaults?.model ??
+      getConfiguredMemoryEmbeddingProvider(provider, cfg)?.defaultModel,
     inputType: overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined,
     queryInputType:
       overrides?.queryInputType?.trim() || providerDefaults?.queryInputType?.trim() || undefined,
@@ -255,7 +258,7 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
       }
     : undefined;
   const { inputType, queryInputType, documentInputType, outputDimensionality } = selection;
-  const model = selection.model ?? primaryAdapter?.defaultModel ?? "";
+  const model = selection.model ?? "";
   const configuredMultimodal = indexConfig.multimodal;
   const configuredMediaActive = isMemoryMultimodalEnabled(configuredMultimodal);
   const supportedMedia =
