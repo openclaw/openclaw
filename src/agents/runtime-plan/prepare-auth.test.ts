@@ -704,6 +704,46 @@ it("does not unlock direct fallback when profiles cool down before dispatch", ()
   ).toEqual([false, true]);
 });
 
+it("resumes a declared direct fallback after overlapping cooldowns only for the attempted profile", () => {
+  const store = authStore({ "openai:cooling": apiKey("earlier"), "openai:used": apiKey("used") });
+  const now = Date.now();
+  store.usageStats = {
+    "openai:cooling": { cooldownUntil: now + 60_000 },
+    "openai:used": { cooldownUntil: now + 300_000 },
+  };
+  const input = {
+    config: openAIConfig({ apiKey: "configured-platform-key" }),
+    authProfileStore: store,
+  };
+  const rateLimitRotation = {
+    provider: "openai",
+    modelId: "gpt-5.5",
+    previousProfileId: "openai:used",
+    source: { kind: "direct", evidence: "provider-config", authorization: "declared" },
+  } as const;
+  expectAuthError(input).toThrow();
+  const resumed = prepare({ ...input, rateLimitRotation });
+  expect(resumed.attempts.map((attempt) => attempt.kind)).toEqual(["direct"]);
+  expect(resumed.resumedRotation).toEqual({ priorProfileAttempted: true });
+  expectAuthError({
+    ...input,
+    rateLimitRotation: { ...rateLimitRotation, previousProfileId: "openai:gone" },
+  }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation: {
+      ...rateLimitRotation,
+      source: { ...rateLimitRotation.source, authorization: "ambient" },
+    },
+  }).toThrow();
+  expectAuthError({ ...input, rateLimitRotation, allowAuthProfileFallback: false }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation,
+    authProfileStore: authStore({}),
+  }).toThrow("no longer available");
+});
+
 it("preserves explicit environment endpoints", () => {
   expect(
     preparePlan({

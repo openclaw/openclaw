@@ -172,12 +172,12 @@ export function chunkByParagraph(
         : "\n",
   );
 
-  const paragraphRe = /\n[\t ]*\n+/;
-  if (!paragraphRe.test(normalized)) {
-    if (normalized.length <= limit || !splitLongParagraphs) {
-      return [normalized];
-    }
-    return chunkText(normalized, limit);
+  const fits = normalized.length <= limit;
+  if (!/\n[\t ]*\n/u.test(normalized)) {
+    return fits || !splitLongParagraphs ? [normalized] : chunkText(normalized, limit);
+  }
+  if (fits && /\S$/u.test(normalized) && !/(?:^|\s)\n[\t ]*\n/u.test(normalized)) {
+    return [normalized];
   }
 
   const codeRegions =

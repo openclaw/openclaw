@@ -48,6 +48,15 @@ import type { SessionsListResult } from "./session-utils.types.js";
 
 afterEach(() => vi.restoreAllMocks());
 
+function recordRowFactReads() {
+  const reads: string[] = [];
+  watchRowFacts((database) => (input) => {
+    reads.push(...input.sessionKeys);
+    return database.readRowFacts(input);
+  });
+  return reads;
+}
+
 function seedUnrelatedArchives(count: number, prefix: string) {
   for (let index = 0; index < count; index++) {
     const sessionId = `${prefix}-${index}`;
@@ -147,11 +156,7 @@ it("reads only the visible archive title page after a config refresh", async () 
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
     await projection.ensureMaterialized();
     const context = bindSessionRowProjection(requestContext(cfg), () => projection);
-    const reads: string[] = [];
-    watchRowFacts((database) => (input) => {
-      reads.push(...input.sessionKeys);
-      return database.readRowFacts(input);
-    });
+    const reads = recordRowFactReads();
     const request = {
       source: "command-palette",
       rowMode: "compact",
@@ -293,11 +298,7 @@ it("rechecks membership and order for a narrow archive query after the projectio
     await projection.ensureMaterialized();
     const second = targets[1]!;
     const unrelated = "agent:main:outside-0";
-    const reads: string[] = [];
-    watchRowFacts((database) => (input) => {
-      reads.push(...input.sessionKeys);
-      return database.readRowFacts(input);
-    });
+    const reads = recordRowFactReads();
     await projection.withSelectionPreparation(async () => {
       sessionChanges.emit({ agentId: "main", sessionKey: unrelated, factsInvalidated: true });
       expect(projection.dirtyRowCount).toBeGreaterThan(0);
@@ -331,11 +332,7 @@ it.each(["ordinary list", "catalog publication", "second config publication"])(
       seedUnrelatedArchives(513, "intervening");
       using projection = await createTestProjection({ cfg: {}, modelCatalog: [] });
       await projection.ensureMaterialized();
-      const reads: string[] = [];
-      watchRowFacts((database) => (input) => {
-        reads.push(...input.sessionKeys);
-        return database.readRowFacts(input);
-      });
+      const reads = recordRowFactReads();
       await projection.withSelectionPreparation(async () => {
         sessionChanges.emit({ all: true, scope: "config" });
         if (intervening === "ordinary list") {
@@ -442,11 +439,7 @@ it.each(["absent", "investigation"])(
       );
       using projection = await createTestProjection({ cfg: {}, modelCatalog: [] });
       await projection.ensureMaterialized();
-      const reads: string[] = [];
-      watchRowFacts((database) => (input) => {
-        reads.push(...input.sessionKeys);
-        return database.readRowFacts(input);
-      });
+      const reads = recordRowFactReads();
       const ownership = vi.spyOn(runtimeOwnership, "readSessionRuntimeOwnershipAsync");
       await projection.withSelectionPreparation(async () => {
         sessionChanges.emit({ all: true, scope: "config" });
@@ -491,11 +484,7 @@ it("does not prepare excluded pinned archives for active lists or key searches",
     );
     using projection = await createTestProjection({ cfg: {}, modelCatalog: [] });
     await projection.ensureMaterialized();
-    const reads: string[] = [];
-    watchRowFacts((database) => (input) => {
-      reads.push(...input.sessionKeys);
-      return database.readRowFacts(input);
-    });
+    const reads = recordRowFactReads();
     const ownership = vi.spyOn(runtimeOwnership, "readSessionRuntimeOwnershipAsync");
     await projection.withSelectionPreparation(async () => {
       sessionChanges.emit({ all: true, scope: "config" });
@@ -568,11 +557,7 @@ it.each([200, 511, 512, 513])(
       using _ = holdForeground();
       using projection = await createTestProjection({ cfg: {}, modelCatalog: [] });
       await projection.ensureMaterialized();
-      const reads: string[] = [];
-      watchRowFacts((database) => (input) => {
-        reads.push(...input.sessionKeys);
-        return database.readRowFacts(input);
-      });
+      const reads = recordRowFactReads();
       const classify = vi.spyOn(harnessKeys, "resolveSessionPinnedHarnessId");
       sessionChanges.emit({ all: true, scope: "config" });
       expect(classify.mock.calls).toHaveLength(0);

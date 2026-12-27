@@ -210,20 +210,26 @@ export async function createEmbeddedRunSessionPromptState(input: {
     if (options?.includeToolFailureInstruction) {
       activePrompt.includeToolFailureInstruction = true;
     }
-    if (!options?.unsettledTail && canReplayCurrentUserTurn()) {
+    const question = params.clientConversation?.at(-1)?.entry.body;
+    const restoreClientPrompt =
+      question !== undefined &&
+      params.userTurnTranscriptRecorder?.getPersistedMessage?.()?.content === question;
+    if (!restoreClientPrompt && !options?.unsettledTail && canReplayCurrentUserTurn()) {
       activePrompt.replayCurrentTranscript = activePrompt.includeToolFailureInstruction
         ? "with_tool_failure_instruction"
         : true;
       return;
     }
-    activateInternalPrompt(
+    const instruction =
       activePrompt.includeToolFailureInstruction &&
-        !turnHoldsToolFailureInstruction(
-          options?.transcript ?? [],
-          persistedUserTurnKey(params.userTurnTranscriptRecorder),
-        )
+      !turnHoldsToolFailureInstruction(
+        options?.transcript ?? [],
+        persistedUserTurnKey(params.userTurnTranscriptRecorder),
+      )
         ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : TRANSCRIPT_CONTINUATION_PROMPT,
+        : TRANSCRIPT_CONTINUATION_PROMPT;
+    activateInternalPrompt(
+      restoreClientPrompt ? `${params.prompt}\n\n${instruction}` : instruction,
       options?.afterRepetition,
     );
   };
