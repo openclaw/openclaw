@@ -374,7 +374,8 @@ extension OpenClawSnapshotUITests {
     private func waitForPairedDestination(in app: XCUIApplication, destination: String) {
         let timeout: TimeInterval = 45
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        guard app.navigationBars["Gateway Details"].waitForNonExistence(timeout: timeout) else {
+        let setup = app.descendants(matching: .any)["Onboarding.ManualSetup"].firstMatch
+        guard setup.waitForNonExistence(timeout: timeout) else {
             XCTFail("Gateway setup must close after connecting")
             return
         }
