@@ -38,13 +38,9 @@ export const LEGACY_CONFIG_MIGRATION_RUNTIME_SECRETS_EGRESS: LegacyConfigMigrati
       if (validHosts.length === hosts.length) {
         continue;
       }
-      const removed = hosts.flatMap((entry, index) => {
-        if (typeof entry === "string" && isValidExactHostname(entry)) {
-          return [];
-        }
-        const hostname = typeof entry === "string" && URL.parse(entry)?.hostname;
-        return [`entry ${index + 1}${hostname ? ` (${hostname})` : ""}`];
-      });
+      const removed = hosts.flatMap((entry, index) =>
+        typeof entry === "string" && isValidExactHostname(entry) ? [] : [`entry ${index + 1}`],
+      );
 
       if (validHosts.length > 0 || key === "allowedHosts") {
         egressProxy[key] = validHosts;

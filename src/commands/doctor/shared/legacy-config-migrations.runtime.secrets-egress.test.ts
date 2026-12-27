@@ -37,20 +37,20 @@ it.each([{ retained: [] }, { retained: ["good.example.com"] }])(
   },
 );
 
-it("keeps credentials out of the message about unusable entries", () => {
+it("names unusable entries only by their position", () => {
   const allowedHosts = [
     "good.example.com",
     "https://synthuser:synthpass@proxy.example.com",
     "synthuser:synthpass@proxy.example.com",
     "//synthuser:synthpass@proxy.example.com",
     "https://hooks.example.com/services/synthpass?token=synthpass",
-    "synthuser:synthpass@proxy.example.com",
+    "http://tok_SECRET/x@proxy.example:8080",
     { url: "synthpass" },
   ];
   const changes: string[] = [];
   migration.apply({ secrets: { egressProxy: { allowedHosts } } }, changes);
   expect(changes).toEqual([
-    "Removed unusable secrets.egressProxy.allowedHosts entries: entry 2 (proxy.example.com), entry 3, entry 4, entry 5 (hooks.example.com), entry 6, entry 7.",
+    "Removed unusable secrets.egressProxy.allowedHosts entries: entry 2, entry 3, entry 4, entry 5, entry 6, entry 7.",
   ]);
 });
 
