@@ -73,7 +73,10 @@ it.runIf(process.platform !== "win32")(
 
 it("renders one machine failure when a real child closes before accepting the command", async () => {
   const entry = path.join(dirs.make("agent-exec-entry-"), "closed.mjs");
-  await fs.writeFile(entry, "process.exitCode = 1;");
+  await fs.writeFile(
+    entry,
+    "process.send({type:'openclaw.agent-exec.ready'}, () => process.disconnect());",
+  );
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
@@ -107,8 +110,10 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
     import { writeFileSync } from "node:fs";
     import { dirname } from "node:path";
     if (process.argv[2] === ${JSON.stringify(AGENT_EXEC_WORKER_ARG)}) {
-      process.once("message", (start) => {
+      process.once("message", async (start) => {
         if (start.type !== "openclaw.agent-exec.start") throw new Error("Missing owner");
+        await new Promise((resolve, reject) => process.send(
+          { type:"openclaw.agent-exec.accepted", token:start.token }, error => error ? reject(error) : resolve()));
         const mode = process.argv[5];
         if (mode === "orphan") {
           // The finite timer also retires this fixture if an older supervisor leaves it alive.

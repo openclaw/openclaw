@@ -19,10 +19,13 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { AGENT_EXEC_WORKER_ARG, isStandaloneAgentExec } from "./argv-invocation.js";
+import { expectedCliError } from "./expected-cli-error.js";
 import type { AgentExecState, AgentExecSupervisor } from "./one-shot-exit.js";
+import { startSignalObserver } from "./signal-exit-barrier.js";
 
 const readyType = "openclaw.agent-exec.ready";
 const startType = "openclaw.agent-exec.start";
+const acceptedType = "openclaw.agent-exec.accepted";
 const terminalType = "openclaw.agent-exec.terminal";
 const stateType = "openclaw.agent-exec.state";
 const cleanupType = "openclaw.agent-exec.cleanup-deadline";
@@ -77,7 +80,13 @@ export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSup
       // no other owner can finish retiring helpers from that group.
       const observed = process.emit("SIGTERM");
       void import("../process/spawn-broker/cleanup.js")
-        .then(({ drainCurrentBrokerProcessGroup }) => drainCurrentBrokerProcessGroup())
+        .then(async ({ drainCurrentBrokerProcessGroup }) => {
+          if (
+            !(await settlesWithin(drainCurrentBrokerProcessGroup(), AGENT_EXEC_RETIRE_TIMEOUT_MS))
+          ) {
+            throw new Error("Worker group retirement timed out.");
+          }
+        })
         .catch(() =>
           process.stderr.write(
             "Agent exec could not confirm worker-group cleanup after owner disconnect.\n",
@@ -94,10 +103,12 @@ export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSup
   }
   let consoleInterrupt: "handled" | "unhandled" | undefined;
   if (process.platform === "win32") {
-    process.prependListener("SIGINT", () => {
-      // Keep the worker alive through a second delivery by the console or parent.
-      consoleInterrupt ??= process.listenerCount("SIGINT") > 1 ? "handled" : "unhandled";
-    });
+    startSignalObserver(() =>
+      process.prependListener("SIGINT", () => {
+        // Keep the worker alive through a second delivery by the console or parent.
+        consoleInterrupt ??= process.listenerCount("SIGINT") > 1 ? "handled" : "unhandled";
+      }),
+    );
   }
   process.on("message", (message: unknown) => {
     if (
@@ -120,6 +131,8 @@ export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSup
       }
     }
   });
+  // The parent renders startup failures until this child commits to running the CLI.
+  await deliver({ type: acceptedType, token });
   process.channel?.unref();
   return {
     cleanupDeadline: (deadline) => {
@@ -182,7 +195,7 @@ export async function runSupervisedAgentExec(
         )
       : undefined;
   if (process.platform === "win32" && !windows) {
-    throw new Error(
+    throw expectedCliError(
       "Agent exec could not acquire its Windows Job. Repair the OpenClaw installation and retry.",
     );
   }
@@ -237,6 +250,7 @@ export async function runSupervisedAgentExec(
     void stopping.catch((error) => retirementFailure.reject(error));
   };
   const token = randomUUID();
+  let startSent = false;
   let admitted = false;
   let reportedCode: number | undefined;
   let state: Exclude<AgentExecState, { disposition: "removed" }> | undefined;
@@ -274,10 +288,14 @@ export async function runSupervisedAgentExec(
     if (!isRecord(message) || windows?.job.isControlMessage(message)) {
       return;
     }
-    if (message.type === readyType && !admitted && !interrupted) {
+    if (message.type === readyType && !startSent && !interrupted) {
+      startSent = true;
+      child.send({ type: startType, token }, controlFailure);
+      return;
+    }
+    if (message.type === acceptedType && startSent && message.token === token && !admitted) {
       admitted = true;
       onAdmission?.();
-      child.send({ type: startType, token }, controlFailure);
       return;
     }
     if (!admitted || message.token !== token || reportedCode !== undefined) {
@@ -379,7 +397,7 @@ export async function runSupervisedAgentExec(
       throw failure;
     }
     if (!admitted) {
-      throw new Error(
+      throw expectedCliError(
         "Agent exec worker closed before accepting the command. Check the OpenClaw installation and retry.",
       );
     }
