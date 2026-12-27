@@ -21,13 +21,39 @@ const { http, auth, availability } = vi.hoisted(() => ({
         typeof params.request === "object" && params.request !== null
           ? (params.request as Record<string, unknown>)
           : undefined;
+      const headers = mergeProviderHeaders(
+        params.providerHeaders,
+        params.defaultHeaders as HeadersInit | undefined,
+      );
+      const requestHeaders =
+        request?.headers && typeof request.headers === "object"
+          ? (request.headers as Record<string, unknown>)
+          : undefined;
+      if (requestHeaders) {
+        for (const [name, value] of Object.entries(requestHeaders)) {
+          if (typeof value === "string") {
+            headers.set(name, value);
+          }
+        }
+      }
+      const providerHeaders =
+        params.providerHeaders && typeof params.providerHeaders === "object"
+          ? (params.providerHeaders as Record<string, unknown>)
+          : undefined;
       return {
         baseUrl: params.baseUrl ?? params.defaultBaseUrl,
         allowPrivateNetwork: Boolean(params.allowPrivateNetwork ?? request?.allowPrivateNetwork),
-        headers: mergeProviderHeaders(
-          params.defaultHeaders as HeadersInit | undefined,
-          params.providerHeaders,
-        ),
+        headers,
+        ...(providerHeaders
+          ? {
+              resolveProviderHeaderNames: (sent: Headers) =>
+                Object.keys(providerHeaders).filter(
+                  (name) =>
+                    typeof providerHeaders[name] === "string" &&
+                    sent.get(name) === providerHeaders[name],
+                ),
+            }
+          : {}),
         dispatcherPolicy: request ? { request } : undefined,
       };
     }),
@@ -218,7 +244,35 @@ it("sends models.providers headers on image generation requests", async () => {
   expect(http.resolveProviderHttpRequestConfig).toHaveBeenCalledWith(
     expect.objectContaining({ providerHeaders: { "x-tenant": "acme" } }),
   );
-  expect(new Headers(http.postJsonRequest.mock.calls[0]![0].headers).get("x-tenant")).toBe("acme");
+  const jsonRequest = http.postJsonRequest.mock.calls[0]![0];
+  expect(new Headers(jsonRequest.headers).get("x-tenant")).toBe("acme");
+  expect(jsonRequest.resolveProviderHeaderNames?.(new Headers(jsonRequest.headers))).toEqual([
+    "x-tenant",
+  ]);
+  expect(http.assertOkOrThrowHttpError).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.any(String),
+    expect.objectContaining({ requestHeaders: jsonRequest.headers }),
+  );
+});
+
+it("lets request.headers override a same-name provider header", async () => {
+  mockResponse([{ b64_json: Buffer.from("png").toString("base64") }]);
+  await generate(createProvider(), {
+    cfg: configuredProviders({
+      sample: providerConfig({
+        headers: { "x-tenant": "provider-tenant", "content-type": "text/plain" },
+        request: { headers: { "x-tenant": "request-tenant" } },
+      }),
+    }),
+  });
+
+  const jsonRequest = http.postJsonRequest.mock.calls[0]![0];
+  const sent = new Headers(jsonRequest.headers);
+  expect(sent.get("x-tenant")).toBe("request-tenant");
+  expect(sent.get("authorization")).toBe("Bearer provider-key");
+  expect(sent.get("content-type")).toBe("application/json");
+  expect(jsonRequest.resolveProviderHeaderNames?.(sent)).toEqual([]);
 });
 
 it("rejects image JSON beyond the generated image download ceiling", async () => {
