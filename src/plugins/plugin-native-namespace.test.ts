@@ -14,7 +14,7 @@ import type { PluginNativeNamespaceFact } from "./plugin-source-admission.types.
 import { createPluginNativeCaptureRoot } from "./plugin-source-capture-directory.js";
 import {
   createPluginGenerationParent,
-  pluginPreparationOutputRoots,
+  createPluginPreparationOutputSelector,
 } from "./plugin-source-capture-path.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -23,6 +23,31 @@ afterEach(() => vi.restoreAllMocks());
 const originalBytes = Buffer.from("unchanged native companion\n");
 const changedBytes = Buffer.from("different native companion\n");
 const modifiedAt = new Date("2020-01-01T00:00:00Z");
+
+it("avoids an inaccessible ordinary sibling until a package walk can reach it", () => {
+  const root = fs.realpathSync(dirs.make("plugin-preparation-sibling-"));
+  const stateDir = path.join(root, "state");
+  const compact = createPluginGenerationParent(stateDir);
+  const external = path.join(root, "external");
+  fs.mkdirSync(external);
+  fs.writeFileSync(path.join(external, "index.js"), "export default {};");
+  const select = createPluginPreparationOutputSelector(
+    compact,
+    { stateDir, placement: "state" },
+    "win32",
+  );
+  const denied = Object.assign(new Error("fixture metadata access denied"), { code: "EACCES" });
+  const metadata = vi.spyOn(fs, "lstatSync").mockImplementation(() => {
+    throw denied;
+  });
+  expect([...select(external)]).toEqual([compact]);
+  expect(metadata).not.toHaveBeenCalled();
+  expect(fs.readFileSync(path.join(external, "index.js"), "utf8")).toBe("export default {};");
+  expect(() => select(stateDir)).toThrow(denied);
+  expect(metadata).toHaveBeenCalledWith(path.join(stateDir, "tmp", "plugin-captures"), {
+    throwIfNoEntry: false,
+  });
+});
 
 it.each(["nested", "package root"] as const)(
   "keeps native admission usable with compact preparation and state at the %s",
@@ -39,7 +64,11 @@ it.each(["nested", "package root"] as const)(
     try {
       const root = createPluginNativeCaptureRoot(stateDir, "state");
       try {
-        const outputRoots = pluginPreparationOutputRoots(compact, storage, "win32");
+        const outputRoots = createPluginPreparationOutputSelector(
+          compact,
+          storage,
+          "win32",
+        )(source);
         const { fact } = capturePluginNativeNamespace({
           sourceDirectory: source,
           boundary: source,

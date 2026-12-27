@@ -8,7 +8,7 @@ import {
   resolveIdentityPathViaExistingAncestor,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
-import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
+import { isPathInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 
@@ -59,28 +59,34 @@ export function resolvePluginGenerationDirectory(stateDir: string): string {
 // Compact preparation and durable native admissions write to distinct state-owned
 // namespaces. Compare physical source paths to these outputs so a redirected
 // sibling cannot exempt unrelated package inputs from inspection.
-export function pluginPreparationOutputRoots(
+export function createPluginPreparationOutputSelector(
   managedRoot: string | undefined,
   storage: PluginSourceCaptureStorage,
   platform = process.platform,
-): readonly string[] {
-  if (!managedRoot) {
-    return [];
-  }
-  if (
-    platform !== "win32" ||
-    storage.placement !== "state" ||
-    path.basename(managedRoot).toLowerCase() !== "pg"
-  ) {
-    return [managedRoot];
-  }
-  const physicalState = fs.realpathSync.native(storage.stateDir);
-  if (path.relative(resolvePluginGenerationDirectory(physicalState), managedRoot) !== "") {
-    return [managedRoot];
-  }
-  const ordinary = resolvePluginSourceCapturesDirectory(physicalState);
-  const entry = fs.lstatSync(ordinary, { throwIfNoEntry: false });
-  return !entry || entry.isDirectory() ? [managedRoot, ordinary] : [managedRoot];
+) {
+  const roots = new Set(managedRoot ? [managedRoot] : []);
+  let ordinary =
+    managedRoot &&
+    platform === "win32" &&
+    storage.placement === "state" &&
+    path.basename(managedRoot).toLowerCase() === "pg"
+      ? resolvePluginSourceCapturesDirectory(path.dirname(path.dirname(managedRoot)))
+      : undefined;
+  return (sourceDirectory: string) => {
+    // A package outside state cannot walk this sibling. Its ACL must not gate
+    // an unrelated JS package or discovery of a dependency elsewhere.
+    if (ordinary && managedRoot && isPathInside(sourceDirectory, ordinary)) {
+      const physicalState = fs.realpathSync.native(storage.stateDir);
+      if (path.relative(resolvePluginGenerationDirectory(physicalState), managedRoot) === "") {
+        const entry = fs.lstatSync(ordinary, { throwIfNoEntry: false });
+        if (!entry || entry.isDirectory()) {
+          roots.add(ordinary);
+        }
+      }
+      ordinary = undefined;
+    }
+    return roots;
+  };
 }
 
 export async function managedPluginCaptureRoots(

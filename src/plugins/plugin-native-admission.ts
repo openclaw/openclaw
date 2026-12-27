@@ -43,7 +43,7 @@ import {
   isPluginSourceCaptureRetained,
   retainPluginNativeCapturePath,
 } from "./plugin-source-capture-directory.js";
-import { pluginPreparationOutputRoots } from "./plugin-source-capture-path.js";
+import { createPluginPreparationOutputSelector } from "./plugin-source-capture-path.js";
 import {
   hashPluginSourceFile,
   isPluginNativeExecutable,
@@ -214,7 +214,8 @@ export function createPluginNativeAdmission(
 ) {
   recovery?.retain(getPluginCache());
   const state = nativeAdmissionStateFor();
-  const outputRoots = new Set(pluginPreparationOutputRoots(outputRoot, state.captureStorage));
+  const outputsFor = createPluginPreparationOutputSelector(outputRoot, state.captureStorage);
+  const outputRoots = outputsFor(rootDir);
   for (const root of state.roots) {
     if (root.generationRoot) {
       outputRoots.add(root.generationRoot);
@@ -332,7 +333,7 @@ export function createPluginNativeAdmission(
       retainedRoot,
       managedRoots: [...state.managedRoots.keys()],
       capturedRoot: root.directory,
-      outputRoots,
+      outputRoots: outputsFor(sourceDirectory),
       inspectionRoots: [...new Set([boundary, ...(owner ? [owner.rootDir] : [])])],
       inspectedFiles: [owner?.source, owner?.setupSource, ...(entryFiles ?? [])].filter(
         (file): file is string => Boolean(file),
@@ -533,6 +534,7 @@ export function createPluginNativeAdmission(
   return {
     prepared,
     outputFilter(boundary: string) {
+      outputsFor(boundary);
       let size = -1;
       let eligible: string[] = [];
       return (physicalPath: string) => {
@@ -641,7 +643,11 @@ export function createPluginNativeAdmission(
             return false;
           }
           try {
-            return pluginNativeNamespaceIsCurrent(candidate, admittedBoundary, outputRoots);
+            return pluginNativeNamespaceIsCurrent(
+              candidate,
+              admittedBoundary,
+              outputsFor(candidate.sourceDirectory),
+            );
           } catch {
             return false;
           }
