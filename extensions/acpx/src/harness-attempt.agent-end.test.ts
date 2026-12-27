@@ -5580,7 +5580,7 @@ describe("runAcpHarnessAttempt Antigravity wrapped executor notices", () => {
         status: 400,
         code: "INVALID_ARGUMENT",
         message:
-          "fixture backend error: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+          "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
       },
     });
     expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("⚠ agent executor error");
