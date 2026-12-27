@@ -5225,6 +5225,13 @@ class ChatController internal constructor(
         if (refreshBranches && branchSnapshot != null) {
           refreshSessionBranches(branchSnapshot, historyBranchState, BranchRefreshPurpose.Reconcile, historySequence = requestSequence)
         }
+        if (window == null && history.sessionId == null && history.messages.isEmpty()) {
+          synchronized(gatewayScopeApplyLock) {
+            if (isCurrent() && currentSelectedSession()?.sessionId != null) {
+              refreshCurrentHistoryBestEffort(purpose = HistoryRefreshPurpose.Transcript)
+            }
+          }
+        }
         pollHealthIfNeeded(sessionKey, generation)
         if (outboxChanged) kickFlushForRoutedBacklog()
         if (history.newerCursor != null) loadHistoryPage(older = false)
@@ -7646,7 +7653,7 @@ class ChatController internal constructor(
         val toolCallId = activity.toolCallId ?: activity.itemId
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveToolOwner(runId)
+          val owner = liveToolOwner(runId, toolCallId)
           if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           val existing = turnToolCallsById[owner to toolCallId]
           if (existing?.isComplete == true && activity.phase != "end") return
@@ -7664,7 +7671,7 @@ class ChatController internal constructor(
 
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveToolOwner(runId)
+          val owner = liveToolOwner(runId, toolCallId)
           if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           val remote = runId != null && !isLocallyOwnedRun(runId)
           if ((sessionTool || remote) && (owner == null || !matchesSelectedSession(owner, payload))) return
@@ -7842,7 +7849,13 @@ class ChatController internal constructor(
     }
   }
 
-  private fun liveToolOwner(runId: String?): ChatRunOwner? = if (runId == null && selectedActiveRunPresentationState.value.count > 1) null else liveRunOwner(runId)
+  private fun liveToolOwner(
+    runId: String?,
+    toolCallId: String,
+  ): ChatRunOwner? {
+    if (runId == null && (selectedActiveRunPresentationState.value.count > 1 || turnToolCallsById.containsKey(null to toolCallId))) return null
+    return liveRunOwner(runId)
+  }
 
   private fun liveRunOwner(runId: String?): ChatRunOwner? {
     // Older events may omit a run id. A sole pending run is attributable; a

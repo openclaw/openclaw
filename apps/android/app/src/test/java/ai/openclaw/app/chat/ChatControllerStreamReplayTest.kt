@@ -1083,7 +1083,12 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
-  fun runlessResultCannotFinishTheLocalCallWhileAnotherClientIsActive() =
+  fun runlessResultCannotFinishTheLocalCallWhileAnotherClientIsActive() = assertRunlessToolOwnership(retireRemote = false)
+
+  @Test
+  fun runlessResultSettlesItsOriginalRowAfterTheAttachedRunEnds() = assertRunlessToolOwnership(retireRemote = true)
+
+  private fun assertRunlessToolOwnership(retireRemote: Boolean) =
     runTest {
       withPendingRunReplay {
         assertTrue(send("local"))
@@ -1099,6 +1104,15 @@ class ChatControllerStreamReplayTest {
             .single { it.toolCallId == "other" }
             .runId,
         )
+        if (retireRemote) {
+          controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["local"],"hasActiveRun":true}}""")
+          assertEquals(1, controller.selectedActiveRunPresentation.value.count)
+        }
+        controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"result","name":"edit","toolCallId":"other","result":"finished"}}""")
+        assertEquals(listOf(local), controller.pendingToolCalls.value)
+        val completed = controller.toolActivities.value.single { it.toolCallId == "other" }
+        assertNull(completed.runId)
+        assertEquals("finished", completed.result)
       }
     }
 
@@ -1232,23 +1246,33 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun firstRemoteToolWaitsForAnEmptyChatsAssignedSessionId() = assertFirstRemoteTool(rosterFirst = false)
+
+  @Test
+  fun firstRemoteToolSurvivesTheRosterArrivingBeforeEmptyHistory() = assertFirstRemoteTool(rosterFirst = true)
+
   @OptIn(ExperimentalCoroutinesApi::class)
-  fun firstRemoteToolWaitsForAnEmptyChatsAssignedSessionId() =
+  private fun assertFirstRemoteTool(rosterFirst: Boolean) =
     runTest {
       for ((event, id) in listOf("agent" to "new", "session.tool" to null, "agent" to "stale")) {
         val gateway = ScriptedGateway(json)
         gateway.respondWith("sessions.messages.subscribe", "{}")
-        gateway.respondWith("chat.history", """{"messages":[]}""")
+        val initial = CompletableDeferred<String>()
+        gateway.respond("chat.history") { initial.await() }
+        if (!rosterFirst) initial.complete("""{"messages":[]}""")
         val controller = newController(gateway)
         controller.load("main")
         runCurrent()
         assertNull(controller.sessionId.value)
+        assertEquals(rosterFirst, controller.historyLoading.value)
         val history = CompletableDeferred<String>()
         gateway.respond("chat.history") { history.await() }
         val session = """{"key":"main","agentId":"main","sessionId":"new","hasActiveRun":true,"activeRunIds":["remote"]}"""
+        gateway.respondWith("sessions.list", """{"sessions":[$session]}""")
         val fields = json.parseToJsonElement(remoteResult).jsonObject
         controller.handleGatewayEvent(event, if (id == null) remoteResult else JsonObject(fields + ("sessionId" to JsonPrimitive(id))).toString())
         controller.handleGatewayEvent("sessions.changed", """{"phase":"start","session":$session}""")
+        if (rosterFirst) initial.complete("""{"messages":[]}""")
         runCurrent()
         assertTrue(controller.toolActivities.value.isEmpty())
         history.complete("""{"sessionId":"new","messages":[],"sessionInfo":$session}""")
