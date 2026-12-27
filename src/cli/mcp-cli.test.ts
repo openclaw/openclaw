@@ -996,6 +996,18 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it("explains why Docker MCP launches have no automatic trace target", async () => {
+  await writeMcpServers({
+    local: { command: "docker", args: ["run", "--rm", "-i", "example/mcp"] },
+  });
+  const message =
+    "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.";
+  await expectFailure(message, "show", "local", "--trace-target");
+  expect(await readJsonFailure("show", "local", "--trace-target")).toMatchObject({
+    error: { message },
+  });
+});
+
 it("asks for a name when showing a trace target", async () => {
   expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
     error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },

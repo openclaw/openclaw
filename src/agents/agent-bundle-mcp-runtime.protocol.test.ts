@@ -273,6 +273,11 @@ async function connectTaskServer(seen: string[], expireFirstPoll = false) {
   const handler = createMcpHandler(
     () => {
       const server = new McpServer({ name: "task-fixture", version: "1.0.0" });
+      server.registerTool(
+        "invalid-output",
+        { outputSchema: z.object({ count: z.number() }) },
+        async () => ({ content: [], structuredContent: { count: 1 } }),
+      );
       for (const name of ["finishes", "endless", "silent", "asks", "refuses", "ordinary"]) {
         server.registerTool(name, {}, async () => ({ content: [] }));
       }
@@ -291,10 +296,25 @@ async function connectTaskServer(seen: string[], expireFirstPoll = false) {
       seen.push(`${method} ${target}`);
       const { id } = (await request.json()) as { id: number };
       const task = { taskId: target, status: "working", pollIntervalMs: 1 };
-      if (method === "tasks/get" && expireFirstPoll && ++polls === 1) {
+      if (method === "tasks/get") {
+        polls++;
+      }
+      if (method === "tasks/get" && expireFirstPoll && polls === 1) {
         return new Response("Session not found", {
           status: 404,
           headers: { "mcp-session-id": "expired-fixture" },
+        });
+      }
+      if (method === "tasks/get" && target === "invalid-output" && polls === 2) {
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            ...task,
+            resultType: "complete",
+            status: "completed",
+            result: { content: [], structuredContent: { count: "not-a-number" } },
+          },
         });
       }
       if (method === "tasks/get" && target === "refuses") {
@@ -389,6 +409,30 @@ it.each([false, true])(
     }
   },
 );
+
+it("reports invalid completed task output only on the terminal poll span", async () => {
+  const seen: string[] = [];
+  const runtime = await connectTaskServer(seen);
+  await runtime.getCatalog();
+  const ended: [string, unknown][] = [];
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => undefined,
+      startMcpRequest: (_, request) => (failure) => {
+        ended.push([request.method, failure]);
+      },
+    }),
+  );
+  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  await expect(
+    runWithDiagnosticTraceContext(trace, () => runtime.callTool("fixture", "invalid-output", {})),
+  ).rejects.toThrow("does not match the tool's output schema");
+  expect(ended).toEqual([
+    ["tools/call", undefined],
+    ["tasks/get", undefined],
+    ["tasks/get", { type: "_OTHER" }],
+  ]);
+});
 
 it("follows a call the server turns into a task and cancels it when the caller stops", async () => {
   const seen: string[] = [];

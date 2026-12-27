@@ -99,6 +99,23 @@ describe("resolveMcpTransportConfig", () => {
     });
   });
 
+  it("reuses a trailing Windows dot when selecting the executable for consent", () => {
+    const cwd = dirs.make("mcp-trailing-dot-");
+    const probe = { cwd, command: "." + path.sep + "probe." };
+    const selected = path.join(cwd, "probe.exe");
+    fs.writeFileSync(selected, "", { mode: 0o755 });
+    fs.writeFileSync(path.join(cwd, "probe..exe"), "", { mode: 0o755 });
+    withMockedWindowsPlatform(() => {
+      const grant = mcpStdioTraceTarget("probe", probe);
+      expect(grant).toMatch(/^stdio:/);
+      const mcp = { servers: { probe }, traceContextTargets: { probe: grant! } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
+      fs.unlinkSync(selected);
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
+      expect(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+    });
+  });
+
   it("uses the Windows suffix fallback only while a dotted literal is absent", () => {
     const cwd = dirs.make("mcp-dotted-");
     const literal = path.join(cwd, "probe.v2");

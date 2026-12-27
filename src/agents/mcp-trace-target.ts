@@ -31,10 +31,12 @@ function resolveWindowsTraceExecutable(command: string, env: NodeJS.ProcessEnv, 
     return undefined;
   }
   const file = path.isAbsolute(program) ? program : path.resolve(cwd, program);
-  if (base.includes(".") && isRegularFile(file)) {
+  const dot = base.indexOf(".");
+  if (dot >= 0 && dot < base.length - 1 && isRegularFile(file)) {
     return /\.(exe|com)$/iu.test(base) ? file : undefined;
   }
-  return isExecutableFile(file + ".com") ? file + ".com" : file + ".exe";
+  const prefix = file.endsWith(".") ? file : file + ".";
+  return isExecutableFile(prefix + "com") ? prefix + "com" : prefix + "exe";
 }
 
 export function mcpStdioTraceTarget(
@@ -49,10 +51,14 @@ export function resolveStdioTraceTarget(
   server: unknown,
   launchEnv?: NodeJS.ProcessEnv,
   started?: { pid?: number },
-): { target: string } | { reason: "ambiguous" } | undefined {
+): { target: string } | { reason: "ambiguous" | "docker" } | undefined {
   const launch = normalizedStdioLaunch(server);
-  if (!launch || parseMcpDockerCommand(launch.command, launch.args).kind !== "other") {
+  if (!launch) {
     return undefined;
+  }
+  const docker = parseMcpDockerCommand(launch.command, launch.args);
+  if (docker.kind !== "other") {
+    return docker.kind === "docker" ? { reason: "docker" } : undefined;
   }
   try {
     const directory = launch.cwd ?? ".";

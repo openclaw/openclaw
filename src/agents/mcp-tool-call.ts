@@ -232,8 +232,13 @@ export class Client extends SdkClient {
         span.end(failureForError(error, options?.signal));
         throw error;
       }
-      const defer = method === "tools/call" && options?.[deferMcpToolSuccess];
-      if (isRecord(result) && result.isError === true) {
+      const completed =
+        method === "tasks/get" && isRecord(result) && result.status === "completed"
+          ? result
+          : undefined;
+      const output = completed ? completed.result : result;
+      const defer = (method === "tools/call" || completed) && options?.[deferMcpToolSuccess];
+      if (isRecord(output) && output.isError === true) {
         span.end({ type: "_OTHER" });
       } else if (defer) {
         defer((failure) => span.end(failure));

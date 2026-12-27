@@ -7,6 +7,10 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import { z } from "zod";
+import {
+  type McpToolTraceOptions,
+  withMcpToolResultTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
@@ -70,7 +74,7 @@ function isRefusal(error: unknown): boolean {
 
 export function createFollowedMcpTask(params: {
   handle: McpTask;
-  get: (signal?: AbortSignal) => Promise<McpTask>;
+  get: (signal?: AbortSignal, traceOptions?: McpToolTraceOptions) => Promise<McpTask>;
   cancel: (signal?: AbortSignal) => Promise<unknown>;
   retired: AbortSignal;
   assertCurrent?: () => void;
@@ -115,62 +119,63 @@ export function createFollowedMcpTask(params: {
   };
   return {
     cancel,
-    async settle(options) {
-      const { signal, onStatus } = options ?? {};
-      const ended = signal ? AbortSignal.any([signal, params.retired]) : params.retired;
-      let reported: string | undefined;
-      let unreachableSince: number | undefined;
-      for (;;) {
-        const lost = lostAccess();
-        if (lost) {
-          return await stopAndFail(lost.error);
-        }
-        if (task.statusMessage && task.statusMessage !== reported) {
-          reported = task.statusMessage;
-          onStatus?.(reported);
-        }
-        switch (task.status) {
-          case "completed":
-            return await readCompletedTask(task.result, params.validateResult);
-          case "failed":
-            throw new Error(
-              `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
-            );
-          case "cancelled":
-            throw new Error("The MCP task was cancelled on the server");
-          case "input_required":
-            return await stopAndFail(
-              new McpSessionInputRefusalError(
-                Object.values(task.inputRequests ?? {})[0]?.method ?? "unknown",
-              ),
-            );
-          case "working":
-        }
-        try {
-          await sleepWithAbort(
-            Math.max(task.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS),
-            ended,
-          );
-          if (lostAccess()) {
-            continue;
+    settle: (options) =>
+      withMcpToolResultTrace(async (traceOptions) => {
+        const { signal, onStatus } = options ?? {};
+        const ended = signal ? AbortSignal.any([signal, params.retired]) : params.retired;
+        let reported: string | undefined;
+        let unreachableSince: number | undefined;
+        for (;;) {
+          const lost = lostAccess();
+          if (lost) {
+            return await stopAndFail(lost.error);
           }
-          task = await params.get(ended);
-          unreachableSince = undefined;
-        } catch (error) {
-          signal?.throwIfAborted();
-          unreachableSince ??= monotonicNow();
-          if (
-            params.retired.aborted ||
-            isRefusal(error) ||
-            monotonicNow() - unreachableSince >= UNREACHABLE_SERVER_GRACE_MS
-          ) {
-            throw new McpTaskLostError(
-              `OpenClaw lost track of this MCP job, which may still be running on the server: ${redactMcpDiagnosticError(error)}`,
-              { cause: error },
+          if (task.statusMessage && task.statusMessage !== reported) {
+            reported = task.statusMessage;
+            onStatus?.(reported);
+          }
+          switch (task.status) {
+            case "completed":
+              return await readCompletedTask(task.result, params.validateResult);
+            case "failed":
+              throw new Error(
+                `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
+              );
+            case "cancelled":
+              throw new Error("The MCP task was cancelled on the server");
+            case "input_required":
+              return await stopAndFail(
+                new McpSessionInputRefusalError(
+                  Object.values(task.inputRequests ?? {})[0]?.method ?? "unknown",
+                ),
+              );
+            case "working":
+          }
+          try {
+            await sleepWithAbort(
+              Math.max(task.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS),
+              ended,
             );
+            if (lostAccess()) {
+              continue;
+            }
+            task = await params.get(ended, traceOptions);
+            unreachableSince = undefined;
+          } catch (error) {
+            signal?.throwIfAborted();
+            unreachableSince ??= monotonicNow();
+            if (
+              params.retired.aborted ||
+              isRefusal(error) ||
+              monotonicNow() - unreachableSince >= UNREACHABLE_SERVER_GRACE_MS
+            ) {
+              throw new McpTaskLostError(
+                `OpenClaw lost track of this MCP job, which may still be running on the server: ${redactMcpDiagnosticError(error)}`,
+                { cause: error },
+              );
+            }
           }
         }
-      }
-    },
+      }),
   };
 }

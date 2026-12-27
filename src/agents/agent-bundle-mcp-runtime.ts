@@ -4,6 +4,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import {
+  type McpToolTraceOptions,
   runWithRestoredMcpTrace,
   withMcpToolResultTrace,
 } from "../infra/diagnostic-trace-propagation.js";
@@ -868,7 +869,10 @@ function createServerMcpRuntime(
       }
       const { handle, tasks } = outcome;
       const taskTrace = getActiveDiagnosticTraceContext();
-      const requestTask = <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
+      const requestTask = <M extends keyof typeof tasks.mcpTaskRequestSchemas>(
+        method: M,
+        traceOptions?: McpToolTraceOptions,
+      ) => {
         const execute = async () => {
           const current = await getActiveSession(requestedServer);
           return runGuardedMcpRequest(
@@ -877,7 +881,7 @@ function createServerMcpRuntime(
               current.client.request(
                 { method, params: { taskId: handle.taskId } },
                 tasks.mcpTaskRequestSchemas[method],
-                { timeout: current.requestTimeoutMs, signal },
+                { timeout: current.requestTimeoutMs, signal, ...traceOptions },
               ),
             { failureBackoff: "ignore" },
           );
@@ -888,7 +892,8 @@ function createServerMcpRuntime(
       };
       const task = tasks.createFollowedMcpTask({
         handle,
-        get: (signal) => runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get")),
+        get: (signal, traceOptions) =>
+          runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get", traceOptions)),
         cancel: (signal) =>
           runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/cancel")),
         retired: lifecycleAbortController.signal,

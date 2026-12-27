@@ -508,7 +508,9 @@ export function registerMcpCli(program: Command) {
             : resolveStdioTraceTarget(name, server);
         if (resolved && "reason" in resolved) {
           fail(
-            "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
+            resolved.reason === "docker"
+              ? "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available."
+              : "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
             opts.json,
           );
         }
