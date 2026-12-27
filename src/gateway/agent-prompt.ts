@@ -1,6 +1,10 @@
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
+import { resolveEmbeddedSessionContextLimits } from "../agents/embedded-agent-runner/run/session-context-limits.js";
 import { buildHistoryContext, type HistoryEntry } from "../auto-reply/reply/history.js";
+import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 
 export type ConversationEntry = {
   role: "user" | "assistant" | "tool";
@@ -60,4 +64,44 @@ export function buildAgentMessageFromConversationEntries(entries: ConversationEn
     historyText: historyLines.join("\n"),
     currentMessage: `${currentEntry.sender}: ${currentBody}`,
   });
+}
+
+export async function resolveContinuedUserMessage(
+  entries: ConversationEntry[],
+  target: SessionTranscriptRuntimeTarget,
+  cfg: OpenClawConfig,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const { SessionManager } = await import("../agents/sessions/session-manager.js");
+  const { getHistoryLimitFromSessionKey, limitHistoryTurns } =
+    await import("../agents/embedded-agent-runner/history.js");
+  const session = await SessionManager.openModelContextAsync(target, {
+    limits: resolveEmbeddedSessionContextLimits({}),
+    signal,
+  });
+  const history = limitHistoryTurns(
+    session.buildSessionContext().messages,
+    getHistoryLimitFromSessionKey(target.sessionKey, cfg),
+  ).filter((message) => message.role === "user" || message.role === "assistant");
+  const current = entries.at(-1)?.entry.body;
+  let cursor = history.length;
+  for (let i = entries.length - 2; i >= 0; i--) {
+    const previous = history[--cursor];
+    const supplied = entries[i]!;
+    const role = supplied.role === "tool" ? "user" : supplied.role;
+    if (previous?.role !== role) {
+      return undefined;
+    }
+    const text =
+      previous.role === "assistant"
+        ? extractAssistantPhaseText(previous)?.trim()
+        : extractTextFromChatContent(previous.content, { normalizeText: (value) => value.trim() });
+    if (supplied.role === "tool" || text !== supplied.entry.body) {
+      return previous.role === "user" &&
+        text === buildAgentMessageFromConversationEntries(entries.slice(0, i + 1))
+        ? current
+        : undefined;
+    }
+  }
+  return current;
 }

@@ -513,6 +513,26 @@ async function agentCommandInternalOwned(
         runOwnedSessionId = attemptPrepared.sessionId;
         recordCompactionSessionId(runOwnedSessionId);
       }
+      if (
+        opts.clientConversation &&
+        sessionKey &&
+        storePath &&
+        (!isNewSession || automaticReset) &&
+        attemptPrepared.body === opts.message &&
+        attemptPrepared.transcriptBody === opts.message
+      ) {
+        const { resolveContinuedUserMessage } = await import("../gateway/agent-prompt.js");
+        const current = await resolveContinuedUserMessage(
+          opts.clientConversation,
+          { agentId: sessionAgentId, sessionId: attemptPrepared.sessionId, sessionKey, storePath },
+          cfg,
+          opts.abortSignal,
+        );
+        if (current !== undefined) {
+          attemptPrepared.body = current;
+          attemptPrepared.transcriptBody = current;
+        }
+      }
       const admittedGoalBudget =
         suppressVisibleSessionEffects || opts.bootstrapContextRunKind === "cron"
           ? undefined

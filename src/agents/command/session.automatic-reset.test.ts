@@ -3,6 +3,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
+  buildAgentMessageFromConversationEntries,
+  type ConversationEntry,
+} from "../../gateway/agent-prompt.js";
+import {
   agentCommand,
   compactionTestRuntime,
   compactionTestState as state,
@@ -118,4 +122,31 @@ it("resumes an explicitly requested expired session without a reset boundary", a
       (event) => isRecord(event) && event.type === "reset",
     ),
   ).toEqual([]);
+});
+
+it.each([
+  ["Name a fruit.", "Name another."],
+  ["Name a tropical fruit.", expect.stringContaining("Name a tropical fruit.")],
+])("checks the earlier question before omitting client history: %s", async (question, expected) => {
+  const sessionKey = "agent:main:openai-user:fruit";
+  state.runAgentAttemptMock.mockImplementationOnce(async ({ sessionId }) =>
+    makeCompactionResult({ sessionId, text: "Mango.", runner: "cli" }),
+  );
+  await agentCommand({ sessionKey, message: "Name a fruit." });
+
+  const clientConversation = [
+    { role: "user", entry: { sender: "User", body: question } },
+    { role: "assistant", entry: { sender: "Assistant", body: "Mango." } },
+    { role: "user", entry: { sender: "User", body: "Name another." } },
+  ] satisfies ConversationEntry[];
+  await agentCommand({
+    sessionKey,
+    message: buildAgentMessageFromConversationEntries(clientConversation),
+    clientConversation,
+  });
+
+  expect(state.runAgentAttemptMock.mock.calls.at(-1)?.[0]).toMatchObject({
+    body: expected,
+    transcriptBody: expected,
+  });
 });
