@@ -1432,6 +1432,55 @@ it.each([
   },
 );
 
+it.each(["full", "partial", "getter", "list", "discarded"])(
+  "only accepts complete data in detached formatting (%s)",
+  async (style) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: "qwen",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: binaryTemplate,
+    });
+    const layout = { compact: true, indent: 2 };
+    const formatting = { layout, columns: [layout] };
+    const stream = configuredTransport(model, "high", {
+      extra_body: { ...clearEffort, chat_template_kwargs: { formatting } },
+    });
+    const { send } = captureCompletion(model, "high");
+    const sent = await send(stream, (body) => {
+      assert(body && typeof body === "object");
+      const edit = { ...layout, compact: false };
+      const option = {
+        layout: style === "partial" ? { compact: false } : edit,
+        columns: [style === "list" ? { compact: false } : { ...layout }],
+      };
+      const copy = { ...body, chat_template_kwargs: { formatting: option } };
+      if (style === "discarded" || style === "getter") {
+        Object.defineProperty(
+          style === "discarded" ? body : edit,
+          style === "discarded" ? "chat_template_kwargs" : "indent",
+          {
+            enumerable: true,
+            get() {
+              throw new Error("discarded control");
+            },
+          },
+        );
+      }
+      return copy;
+    });
+    expect(sent).toMatchObject({
+      ...clearEffort,
+      chat_template_kwargs: {
+        formatting: { layout: { ...layout, compact: style !== "full" }, columns: [layout] },
+      },
+    });
+    expect(await send(stream)).toMatchObject({ chat_template_kwargs: { formatting } });
+  },
+);
+
 it("skips a copied template getter when the configured value wins", async () => {
   const model = makeProviderModelFixture<"openai-completions">({
     id: "glm-5.2",

@@ -59,19 +59,73 @@ export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
-function retainsConfiguredKeys(configured: object, copy: Record<string, unknown>) {
+function retainsConfiguredKeys(configured: object, copy: object) {
   // Only a full copy can carry edits. A partial replacement must not drop
   // configured settings by inheriting the original object's identity.
-  return Object.keys(configured).every((key) => Object.hasOwn(copy, key));
+  return Object.keys(configured).every(
+    (key) => Object.getOwnPropertyDescriptor(copy, key)?.enumerable,
+  );
+}
+
+// Keys alone do not prove a complete edit. A nested replacement can
+// drop settings or introduce getters that run only at serialization.
+// Validate a whole data field before accepting it, without merging trees.
+function completeCopiedValue(saved: unknown, value: unknown): boolean {
+  const pending = [{ saved, value }];
+  // Configured settings are JSON trees. A cycle or repeated reference
+  // does not establish an independent copy of two configured fields.
+  const seen = new Set<object>();
+  for (let item = pending.pop(); item; item = pending.pop()) {
+    const original = item.saved && typeof item.saved === "object" ? item.saved : undefined;
+    const copy = item.value;
+    if (copy === null || typeof copy !== "object") {
+      if (
+        original ||
+        !(
+          copy === null ||
+          typeof copy === "string" ||
+          typeof copy === "boolean" ||
+          Number.isFinite(copy)
+        )
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (
+      seen.has(copy) ||
+      hasPayloadSerializer(copy) ||
+      (original &&
+        (Array.isArray(original) !== Array.isArray(copy) || !retainsConfiguredKeys(original, copy)))
+    ) {
+      return false;
+    }
+    seen.add(copy);
+    for (const key of Object.keys(copy)) {
+      const field = Object.getOwnPropertyDescriptor(copy, key);
+      if (!field || !("value" in field)) {
+        return false;
+      }
+      pending.push({
+        saved: original && Object.getOwnPropertyDescriptor(original, key)?.value,
+        value: field.value,
+      });
+    }
+  }
+  return true;
 }
 
 // A detached edit must supply a value. Getters count toward the shape of
 // a copy but can depend on configuration that has not been assigned yet.
-function copiedValues(source: Record<string, unknown>): Record<string, unknown> {
+function copiedValues(source: Record<string, unknown>, saved: object): Record<string, unknown> {
   const entries: [string, unknown][] = [];
   for (const key of Object.keys(source)) {
     const field = Object.getOwnPropertyDescriptor(source, key);
-    if (field && "value" in field) {
+    if (
+      field &&
+      "value" in field &&
+      completeCopiedValue(Object.getOwnPropertyDescriptor(saved, key)?.value, field.value)
+    ) {
       entries.push([key, field.value]);
     }
   }
@@ -133,7 +187,7 @@ function captureCopiedEdits(
   // Capture the returned fields before reapplying extra_body. Prepare their
   // detached edits once, before a provider validates the merged request.
   return () => {
-    const issued = returnedThinking && asOptionalRecord(original.thinking);
+    const issued = returnedThinking && copiedRecord(original, "thinking");
     const saved = issued && thinking?.get(issued);
     if (
       thinking &&
@@ -143,7 +197,7 @@ function captureCopiedEdits(
       returnedThinking &&
       returnedThinking !== issued
     ) {
-      const edited = copiedValues(returnedThinking);
+      const edited = copiedValues(returnedThinking, saved);
       if (edited.type === issued.type && retainsConfiguredKeys(saved, edited)) {
         // Register only a request-local copy. Reconciliation can reapply the
         // provider patch without mistaking it for a new thinking mode.
@@ -151,7 +205,7 @@ function captureCopiedEdits(
         merged.thinking = edited;
       }
     }
-    const reasoning = returnedReasoning && asOptionalRecord(original.reasoning);
+    const reasoning = returnedReasoning && copiedRecord(original, "reasoning");
     if (
       reasoning &&
       configuredReasoning &&
@@ -162,13 +216,13 @@ function captureCopiedEdits(
     ) {
       merged.reasoning = {
         ...reasoning,
-        ...reasoningResponseOptions(copiedValues(returnedReasoning)),
+        ...reasoningResponseOptions(copiedValues(returnedReasoning, configuredReasoning)),
       };
     }
     if (!configured || !input) {
       return;
     }
-    const prior = asOptionalRecord(original.chat_template_kwargs);
+    const prior = copiedRecord(original, "chat_template_kwargs");
     const mergedTemplate = asOptionalRecord(merged.chat_template_kwargs);
     if (prior && mergedTemplate && input !== prior && retainsConfiguredKeys(configured, input)) {
       // The configured option wins on replacement. A clone has no usable
@@ -176,11 +230,12 @@ function captureCopiedEdits(
       const edited = { ...mergedTemplate };
       for (const key of Object.keys(configured)) {
         const option = asOptionalRecord(configured[key]);
-        if (!option || prior[key] !== mergedTemplate[key]) {
+        const issuedOption = copiedRecord(prior, key);
+        if (!option || !issuedOption || issuedOption !== copiedRecord(mergedTemplate, key)) {
           continue;
         }
         const returned = copiedRecord(input, key);
-        const values = returned && copiedValues(returned);
+        const values = returned && copiedValues(returned, option);
         if (values && retainsConfiguredKeys(option, values)) {
           edited[key] = values;
         }
