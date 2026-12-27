@@ -74,6 +74,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatAttachments: ChatAttachment[];
   chatQueue: ChatQueueItem[];
   chatRunId: string | null;
+  chatExpectedModel?: { runId: string; model: string };
   chatRunLifecycleGeneration?: number;
   chatRunUsageById?: Map<string, RunOutputUsage>;
   providerPolicyNotice?: ProviderPolicyNotice | null;

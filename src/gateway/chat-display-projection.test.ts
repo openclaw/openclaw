@@ -137,7 +137,7 @@ it("projects only the saved task destination and waiting state, not private repo
   expect(JSON.stringify(waiting)).not.toContain("agent:main:main");
 });
 
-it("preserves model-change labels without exposing other custom-message details", () => {
+it("omits obsolete model-change details", () => {
   const message = {
     role: "custom",
     customType: "session-model-change",
@@ -145,9 +145,7 @@ it("preserves model-change labels without exposing other custom-message details"
     content: "Model changed from Demo model A to Demo model B.",
     details: { from: "Demo model A", to: "Demo model B", diagnostic: "PRIVATE_DETAIL" },
   };
-  expect(projectStable([message])).toEqual([
-    { ...message, details: { from: "Demo model A", to: "Demo model B" } },
-  ]);
+  expect(projectStable([message])[0]).not.toHaveProperty("details");
   for (const details of [{ from: "Demo model A" }, { from: 1, to: "Demo model B" }]) {
     const projected = projectStable([{ ...message, details }]);
     expect(projected[0]).not.toHaveProperty("details");

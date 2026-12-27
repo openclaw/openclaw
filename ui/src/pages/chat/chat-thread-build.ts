@@ -46,10 +46,7 @@ import {
   pendingSessionsYield,
   toolCardNeedsUserAction,
 } from "./chat-sessions-yield.ts";
-import {
-  createSubmittedModelNoticeProjector,
-  projectChatSystemNotice,
-} from "./chat-system-notice.ts";
+import { projectChatSystemNotice } from "./chat-system-notice.ts";
 import type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 import {
   attachCanvasToTurn,
@@ -97,11 +94,43 @@ import {
   createRecordedToolKeyLookup,
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
-import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import {
+  messageStartsProjectedTurnBoundary,
+  readProjectedContinuation,
+  safeNormalizeMessage,
+} from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
+
+const modelRef = (ref: string) =>
+  ref.replace(/^claude-cli\//, "anthropic/").replace(/^google-gemini-cli\//, "google/");
+
+function handoffRefs<T extends ContextHandoffFact>(handoff: T | null | undefined) {
+  return (
+    handoff && {
+      ...handoff,
+      route: modelRef(handoff.route),
+      previousModel: handoff.previousModel && modelRef(handoff.previousModel),
+    }
+  );
+}
+
+function replyModel(row: Record<string, unknown>, marker: Record<string, unknown> | null) {
+  const { provider, model, stopReason } = row;
+  return row.role === "assistant" &&
+    (!marker?.importedFrom || row.api === "cli") &&
+    stopReason !== "error" &&
+    stopReason !== "aborted" &&
+    typeof provider === "string" &&
+    provider &&
+    provider !== "openclaw" &&
+    typeof model === "string" &&
+    model
+    ? modelRef(provider + "/" + model)
+    : undefined;
+}
 
 export function buildChatItems(
   props: BuildChatItemsProps,
@@ -200,10 +229,13 @@ export function buildChatItems(
   let hasPersistedCompaction = false;
   let latestResetAt: number | undefined;
   let lastModelTransition: string | undefined;
-  const projectSubmittedModel = createSubmittedModelNoticeProjector();
-  // A recorded switch view relabels the turn's last model change into the model that received it
-  // (a fallback after a selected model, when both happen); a fallback notice may follow the reply
-  // that records the view. A view with no change shown in its turn (a changed default) adds one.
+  let failedModel: string | undefined;
+  let turnBackup: string | undefined;
+  let standsInFor: string | undefined;
+  let lastModel: string | undefined;
+  let heartbeat = false;
+  let expectedTurn = false;
+  let expectedSettled = false;
   type Transition = {
     index: number;
     timestamp: number;
@@ -216,7 +248,7 @@ export function buildChatItems(
   let transitions: Transition[] = [];
   const fallbackDescription = (reason?: string) =>
     reason ? t("chat.composer.fallbackReason", { reason: reason.replace(/_/g, " ") }) : undefined;
-  let live = props.liveContextHandoff;
+  let live = handoffRefs(props.liveContextHandoff);
   // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
   const handoffs = new Map<
     string,
@@ -244,6 +276,24 @@ export function buildChatItems(
     transitions = [];
     handoffs.clear();
   };
+  const nextChangeIndex = () =>
+    turnStart === undefined ? items.length : turnStart + transitions.length;
+  const addChange = (from: string | undefined, to: string, key: string, timestamp: number) => {
+    if (!from || from === to || transitions.some((entry) => entry.to === to)) {
+      return;
+    }
+    const index = nextChangeIndex();
+    transitions.push({ index, timestamp, from, to, added: true });
+    items.splice(index, 0, {
+      kind: "notice",
+      key,
+      timestamp,
+      icon: "brain",
+      label: t("chat.systemNotice.modelChanged", { from, to }),
+      modelChange: { from, to },
+      text: "",
+    });
+  };
   const addHandoff = (
     handoff: ContextHandoffFact & { reason?: string },
     shown: { detail: string } | { metric: string },
@@ -251,20 +301,7 @@ export function buildChatItems(
     timestamp: number,
   ) => {
     handoffs.set(handoff.route, { ...handoff, ...shown });
-    const to = handoff.route;
-    if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
-      const change = { from: handoff.previousModel, to };
-      const index = transitions.length === 0 && turnStart !== undefined ? turnStart : items.length;
-      transitions.push({ index, timestamp, ...change, added: true });
-      items.splice(index, 0, {
-        kind: "notice",
-        key,
-        timestamp,
-        label: t("chat.systemNotice.modelChanged", change),
-        modelChange: change,
-        text: "",
-      });
-    }
+    addChange(handoff.previousModel, handoff.route, key, timestamp);
   };
   const formatSizes = (before: number | undefined, after: number | undefined) =>
     before !== undefined && after !== undefined
@@ -287,19 +324,33 @@ export function buildChatItems(
     });
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
-    const record = asRecord(msg);
-    if (record?.role === "user") {
-      // Late media and input steered into the running request stay within its turn.
-      if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
-        settleHandoff();
-        turnStart = items.length;
+    const raw = asRecord(msg) ?? {};
+    const marker = asRecord(raw["__openclaw"]);
+    if (facts && msg === facts.probe) {
+      facts.modelBefore = lastModel;
+      facts.fallbackBefore = lastModelTransition;
+    }
+    const reset = marker?.kind === "reset";
+    const user = raw.role === "user" && !marker?.lateMedia && !persistedSteerTargetRunId(msg);
+    const boundary = messageStartsProjectedTurnBoundary(msg);
+    if (user || reset || boundary || readProjectedContinuation(msg)) {
+      settleHandoff();
+      turnStart = user ? items.length : undefined;
+      heartbeat = !reset && boundary;
+      turnBackup = undefined;
+      expectedTurn = user && readChatThreadMessageIdentity(msg)?.runId === props.runId;
+      if (reset) {
+        lastModel = lastModelTransition = undefined;
       }
-    } else {
-      // Every reply of the request records its view, failed attempts included.
-      const handoff = readContextHandoffFact(msg);
+    }
+    const fallback = !heartbeat && readModelFallbackNotice(msg);
+    const model = heartbeat ? undefined : replyModel(raw, marker);
+    if (model || fallback) {
+      expectedSettled ||= expectedTurn;
+      const handoff = handoffRefs(readContextHandoffFact(msg));
       // The view records the prompt it replaced; the reply recording it reports the prompt sent.
       const before = handoff?.promptTokensBefore;
-      const after = before === undefined ? undefined : promptTokens(record!);
+      const after = before === undefined ? undefined : promptTokens(raw);
       const sizes = formatSizes(before, after);
       // A cold return of the same model has no change to relabel; its turn gets its own line.
       if (handoff?.idle && !handoffs.has("idle")) {
@@ -324,6 +375,22 @@ export function buildChatItems(
           live = undefined;
         }
       }
+      if (model) {
+        if (lastModel && lastModel !== model && !transitions.some((entry) => entry.to === model)) {
+          lastModelTransition = undefined;
+          addChange(
+            lastModel,
+            model,
+            "model-change:" + (turnStart === undefined ? itemKey : items[turnStart]!.key),
+            rawMessageTimestamp(msg) ?? 0,
+          );
+        }
+        if (lastModel !== model) {
+          standsInFor = turnBackup && failedModel;
+        }
+        lastModel = model;
+        turnStart = undefined;
+      }
     }
     for (const card of automation?.cards.get(msg) ?? []) {
       hideSearchMiss(card.message, card.key);
@@ -339,36 +406,18 @@ export function buildChatItems(
       items.push(buildActivityBoundary(item));
       continue;
     }
-    const raw = asRecord(msg) ?? {};
-    const marker = asRecord(raw["__openclaw"]);
-    if (facts && msg === facts.probe) {
-      facts.modelBefore = projectSubmittedModel.state();
-      facts.fallbackBefore = lastModelTransition;
-    }
-    const modelNotice = projectSubmittedModel(item);
-    if (modelNotice) {
-      items.push(modelNotice);
-      if (modelNotice.kind === "notice" && modelNotice.modelChange) {
-        transitions.push({
-          index: items.length - 1,
-          timestamp: modelNotice.timestamp,
-          ...modelNotice.modelChange,
-        });
-      }
-    }
-    const reset = marker?.kind === "reset";
-    if (
-      modelNotice ||
-      reset ||
-      (raw.role === "custom" && raw.customType === "session-model-change")
-    ) {
-      lastModelTransition = undefined;
-    }
-    const fallback = readModelFallbackNotice(msg);
     if (fallback) {
       const restored = fallback.phase === "restored";
+      // Every backup in the turn stands in for the model that failed first.
+      if (!restored && fallback.fromModel !== turnBackup) {
+        failedModel = modelRef(fallback.fromModel);
+      }
+      turnBackup = restored ? undefined : fallback.toModel;
+      if (turnBackup && modelRef(turnBackup) === lastModel) {
+        standsInFor = failedModel;
+      }
       const speed = restored ? fallbackSpeedLabel(fallback.requestedFastMode) : undefined;
-      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${speed ?? ""}`;
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.fromModel}:${fallback.toModel}:${speed ?? ""}`;
       if (transition === lastModelTransition) {
         items.push(buildActivityBoundary(item));
         continue;
@@ -378,7 +427,7 @@ export function buildChatItems(
       // A change added for the reply this notice follows takes the notice's place.
       const added = transitions.find((entry) => entry.added && entry.to === fallback.toModel);
       const timestamp = added?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
-      const index = added?.index ?? items.length;
+      const index = added?.index ?? nextChangeIndex();
       transitions = transitions.filter((entry) => entry !== added);
       transitions.push({
         index,
@@ -390,7 +439,7 @@ export function buildChatItems(
             .filter(Boolean)
             .join(" · ") || undefined,
       });
-      items[index] = {
+      items.splice(index, added ? 1 : 0, {
         kind: "divider",
         key: `divider:model-fallback:${itemKey}`,
         fallback: { phase: restored ? "restored" : "active", source: msg },
@@ -401,7 +450,7 @@ export function buildChatItems(
         ),
         description: [speed, reason].filter(Boolean).join(" · ") || undefined,
         timestamp,
-      };
+      });
       continue;
     }
     if (marker?.kind === "compaction" || isContextCompactionMessage(msg)) {
@@ -514,6 +563,7 @@ export function buildChatItems(
   }
   // The latest turn shows the view its running request was sent until a saved reply records it.
   if (live && (!props.runId || props.runId === live.runId) && !handoffs.has(live.route)) {
+    expectedSettled = true;
     addHandoff(
       live,
       { detail: t("chat.systemNotice.contextHandoffSent") },
@@ -557,6 +607,26 @@ export function buildChatItems(
     currentRunId,
     hideSearchMiss,
   );
+  const expected = props.expectedModel && modelRef(props.expectedModel);
+  if (expected && props.runActive && !expectedSettled && standsInFor !== expected) {
+    const index = items.findIndex(
+      (item) =>
+        item.kind === "message" &&
+        readChatThreadMessageIdentity(item.message)?.role === "user" &&
+        readChatThreadMessageIdentity(item.message)?.runId === currentRunId &&
+        !steersCurrentRun(item),
+    );
+    const prompt = items[index];
+    if (prompt) {
+      turnStart = index;
+      addChange(
+        lastModel,
+        expected,
+        "model-change:" + prompt.key,
+        prompt.kind === "message" ? (rawMessageTimestamp(prompt.message) ?? 0) : 0,
+      );
+    }
+  }
   const createExecutionLookup = () =>
     createRunTurnLookup(items.filter((item) => !historicalKeys.has(item.key)));
   const canvasRunBounds = createExecutionLookup();

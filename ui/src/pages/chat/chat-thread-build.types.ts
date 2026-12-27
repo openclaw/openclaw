@@ -25,6 +25,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     guardianNotices?: ChatGuardianNotice[];
     /** The in-flight turn's handoff, shown until its saved reply records it. */
     liveContextHandoff?: ChatContextHandoff | null;
+    expectedModel?: string;
     fallbackRunError?: ChatRunError;
     streamSegments: ChatStreamSegment[];
     persistCommentary?: boolean;

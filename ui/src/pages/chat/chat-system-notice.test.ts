@@ -703,78 +703,257 @@ describe("skill review notices", () => {
   });
 });
 
-it("records only submitted model transitions and coalesces repeated queued selections", () => {
-  const submitted = (id: string, model: string, previous = "a") =>
-    nativeMessage("user", id, Number(id), {
+describe("model changes follow the running turn and saved answers", () => {
+  const prompt = (id: string, selected = "b", extra = {}) =>
+    nativeMessage("user", id, 1, {
       id,
+      idempotencyKey: id + ":user",
       modelSelection: {
-        provider: "fixture",
-        model,
-        previous: { provider: "fixture", model: previous },
+        provider: "demo",
+        model: selected,
+        previous: { provider: "demo", model: "a" },
       },
+      ...extra,
     });
-  const labels = (messages: unknown[]) =>
-    render(messages, []).flatMap((item) =>
-      item.kind === "notice" && item.icon === "brain" ? [item.label] : [],
-    );
-
-  expect(labels([submitted("1", "a")])).toEqual([]);
-  const before = {
+  const answer = (model: string, extra = {}, metadata = {}) =>
+    nativeMessage("assistant", model, 1, metadata, { provider: "demo", model, ...extra });
+  const a = answer("a"),
+    b = answer("b"),
+    c = answer("c");
+  const ask = prompt("ask"),
+    next = prompt("next"),
+    steer = prompt("steer", "b", { steerTargetRunId: "r" });
+  const cli = answer("c", { provider: "claude-cli", api: "cli" });
+  const fallback = (from = "b", to = "c", phase?: "restored", target = "demo/") => ({
     role: "assistant",
-    provider: "fixture",
-    model: "a",
-    content: "Previous answer",
-    timestamp: 0,
-  };
-  const first = submitted("2", "c");
-  expect(labels([before, first])).toEqual(["Model changed from fixture/a to fixture/c."]);
-  expect(labels([{ ...before, model: "fallback-b" }, submitted("2", "a")])).toEqual([]);
-  const lateMedia = submitted("3", "a");
-  const history = [
-    before,
-    first,
-    { ...lateMedia, __openclaw: { ...lateMedia["__openclaw"], lateMedia: true } },
-    submitted("5", "c"),
-    submitted("6", "b"),
-  ];
-  expect(labels(history)).toEqual([
-    "Model changed from fixture/a to fixture/c.",
-    "Model changed from fixture/c to fixture/b.",
-  ]);
-  expect(labels([submitted("3", "c"), submitted("4", "c")])).toEqual([]);
-});
-
-it("keeps the model change on the next turn even when history starts at a steer", () => {
-  const input = (id: number, model: string, previous: string, steerTargetRunId?: string) =>
-    nativeMessage("user", String(id), id, {
-      id: String(id),
-      steerTargetRunId,
-      modelSelection: {
-        provider: "fixture",
-        model,
-        previous: { provider: "fixture", model: previous },
-      },
-    });
-  const changes = (...messages: unknown[]) =>
-    render(messages, []).flatMap((item) =>
-      item.kind === "notice" && item.modelChange ? [[item.timestamp, item.label]] : [],
-    );
-  const start = input(1, "a", "a");
-  const steer = input(2, "b", "a", "running");
-  const again = input(3, "b", "b", "running");
-  const next = input(4, "b", "b");
-  const label = "Model changed from fixture/a to fixture/b.";
-
-  expect(changes(start, steer, next)).toEqual([[4, label]]);
-  expect(changes(steer, again, next)).toEqual([[4, label]]);
-  expect(changes(start, steer, input(4, "a", "b"))).toEqual([]);
-  expect(changes(start, input(2, "b", "a"))).toEqual([[2, label]]);
-});
-
-it("does not invent a model change without a previous selection", () => {
-  const first = nativeMessage("user", "First input", 1, {
-    id: "first",
-    modelSelection: { provider: "fixture", model: "a" },
+    provider: "openclaw",
+    model: "delivery-mirror",
+    api: "openclaw-transcript",
+    timestamp: 1,
+    content: "Switching",
+    openclawDeliveryMirror: {
+      kind: "model-fallback",
+      runId: "r",
+      fromModel: "demo/" + from,
+      toModel: target + to,
+      reason: "rate_limit",
+      phase,
+    },
   });
-  expect(render([first], []).some((item) => item.kind === "notice")).toBe(false);
+  const fail = answer(
+    "b",
+    { stopReason: "error" },
+    { contextHandoff: { previousModel: "demo/a", omitted: 4 } },
+  );
+  const handoff = answer("c", {}, { contextHandoff: { previousModel: "demo/a", omitted: 2 } });
+  const change = (at: number, from = "a", to = "b") => [
+    at,
+    "Model changed from demo/" + from + " to demo/" + to + ".",
+    undefined,
+  ];
+  const backup = (at: number, from = "b") => [
+    at,
+    "Model fallback: demo/" + from + " → demo/c",
+    "Reason: rate limit",
+  ];
+  const context = [1, "Context handoff demo/a → demo/c", "Reason: rate limit"];
+  it.each([
+    ["saved answer", [a, ask, b], [change(1)]],
+    [
+      "first tool step",
+      [
+        a,
+        ask,
+        answer("b", {
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
+        }),
+        b,
+      ],
+      [change(1)],
+    ],
+    ["steer", [a, steer, answer("a"), next, b], [change(3)]],
+    ["start", [a, ask], [change(1)], { runId: "ask", model: "demo/b" }],
+    ["steer while running", [a, ask, steer], [], { runId: "ask", model: "demo/a" }],
+    ["queued behind A", [a, ask, next], [], { runId: "ask", model: "demo/a" }],
+    [
+      "queue starts on C",
+      [a, ask, a, next],
+      [change(3, "a", "c")],
+      { runId: "next", model: "demo/c" },
+    ],
+    ["saved on expected B", [a, ask, b], [change(1)], { runId: "ask", model: "demo/b" }],
+    ["saved on C instead", [a, ask, c], [change(1, "a", "c")], { runId: "ask", model: "demo/b" }],
+    ["saved on A instead", [a, ask, a], [], { runId: "ask", model: "demo/b" }],
+    ["live fallback", [a, ask, fallback(), c], [backup(1)], { runId: "ask", model: "demo/b" }],
+    [
+      "fallback awaiting answer",
+      [a, ask, fallback()],
+      [backup(1)],
+      { runId: "ask", model: "demo/b" },
+    ],
+    ["reload during reply", [a, ask], [], { runId: "ask", model: undefined }],
+    ["reload after reply", [a, ask, b], [change(1)]],
+    ["error before answer", [a, ask, answer("b", { stopReason: "error" })], []],
+    ["switch back", [a, steer, answer("a"), prompt("next", "a"), answer("a")], []],
+    ["stop before answer", [a, ask], []],
+    ["cut off", [a, ask, answer("b", { stopReason: "aborted" }), next, b], [change(3)]],
+    ["retargeted queue", [a, ask, c], [change(1, "a", "c")]],
+    ["failed handoff", [a, ask, fail], []],
+    ["fallback first", [a, ask, fail, fallback(), c], [backup(1)]],
+    ["fallback last", [a, ask, fail, c, fallback()], [backup(1)]],
+    ["short history first", [a, ask, fail, fallback(), handoff], [context]],
+    ["short history last", [a, ask, fail, handoff, fallback()], [context]],
+    [
+      "restoration",
+      [c, ask, b, fallback("c", "b", "restored")],
+      [[1, "Returned to selected model: demo/c → demo/b", "Reason: rate limit"]],
+    ],
+    [
+      "different failed choice",
+      [a, ask, fallback(), c, next, fallback("x"), answer("c")],
+      [backup(1), backup(4, "x")],
+    ],
+    [
+      "reuse after another answer",
+      [a, ask, fallback(), c, next, answer("a"), prompt("last"), fallback(), answer("c")],
+      [backup(1), change(4, "c", "a"), backup(7)],
+    ],
+    ["Claude CLI unchanged", [cli, ask], [], { runId: "ask", model: "anthropic/c" }],
+    [
+      "Gemini CLI unchanged",
+      [answer("c", { provider: "google-gemini-cli", api: "cli" }), ask],
+      [],
+      { runId: "ask", model: "google/c" },
+    ],
+    [
+      "saved Claude CLI reply with transcript marker",
+      [a, ask, answer("c", { provider: "claude-cli", api: "cli" }, { importedFrom: "claude-cli" })],
+      [[1, "Model changed from demo/a to anthropic/c.", undefined]],
+    ],
+    [
+      "same model handed from API to CLI",
+      [
+        answer("c", { provider: "anthropic" }),
+        ask,
+        answer(
+          "c",
+          { provider: "claude-cli" },
+          { contextHandoff: { previousModel: "anthropic/c", omitted: 2 } },
+        ),
+      ],
+      [],
+    ],
+    [
+      "fallback to a CLI model",
+      [a, ask, cli, fallback("b", "c", undefined, "anthropic/")],
+      [[1, "Model fallback: demo/b → anthropic/c", "Reason: rate limit"]],
+    ],
+    [
+      "next turn while the selection is down",
+      [a, ask, c, fallback(), next],
+      [backup(1)],
+      { runId: "next", model: "demo/b" },
+    ],
+    [
+      "two backups in one turn",
+      [a, ask, fallback("b", "d"), c, fallback("d")],
+      [[1, "Model fallback: demo/b → demo/d", "Reason: rate limit"], backup(2, "d")],
+    ],
+    [
+      "next turn after two backups",
+      [a, ask, fallback("b", "d"), c, fallback("d"), next],
+      [[1, "Model fallback: demo/b → demo/d", "Reason: rate limit"], backup(2, "d")],
+      { runId: "next", model: "demo/b" },
+    ],
+    [
+      "next turn after a stop with two backups",
+      [
+        a,
+        ask,
+        fallback("b", "d"),
+        c,
+        fallback("d"),
+        next,
+        fallback("b", "d"),
+        answer("c", { stopReason: "aborted" }),
+        prompt("last"),
+      ],
+      [
+        [1, "Model fallback: demo/b → demo/d", "Reason: rate limit"],
+        backup(2, "d"),
+        [5, "Model fallback: demo/b → demo/d", "Reason: rate limit"],
+      ],
+      { runId: "last", model: "demo/b" },
+    ],
+    [
+      "next turn after the second backup was stopped",
+      [a, ask, fallback("b", "d"), c, next],
+      [[1, "Model fallback: demo/b → demo/d", "Reason: rate limit"], change(2, "a", "c")],
+      { runId: "next", model: "demo/b" },
+    ],
+    ["mid-turn switch", [a, ask, answer("a"), b], [change(3)]],
+    ["partial page", [steer, b], []],
+    ["heartbeat", [a, answer("b", {}, { turnBoundary: true }), c, next, answer("a")], []],
+    ...["exec", "restart", "subagent"].map(
+      (source) =>
+        [
+          source,
+          [a, answer("b", {}, { turnBoundary: true, continuation: { source } })],
+          [change(1)],
+        ] as const,
+    ),
+    ["reset", [a, nativeMessage("system", "Reset", 1, { kind: "reset", id: "reset" }), ask, b], []],
+    [
+      "import and delivery",
+      [
+        a,
+        answer("b", { api: "anthropic-messages" }, { importedFrom: "claude-cli" }),
+        answer("mirror", { provider: "openclaw" }),
+        next,
+        answer("a"),
+      ],
+      [],
+    ],
+    ["dated response", [a, answer("a", { responseModel: "a-20261220" })], []],
+    [
+      "old notice",
+      [
+        a,
+        {
+          role: "custom",
+          customType: "session-model-change",
+          content: "changed",
+          details: { from: "demo/a", to: "demo/b" },
+        },
+        ask,
+        b,
+      ],
+      [change(1)],
+    ],
+  ] as const)("%s", (name, rows, expected, running) => {
+    const messages = rows.map((row, i) => ({ ...row, timestamp: i + 1 }));
+    const items = buildCachedChatItems(
+      createProps({
+        messages,
+        runId: running?.runId,
+        runActive: Boolean(running),
+        expectedModel: running?.model,
+      }),
+    );
+    if (name === "steer") {
+      expect(items[4]).toMatchObject({
+        kind: "group",
+        role: "user",
+        messages: [{ message: { content: "next" } }],
+      });
+    }
+    expect(
+      items.flatMap((item, index) =>
+        (item.kind === "notice" && item.modelChange) || (item.kind === "divider" && item.fallback)
+          ? [[index, item.label, item.description]]
+          : [],
+      ),
+    ).toEqual(expected);
+  });
 });

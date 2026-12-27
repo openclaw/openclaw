@@ -279,10 +279,6 @@ it.each([false, true])(
       ] as const) {
         expect((await patchSession({ key: target.sessionKey, model }))[0]).toBe(accepted);
         expect(loadSessionEntry(target)?.thinkingLevel).toBe("high");
-        expect(loadSessionEntry(target)?.lastSubmittedModel).toEqual({
-          provider: "fixture",
-          model: "x",
-        });
       }
       const followup = { role: "user" as const, content: "Continue.", timestamp: 2 };
       await manager.appendMessageAsync(followup);
