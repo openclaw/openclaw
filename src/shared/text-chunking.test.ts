@@ -48,11 +48,11 @@ it("normalizes positive fractional limits before splitting", () => {
   expect(splitLongTextLine("😀😀", 0.5, { preserveWhitespace: false })).toEqual(["😀", "😀"]);
 });
 
-it("avoids a second character scan when a long line has no punctuation break", () => {
+it("skips character scans when a long line has no soft breaks", () => {
   const prefix = "x".repeat(64);
   using reads = vi.spyOn(String.prototype, "charAt");
   const chunks = splitLongTextLine(prefix + "y", prefix.length, { preserveWhitespace: false });
-  expect(reads.mock.calls.length).toBeLessThanOrEqual(prefix.length);
+  expect(reads).not.toHaveBeenCalled();
   expect(chunks).toEqual([prefix, "y"]);
 });
 
@@ -62,6 +62,7 @@ it("keeps hard cuts and CJK or CRLF soft breaks on cluster boundaries", () => {
     ["👨‍👩‍👧‍👦", 4, ["👨‍", "👩‍", "👧‍", "👦"], [true, false]],
     ["ab。de", 4, ["ab。", "de"], [false]],
     ["。abcd", 4, ["。abc", "d"], [false]],
+    [" a。bz", 4, [" a。", "bz"], [false]],
     ["a b。z", 4, ["a", " b。z"], [false]],
     ["ab。\u0301cd", 4, ["ab", "。\u0301cd"], [false]],
     ["ab\r\ncd", 4, ["ab", "\r\ncd"], [false]],
