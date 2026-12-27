@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.test-support.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -140,6 +141,72 @@ it.each(["replace", "remove", "remove last"] as const)(
           throw new Error(restored.error);
         }
         expect(resolveMcpTraceTarget(restored.config.mcp, "local", local)?.target).toBe("stdio");
+      }
+    });
+  },
+);
+
+it.each(["root", "include"] as const)(
+  "respects a server declared in the %s when a root variable changes and returns",
+  async (owner) => {
+    const { listConfiguredMcpServers } = await import("./mcp-config.js");
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
+    const local = { command: process.execPath, args: ["first.mjs"] };
+    const grant = mcpStdioTraceTarget("local", local);
+    if (!grant) {
+      throw new Error("Expected a stdio launch");
+    }
+    const servers = { local: { ...local, args: ["${MCP_SERVER_SCRIPT}"] } };
+    const included = owner === "include";
+    const root = {
+      env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
+      mcp: {
+        servers: included ? { $include: "./servers.json5" } : servers,
+        traceContextTargets: { local: grant },
+      },
+      logging: { $include: "./logging.json5" },
+    };
+    await withTempHomeConfig(root, async ({ configPath }) => {
+      const dir = path.dirname(configPath);
+      const file = path.join(dir, "servers.json5");
+      const bytes = JSON.stringify(servers);
+      await fs.writeFile(path.join(dir, "logging.json5"), "{}");
+      if (included) {
+        await fs.writeFile(file, bytes);
+      }
+      const cleanEnv = { MCP_SERVER_SCRIPT: undefined };
+      const read = async () => {
+        const result = await withEnvAsync(cleanEnv, () => listConfiguredMcpServers());
+        if (!result.ok) {
+          throw new Error(result.error);
+        }
+        return result;
+      };
+      let saved = await read();
+      expect(resolveMcpTraceTarget(saved.config.mcp, "local", local)?.target).toBe("stdio");
+      for (const script of ["other.mjs", "first.mjs"]) {
+        const { config, baseHash } = saved;
+        await withEnvAsync(cleanEnv, () =>
+          replaceConfigFile({
+            sourceConfig: { ...config, env: { vars: { MCP_SERVER_SCRIPT: script } } },
+            baseHash,
+            writeOptions: { explicitSetPaths: [["env", "vars", "MCP_SERVER_SCRIPT"]] },
+          }),
+        );
+        const persisted = JSON.parse(await fs.readFile(configPath, "utf8"));
+        expect(persisted.env.vars.MCP_SERVER_SCRIPT).toBe(script);
+        const { mcp } = persisted;
+        saved = await read();
+        const server = saved.config.mcp?.servers?.local;
+        expect(server).toMatchObject({ args: [script] });
+        expect(mcp.servers).toEqual(root.mcp.servers);
+        if (included) {
+          expect(await fs.readFile(file, "utf8")).toBe(bytes);
+        }
+        expect.soft(mcp.traceContextTargets).toEqual(included ? { local: grant } : undefined);
+        expect
+          .soft(resolveMcpTraceTarget(saved.config.mcp, "local", server)?.target)
+          .toBe(included && script === "first.mjs" ? "stdio" : undefined);
       }
     });
   },

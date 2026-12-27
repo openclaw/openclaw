@@ -1269,11 +1269,19 @@ it.skipIf(process.platform === "win32").each(["linux", "darwin", "openbsd"] as c
     }),
 );
 
-it.skipIf(process.platform === "win32")(
-  "directs env launches to the actual executable for trace sharing",
-  async () => {
-    await writeMcpServers({ local: { command: "/usr/bin/env", args: ["node", "server.mjs"] } });
-    const failure = await readJsonFailure("show", "local", "--trace-target");
+it.skipIf(process.platform === "win32").each([
+  ["darwin", "env"],
+  ["darwin", "genv"],
+  ["win32", "env.exe"],
+] as const)(
+  "directs %s %s launches to the actual executable for trace sharing",
+  async (platform, name) => {
+    const command = path.join(path.dirname(configPath), name);
+    await fs.copyFile("/usr/bin/env", command);
+    await writeMcpServers({ local: { command, args: ["node", "server.mjs"] } });
+    const failure = await withMockedPlatform(platform, () =>
+      readJsonFailure("show", "local", "--trace-target"),
+    );
     expect(failure.error.message).toMatch(/env.*absolute path.*command.*local MCP spans/i);
     await setServer({ command: process.execPath, args: ["server.mjs"] }, "local");
     expect(await readJson("show", "local", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);

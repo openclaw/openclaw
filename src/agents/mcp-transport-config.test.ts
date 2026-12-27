@@ -415,12 +415,17 @@ describe("resolveMcpTransportConfig", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "withholds a macOS env launcher grant when only the inherited PATH changes",
-    () => {
+  it.skipIf(process.platform === "win32").each([
+    ["darwin", "env"],
+    ["darwin", "genv"],
+    ["win32", "env.exe"],
+  ] as const)(
+    "withholds a %s %s launcher grant when only the inherited PATH changes",
+    (platform, launcherName) => {
       const cwd = dirs.make("mcp-env-launcher-");
-      const launcher = "/usr/bin/env";
-      const alias = path.join(cwd, "start");
+      const launcher = path.join(cwd, launcherName);
+      fs.copyFileSync("/usr/bin/env", launcher);
+      const alias = path.join(cwd, platform === "win32" ? "start.exe" : "start");
       fs.symlinkSync(launcher, alias);
       const paths = ["first", "second"].map((name) => {
         const bin = path.join(cwd, name);
@@ -428,7 +433,7 @@ describe("resolveMcpTransportConfig", () => {
         fs.symlinkSync(name === "first" ? process.execPath : "/bin/sh", path.join(bin, "node"));
         return bin;
       });
-      withMockedPlatform("darwin", () => {
+      withMockedPlatform(platform, () => {
         for (const command of [launcher, alias]) {
           const probe = { command, cwd, args: ["node", "server.mjs"], env: {} };
           const target = previousStdioGrant(probe, launcher);

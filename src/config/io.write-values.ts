@@ -100,10 +100,17 @@ export function prepareProjectedConfigWriteValues(
         provenance: snapshot.includeProvenance,
         changed: collectChangedConfigPaths(authoredSourceConfig, restored),
       })?.boundaryPath ?? [];
-    const targetPath = ["mcp", "traceContextTargets", name];
-    return writePath.length > 0
-      ? writePath.every((part, i) => targetPath[i] === part)
-      : typeof getConfigValueAtPath(coerceConfig(snapshot.parsed), targetPath) === "string";
+    if (writePath.length > 0) {
+      return writePath.length === 1 && writePath[0] === "mcp";
+    }
+    const root = coerceConfig(snapshot.parsed);
+    return (
+      typeof getConfigValueAtPath(root, ["mcp", "traceContextTargets", name]) === "string" &&
+      sameMcpStdioLaunch(
+        getConfigValueAtPath(root, ["mcp", "servers", name]),
+        authoredSourceConfig.mcp?.servers?.[name],
+      )
+    );
   };
   const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {
     if (

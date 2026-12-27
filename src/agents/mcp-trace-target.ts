@@ -6,6 +6,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
 import type { McpConfig } from "../config/types.mcp.js";
 import { isDispatchWrapperExecutable } from "../infra/dispatch-wrapper-resolution.js";
+import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
 import {
   isExecutableFile,
   isRegularFile,
@@ -58,6 +59,10 @@ function resolveWindowsTraceExecutable(
     }
   }
   return native;
+}
+
+function isStdioDispatcher(program: string): boolean {
+  return isDispatchWrapperExecutable(program) || normalizeExecutableToken(program) === "genv";
 }
 
 function inspectStdioExecutable(file: string): "non-native" | "unreadable" | undefined {
@@ -163,10 +168,7 @@ export function resolveStdioTraceTarget(
         return resolvedExclusion;
       }
     }
-    if (
-      process.platform !== "win32" &&
-      (isDispatchWrapperExecutable(command) || isDispatchWrapperExecutable(recipient))
-    ) {
+    if (isStdioDispatcher(command) || isStdioDispatcher(recipient)) {
       return { reason: "launcher" };
     }
     if (started && process.platform === "linux") {
