@@ -436,6 +436,63 @@ describe("operator approval session events", () => {
     expired.release();
   });
 
+  it("keeps auto-reviewed approvals out of the human session queue and reconnect replay", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const reviewer = createReviewer();
+    const managerHolder: { current?: ExecApprovalManager } = {};
+    const { runtime, subscribers, broadcastToConnIds } = createRuntime({
+      clients: [reviewer],
+      now: () => 5_000,
+      getLiveManager: () => managerHolder.current,
+    });
+    const manager = new ExecApprovalManager({
+      scheduler: createTestGatewayScheduler(),
+      persistence: { runtimeEpoch: "session-presentation", databaseOptions },
+      onLifecycle: runtime.publish,
+    });
+    managerHolder.current = manager;
+    subscribers.subscribe("reviewer", SOURCE_SESSION_KEY, { includeApprovals: true });
+    const request = { command: "printf approval", sessionKey: SOURCE_SESSION_KEY };
+    const automatic = manager.create(request, 60_000, "auto-reviewed");
+    automatic.suppressDelivery = true;
+    const automaticDecision = (await manager.register(automatic, 60_000)).decision;
+    expect(broadcastToConnIds).not.toHaveBeenCalled();
+    expect((await runtime.replay(SOURCE_SESSION_KEY, reviewer)).replay.approvals).toEqual([]);
+
+    const human = manager.create(request, 60_000, "human-review");
+    const humanDecision = (await manager.register(human, 60_000)).decision;
+    expect(broadcastToConnIds).toHaveBeenCalledWith(
+      "session.approval",
+      expect.objectContaining({
+        phase: "pending",
+        approval: expect.objectContaining({ id: human.id }),
+      }),
+      new Set(["reviewer"]),
+    );
+    expect(
+      (await runtime.replay(SOURCE_SESSION_KEY, reviewer)).replay.approvals.map(({ id }) => id),
+    ).toEqual([human.id]);
+
+    broadcastToConnIds.mockClear();
+    await manager.resolveDetailed(automatic.id, "allow-once", {
+      kind: "runtime",
+      id: "gateway-client",
+    });
+    expect(broadcastToConnIds).not.toHaveBeenCalled();
+    await manager.resolveDetailed(human.id, "deny", { kind: "device", id: "reviewer-device" });
+    expect(broadcastToConnIds).toHaveBeenCalledWith(
+      "session.approval",
+      expect.objectContaining({
+        phase: "terminal",
+        approval: expect.objectContaining({ id: human.id }),
+      }),
+      new Set(["reviewer"]),
+    );
+    await expect(automaticDecision).resolves.toBe("allow-once");
+    await expect(humanDecision).resolves.toBe("deny");
+    await manager.drain();
+  });
+
   it("bounds idle replay retention without evicting active replies and retries failures", async () => {
     const databaseOptions = createDatabaseOptions();
     await insertPendingApproval({ databaseOptions, id: "active-replay" });

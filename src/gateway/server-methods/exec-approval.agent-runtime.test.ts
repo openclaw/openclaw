@@ -213,6 +213,7 @@ describe("exec approval signed agent runtime", () => {
               }),
             ]);
             expect(approval.audienceSessionKeys).toEqual([child, parent, root]);
+            expect(manager.getLiveSnapshot(approvalId)?.suppressDelivery).toBe(true);
             expect(hostRegistryReads.counts.registryPayload).toBe(0);
           } finally {
             hostRegistryReads.restore();
