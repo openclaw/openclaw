@@ -94,6 +94,69 @@ function applyOutcome(
 }
 
 describe("CronService failure repair", () => {
+  it.each(["delivered", "not-delivered"] as const)(
+    "describes a previous %s notification in a terminal owner repair brief",
+    (previousStatus) =>
+      withRepair(async (f) => {
+        const alertFailed = previousStatus === "not-delivered";
+        f.sendCronFailureAlert.mockImplementationOnce(async ({ onDeliverySettled }) => {
+          await onDeliverySettled({
+            delivered: false,
+            status: "not-delivered",
+            error: "No configured channels",
+          });
+        });
+        f.runScriptJob.mockResolvedValue({
+          status: "error",
+          error: "Invalid automation input",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        const job = await f.addJob("retained one-shot", {
+          ...owned,
+          schedule: oneShot(),
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+          failureAlert: alertFailed
+            ? { ...owned.failureAlert, channel: "telegram" }
+            : owned.failureAlert,
+          payload: { kind: "script", script: "json({})" },
+        });
+
+        await f.cron.run(job.id, "force");
+        await vi.waitFor(() =>
+          expect(f.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+            previousStatus,
+          ),
+        );
+        expectNotifications(f, alertFailed ? 0 : 1, alertFailed ? 1 : 0);
+        vi.setSystemTime(Date.now() + 60_000);
+        await f.cron.update(job.id, {
+          enabled: true,
+          schedule: oneShot(),
+          ...(alertFailed ? { failureAlert: { channel: null } } : {}),
+        });
+
+        f.runScriptJob.mockResolvedValueOnce({
+          status: "error",
+          error: "Workspace unavailable",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, alertFailed ? 1 : 2, alertFailed ? 1 : 0);
+        const brief = f.runCronFailureRepair.mock.lastCall?.[0].message;
+        expect(brief).toContain("will not run again (now disabled)");
+        expect(brief).toContain(`Previous failure notification outcome: ${previousStatus}.`);
+        expect(brief).toContain(
+          "Last error:\n<prompt-data>\nWorkspace unavailable\n</prompt-data>",
+        );
+        if (alertFailed) {
+          expect(brief).toContain(
+            "Failure alert delivery error:\n<prompt-data>\nNo configured channels\n</prompt-data>",
+          );
+        }
+      }),
+  );
+
   it(
     "preserves the preceding failure cause across an effectful cancellation",
     repairCase(async (f) => {

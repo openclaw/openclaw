@@ -176,7 +176,7 @@ A job with a failure route alerts from its first failure. The route is a configu
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
 - A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
-- Failure webhook URLs must be HTTP or HTTPS. An HTTP rejection records **Not delivered** and triggers an in-app notification. A lost response records **Unknown** and does not.
+- Failure webhook URLs must be HTTP or HTTPS. An HTTP rejection records **Not delivered** and includes that status in the in-app notification. A lost response records **Unknown** without an in-app fallback.
 
 Failure notification routes resolve in this order:
 
@@ -217,7 +217,7 @@ In the Control UI, leave threshold or cooldown blank, or choose **Default** mode
 
 #### Owner-conversation repair
 
-When a job created from a conversation fails, the first failure goes to that conversation as a repair request instead of a chat alert. The agent sees the job and its error. It can stay silent about a temporary outage, fix the job, or tell you what it needs. For a one-shot that failed for good, it can also finish the work or schedule a corrected job.
+When a job created from a conversation fails, the first failure goes to that conversation as a repair request instead of a chat alert. The agent sees the job, its error, and any previous failure notification outcome. It can stay silent about a temporary outage, fix the job, or tell you what it needs. For a one-shot that failed for good, it can also finish the work or schedule a corrected job.
 
 - You get the normal alert if the next run fails too, or if the repair cannot start or fails without a reply. A successful run resets this.
 - `failureAlert: false` disables both the repair and the alert.

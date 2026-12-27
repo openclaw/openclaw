@@ -984,7 +984,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousFailureAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -1083,7 +1083,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousFailureAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
@@ -1125,6 +1125,7 @@ function maybeEmitFailureAlert(
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,
+        previousFailureAlert: params.previousFailureAlert,
         terminal,
       }),
     });
@@ -1173,7 +1174,7 @@ export function finalizeCronFailureNotifications(
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
     pendingTransientRetry?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousFailureAlert?: CronFailureNotificationDelivery;
     replay?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -1222,7 +1223,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered: params.previousAlertNotDelivered,
+      previousFailureAlert: params.previousFailureAlert,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1241,7 +1242,7 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      params.previousAlertNotDelivered,
+      params.previousFailureAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
