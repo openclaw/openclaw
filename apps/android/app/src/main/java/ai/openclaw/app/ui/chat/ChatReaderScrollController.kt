@@ -50,6 +50,7 @@ internal data class ChatReaderState(
   val readingOffset: Int = 0,
   val readingItemVersion: String? = null,
   val readingItemCanonicalVersion: String? = null,
+  val readingWindowSize: Int = 0,
 )
 
 internal fun createChatReaderStateSaver(
@@ -57,7 +58,8 @@ internal fun createChatReaderStateSaver(
   timeline: () -> ChatTimeline? = { null },
 ) = listSaver<ChatReaderState, Any>(
   save = { state ->
-    val item = state.readingItemKey?.let { key -> timeline()?.items?.firstOrNull { chatTimelineItemKey(it) == key } }
+    val items = state.readingItemKey?.let { timeline()?.items }.orEmpty()
+    val item = items.firstOrNull { chatTimelineItemKey(it) == state.readingItemKey }
     listOf(
       state.ownerSessionKey != null,
       state.ownerSessionKey.orEmpty(),
@@ -74,6 +76,7 @@ internal fun createChatReaderStateSaver(
       state.readingOffset,
       (state.readingItemVersion ?: item?.let(::chatTimelineItemVersion)).orEmpty(),
       (state.readingItemCanonicalVersion ?: item?.let(::chatTimelineItemCanonicalVersion)).orEmpty(),
+      state.readingWindowSize.takeIf { it > 0 } ?: items.size,
     )
   },
   restore = { saved ->
@@ -91,6 +94,7 @@ internal fun createChatReaderStateSaver(
         readingOffset = saved.getOrNull(12) as? Int ?: 0,
         readingItemVersion = (saved.getOrNull(13) as? String)?.takeIf(String::isNotEmpty),
         readingItemCanonicalVersion = (saved.getOrNull(14) as? String)?.takeIf(String::isNotEmpty),
+        readingWindowSize = saved.getOrNull(15) as? Int ?: 0,
       )
     restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
       ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
@@ -218,6 +222,7 @@ internal fun rememberChatReaderScrollController(
   timeline: ChatTimeline,
   historyLoading: Boolean,
   historyFromCache: Boolean = false,
+  onRestoreOlderHistory: (() -> Unit)? = null,
   localSendAdmission: String? = null,
   itemIndexOffset: Int = 0,
 ): ChatReaderScrollController {
@@ -233,6 +238,7 @@ internal fun rememberChatReaderScrollController(
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
+  var lastRestorePageSize by remember(sessionKey) { mutableStateOf(0) }
 
   val navigation =
     remember(scope) {
@@ -303,7 +309,7 @@ internal fun rememberChatReaderScrollController(
 
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
-  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache) {
+  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache, onRestoreOlderHistory != null) {
     if (!restoring || timeline.items.isEmpty()) return@LaunchedEffect
     val index = timeline.readingIndex(readerState)
     if (index >= 0) {
@@ -311,8 +317,16 @@ internal fun rememberChatReaderScrollController(
         .launch(this, automatic = true) {
           listState.scrollToItem(index + currentItemIndexOffset, readerState.readingOffset)
         }.join()
-      if (!historyFromCache || readerState.readingItemCanonicalVersion == null) restoring = false
+      if (!historyFromCache) restoring = false
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
+      if (
+        onRestoreOlderHistory != null && readerState.readingItemVersion != null &&
+        lastRestorePageSize < readerState.readingWindowSize && lastRestorePageSize < timeline.items.size
+      ) {
+        lastRestorePageSize = timeline.items.size
+        onRestoreOlderHistory()
+        return@LaunchedEffect
+      }
       applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = sessionKey))
       restoring = false
     }
@@ -530,6 +544,7 @@ private fun ChatReaderState.withReadingPosition(
     readingOffset = offset,
     readingItemVersion = null,
     readingItemCanonicalVersion = null,
+    readingWindowSize = 0,
   )
 
 internal fun ChatReaderState.jumpToLatest(timeline: ChatTimeline): ChatReaderTransition =

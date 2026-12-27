@@ -2161,6 +2161,7 @@ class GatewayBootstrapAuthTest {
         probes.incrementAndGet()
         GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT)
       }
+    neutralizeColdStartAutoConnect(runtime)
     val endpoint = tlsGatewayEndpoint()
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(
@@ -2174,6 +2175,7 @@ class GatewayBootstrapAuthTest {
     )
     prefs.gatewayRegistry.setActive(endpoint.stableId)
     prefs.saveGatewayCredentials(endpoint.stableId, token = "test-token-placeholder")
+    assertTrue(runtime.restoreChatSession(endpoint.stableId, "agent:scout:reading", "scout"))
     runtime.connect(endpoint)
     runBlocking {
       withTimeout(5_000) {
@@ -2181,10 +2183,13 @@ class GatewayBootstrapAuthTest {
       }
     }
 
+    assertEquals("agent:scout:reading", runtime.chat.sessionKey.value)
+    runtime.switchChatSession("agent:main:newer", "main")
     runtime.refreshGatewayConnection(manualTlsTrust = true)
     val prompt = waitForGatewayTrustPrompt(runtime)
     assertNull(prompt.fingerprintSha256)
     assertEquals(endpoint.stableId, prompt.endpoint.stableId)
+    assertEquals("agent:main:newer", runtime.chat.sessionKey.value)
     assertEquals("Manual pin entry must not wait for another stalled probe", 1, probes.get())
 
     val manualFingerprint = "cd".repeat(32)

@@ -365,6 +365,7 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
 ) {
   val messages by viewModel.chatMessages.collectAsState()
+  val historyFromCache by viewModel.chatHistoryFromCache.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
@@ -388,7 +389,6 @@ internal fun ChatScreen(
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
-  val historyFromCache by viewModel.chatHistoryFromCache.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
@@ -1021,6 +1021,7 @@ internal fun ChatScreen(
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
     messages = messages,
+    historyFromCache = historyFromCache,
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
@@ -1036,7 +1037,6 @@ internal fun ChatScreen(
       },
     transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
-    historyFromCache = historyFromCache,
     historyPaging = historyPaging,
     onLoadHistoryPage = { older ->
       if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
@@ -1778,13 +1778,13 @@ private fun ChatMessageList(
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
+  historyFromCache: Boolean,
   sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
   onReact: ((String, String, Boolean) -> Unit)?,
   transcriptAnchor: ChatTranscriptAnchorState?,
   historyLoading: Boolean,
-  historyFromCache: Boolean,
   historyPaging: ChatHistoryPaging,
   onLoadHistoryPage: (Boolean) -> Unit,
   localSendAdmission: String?,
@@ -1869,8 +1869,9 @@ private fun ChatMessageList(
     rememberChatReaderScrollController(
       sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
       timeline = timeline,
-      historyLoading = historyLoading,
+      historyLoading = historyLoading || historyPaging.loading,
       historyFromCache = historyFromCache,
+      onRestoreOlderHistory = if (!gatewayOffline && historyPaging.hasOlder && !historyPaging.failed) ({ onLoadHistoryPage(true) }) else null,
       localSendAdmission = localSendAdmission,
       itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
     )

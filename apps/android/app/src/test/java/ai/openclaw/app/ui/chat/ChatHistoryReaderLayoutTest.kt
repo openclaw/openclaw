@@ -58,18 +58,28 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun cachedLookalikeDoesNotReplaceTheSavedEntryWhenLiveHistoryArrives() {
-    val original = (1..30).map { row(it) }
+  fun cachedLookalikeDoesNotReplaceTheSavedEntryWhenLiveHistoryArrives() = checkCacheToLiveRestore(savedOffline = false)
+
+  @Test
+  fun offlineReadingPlaceSurvivesLiveHistoryWithNewKeysAndRows() = checkCacheToLiveRestore(savedOffline = true)
+
+  private fun checkCacheToLiveRestore(savedOffline: Boolean) {
+    val original = (1..30).map { if (savedOffline) row(it).copy(entryId = null) else row(it) }
     val loaded =
       (1..45).map { index ->
-        val message = if (index == 32) row(20).copy(entryId = "entry-32") else row(index)
+        val message = if (!savedOffline && index == 32) row(20).copy(entryId = "entry-32") else row(index)
         message.copy(id = "loaded-$index")
       }
-    val cached = loaded.drop(20).map { it.copy(entryId = null) }
+    val cached =
+      if (savedOffline) {
+        original.map { it.copy(id = "cached-" + it.id) }
+      } else {
+        loaded.drop(20).map { it.copy(entryId = null) }
+      }
     var restarted = false
     var live by mutableStateOf(false)
     val restoration =
-      pausedReader(fromCache = { restarted && !live }) {
+      pausedReader(fromCache = { (savedOffline || restarted) && !live }) {
         when {
           !restarted -> original
           live -> loaded
@@ -87,10 +97,42 @@ class ChatHistoryReaderLayoutTest {
     composeRule.onNodeWithText("Message 19").assertIsDisplayed()
   }
 
+  @Test
+  fun restoreLoadsTheOlderPagesContainingTheSavedMessage() = checkOlderPageRestore(firstAvailable = 26, expectedLoads = 2, expectedRow = 20)
+
+  @Test
+  fun restoreOfAMissingEntryDoesNotWalkTheEntireTranscript() = checkOlderPageRestore(firstAvailable = 60, expectedLoads = 1, expectedRow = 89)
+
+  private fun checkOlderPageRestore(
+    firstAvailable: Int,
+    expectedLoads: Int,
+    expectedRow: Int,
+  ) {
+    var restarted = false
+    var loads by mutableStateOf(0)
+    val newest = if (firstAvailable == 26) 33 else 89
+    val restoration =
+      pausedReader(loadOlder = { loads++ }) {
+        if (restarted) {
+          (firstAvailable - loads * 5..newest).map { row(it).copy(id = "loaded-$it") }
+        } else {
+          (1..30).map { row(it) }
+        }
+      }
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+
+    assertEquals(expectedLoads, loads)
+    composeRule.runOnIdle { assertEquals(newest - expectedRow, reader.listState.firstVisibleItemIndex) }
+    composeRule.onNodeWithText("Message $expectedRow").assertIsDisplayed()
+  }
+
   private lateinit var reader: ChatReaderScrollController
   private lateinit var readerScope: CoroutineScope
 
   private fun pausedReader(
+    loadOlder: (() -> Unit)? = null,
     fromCache: () -> Boolean = { false },
     messages: () -> List<ChatMessage>,
   ): StateRestorationTester {
@@ -98,7 +140,14 @@ class ChatHistoryReaderLayoutTest {
     restoration.setContent {
       ClawDesignTheme {
         val timeline = prepareChatHistory(messages(), "session", "session").buildTimeline(0, emptyList(), null)
-        reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false, historyFromCache = fromCache())
+        reader =
+          rememberChatReaderScrollController(
+            "gateway|agent|session",
+            timeline,
+            false,
+            historyFromCache = fromCache(),
+            onRestoreOlderHistory = loadOlder,
+          )
         readerScope = rememberCoroutineScope()
         CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
           LazyColumn(

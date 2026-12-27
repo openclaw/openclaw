@@ -4934,8 +4934,10 @@ class NodeRuntime internal constructor(
     invalidateNodeCapabilityApprovalState()
     val connectAttemptId = beginConnectAttempt(endpoint, intent)
     connectingEndpoint = endpoint
-    if (pendingChatRestoreGatewayId != endpoint.stableId) chat.onGatewayScopeChanging()
-    pendingChatRestoreGatewayId = null
+    if (pendingChatRestoreGatewayId != endpoint.stableId) {
+      pendingChatRestoreGatewayId = null
+      chat.onGatewayScopeChanging()
+    }
     val attempt = checkNotNull(acceptedConnectAttempt.value)
     val restoration = scope.launch(start = CoroutineStart.LAZY) { chat.restoreSelectedGatewayOfflineState() }
     attempt.chatRestoration = restoration
@@ -5227,6 +5229,7 @@ class NodeRuntime internal constructor(
       acceptedConnectAttempt.value?.browserTrust?.complete(true)
       connectedEndpoint = endpoint
       connectingEndpoint = null
+      pendingChatRestoreGatewayId = null
       updateStatus {
         operatorConnectionProblem = null
         nodeConnectionProblem = null
@@ -5776,6 +5779,7 @@ class NodeRuntime internal constructor(
     notificationOutbox.clear()
     synchronized(gatewayLifecycleIntentLock) {
       clearAcceptedConnectAttempt()
+      pendingChatRestoreGatewayId = null
       connectAttemptSeq.incrementAndGet()
     }
     synchronized(gatewayDataScopeLock) {
@@ -5896,7 +5900,7 @@ class NodeRuntime internal constructor(
       synchronized(gatewayDataScopeLock) {
         if (initialChatSelected || activeGatewayStableId.value != gatewayStableId) return@synchronized false
         applyChatSessionSelection(sessionKey, ownerAgentId)
-        if (connectedEndpoint == null && connectingEndpoint == null) pendingChatRestoreGatewayId = gatewayStableId
+        if (connectedEndpoint == null) pendingChatRestoreGatewayId = gatewayStableId
         true
       }
     }
