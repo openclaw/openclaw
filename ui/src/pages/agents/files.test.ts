@@ -163,7 +163,7 @@ describe("agent file requests", () => {
             identitySaving: false,
             identityOutcome: null,
           }),
-          files.reset,
+          () => files.reset(),
         );
         selection.select({ selectedId: "research", profileId: null });
         expect(editor()).toBeUndefined();
