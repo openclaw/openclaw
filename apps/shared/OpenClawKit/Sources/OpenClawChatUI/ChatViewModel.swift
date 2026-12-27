@@ -1166,8 +1166,7 @@ extension OpenClawChatViewModel {
         self.cancelTranscriptCacheRead()
         self.cancelHistoryInvalidationRefresh()
         #if os(iOS)
-        self.refreshingConfirmedModel = self.hasCurrentSessionMetadata && self.hasReceivedModelCatalog &&
-            self.selectedModelChoice(for: self.currentSessionEntry()) != nil
+        self.refreshingConfirmedModel = self.hasCurrentSessionMetadata
         #endif
         self.isLoading = true
         self.errorText = nil
@@ -1196,6 +1195,9 @@ extension OpenClawChatViewModel {
         self.pauseOutboxBranchScope(context.session)
         if paintCachedTranscript {
             paintFromCacheIfNeeded(session: context.session, transcriptAlreadyRead: transcriptAlreadyRead)
+            #if os(iOS)
+            self.restoreSavedModelName()
+            #endif
         }
         restoreOutboxMessages(session: context.session)
         self.bootstrapTask = Task { [weak self] in

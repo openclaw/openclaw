@@ -68,6 +68,26 @@ extension OpenClawChatViewModel {
         return task
     }
 
+    #if os(iOS)
+    var showsSavedModelName: Bool {
+        !self.hasAppliedLiveSessions && !self.modelCatalogInvalidated &&
+            self.selectedModelChoice(for: self.activeSessionEntry()) != nil
+    }
+
+    func restoreSavedModelName() {
+        guard !self.hasAppliedLiveSessions, !self.modelCatalogInvalidated, !self.isUpdatingSessionSettings
+        else { return }
+        if self.modelChoices.isEmpty, let key = self.modelCatalogCacheKey,
+           let saved = ChatModelCatalogCache.load(key)
+        {
+            self.modelChoices = saved
+        }
+        guard !self.modelChoices.isEmpty else { return }
+        self.syncSelectedModel()
+        self.syncThinkingLevelOptions()
+    }
+    #endif
+
     func fetchModels(sessionSnapshot: SessionSnapshot? = nil) async {
         #if os(iOS)
         if let sessionSnapshot, !self.isCurrentSession(sessionSnapshot) { return }
@@ -82,7 +102,9 @@ extension OpenClawChatViewModel {
 
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
         #if os(iOS)
-        if self.isLoading, !self.refreshingConfirmedModel, requestID == self.nextModelCatalogRequestID {
+        if self.isLoading, !self.refreshingConfirmedModel, self.isWaitingForComposerModelName,
+           requestID == self.nextModelCatalogRequestID
+        {
             self.isAwaitingModelCatalog = true
         }
         defer {
@@ -465,12 +487,13 @@ extension OpenClawChatViewModel {
     var isWaitingForComposerModelName: Bool {
         if self.isAwaitingModelCatalog { return true }
         guard self.isLoading else { return false }
+        if self.showsSavedModelName { return false }
+        let hasModelName = self.selectedModelChoice(for: self.activeSessionEntry()) != nil
         guard self.hasCurrentSessionMetadata || self.historyModelMetadataGeneration == self.sessionMetadataGeneration
         else {
-            return !self.refreshingConfirmedModel || self.selectedModelChoice(for: self.currentSessionEntry()) == nil
+            return !self.refreshingConfirmedModel || !hasModelName
         }
-        return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
-            self.selectedModelChoice(for: self.currentSessionEntry()) == nil
+        return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil && !hasModelName
     }
     #endif
 

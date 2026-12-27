@@ -83,7 +83,18 @@ extension OpenClawChatViewModel {
         self.invalidateSessionMetadataReadiness()
         self.syncSessionReactions(refreshMetadata: true)
         self.cancelHistoryInvalidationRefresh()
+        #if os(iOS)
+        let keepsSavedModelName = self.showsSavedModelName
+        #endif
         self.invalidateModelChoices(awaitingRefresh: true)
+        #if os(iOS)
+        if keepsSavedModelName, let key = self.modelCatalogCacheKey, let saved = ChatModelCatalogCache.load(key) {
+            self.modelChoices = saved
+            self.modelCatalogInvalidated = false
+            self.isAwaitingModelCatalog = false
+            self.restoreSavedModelName()
+        }
+        #endif
         self.sourcePreviewState.invalidate()
         self.invalidateAgentCatalog(clear: true)
         switch evt {

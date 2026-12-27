@@ -317,6 +317,9 @@ extension OpenClawChatViewModel {
                 } else {
                     self.sessions = self.applyingLocalUnreadOverrides(to: scoped)
                 }
+                #if os(iOS)
+                self.restoreSavedModelName()
+                #endif
             }
         }
         guard !transcriptAlreadyRead, self.canPaintCachedTranscript else { return }
