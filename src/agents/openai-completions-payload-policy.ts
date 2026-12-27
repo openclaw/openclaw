@@ -76,15 +76,22 @@ function prepareCopiedClear(
     : undefined;
   // Compare only configured reasoning controls. A deep copy loses object
   // identity, and a newly injected field still needs full provider cleanup.
-  const retained = ["enable_thinking", "thinking"].filter(
-    (key) => Object.hasOwn(body, key) && isDeepStrictEqual(payload[key], body[key]),
-  );
+  const keepSwitch =
+    Object.hasOwn(body, "enable_thinking") &&
+    isDeepStrictEqual(payload.enable_thinking, body.enable_thinking);
+  const keptThinking = isDeepStrictEqual(returnedThinking, body.thinking)
+    ? returnedThinking
+    : undefined;
   const restore = (original: Record<string, unknown>, checked: Record<string, unknown>) => {
     checked.reasoning_effort = null;
-    // The body has been reapplied to the replacement. Keep only the local
-    // controls so a hook retaining its result cannot edit the next request.
-    for (const key of retained) {
-      checked[key] = payload[key];
+    if (keepSwitch) {
+      checked.enable_thinking = payload.enable_thinking;
+    }
+    // A provider can strip or backfill replay while setting the mode. Never
+    // override that mode or recreate a switch the provider removed.
+    const mode = asOptionalRecord(checked.thinking);
+    if (keptThinking && mode && mode.type === keptThinking.type && !thinking?.has(mode)) {
+      checked.thinking = { ...keptThinking, ...mode };
     }
     // A provider can remove generation controls when thinking is off.
     // Keep configured response options without undoing that decision.

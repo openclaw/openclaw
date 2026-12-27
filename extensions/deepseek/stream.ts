@@ -38,5 +38,6 @@ export function createDeepSeekV4ThinkingWrapper(
       }),
     shouldPatchModel: (model) => model.provider === "deepseek" && model.reasoning,
     resolveReasoningEffort: resolveDeepSeekEffort,
+    preserveCopiedClear: true,
   });
 }

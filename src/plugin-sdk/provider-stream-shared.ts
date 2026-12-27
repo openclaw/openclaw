@@ -759,6 +759,8 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
+  // Stream families and generic fallbacks keep their own replacement policy.
+  preserveCopiedClear?: boolean;
 }): StreamFn | undefined {
   if (!params.baseStreamFn) {
     return undefined;
@@ -797,7 +799,7 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
         });
       },
       undefined,
-      { preserveCopiedClear: true },
+      { preserveCopiedClear: params.preserveCopiedClear === true },
     );
   };
 }

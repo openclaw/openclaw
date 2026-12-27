@@ -14,10 +14,12 @@ import {
   prepareModelForSimpleCompletion,
 } from "@openclaw/ai/transports";
 import * as fc from "fast-check";
+import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream";
 import { streamWithPayloadPatch } from "openclaw/plugin-sdk/provider-stream-shared";
 import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
+import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import type { Model } from "../llm/types.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
@@ -40,6 +42,7 @@ import {
   streamMocks,
 } from "./sessions/agent-session-loop-correctness.test-support.js";
 import { completionChunk } from "./simple-completion.test-support.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -114,7 +117,13 @@ async function promptSession(
   return result;
 }
 
-function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
+function captureCompletion(
+  model: Model,
+  reasoning: ThinkingLevel | undefined,
+  context: Parameters<StreamFn>[1] = {
+    messages: [{ role: "user", content: "hello", timestamp: 1 }],
+  },
+) {
   const requests: Request[] = [];
   const host = captureHost(requests, model.id);
   async function send(
@@ -122,11 +131,7 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
     onPayload?: NonNullable<Parameters<StreamFn>[2]>["onPayload"],
   ): Promise<unknown> {
     const response = await runWithAiTransportHost(host, () =>
-      stream(
-        model,
-        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning, onPayload },
-      ),
+      stream(model, context, { apiKey: "fixture", reasoning, onPayload }),
     );
     expect((await response.result()).stopReason).toBe("stop");
     expect(requests).toHaveLength(1);
@@ -529,6 +534,97 @@ const switchWithClear = { enable_thinking: false, ...clearEffort };
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+it.each([
+  ["off", "extraBody", explicitThinking, "disabled"],
+  ["high", "extra_body", disabledSwitch.thinking, "enabled"],
+] as const)(
+  "keeps DeepSeek %s replay and its switch together on a copied clear",
+  async (level, key, thinking, type) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: "deepseek",
+      api: "openai-completions",
+      baseUrl: "https://api.deepseek.com/v1",
+      reasoning: true,
+      compat: highOnly,
+    });
+    const { send } = captureCompletion(model, level, {
+      messages: [
+        { role: "user", content: "hello", timestamp: 1 },
+        makeAgentAssistantMessage({
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          content: [
+            {
+              type: "thinking",
+              thinking: "call reasoning",
+              thinkingSignature: "reasoning_content",
+            },
+            { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+          ],
+          stopReason: "toolUse",
+        }),
+        makeTextToolResult("call_1", "read", "ok", false, 3),
+      ],
+    });
+    const body = { ...clearEffort, thinking };
+    const stream = configuredTransport(model, level, { [key]: body });
+    expect(await send(stream)).toMatchObject(body);
+    for (const deep of [false, true]) {
+      const sent = await send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return deep ? Promise.resolve(structuredClone(input)) : { ...input };
+      });
+      expect(sent).toMatchObject({ ...clearEffort, thinking: { type } });
+      expect(sent).toHaveProperty("messages.1.tool_calls.0.id", "call_1");
+      if (level === "off") {
+        expect(sent).not.toHaveProperty("messages.1.reasoning_content");
+      } else {
+        expect(sent).toHaveProperty("messages.1.reasoning_content", "call reasoning");
+      }
+    }
+    expect(await send(stream)).toMatchObject(body);
+  },
+);
+
+it.each([
+  ["deepseek-v4-pro-thinking", "deepseek-v4-pro", "low", "high"],
+  ["deepseek-v4-flash-thinking", "deepseek-v4-flash", "low", "low"],
+  ["deepseek-v4-pro-thinking", "deepseek-v4-pro", "off", undefined],
+  ["deepseek-v4-flash-thinking", "deepseek-v4-flash", "off", undefined],
+] as const)(
+  "leaves %s in control of a copied clear at %s / %s",
+  async (family, id, level, effort) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: "opencode-go",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const extraParams = { extra_body: clearEffort };
+    const wrapped = buildProviderStreamFamilyHooks(family).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: id,
+      model,
+      thinkingLevel: level,
+      extraParams,
+      streamFn: createOpenAICompletionsTransportStreamFn(),
+    });
+    assert(wrapped);
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const { send } = captureCompletion(model, level);
+    const sent = await send(stream, (input) => structuredClone(input));
+    expect(sent).toMatchObject({ thinking: { type: effort ? "enabled" : "disabled" } });
+    if (effort) {
+      expect(sent).toHaveProperty("reasoning_effort", effort);
+    } else {
+      expect(sent).not.toHaveProperty("reasoning_effort");
+    }
+  },
+);
 
 it.each(["extra_body", "extraBody"])(
   "keeps DeepSeek off when %s has a copied clear and generation controls",
@@ -973,15 +1069,6 @@ it.each([
   ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
   ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
-  ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearedOff],
-  [
-    "deepseek",
-    "deepseek-v4-pro",
-    "off",
-    "extraBody",
-    highOnly,
-    { ...clearEffort, thinking: explicitThinking },
-  ],
   [
     "deepseek",
     "deepseek-v4-pro",
