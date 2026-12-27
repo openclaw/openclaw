@@ -1125,7 +1125,8 @@ class WearChatEventFlowTest {
       flow.sendFails = false
       val card = manager.activeNotifications.single().notification
       flow.openReply(card)
-      assertEquals(earlier, flow.vm.drafts.value[target]?.text)
+      val retained = flow.vm.drafts.value[target]
+      assertEquals(earlier, retained?.text)
 
       val shortened = "🌙".repeat(2_398)
       flow.vm.editDraft(target, shortened)
