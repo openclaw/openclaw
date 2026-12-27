@@ -430,7 +430,7 @@ describe("chat pane header", () => {
 
   it("shows the muted running count only while there are active subagents", () => {
     const { container, update } = mountHeader({ runningSubagentCount: 2 });
-    expect(text(container, ".chat-pane__subagents-running")).toContain("Subagents · 2 running");
+    expect(text(container, ".chat-pane__subagents-running")).toContain("2 subagents");
     update({ runningSubagentCount: 0 });
     expect(container.querySelector(".chat-pane__subagents-running")).toBeNull();
   });

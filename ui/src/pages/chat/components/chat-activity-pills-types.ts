@@ -8,7 +8,7 @@ import type { ChatGoalPending } from "../../../lib/chat/chat-types.ts";
 import type { SessionProgressCardRefreshState } from "../../../lib/session-progress-cards.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
-import type { ChatSubagentActivity } from "../chat-subagent-wait.ts";
+import type { UnfinishedSubagent } from "../chat-subagent-wait.ts";
 import type { ComposerActivityLayout } from "./chat-transcript-layout-owner.ts";
 
 type OpenActivity = (source: HTMLButtonElement) => void;
@@ -18,7 +18,7 @@ export type ChatActivityPillsProps = {
   onLayout?: (layout: ComposerActivityLayout, detached?: boolean) => void;
   presented: boolean;
   approvalPending: boolean;
-  subagents?: { activities: readonly ChatSubagentActivity[]; onOpen: OpenActivity };
+  subagents?: { rows: readonly UnfinishedSubagent[]; onOpen: OpenActivity };
   goal?: {
     value: SessionGoal;
     goalRunState?: GatewaySessionRow["goalRunState"];

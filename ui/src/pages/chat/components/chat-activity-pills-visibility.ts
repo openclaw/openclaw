@@ -17,9 +17,7 @@ export function visibleChatActivityPills(
 ): ChatActivityPillsProps | undefined {
   return props?.goal ||
     (!props?.approvalPending &&
-      (props?.subagents?.activities.some(
-        (agent) => agent.status === "running" || agent.status === "waiting",
-      ) ||
+      (props?.subagents?.rows.length ||
         props?.progress ||
         props?.pullRequests?.items.length ||
         props?.publication))

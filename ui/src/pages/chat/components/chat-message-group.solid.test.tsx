@@ -358,7 +358,7 @@ it("keeps frame stream options narrow and live through replacement and first-bub
   let unrelatedReads = 0;
   const initialOptions: StreamGroupOptions = {
     startupLabel: "Starting the first command",
-    runningSubagents: 1,
+    subagentLabel: "1 subagent running",
     onOpenSubagents: openFirst,
     firstBubbleKey: "not-the-frame-key",
     get widgetLayout() {

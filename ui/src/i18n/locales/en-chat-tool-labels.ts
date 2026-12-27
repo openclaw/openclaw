@@ -4,6 +4,13 @@ import { en } from "./en.ts";
 const enChatToolLabels = {
   chat: {
     toolCards: {
+      subagentSummary: "Subagents: {states}",
+      subagentStates: {
+        running: "{count} running",
+        waiting: "{count} waiting",
+        queued: "{count} queued",
+        paused: "{count} paused",
+      },
       subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
       subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",
       subagentResult: "Subagent result",

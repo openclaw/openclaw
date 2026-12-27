@@ -14,7 +14,7 @@ import type { ChatMobileHost, MobileDetailsRoute } from "./chat-mobile-host.ts";
 import { ChatPaneBrowserAnnotationRender } from "./chat-pane-browser-annotation-render.ts";
 import { chatDetailsDockingLayout } from "./chat-snapshot-prewarm.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { listSubagents } from "./chat-subagent-wait.ts";
+import { unfinishedSubagents } from "./chat-subagent-wait.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import type { ChatDetailsElements } from "./components/chat-details-geometry.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
@@ -110,10 +110,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     return {
       onOpenGoal: (source) => openDetailsPage({ kind: "goal" }, t("sessionsView.goal"), source),
       onOpenSubagents: () => {
-        const working = listSubagents(chatProps).filter(
-          (agent) => agent.status === "running" || agent.status === "waiting",
-        );
-        this.showSubagents(working.length === 1 ? working[0]!.key : null);
+        const rows = unfinishedSubagents(chatProps);
+        this.showSubagents(rows.length === 1 ? rows[0]!.key : null);
       },
       onOpenProgress: (source) =>
         openDetailsPage({ kind: "task-progress" }, t("sessionProgressCard.composerTitle"), source),

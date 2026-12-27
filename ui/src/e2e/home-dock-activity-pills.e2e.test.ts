@@ -175,10 +175,16 @@ suite.define(() => {
         const subagents = pills.locator('.activity-pill[data-family="subagents"]');
         const progress = pills.locator('.activity-pill[data-family="progress"]');
         const prs = pills.locator('.activity-pill[data-family="pull-request"]');
-        await subagents.waitFor();
         await progress.getByText("1/3", { exact: true }).waitFor();
         await expect.poll(() => prs.count()).toBe(2);
-        expect(await subagents.textContent()).toContain("2");
+        expect(await subagents.count()).toBe(0);
+        await gateway.setSessionRow({
+          ...(await gateway.getSessionRow(homeKey)),
+          hasActiveSubagentRun: true,
+        });
+        await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
+        await subagents.waitFor();
+        expect(await subagents.textContent()).toBe("2 subagents");
         // The dock pills navigate instead of opening a sheet over the conversation.
         expect(await progress.getAttribute("aria-haspopup")).toBeNull();
         const composer = dock.locator(".agent-chat__composer-combobox textarea");
