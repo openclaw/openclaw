@@ -64,6 +64,59 @@ function expectRpcPoints(
 const healthRpc = { type: "gateway.rpc", method: "health" } as const;
 const completed = { durationMs: 100, outcome: "completed" } as const;
 
+async function queuedCopy(probe: DiagnosticTraceContext) {
+  let copiedParent: DiagnosticTraceContext | undefined;
+  const unsubscribe = onInternalDiagnosticEvent((event) => {
+    if (event.type === "message.received") {
+      copiedParent = event.trace;
+    }
+  });
+  try {
+    emit({ type: "message.received", channel: "hook", source: "http", trace: probe });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    unsubscribe();
+  }
+  expect(copiedParent?.spanId).toBe(probe.spanId);
+  expect(copiedParent).not.toBe(probe);
+  return copiedParent!;
+}
+
+test("marks a queued local message parent missing only after eviction", async () => {
+  await startOtelService({ traces: true });
+  const dispatch = (scope: DiagnosticTraceContext) => {
+    const message = { channel: "web", trace: scope };
+    emit({ type: "message.dispatch.started", ...message, source: "web" });
+    emit({ type: "message.processed", ...message, ...completed });
+  };
+  const parent = createDiagnosticTraceContext();
+  dispatch(parent);
+  const copy = await queuedCopy(parent);
+  const child = async () => {
+    const scope = structuredClone(createChildDiagnosticTraceContext(copy));
+    emit({ type: "message.processed", channel: "hook", trace: scope, ...completed });
+    await waitForDiagnosticEventsDrained();
+    return sdk.exporter
+      .getFinishedSpans()
+      .findLast(
+        (span) =>
+          span.name === "openclaw.message.processed" &&
+          span.attributes["openclaw.channel"] === "hook",
+      )!;
+  };
+  const original = spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.message.processed")!;
+  const retained = await child();
+  expect(retained.parentSpanContext?.spanId).toBe(original.spanContext().spanId);
+  expect(retained.attributes["openclaw.parent_missing"]).toBeUndefined();
+  for (let i = 0; i < 1025; i++) {
+    dispatch(createDiagnosticTraceContext());
+  }
+  await waitForDiagnosticEventsDrained();
+  const expired = await child();
+  expect(expired.parentSpanContext).toBeUndefined();
+  expect(expired.attributes["openclaw.parent_missing"]).toBe(true);
+});
+
 test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
   const parent = createDiagnosticTraceContext();
   const request = createChildDiagnosticTraceContext(parent, { httpRequest: true });
@@ -159,20 +212,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     parentSpanId: "1234567890abcdef",
   });
   start?.(forwarded, "POST", "https")(202);
-  let copiedParent: DiagnosticTraceContext | undefined;
-  const unsubscribe = onInternalDiagnosticEvent((event) => {
-    if (event.type === "message.received") {
-      copiedParent = event.trace;
-    }
-  });
-  try {
-    emit({ type: "message.received", channel: "hook", source: "http", trace: probe });
-    await waitForDiagnosticEventsDrained();
-  } finally {
-    unsubscribe();
-  }
-  expect(copiedParent?.spanId).toBe(probe.spanId);
-  expect(copiedParent).not.toBe(probe);
+  const copiedParent = await queuedCopy(probe);
   start?.(probe, "GET", "http")(200);
   expect(resolve?.(probe)).toBeDefined();
   for (let i = 0; i < 1025; i++) {
@@ -185,7 +225,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   exec();
   const scopes = [
     createChildDiagnosticTraceContext(request),
-    structuredClone(createChildDiagnosticTraceContext(copiedParent!)),
+    structuredClone(createChildDiagnosticTraceContext(copiedParent)),
     structuredClone(createChildDiagnosticTraceContext(probe)),
     probe,
     forwarded,
