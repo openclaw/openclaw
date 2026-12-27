@@ -489,6 +489,34 @@ describe("sessions_send communication boundary", () => {
     },
   );
 
+  it.each([
+    { sessionKey: "agent:main:discord:channel:123:thread:457" },
+    { agentId: "another", sessionKey: "agent:another:discord:channel:123:thread:456" },
+    { storePath: "/another-store" },
+    { entry: { sessionId: "replaced", updatedAt: 2 } },
+    { entry: undefined },
+  ])("requires a matching stored thread for a self-follow-up: %j", async (override) => {
+    const thread = endpoint("discord:channel:123:thread:456");
+    await denied(
+      { ...operation({ ...thread, ...override }, thread), access: { selfFollowup: true } },
+      "cannot target a thread session",
+    );
+  });
+
+  it.each([
+    [false, undefined],
+    [undefined, false],
+  ] as const)(
+    "honors explicit self-follow-up blocks at capture (%s) and dispatch (%s)",
+    async (captured, current) => {
+      const thread = endpoint("discord:channel:123:thread:456");
+      state.config = threadConfig(captured);
+      const input = operation(thread, thread);
+      state.config = threadConfig(current);
+      await denied({ ...input, access: { selfFollowup: true } }, "cannot target a thread session");
+    },
+  );
+
   it("revocation at the final thread admission has no target effect", async () => {
     state.config = threadConfig(true);
     const input = operation(undefined, endpoint("discord:channel:123:thread:456"));

@@ -121,7 +121,7 @@ other agents and other users. A per-person `session.dmScope` does not change thi
     sessions: {
       // "self" | "tree" | "agent" | "all"
       visibility: "all",
-      // Opt in to sessions_send targets in threads/topics (default false)
+      // Block all thread targets, including follow-ups in the current thread.
       allowThreadTargets: false,
     },
   },
@@ -137,6 +137,7 @@ other agents and other users. A per-person `session.dmScope` does not change thi
 | `agent`      | All of the agent's sessions, including those with other users.                                                                                |
 | `all`        | Every session. `tools.agentToAgent` controls other agents' sessions.                                                                          |
 
+- Omit `allowThreadTargets` to let `sessions_send` queue a follow-up in its own thread or topic without waiting. Set it to `true` to permit other thread targets within the visibility rules. People in the target thread can see replies.
 - A sandboxed session reaches only sessions it started, whatever you set here. This comes from `agents.defaults.sandbox.sessionToolsVisibility: "spawned"`, the default.
 - Incognito sessions are never included.
 - When the setting is not `all`, `sessions_list` says that some sessions may be missing.

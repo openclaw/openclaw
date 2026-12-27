@@ -54,8 +54,8 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
       : ownerMode
         ? `Send as the owner to an existing independent worker by sessionKey. Use followup for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
         : describeSessionsSendTool({
-            allowThreadTargets:
-              (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
+            allowThreadTargets: (opts?.config ?? getRuntimeConfig()).tools?.sessions
+              ?.allowThreadTargets,
           }),
     parameters: opts?.workerPlacement
       ? PlacedSessionsSendSchema

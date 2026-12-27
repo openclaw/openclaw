@@ -60,6 +60,13 @@ const log = createSubsystemLogger("gateway/session-communication");
 
 class SessionCommunicationDeniedError extends Error {}
 
+export const THREAD_TARGET_REFUSAL =
+  "sessions_send cannot target a thread session with this request. Nothing was queued. Continue in the original thread or ask the user for a new turn.";
+
+export function allowsThreadTarget(config: OpenClawConfig, selfFollowup: boolean) {
+  return config.tools?.sessions?.allowThreadTargets ?? selfFollowup;
+}
+
 export async function prepareSessionsSendCommunication(params: {
   config: OpenClawConfig;
   sourcePermissionPolicy?: PreparedSessionPermissionPolicy;
@@ -73,6 +80,7 @@ export async function prepareSessionsSendCommunication(params: {
   allowWorkerMessage?: boolean;
   inputProvenance?: InputProvenance;
   access?: {
+    selfFollowup?: boolean;
     sandboxed?: boolean;
     requesterOwned?: boolean;
     authorizationTargetSessionKey?: string;
@@ -91,6 +99,13 @@ export async function prepareSessionsSendCommunication(params: {
   const targetAgentId = params.target.agentId;
   const targetSessionKey = params.target.sessionKey;
   const targetsThread = Boolean(resolveSessionThreadInfo(targetSessionKey).threadId);
+  const selfFollowup =
+    params.access?.selfFollowup === true &&
+    isSessionCommunicationExempt({
+      source: params.source,
+      target: params.target,
+      ownedTask: false,
+    });
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
   const requireOwner = context?.startupRequiredAgentId === params.source.agentId;
@@ -165,13 +180,9 @@ export async function prepareSessionsSendCommunication(params: {
     }
     if (
       targetsThread &&
-      policyConfigs.some(
-        (policyConfig) => policyConfig.tools?.sessions?.allowThreadTargets !== true,
-      )
+      policyConfigs.some((policy) => !allowsThreadTarget(policy, selfFollowup))
     ) {
-      throw new Error(
-        "sessions_send cannot target a thread session for inter-agent coordination. Use the parent channel session key instead, or enable tools.sessions.allowThreadTargets.",
-      );
+      throw new Error(THREAD_TARGET_REFUSAL);
     }
   };
   const unsubscribe = sessionChanges.subscribeFacts((change) => {

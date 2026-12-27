@@ -29,7 +29,11 @@ import {
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
-import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
+import {
+  hasDeliveryTargetFields,
+  normalizeDeliveryContext,
+} from "../../utils/delivery-context.shared.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
@@ -56,7 +60,11 @@ import {
   resolveSessionToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
-import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
+import {
+  allowsThreadTarget,
+  prepareSessionsSendCommunication,
+  THREAD_TARGET_REFUSAL,
+} from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import { sendFailure } from "./sessions-send-helpers.js";
 import {
@@ -383,15 +391,16 @@ export async function executeSessionsSend(
       runId,
     );
   }
-  if (
-    cfg.tools?.sessions?.allowThreadTargets !== true &&
-    resolveSessionThreadInfo(resolvedKey).threadId
-  ) {
-    return sendFailure(
-      "error",
-      "sessions_send cannot target a thread session for inter-agent coordination. Use the parent channel session key instead, or enable tools.sessions.allowThreadTargets.",
-      unresolvedDisplayKey,
-    );
+  const selfFollowup =
+    sameSession &&
+    (mode === undefined || mode === "followup") &&
+    Boolean(opts.agentSessionId) &&
+    !opts.replyDestination &&
+    hasDeliveryTargetFields(requesterOrigin) &&
+    requesterOrigin.threadId !== undefined &&
+    !isInternalMessageChannel(requesterOrigin.channel);
+  if (!allowsThreadTarget(cfg, selfFollowup) && resolveSessionThreadInfo(resolvedKey).threadId) {
+    return sendFailure("error", THREAD_TARGET_REFUSAL, unresolvedDisplayKey, runId);
   }
   const authorizationTargetKey =
     isLiteralUnscopedMainTarget &&
@@ -572,6 +581,7 @@ export async function executeSessionsSend(
           inputProvenance: forwarded,
           allowWorkerMessage: mode !== "notify" && mode !== "resume" && params.user === undefined,
           access: {
+            selfFollowup,
             sandboxed: opts?.sandboxed,
             requesterOwned: !runKey && visibleSession.requesterOwned,
             authorizationTargetSessionKey: runKey ?? authorizationTargetKey,
