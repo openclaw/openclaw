@@ -242,20 +242,24 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     }
     // SDK 45 chooses encryption at dequeue. A changed room needs fresh media
     // and live sync preparation outside the shared queue, even for unscoped sends.
+    const room = this.client.getRoom(roomId);
+    const crypto = this.client.getCrypto();
+    let encrypted = false;
     return await withMatrixSendCurrentness(
       this,
       context?.assertCurrent ?? noop,
       send,
       context?.abortSignal,
-      async () => {
-        const room = this.client.getRoom(roomId);
-        const crypto = this.client.getCrypto();
-        return (
-          !(await this.hasLocalRoomEncryption(roomId)) &&
+      {
+        // Sync updates the crypto store before it publishes the room state event.
+        refresh: async () => {
+          encrypted ||= await this.hasLocalRoomEncryption(roomId);
+        },
+        isCurrent: () =>
+          !encrypted &&
           this.client.getRoom(roomId) === room &&
           this.client.getCrypto() === crypto &&
-          !room?.hasEncryptionStateEvent()
-        );
+          !room?.hasEncryptionStateEvent(),
       },
     );
   }

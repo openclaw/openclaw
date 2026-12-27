@@ -6,10 +6,14 @@ import type { MatrixEvent } from "matrix-js-sdk/lib/models/event.js";
 import { MatrixScheduler } from "matrix-js-sdk/lib/scheduler.js";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
-import { captureMatrixSendContext, withMatrixSendCurrentness } from "./send-currentness.js";
+import {
+  captureMatrixSendContext,
+  type MatrixSendCurrentnessCheck,
+  withMatrixSendCurrentness,
+} from "./send-currentness.js";
 
 // The SDK records the rejection on the pending event. Only this refusal
-// proves that the local echo never entered the SDK's dispatch function.
+// proves that the local echo never reached the network.
 export class MatrixUnsentPlaintextError extends Error {}
 
 type SendOutcome =
@@ -19,6 +23,9 @@ type SendOutcome =
 type QueueOutcome = SendOutcome | { kind: "draining"; completion: Promise<SendOutcome> };
 
 export class MatrixSendScheduler extends MatrixScheduler {
+  // Matrix deduplicates by request path as well as transaction ID. A redirect
+  // or lost response must not let a resend switch to the encrypted endpoint.
+  private readonly attemptedPlaintext = new WeakSet<MatrixEvent>();
   private readonly senders = new WeakMap<
     MatrixEvent,
     { resume: ReturnType<typeof AsyncLocalStorage.snapshot>; retry?: boolean }
@@ -53,25 +60,30 @@ export class MatrixSendScheduler extends MatrixScheduler {
       sender: ReturnType<typeof captureMatrixSendContext>,
       retry = false,
     ): Promise<SendOutcome> => {
-      let refusal: SendOutcome | undefined;
-      let encryptionChanged = false;
+      let refusal: Extract<SendOutcome, { kind: "rejected" }> | undefined;
+      const plaintext = sender?.plaintext;
       try {
-        const check = () => {
+        const check: MatrixSendCurrentnessCheck = (phase) => {
           try {
             sender?.assertCurrent(retry && event.isEncrypted() ? "encrypted-retry" : undefined);
             // A room can also change during the SDK's own async encryption check.
             // Refuse key sharing or dispatch for a message prepared as plaintext.
             if (
-              sender?.isStillPlaintext &&
-              (encryptionChanged || event.status === EventStatus.ENCRYPTING || event.isEncrypted())
+              plaintext &&
+              (!plaintext.isCurrent() ||
+                event.status === EventStatus.ENCRYPTING ||
+                event.isEncrypted())
             ) {
               const message =
                 "Matrix room encryption changed while the message was queued. Retry the send.";
               // A rate-limited attempt or a manual resend may already be on the server.
-              if (encryptionChanged && !retry && event.error === null) {
+              if (!this.attemptedPlaintext.has(event) && !retry && event.error === null) {
                 throw new MatrixUnsentPlaintextError(message);
               }
               throw new Error(message);
+            }
+            if (plaintext && phase === "dispatch") {
+              this.attemptedPlaintext.add(event);
             }
           } catch (error) {
             refusal = { kind: "rejected", error };
@@ -84,20 +96,30 @@ export class MatrixSendScheduler extends MatrixScheduler {
           }
         };
         const send = async () => {
-          if (sender?.isStillPlaintext) {
-            encryptionChanged = !(await sender.isStillPlaintext());
+          if (plaintext) {
+            await plaintext.refresh();
             check();
+          } else if (this.attemptedPlaintext.has(event)) {
+            throw new Error(
+              "Matrix transaction already attempted as plaintext. Check delivery before sending again.",
+            );
           }
           return processEvent(event);
         };
         const result = sender
-          ? await withMatrixSendCurrentness(this.client, check, send, sender.abortSignal)
+          ? await withMatrixSendCurrentness(this.client, check, send, sender.abortSignal, plaintext)
           : await send();
         return { kind: "sent", result };
       } catch (error) {
         // SDK 45 prepares events inside the queue. A key request can fail with
         // the same error as a send, but must not clear other rooms’ messages.
-        if (event.status === EventStatus.ENCRYPTING || (refusal && sender?.abortSignal?.aborted)) {
+        // The SDK wraps refusals inside its fetch function as connection errors.
+        // Keep a proven unsent marker on the local echo for fresh media preparation.
+        if (
+          event.status === EventStatus.ENCRYPTING ||
+          refusal?.error instanceof MatrixUnsentPlaintextError ||
+          (refusal && sender?.abortSignal?.aborted)
+        ) {
           return refusal ?? { kind: "rejected", error };
         }
         if (

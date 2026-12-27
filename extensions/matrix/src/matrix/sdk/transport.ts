@@ -145,12 +145,12 @@ async function fetchWithMatrixGuardedRedirects(params: {
   dispatcherPolicy?: PinnedDispatcherPolicy;
   assertCurrent?: () => void;
   beforeDispatch?: () => Promise<void> | undefined;
-  assertSendCurrent?: () => void;
+  assertSendCurrent?: (phase?: "dispatch") => void;
 }): Promise<{ response: Response; release: () => Promise<void> }> {
   const effect = captureEffectAuthority();
-  const assertDispatchCurrent = () => {
+  const assertDispatchCurrent = (phase?: "dispatch") => {
     params.assertCurrent?.();
-    params.assertSendCurrent?.();
+    params.assertSendCurrent?.(phase);
   };
   assertDispatchCurrent();
   let currentUrl = new URL(params.url);
@@ -194,8 +194,8 @@ async function fetchWithMatrixGuardedRedirects(params: {
       const response = await effect
         .initiate(() => {
           entered = true;
-          assertDispatchCurrent();
           signal?.throwIfAborted();
+          assertDispatchCurrent("dispatch");
           dispatched = true;
           return fetchWithRuntimeDispatcherOrMockedGlobal(fetchUrl, requestInit);
         })
@@ -293,7 +293,7 @@ export function createMatrixGuardedFetch(params: {
   captureSendCurrentness?: (
     resource: RequestInfo | URL,
     init?: RequestInit,
-  ) => (() => void) | undefined;
+  ) => ((phase?: "dispatch") => void) | undefined;
   signal?: AbortSignal;
   captureRequestSignal?: () => AbortSignal | undefined;
   beforeRequest?: (resource: RequestInfo | URL, init?: RequestInit) => Promise<void> | undefined;

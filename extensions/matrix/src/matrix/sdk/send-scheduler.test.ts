@@ -406,7 +406,7 @@ const encryptedImage = {
   },
 };
 
-it.each(["room state", "crypto memory"] as const)(
+it.each(["room state", "crypto memory", "dispatch callback", "crypto at dispatch"] as const)(
   "stops a queued plaintext send when %s enables encryption",
   async (source) => {
     const client = createTestClient();
@@ -429,13 +429,19 @@ it.each(["room state", "crypto memory"] as const)(
       const encrypt = vi.spyOn(crypto, "encryptEvent");
       const pending = Promise.allSettled([
         client.sdk.sendTextMessage("!other:example.org", "first"),
-        client.sendMessage(room.roomId, image, "txn"),
+        client.sendMessage(room.roomId, image, "txn", async () => {
+          if (source === "dispatch callback") {
+            room.currentState.setStateEvents([encryption]);
+          } else if (source === "crypto at dispatch") {
+            await crypto.onCryptoEvent(room, encryption);
+          }
+        }),
       ]);
       try {
         await expect.poll(() => room.getEventForTxnId("txn")?.status).toBe(EventStatus.QUEUED);
         if (source === "room state") {
           room.currentState.setStateEvents([encryption]);
-        } else {
+        } else if (source === "crypto memory") {
           await crypto.onCryptoEvent(room, encryption);
         }
         client.setSync("RECONNECTING");
@@ -453,7 +459,7 @@ it.each(["room state", "crypto memory"] as const)(
       const pendingEvent = room.getEventForTxnId("txn");
       expect(pendingEvent?.status).toBe(EventStatus.NOT_SENT);
       client.setSync("SYNCING");
-      if (source === "room state") {
+      if (source === "room state" || source === "dispatch callback") {
         await crypto.onCryptoEvent(room, encryption);
       }
       const retry = () => client.sendMessage(room.roomId, encryptedImage, "txn");
@@ -507,3 +513,48 @@ it("keeps a rate-limited plaintext attachment when encryption changes", async ()
     clearTestUndiciRuntimeDepsOverride();
   }
 });
+
+it.each(["lost response", "redirect"])(
+  "keeps the original transaction path after a plaintext PUT with a %s",
+  async (failure) => {
+    const client = createTestClient();
+    const puts: string[] = [];
+    try {
+      const { crypto, room, encryption } = await createCryptoRoom(client.sdk, "plaintext");
+      room.updateMyMembership("join");
+      client.setSync("SYNCING");
+      stubSdkFetch((path) => {
+        if (path.includes("/state/m.room.encryption")) {
+          return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
+        }
+        if (path.includes("/send/")) {
+          puts.push(path);
+          if (puts.length === 1) {
+            room.currentState.setStateEvents([encryption]);
+            if (failure === "redirect") {
+              return new Response(null, { status: 307, headers: { location: "/next" + path } });
+            }
+            throw new Error("response lost");
+          }
+          return Response.json({ event_id: "$duplicate" });
+        }
+        return undefined;
+      });
+      const send = () =>
+        client.sendMessage(room.roomId, { msgtype: "m.text", body: "hello" }, "txn");
+      await expect(send()).rejects.toThrow();
+      const pending = room.getEventForTxnId("txn");
+      expect(pending?.status).toBe(EventStatus.NOT_SENT);
+      await crypto.onCryptoEvent(room, encryption);
+      await expect(send()).rejects.toThrow("transaction");
+      expect(room.getEventForTxnId("txn")).toBe(pending);
+      expect(pending?.status).toBe(EventStatus.NOT_SENT);
+      expect(pending?.isEncrypted()).toBe(false);
+      expect(puts).toHaveLength(1);
+      expect(puts[0]).toContain("/rooms/!first:example.org/send/m.room.message/txn");
+    } finally {
+      await client.stopWithoutPersist();
+      clearTestUndiciRuntimeDepsOverride();
+    }
+  },
+);

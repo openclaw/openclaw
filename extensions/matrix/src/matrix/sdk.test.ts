@@ -284,10 +284,12 @@ function createLoopbackClient(options: ConstructorParameters<typeof MatrixClient
 }
 
 function mockEncryptedRoom() {
-  matrixJsClient.getRoom.mockReturnValue({
-    hasEncryptionStateEvent: () => true,
-    getMyMembership: () => "join",
-  });
+  matrixJsClient.getRoom.mockReturnValue(
+    Object.assign(new EventEmitter(), {
+      hasEncryptionStateEvent: () => true,
+      getMyMembership: () => "join",
+    }),
+  );
   matrixJsClient.getCrypto.mockReturnValue({ isEncryptionEnabledInRoom: vi.fn(async () => true) });
 }
 
