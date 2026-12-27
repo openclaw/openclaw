@@ -42,9 +42,8 @@ const post = (event: string, fields: object = {}) => port.postMessage({ event, .
 try {
   installSqliteDatabaseAdmissions(input.admissions);
   using anchor = openNodeSqliteDatabase(input.path);
-  const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.storeId, {
-    reuse: input.reuse,
-  });
+  const { connection, schema, storeId, reuse } = input;
+  const db = new PostgresSyncConnection(connection, schema, anchor, storeId, { reuse });
   try {
     post("ready");
     wait(0);
@@ -64,13 +63,11 @@ try {
     if (input.mode === "maintenance") {
       const backend = () => db.prepare("SELECT pg_backend_pid() AS pid").get()?.pid;
       const initial = backend();
-      db.runTransaction(
-        () => {
-          post("statement", { value: Number(initial) });
-          wait(2);
-        },
-        { maintenance: true },
-      );
+      const hold = () => {
+        post("statement", { value: Number(initial) });
+        wait(2);
+      };
+      db.runTransaction(hold, { maintenance: true });
       db.releaseIdleTransport();
       reused = backend() === initial;
     } else if (input.mode === "single") {

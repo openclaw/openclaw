@@ -6,14 +6,15 @@ import { Client } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { loadSessionEntryForAdmission as admit } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { withSessionEntryWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
-import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
-import { waitForSessionTranscriptIndexReconcilesInStateDir } from "../../config/sessions/session-transcript-reconcile.js";
+import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import * as pg from "../../infra/database-engine/conformance.test-support.js";
@@ -29,30 +30,29 @@ import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { withWorkerAdmission } from "../../state/openclaw-agent-db-worker-admission.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { prepareOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-execution.js";
+import { prepareOpenClawAgentDatabaseIdentity as prepareIdentity } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState as state } from "../../state/openclaw-agent-write-admission-state.js";
 import * as admission from "../../state/openclaw-agent-write-admission.js";
+import { createSqliteTrajectoryRuntimeSink as sink } from "../../trajectory/runtime-store-writer.js";
+import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
-
 const { connection, client } = usePostgresTestHarness("chat_writers");
-
 describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const fixture = useMixedAgentPair("postgres", "postgres");
   const tasks: Promise<unknown>[] = [];
   const ordered = admission.runOpenClawAgentWriteAdmissions;
   const readBoard = admission.runOpenClawAgentBoardReadAdmission;
-  const deadline = { timeout: 8_000 };
-  const poll = <T>(read: () => T) => expect.poll(read, deadline);
+  const poll = <T>(read: () => T) => expect.poll(read, { timeout: 8_000 });
   function track<T>(p: Promise<T>) {
     tasks.push(p);
     void p.catch(() => {});
     return p;
   }
-  const inTime = <T>(p: Promise<T>) => Promise.race([track(p), delay(deadline.timeout, "blocked")]);
+  const inTime = <T>(p: Promise<T>) => Promise.race([track(p), delay(8_000, "blocked")]);
   const checkCurrent = () => {};
   const authority = { assertCurrent: checkCurrent, authorize() {}, assertReadable() {} };
   const dbFor = ({ scope }: Chat) => ({ agentId: scope.agentId, path: scope.storePath });
@@ -65,7 +65,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const actor = await createSessionActorFactory(dbFor(a)).acquire(target, authority);
     return { actor, [Symbol.asyncDispose]: () => actor.release() };
   }
-
   function chat(runId?: string, agentId = "main") {
     return withEngineStoreAdmission(() => {
       const database = openOpenClawAgentDatabase({ agentId });
@@ -101,9 +100,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const blockerSql = "select pid from pg_stat_activity where $1=any(pg_blocking_pids(pid))";
   let gate: Client | undefined;
   async function hold(...targets: Chat[]) {
-    for (const target of targets) {
-      await send(target, "seed");
-    }
+    await Promise.all(targets.map((target) => send(target, "seed")));
     gate = new Client({ connectionString: connection });
     await gate.connect();
     await gate.query("BEGIN");
@@ -114,8 +111,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       );
       expect(row.rowCount).toBe(1);
     }
-    const pid = (await gate.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]!.pid;
-    return () => blockedBy(pid);
+    const { rows } = await gate.query<{ pid: number }>("select pg_backend_pid() as pid");
+    return () => blockedBy(rows[0]!.pid);
   }
   const blockedBy = async (pid: number) => (await client.query(blockerSql, [pid])).rowCount;
   afterEach(async () => {
@@ -125,23 +122,22 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       gate = undefined;
     } finally {
       await Promise.all(tasks.splice(0));
-      await waitForSessionTranscriptIndexReconcilesInStateDir(fixture.root);
+      await waitForIndex(fixture.root);
     }
   });
   it("returns an admitted snapshot read to its writer after another writer becomes free", async () => {
     const [a, b] = pair();
     await block(a);
-    await using claim = await claimFor(b.scope);
-    const { claim: databaseClaim, reader } = claim;
+    await using owner = await claimFor(b.scope);
     await gate!.query("ROLLBACK");
     await Promise.all(tasks);
     const options = { sessionKeys: [b.scope.sessionKey], includeAuthProfileSource: true };
-    const check = () => databaseClaim.assertCurrent();
-    const result = await reader.withRead(options, check, (read, assertCurrent) => {
-      assertCurrent();
+    const check = () => owner.claim.assertCurrent();
+    const result = await owner.reader.withRead(options, check, (read, verify) => {
+      verify();
       return read;
     });
-    expect(result.databaseIdentity?.incarnation).toBe(databaseClaim.incarnation);
+    expect(result.databaseIdentity?.incarnation).toBe(owner.claim.incarnation);
     expect(result.entries[0]?.entry?.sessionId).toBe(b.scope.sessionId);
   });
   async function claimFor(scope: Chat["scope"]) {
@@ -214,11 +210,9 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       y = reserve(chat()),
       z = reserve(chat());
     await Promise.all([x.entered, y.entered, z.entered]);
-    const exact = withSessionEntriesFromStoresInWorker(
-      [{ ...scope, sessionKeys: [scope.sessionKey] }],
-      ([r]) => r!.result.entries[0]?.entry?.sessionId,
-      { ordered: true },
-    );
+    const request = [{ ...scope, sessionKeys: [scope.sessionKey] }];
+    const read = { ordered: true };
+    const exact = readEntries(request, ([r]) => r!.result.entries[0]?.entry?.sessionId, read);
     const reads = Promise.all([
       exact,
       owner.reader.readEntry(check, "list").then((r) => r.entry.sessionId),
@@ -237,10 +231,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const { entry: previous, databaseClaim: first } = await admit(chat().scope);
     const current = { sessionId: randomUUID() };
     assert("afterTransition" in first, "Missing claim");
-    const next = await first.afterTransition!({ previous, current }, () => {});
+    const next = await first.afterTransition!({ previous, current }, checkCurrent);
     await first.release();
     const handoff = { previous: current, current: { sessionId: randomUUID() } };
-    const last = await next.afterTransition!(handoff, () => {});
+    const last = await next.afterTransition!(handoff, checkCurrent);
     await next.release();
     last.assertCurrent();
     await last.release();
@@ -277,16 +271,14 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     using held = reserve(a);
     await held.entered;
     const sessionKey = "agent:main:old";
-    const target = { expectedSessionId: sessionId, sessionFile: sessionKey };
+    const keyFormat = "agent-qualified" as const;
+    const target = { expectedSessionId: sessionId, sessionFile: sessionKey, keyFormat };
     const messages = [{ message: { role: "assistant", content: "moved" } }];
-    const moved = () =>
-      appendSessionTurnInWorker(
-        { ...a.scope, path, sessionKey },
-        { ...target, resolveRuntimeTarget: true, keyFormat: "agent-qualified", messages },
-        {},
-        async () => expect.fail("Unexpected native append"),
-      );
-    const append = track(moved());
+    const input = { ...a.scope, path, sessionKey };
+    const resolved = { ...target, messages, resolveRuntimeTarget: true as const };
+    const fail = async () => expect.fail("Unexpected native append");
+    const moved = () => track(appendSessionTurnInWorker(input, resolved, {}, fail));
+    const append = moved();
     const count = () => state.queues.get(path)?.pending.length;
     await poll(count).toBe(1);
     expect(await ids(a)).toHaveLength(1);
@@ -297,7 +289,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const lifecycleRevision = (await owner.actor.read(authority)).entry!.lifecycleRevision ?? null;
     using source = reserve({ ...a, scope: { ...a.scope, sessionKey } });
     await source.entered;
-    const earlier = track(moved());
+    const earlier = moved();
     await poll(count).toBe(1);
     if (mode === "compaction") {
       const boundaryWrite = track(boundary(a, kept));
@@ -331,13 +323,12 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   it.each(["main", "secondary", "preparation"])("commits beside blocked A: %s", async (mode) => {
     const [a, b] = pair(mode === "secondary" ? mode : "main");
     const blocked = await block(a);
-    const preparing =
-      mode === "preparation" && track(prepareOpenClawAgentDatabaseIdentity(dbFor(a), checkCurrent));
+    const preparing = mode === "preparation" && track(prepareIdentity(dbFor(a), checkCurrent));
     const write = send(b, "independent");
     await poll(() => ids(b)).toHaveLength(1);
     expect(await ids(b)).toEqual([await write]);
     if (preparing) {
-      expect(await Promise.race([preparing, delay(deadline.timeout, undefined)])).toBeDefined();
+      expect(await Promise.race([preparing, delay(8_000, undefined)])).toBeDefined();
     }
     expect(await ids(a)).toHaveLength(1);
     expect(await blocked()).toBe(1);
@@ -393,10 +384,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       (result) => events.push("cohort:" + result.entries.length),
     );
     tasks.push(board, cohort);
-    await admission.runOpenClawAgentWorkerWrite(
-      { ...options, admissionScope: { chatKeys: ["agent:main:independent"] } },
-      async () => events.push("independent"),
-    );
+    const free = { ...options, admissionScope: { chatKeys: ["agent:main:independent"] } };
+    await admission.runOpenClawAgentWorkerWrite(free, async () => events.push("independent"));
     expect(events).toEqual(["independent"]);
     await poll(() => state.queues.get(b.scope.storePath)?.pending.length).toBe(2);
     held.release();
@@ -406,8 +395,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   });
   it("retains the actor version when another writer becomes available first", async () => {
     await using owner = await actorFor(chat());
-    const { actor } = owner;
-    const before = await actor.read(authority);
+    const before = await owner.actor.read(authority);
     using held = reserve(chat()),
       other = reserve(chat());
     expect(await held.entered).not.toBe(await other.entered);
@@ -417,8 +405,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await other.done;
     const reducers = [{ kind: "activity" as const, updatedAt: Date.now() + 1 }];
     const patch = { commandId: randomUUID(), phaseId: "turn", expected: before.version, reducers };
-    expect((await actor.patch(patch, authority)).kind).toBe("committed");
-    const retry = await actor.patch({ ...patch, commandId: randomUUID() }, authority);
+    expect((await owner.actor.patch(patch, authority)).kind).toBe("committed");
+    const retry = await owner.actor.patch({ ...patch, commandId: randomUUID() }, authority);
     expect(retry.kind).toBe("stale-version");
   });
   it("replies to Stop and saves C as killed while A and B are blocked", async () => {
@@ -486,6 +474,28 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       expect(await ids(b)).toEqual([id]);
     }
   });
+  it("orders trajectory aliases by stream", async () => {
+    const { scope, schema } = chat();
+    const { sessionId, storePath } = scope;
+    const sessionFile = formatSqliteSessionFileMarker(scope);
+    const options = { sessionId, env: process.env, maxRuntimeFileBytes: 65536 };
+    const first = await sink({ ...options, sessionFile, sessionKey: sessionId });
+    const next = await sink({ ...options, sessionTarget: scope });
+    assert(first && next);
+    const event = createTrajectoryEvent({ sessionId, type: "step" });
+    first.write(event, JSON.stringify(event));
+    next.write(event, JSON.stringify(event));
+    const blocked = await hold();
+    await gate!.query(`lock table ${schema}.trajectory_runtime_events in share mode`);
+    const a = track(first.flush());
+    await poll(blocked).toBe(1);
+    const b = track(next.flush());
+    await poll(() => state.queues.get(storePath)?.pending.length).toBe(1);
+    await gate!.query("ROLLBACK");
+    await Promise.all([a, b]);
+    const sql = `select seq::int from ${schema}.trajectory_runtime_events where session_id=$1 order by 1`;
+    expect((await client.query(sql, [sessionId])).rows).toEqual([{ seq: 0 }, { seq: 1 }]);
+  });
   it("retains FIFO order for the same chat", async () => {
     const a = chat();
     const blocked = await hold(a);
@@ -498,43 +508,36 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await gate?.query("ROLLBACK");
     expect(await Promise.all(writes)).toEqual((await ids(a)).slice(1));
   });
-  it.each([
-    [true, true],
-    [true, false],
-    [false, true],
-    [false, false],
-  ])(
-    "excludes writes during maintenance, dedicated %s, reusable %s",
-    async (dedicatedPostgresWriter, reuse) => {
-      const [a, b] = pair();
-      const gates = new Int32Array(new SharedArrayBuffer(16));
-      gates[0] = 1;
-      const path = a.scope.storePath;
-      const url = resolveRuntimeWorkerUrl(postgresLockTestEntrypoint);
-      const identity = { connection, storeId: a.storeId, schema: a.namespace, path };
-      const admissions = captureSqliteDatabaseAdmissions(undefined, { location: path });
-      const data = { ...identity, mode: "maintenance", admissions, gates: gates.buffer };
-      const lock = { ...data, holdStatement: true, dedicatedPostgresWriter, reuse };
-      const worker = pg.createConformanceWorker(url, lock, { connection: connection! });
-      const exited = pg.conformanceWorkerResult<{ reused: boolean }>(worker, "maintenance");
-      const entered = new Promise<number>((resolve) => {
-        worker.on("message", ({ event, value }) => event === "statement" && resolve(value));
-      });
-      let writes: Promise<string>[];
-      try {
-        const premature = exited.then(() => expect.fail("Maintenance exited before locking"));
-        const pid = await Promise.race([entered, premature]);
-        writes = [send(a, "A"), send(b, "B")];
-        const pending = () => state.queues.get(path)?.pending.length ?? 0;
-        await poll(async () => ((await blockedBy(pid)) ?? 0) + pending()).toBe(2);
-        expect(await Promise.all([ids(a), ids(b)])).toEqual([[], []]);
-      } finally {
-        Atomics.store(gates, 2, 1);
-        Atomics.notify(gates, 2);
-        expect((await exited).reused).toBe(!dedicatedPostgresWriter);
-      }
-      const [left, right] = await Promise.all(writes);
-      expect(await Promise.all([ids(a), ids(b)])).toEqual([[left], [right]]);
-    },
-  );
+  const carriers = [true, false].flatMap((d) => [true, false].map((r) => [d, r] as const));
+  it.each(carriers)("maintenance: dedicated %s, reusable %s", async (dedicated, reuse) => {
+    const [a, b] = pair();
+    const gates = new Int32Array(new SharedArrayBuffer(16));
+    gates[0] = 1;
+    const path = a.scope.storePath;
+    const url = resolveRuntimeWorkerUrl(postgresLockTestEntrypoint);
+    const identity = { connection, storeId: a.storeId, schema: a.namespace, path };
+    const admissions = captureSqliteDatabaseAdmissions(undefined, { location: path });
+    const data = { ...identity, mode: "maintenance", admissions, gates: gates.buffer };
+    const lock = { ...data, holdStatement: true, dedicatedPostgresWriter: dedicated, reuse };
+    const worker = pg.createConformanceWorker(url, lock, { connection: connection! });
+    const exited = pg.conformanceWorkerResult<{ reused: boolean }>(worker, "maintenance");
+    const entered = new Promise<number>((resolve) => {
+      worker.on("message", ({ event, value }) => event === "statement" && resolve(value));
+    });
+    let writes: Promise<string>[];
+    try {
+      const premature = exited.then(() => expect.fail("Maintenance exited before locking"));
+      const pid = await Promise.race([entered, premature]);
+      writes = [send(a, "A"), send(b, "B")];
+      const pending = () => state.queues.get(path)?.pending.length ?? 0;
+      await poll(async () => ((await blockedBy(pid)) ?? 0) + pending()).toBe(2);
+      expect(await Promise.all([ids(a), ids(b)])).toEqual([[], []]);
+    } finally {
+      Atomics.store(gates, 2, 1);
+      Atomics.notify(gates, 2);
+      expect((await exited).reused).toBe(!dedicated);
+    }
+    const [left, right] = await Promise.all(writes);
+    expect(await Promise.all([ids(a), ids(b)])).toEqual([[left], [right]]);
+  });
 });

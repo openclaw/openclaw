@@ -14,6 +14,7 @@ import {
   resolveSqliteSessionKey,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { transcriptWriteKeys } from "../config/sessions/session-actor-command.js";
 import {
   captureSessionActorStorageOwner,
   type SessionActorStorageBinding,
@@ -213,9 +214,11 @@ function buildSqliteTrajectoryRuntimeSink(
   const databaseOptions =
     preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope({ ...marker, env }));
   const postgres = getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres";
-  const postgresSessionKey = postgres ? (target?.sessionKey ?? requestedSessionKey) : undefined;
-  const appendOptions = postgresSessionKey
-    ? { ...databaseOptions, admissionScope: { chatKeys: [postgresSessionKey] } }
+  // Legacy markers and complete targets can name one persisted stream with different chat keys.
+  const chatKey = postgres ? (target?.sessionKey ?? requestedSessionKey) : undefined;
+  const chatKeys = chatKey ? transcriptWriteKeys(chatKey, marker.sessionId) : undefined;
+  const appendOptions = chatKeys
+    ? { ...databaseOptions, admissionScope: { chatKeys } }
     : databaseOptions;
   if (!postgres && !preparedDatabase) {
     databaseOptions.path = resolveDatabasePathKey(resolveOpenClawAgentSqlitePath(databaseOptions));
@@ -335,7 +338,7 @@ function buildSqliteTrajectoryRuntimeSink(
         }
         await appendPostgresTrajectoryRuntimeEvents(
           appendOptions,
-          { ...input, postgresSessionKey },
+          { ...input, postgresSessionKey: chatKeys },
           sessionKey,
           params.assertCommitAllowed,
           (outcome) => {
