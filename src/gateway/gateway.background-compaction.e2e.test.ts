@@ -211,6 +211,7 @@ const until = (check: () => void) => vi.waitFor(check, { timeout: 20_000, interv
 const settled = () => until(() => expect(promptCacheKeepWarmState.early.size).toBe(0));
 
 beforeEach(async () => {
+  promptCacheKeepWarmState.candidates.clear();
   promptCacheKeepWarmState.providerBackoffUntil.clear();
   promptCacheKeepWarmState.earlyPausedUntil.clear();
   promptCacheKeepWarmState.held.clear();
