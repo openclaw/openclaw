@@ -1,5 +1,6 @@
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -40,11 +41,14 @@ export function findTranscriptEventMatchingInDatabase(
       ? createVisibleAssistantResultEventMatcher(match.runId)
       : undefined;
   const read = (projection?: CurrentTranscriptProjection) => {
+    if (match.kind === "acp-request" && projection?.hasUnindexedPrefix) {
+      throw new SessionTranscriptProjectionUnavailableError(target.sessionId);
+    }
     const matches = (event: TranscriptEvent) => {
       const entryId = readTranscriptEventId(event);
       return (
         (matchesVisibleFinal ? matchesVisibleFinal(event) : matchesTranscriptEvent(event, match)) &&
-        ((match.kind !== "active-assistant" && match.kind !== "canvas-widget") ||
+        ((match.kind !== "active-assistant" && !matchesCurrentBranchOnly(match)) ||
           Boolean(
             entryId &&
             target.sessionKey &&
@@ -65,10 +69,13 @@ export function findTranscriptEventMatchingInDatabase(
       match.kind === "latest"
         ? undefined
         : (event) => matchesTranscriptEvent(event, match, "navigation"),
-      { diagnostics: request.diagnostics },
+      {
+        diagnostics: request.diagnostics,
+        ...(match.kind === "custom-entry" ? { eventType: "custom" } : {}),
+      },
     );
   };
-  if (match.kind !== "canvas-widget") {
+  if (!matchesCurrentBranchOnly(match)) {
     return read();
   }
   const snapshot = readCurrentProjectionSnapshot(

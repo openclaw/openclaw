@@ -250,6 +250,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
 }
 
 export function buildReplyRunStateParams(run: FollowupRun["run"]) {
+  const sourceDelivery = run.scheduledAutomation?.sourceDelivery;
   return {
     sessionFile: run.sessionFile,
     workspaceDir: run.workspaceDir,
@@ -267,6 +268,10 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
     ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
+    // Both runners can end a turn on a confirmed send. A cron delivery may have more steps.
+    ...(sourceDelivery
+      ? { messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault }
+      : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),
@@ -276,5 +281,6 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     sessionUserProfileId: run.sessionUserProfileId,
     gatewayUiCommandTarget: run.gatewayUiCommandTarget,
     taskSuggestionDeliveryMode: run.taskSuggestionDeliveryMode,
+    typedInChatWindow: run.typedInChatWindow,
   };
 }

@@ -561,6 +561,7 @@ suite.define(() => {
     await stop.waitFor({ state: "visible" });
     expect(await stop.isEnabled()).toBe(true);
 
+    await page.waitForTimeout(750);
     await stop.click();
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
     await composer.fill("keep this draft");

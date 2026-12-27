@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
@@ -32,6 +32,7 @@ vi.mock("../config/sessions/session-delivery-generation.js", async (importOrigin
 }));
 
 const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
+const { markCronJobActive, resetCronActiveJobs } = await import("./active-jobs.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
 const { readScheduledMemoryParent, readScheduledToolTargets, resolveScheduledRunMemoryReceipt } =
   await import("./execution-context-registry.js");
@@ -87,6 +88,8 @@ beforeEach(() => {
   generationRelease.mockReset();
   generationAssert.mockReset();
 });
+
+afterEach(resetCronActiveJobs);
 
 const LINKED_JOB = {
   owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
@@ -261,6 +264,7 @@ describe("admitScheduledOccurrence", () => {
       ] as const) {
         setUserProfileRole(profile.id, assigned);
         setRuntimeConfigSnapshot(roles);
+        const marker = markCronJobActive(stored.id);
         const occurrence = await admitScheduledOccurrence({
           cfg: roles,
           job: stored,
@@ -273,6 +277,7 @@ describe("admitScheduledOccurrence", () => {
             await expect(admitted).rejects.toThrow('agent "main"');
           } else {
             await expect(admitted).resolves.toBeUndefined();
+            expect(marker?.operatorProfileId).toBe(profile.id);
           }
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
         } finally {
@@ -337,6 +342,7 @@ describe("admitScheduledOccurrence", () => {
       machineOwned.occurrence.release();
       for (const [cfg, toolsAllow, expected] of cases) {
         setRuntimeConfigSnapshot(cfg);
+        const marker = markCronJobActive(stored.id);
         const occurrence = await admitScheduledOccurrence({
           cfg,
           job: stored,
@@ -344,9 +350,11 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
-          expect((await occurrence.mint({ ...RUN, cfg, toolsAllow })).result).toMatchObject(
-            expected,
-          );
+          const minted = await occurrence.mint({ ...RUN, cfg, toolsAllow });
+          expect(minted.result).toMatchObject(expected);
+          if (toolsAllow[0] === "sessions_history") {
+            expect(marker?.operatorProfileId).toBe(profile.id);
+          }
         } finally {
           occurrence.release();
         }

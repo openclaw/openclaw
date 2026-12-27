@@ -48,9 +48,12 @@ it("reserves the loading slot, then displays the decoded favicon", async () => {
   expect(getComputedStyle(image).visibility).toBe("visible");
 });
 
-it("leaves no empty slot when the site has no usable favicon", async () => {
+it("keeps a stable fallback slot without broken image markup when the site has no usable favicon", async () => {
   const image = renderLink();
+  const initialWidth = image.getBoundingClientRect().width;
+  expect(initialWidth).toBeGreaterThan(0);
   hydrateLinkFavicons(root, async () => null);
   await expect.poll(() => image.dataset.linkFaviconState).toBe("failed");
-  expect(image.getBoundingClientRect().width).toBe(0);
+  expect(image.getBoundingClientRect().width).toBe(initialWidth);
+  expect(image.hasAttribute("src")).toBe(false);
 });

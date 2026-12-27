@@ -77,6 +77,40 @@ it("routes synthetic usage to the Codex hook with the original OpenAI account co
   expect(mocks.resolve.mock.calls).toMatchObject([[{ provider: "codex", context: auth }]]);
 });
 
+it("passes a saved account's original provider and token endpoint to the usage hook", async () => {
+  const tokenEndpoint = "https://account.minimaxi.com/oauth2/token";
+  await loadProviderUsageSummary({
+    auth: [{ provider: "minimax", token: "fixture", authProfileId: "saved" }],
+    requiredAuthProfileId: "saved",
+    authStore: {
+      version: 1,
+      profiles: {
+        saved: {
+          type: "oauth",
+          provider: "minimax-portal",
+          access: "fixture",
+          refresh: "fixture-refresh",
+          expires: Date.now() + 60_000,
+          tokenEndpoint,
+        },
+      },
+    },
+    env: {},
+  });
+  expect(mocks.resolve.mock.calls[0]?.[0].context).toMatchObject({
+    authProfileProvider: "minimax-portal",
+    authProfileTokenEndpoint: tokenEndpoint,
+  });
+});
+
+it("keeps an independent provider fallback separate from the requested account", async () => {
+  const fallback = { ...snapshot, usageSource: "provider" as const };
+  mocks.resolve.mockResolvedValueOnce(fallback);
+  const result = await loadProviderUsageSummary({ ...options, env: {} });
+  expect(result.providers).toEqual([fallback]);
+  expect(result.providers[0]?.authProfileId).toBeUndefined();
+});
+
 it("routes plugin fetch through the configured proxy", async () => {
   mocks.fetch.mockResolvedValueOnce(new Response("{}"));
   mocks.resolve.mockImplementationOnce(async ({ context }) => {

@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import {
   hasLegacyAuditBackupSources,
   isLegacyAuditMigrationBackupPath,
@@ -17,8 +18,13 @@ import {
 
 const auditLine = (marker: string) => `${JSON.stringify(configAuditRecord(marker))}\n`;
 const redacted = { argv: ["openclaw", "config", "set", "token", "***"] };
-afterEach(resetPluginStateStoreForTests);
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+    cleanup();
+  }),
+);
 let stateDir: string, tempDir: string, sourcePath: string, rawPath: string;
 beforeEach(async () => {
   stateDir = tempDirs.make("openclaw-audit-backup-");

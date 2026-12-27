@@ -18,6 +18,7 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import type { PluginNodeCapabilitySurface } from "../plugin-node-capability.js";
+import { SerializedJsonPayload } from "../serialized-json.js";
 import { createGatewayBroadcaster as createBroadcaster } from "../server-broadcast.js";
 import { GatewayConnectionWork } from "../server-connection-work.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_CLOSE_GRACE_MS } from "../server-constants.js";
@@ -73,6 +74,7 @@ vi.mock("../talk/session-registry.js", () => ({
 import { markPublicWorkerIngress } from "./public-worker-ingress-context.js";
 import { attachGatewayWsConnectionHandler as attachConnection } from "./ws-connection.js";
 import type { GatewayWsMessageHandlerParams as Handler } from "./ws-connection/message-handler-types.js";
+import { invalidateGatewayPolicyClient } from "./ws-policy-close.js";
 import { resolveSharedGatewaySessionGeneration as sharedGeneration } from "./ws-shared-generation.js";
 import { GATEWAY_WS_CONNECTION_KIND_PROPERTY } from "./ws-types.js";
 import type { GatewayWsClient as Client } from "./ws-types.js";
@@ -287,6 +289,30 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     setDiagnosticsEnabledForProcess(false);
   }
 });
+
+it.each([
+  { kind: "gateway", origin: "https://example.test", configured: undefined, deadline: 65_000 },
+  { kind: "gateway", origin: undefined, configured: undefined, deadline: 30_000 },
+  { kind: "gateway", origin: " ", configured: undefined, deadline: 30_000 },
+  { kind: "worker", origin: "https://example.test", configured: undefined, deadline: 30_000 },
+  { kind: "gateway", origin: "https://example.test", configured: 12_000, deadline: 12_000 },
+])(
+  "bounds the $kind handshake with Origin $origin at $deadline ms",
+  ({ kind, origin, configured, deadline }) => {
+    vi.useFakeTimers();
+    Object.assign(socket, { [GATEWAY_WS_CONNECTION_KIND_PROPERTY]: kind });
+    attachWs({
+      headers: origin === undefined ? {} : { origin },
+      options: { preauthHandshakeTimeoutMs: configured },
+    });
+    vi.advanceTimersByTime(deadline - 1);
+    expect(socket.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(logWsControl.warn.mock.calls[0]?.[0]).toContain("handshake timeout");
+    socket.emit("close", 1000, Buffer.alloc(0));
+  },
+);
 
 it("keeps public worker sockets off the legacy challenge and plugin surface", async () => {
   const previous = {
@@ -699,6 +725,113 @@ it.each(["current", "stale", "draining", "promoting"] as const)(
         expectedPairingGeneration: { nodeId: "node-1", key: nodeSession.pairingGeneration },
       });
     }
+  },
+);
+
+const subscription = "sessions.messages.subscribe";
+const partsConnect = { ...operatorConnect, caps: ["session-reply-parts-v1"] };
+const largeReply = {
+  ...responseFrame,
+  payload: { subscribed: true, key: "main", initialHistory: "🙂".repeat(21_800) },
+};
+largeReply.payload.initialHistory += "x".repeat(
+  87_400 - Buffer.byteLength(JSON.stringify(largeReply)),
+);
+
+it("queues complete UTF-8 subscription parts before the next response", async () => {
+  const handler = await connectWs();
+  registerClient(handler, socket, { connect: partsConnect });
+  socket.send.mockClear();
+  const later = { ...responseFrame, id: "later-send" };
+  using membership = vi.spyOn(clients, "has");
+  const resultBytes = handler.send(
+    { ...largeReply, payload: new SerializedJsonPayload(largeReply.payload) },
+    undefined,
+    subscription,
+  );
+  expect(resultBytes).toEqual({
+    kind: "sent",
+    bytes: socket.send.mock.calls.reduce((sum, [part]) => sum + Buffer.byteLength(String(part)), 0),
+  });
+  expect(membership).not.toHaveBeenCalled();
+  handler.send(later);
+  const messages = socket.send.mock.calls.map(([data]) => JSON.parse(String(data)));
+  expect(messages.pop()).toEqual(later);
+  expect(messages).toHaveLength(11);
+  let result = "";
+  for (const [tag, id, offset, total, data] of messages) {
+    expect([tag, id, offset, total]).toEqual([
+      "session-reply-parts-v1",
+      responseFrame.id,
+      Buffer.byteLength(result),
+      87_400,
+    ]);
+    expect(Buffer.byteLength(data)).toBeLessThanOrEqual(8192);
+    result += data;
+  }
+  expect(result).toBe(JSON.stringify(largeReply));
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it.each([
+  [operatorConnect, subscription],
+  [{ ...nativeOperatorConnect, caps: partsConnect.caps }, subscription],
+  [
+    { ...partsConnect, client: { ...operatorConnect.client, id: "openclaw-android" } },
+    subscription,
+  ],
+  [partsConnect, "sessions.list"],
+] as const)("keeps ordinary replies for %j / %s", async (connect, method) => {
+  const handler = await connectWs();
+  registerClient(handler, socket, { connect });
+  socket.send.mockClear();
+  handler.send(largeReply, undefined, method);
+  expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)))).toEqual([largeReply]);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("keeps small, over-limit and unmarked replies intact", async () => {
+  const handler = await connectWs();
+  registerClient(handler, socket, { connect: partsConnect });
+  socket.send.mockClear();
+  const oversized = { ...responseFrame, payload: "x".repeat(262_144) };
+  handler.send(responseFrame, undefined, subscription);
+  handler.send(oversized, undefined, subscription);
+  handler.send(largeReply);
+  expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)))).toEqual([
+    responseFrame,
+    oversized,
+    largeReply,
+  ]);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it.each(["queue full", "access lost", "closed"])(
+  "stops a subscription write: %s",
+  async (cause) => {
+    const handler = await connectWs();
+    const client = registerClient(handler, socket, { connect: partsConnect });
+    socket.send.mockClear().mockImplementationOnce(() => {
+      if (cause === "queue full") {
+        socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
+      } else if (cause === "access lost") {
+        invalidateGatewayPolicyClient(client, {
+          reason: cause,
+          code: 4001,
+          message: cause,
+          close: () => handler.close(4001, cause),
+        });
+      } else {
+        socket.readyState = 3;
+      }
+    });
+    expect(handler.send(largeReply, undefined, subscription)).toEqual({ kind: "unavailable" });
+    expect(socket.send).toHaveBeenCalledOnce();
+    expect(client.connectionSignal?.aborted).toBe(true);
+    if (cause === "queue full") {
+      expect(socket.close).toHaveBeenCalledWith(1008, "slow consumer");
+    }
+    socket.emit("close", 1008, Buffer.alloc(0));
   },
 );
 

@@ -13,12 +13,14 @@ Settings that work the same way on every channel: who can message the agent, whi
 
 All channels support DM policies and group policies:
 
-| DM policy           | Behavior                                                        |
-| ------------------- | --------------------------------------------------------------- |
-| `pairing` (default) | Unknown senders get a one-time pairing code; owner must approve |
-| `allowlist`         | Only senders in `allowFrom` (or paired allow store)             |
-| `open`              | Allow all inbound DMs (requires `allowFrom: ["*"]`)             |
-| `disabled`          | Ignore all inbound DMs                                          |
+| DM policy           | Behavior                                                                         |
+| ------------------- | -------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a one-time pairing code; owner must approve                  |
+| `allowlist`         | Only senders in `allowFrom` (or paired allow store)                              |
+| `open`              | Allow all inbound DMs if `allowFrom` includes `"*"`; otherwise that list decides |
+| `disabled`          | Ignore all inbound DMs                                                           |
+
+QQBot is an exception: its `allowFrom` list can also limit only approvals. See [QQBot](/channels/qqbot). For how entries and `"*"` match, see [Pairing](/channels/pairing).
 
 | Group policy          | Behavior                                               |
 | --------------------- | ------------------------------------------------------ |

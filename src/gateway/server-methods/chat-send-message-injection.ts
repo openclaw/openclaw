@@ -69,7 +69,7 @@ import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
-import type { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
+import { isChatWindowClient, type prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import type { GatewayRequestContext } from "./types.js";
 
 const mediaDocumentContextLoader = createLazyImportLoader(
@@ -100,6 +100,7 @@ export async function prepareChatSendSteerDocumentContext(input: {
 
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
+  finishDecision?: () => void;
   sourceRef: RpcSourceRef;
   abortSignal: AbortSignal;
   request: Pick<
@@ -158,7 +159,14 @@ export function createChatSendMessageInjectionStarter(params: {
       return followup ? start(assertCurrent, target, followup) : undefined;
     },
   };
-  return start;
+  const { finishDecision } = params;
+  return finishDecision
+    ? () => {
+        const starting = start();
+        void starting.then((attempt) => attempt?.acceptance).then(finishDecision, finishDecision);
+        return starting;
+      }
+    : start;
 
   function start(
     assertRetryCurrent: () => void,
@@ -453,6 +461,9 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(preparedJoin
             ? {}
             : { taskSuggestionDeliveryMode: supportsTaskSuggestions ? "gateway" : undefined }),
+          ...(isChatWindowClient(params.request.clientInfo)
+            ? { fromChatWindow: true as const }
+            : {}),
           userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         },
       };

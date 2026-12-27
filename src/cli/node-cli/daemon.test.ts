@@ -1,3 +1,5 @@
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
@@ -15,6 +17,8 @@ vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
   readDaemonRuntimePinForInstall: pinSnapshotMock,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
@@ -23,7 +27,13 @@ import type {
 import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
-import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
+import {
+  findNodeServiceConfigMismatch,
+  runNodeDaemonInstall,
+  runNodeDaemonLifecycle,
+  runNodeDaemonStatus,
+} from "./daemon.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
 const runtimePath = (runtime: "node" | "bun") =>
@@ -129,6 +139,7 @@ vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
 }));
 
 const installedCommand = () => installedPlan().programArguments;
+const launcherDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function installedPlan() {
   expect(mocks.service.install).toHaveBeenCalledOnce();
@@ -195,7 +206,7 @@ describe("runNodeDaemonInstall", () => {
       commands: ["fixture.read"],
     });
     mocks.isSystemdUserServiceAvailable.mockResolvedValue(true);
-    mocks.resolveSystemdUserServiceAccount.mockReturnValue("pi");
+    mocks.resolveSystemdUserServiceAccount.mockResolvedValue("pi");
     mocks.readSystemdUserLingerStatus.mockResolvedValue({ user: "pi", linger: "no" });
   });
 
@@ -313,6 +324,7 @@ describe("runNodeDaemonInstall", () => {
     [undefined, "/managed/wrapper"],
     ["", "/managed/wrapper"],
     ["/invoked/wrapper", "/managed/wrapper"],
+    ["./relative/wrapper", undefined],
     [undefined, undefined],
   ])("selects wrapper %s with managed wrapper %s", async (wrapper, managed) => {
     vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
@@ -338,6 +350,367 @@ describe("runNodeDaemonInstall", () => {
       );
     }
     expect(installedPlan().env.OPENCLAW_WRAPPER).toBe(selected);
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      selected ? path.resolve(selected) : undefined,
+    );
+  });
+
+  const directLaunch = [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"];
+  const wrapperLaunch = () => [
+    path.join(launcherDirs.make("openclaw-node-launcher-"), "openclaw"),
+    "node",
+    "run",
+  ];
+  const relativeService = (
+    base?: string,
+    effective: string | null = base ?? null,
+    launcher?: "working-directory",
+  ) => {
+    const definition = {
+      programArguments: directLaunch,
+      environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+      workingDirectory: base && path.resolve(base),
+    };
+    return {
+      ...definition,
+      workingDirectory: effective ? path.resolve(effective) : undefined,
+      managedDefinition: definition,
+      ...(launcher ? { managedOverrides: { launcher } } : {}),
+    };
+  };
+
+  it("keeps a config path read from an env file in that file", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" },
+      environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
+  it("restores the PowerShell config path even if the node update fails", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const config = path.resolve("custom", "node.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+    await runNodeDaemonInstall({ force: true });
+    installedPlan();
+    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
+      `Update this node: & { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH='${config}'; npx -y openclaw@latest node install --force } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`,
+    );
+  });
+
+  it("prints a default config path that overrides the state directory's .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=/srv/node/openclaw.json\n");
+    const defaultConfig = path.join(stateDir, "openclaw.json");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", defaultConfig);
+    await runNodeDaemonInstall({ force: true });
+    installedPlan();
+    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
+      `OPENCLAW_CONFIG_PATH=${quoteCliArg(defaultConfig)} npx -y openclaw@latest node install --force`,
+    );
+  });
+
+  it("leaves a state directory mismatch to node install before connect pairs", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: directLaunch,
+      environment: { OPENCLAW_STATE_DIR: path.resolve("/srv/oc") },
+    });
+    await expect(findNodeServiceConfigMismatch()).resolves.toBeUndefined();
+  });
+
+  it("names the service-only settings a fresh install would drop", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: directLaunch,
+      environment: {
+        OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json",
+        OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1",
+        CF_ACCESS_CLIENT_ID: "installed-id",
+        CF_ACCESS_CLIENT_SECRET: "installed-secret",
+      },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = mocks.runtime.log.mock.calls.join("\n");
+    expect(output).toContain(
+      "set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET in this shell, then run openclaw node uninstall",
+    );
+    expect(output).not.toMatch(/installed-id|installed-secret/u);
+    expect(output).toContain("openclaw node install with OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1 set");
+  });
+
+  it("gives PowerShell and Command Prompt forms in the Windows refusal", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const config = path.resolve("Node Data", "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_CONFIG_PATH: config },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
+    expect(output).toContain(`$env:OPENCLAW_CONFIG_PATH = '${config}'`);
+    expect(output).toContain(`set "OPENCLAW_CONFIG_PATH=${config}"`);
+  });
+
+  it.each<[string, () => { shell?: string; command: Partial<GatewayServiceCommandConfig> }]>([
+    [
+      "the service reaches the shell's state directory through a symlink",
+      () => {
+        const stateDir = launcherDirs.make("openclaw-node-state-");
+        const link = path.join(launcherDirs.make("openclaw-node-link-"), "state");
+        symlinkSync(stateDir, link);
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        return {
+          shell: "",
+          command: { programArguments: directLaunch, environment: { OPENCLAW_STATE_DIR: link } },
+        };
+      },
+    ],
+    [
+      "the unit names the shell's config file through a symlink",
+      () => {
+        const dir = launcherDirs.make("openclaw-node-config-");
+        writeFileSync(path.join(dir, "live.json"), "{}");
+        symlinkSync(path.join(dir, "live.json"), path.join(dir, "seed.json"));
+        return {
+          shell: path.join(dir, "live.json"),
+          command: {
+            programArguments: directLaunch,
+            environment: { OPENCLAW_CONFIG_PATH: path.join(dir, "seed.json") },
+          },
+        };
+      },
+    ],
+    [
+      "a saved wrapper may replace the unit's config path",
+      () => ({
+        command: {
+          environment: {
+            OPENCLAW_WRAPPER: "/opt/wrap/openclaw-node",
+            OPENCLAW_CONFIG_PATH: "/srv/node/seed.json",
+          },
+        },
+      }),
+    ],
+    [
+      "a drop-in may replace the launch line",
+      () => ({
+        command: {
+          environment: { OPENCLAW_CONFIG_PATH: "/srv/node/seed.json" },
+          managedOverrides: { launcher: "command" },
+        },
+      }),
+    ],
+    [
+      "a drop-in launches a wrapper",
+      () => ({
+        command: {
+          programArguments: wrapperLaunch(),
+          managedDefinition: { programArguments: directLaunch },
+        },
+      }),
+    ],
+    ["a relative config path has no working directory", () => ({ command: relativeService() })],
+    [
+      "a drop-in clears the working directory of a relative config path",
+      () => ({ command: relativeService("/srv/base", null) }),
+    ],
+    [
+      "a drop-in moves the working directory of a relative config path",
+      () => ({ command: relativeService("/srv/base", "/srv/live") }),
+    ],
+    [
+      "drop-ins may change the working directory of a relative config path",
+      () => ({ command: relativeService("/srv/base", "/srv/base", "working-directory") }),
+    ],
+    [
+      "the service resolves its relative config path to the shell's file",
+      () => ({ shell: path.resolve("/home/pi/node.json"), command: relativeService("/home/pi") }),
+    ],
+    [
+      "the state directory's .env sets the home for a home-relative path",
+      () => {
+        const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+        const home = launcherDirs.make("openclaw-node-home-");
+        writeFileSync(
+          path.join(stateDir, ".env"),
+          `OPENCLAW_HOME=${home}\nOPENCLAW_CONFIG_PATH=~/node.json\n`,
+        );
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        vi.stubEnv("OPENCLAW_HOME", home);
+        return {
+          shell: "~/node.json",
+          command: {
+            programArguments: directLaunch,
+            environment: { OPENCLAW_STATE_DIR: stateDir },
+          },
+        };
+      },
+    ],
+    [
+      "gateway.env sets the config path",
+      () => {
+        const home = launcherDirs.make("openclaw-node-home-");
+        mkdirSync(path.join(home, ".config", "openclaw"), { recursive: true });
+        writeFileSync(
+          path.join(home, ".config", "openclaw", "gateway.env"),
+          "OPENCLAW_CONFIG_PATH=/srv/node/live.json\n",
+        );
+        vi.stubEnv("HOME", home);
+        vi.stubEnv("OPENCLAW_HOME", undefined);
+        vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+        return {
+          command: { programArguments: directLaunch, environment: { HOME: home } },
+        };
+      },
+    ],
+  ])("reinstalls with the shell's config path when %s", async (_case, setup) => {
+    const { shell = "/srv/node/live.json", command } = setup();
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", shell || undefined);
+    pinSnapshotMock.mockReturnValue(runtimePin(NODE_RUNTIME_PATH));
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: directLaunch,
+      environment: {},
+      ...command,
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
+  });
+
+  const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
+  it.each([
+    ["keeps it for the same Gateway", undefined, "1", plaintextGateway, "1", undefined],
+    ["removes it for an empty value", "", "1", plaintextGateway, undefined, undefined],
+    [
+      "drops it for another host",
+      undefined,
+      "1",
+      ["--host", "other.internal", "--port", "18789", "--no-tls"],
+      undefined,
+      undefined,
+    ],
+    [
+      "drops it for another path",
+      undefined,
+      "1",
+      [...plaintextGateway, "--context-path", "/old"],
+      undefined,
+      undefined,
+    ],
+    [
+      "drops it for an endpoint it cannot read",
+      undefined,
+      "1",
+      [...plaintextGateway, "--context-path=/old"],
+      undefined,
+      undefined,
+    ],
+    ["keeps an inactive value inactive", undefined, " 1", plaintextGateway, undefined, undefined],
+    [
+      "adds nothing when it was not set",
+      undefined,
+      undefined,
+      plaintextGateway,
+      undefined,
+      undefined,
+    ],
+    ["keeps it in its environment file", undefined, "1", plaintextGateway, "1", "file"],
+  ] as const)(
+    "private plaintext Gateway opt-in: %s",
+    async (_case, shell, installed, endpoint, expected, source) => {
+      vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", shell);
+      mocks.loadNodeHostConfig.mockResolvedValue({
+        gateway: { host: "gateway.internal", port: 18789, tls: false },
+      });
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [
+          NODE_RUNTIME_PATH,
+          "/opt/openclaw/dist/index.js",
+          "node",
+          "run",
+          ...endpoint,
+        ],
+        environment: installed ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installed } : {},
+        ...(source
+          ? { environmentValueSources: { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: source } }
+          : {}),
+      });
+      await runNodeDaemonInstall({ force: true });
+      const plan = installedPlan();
+      expect(plan.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(expected);
+      expect(plan.environmentValueSources?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(source);
+    },
+  );
+
+  it.each([
+    ["keeps a wrapper", "wrapper", {}],
+    ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
+    ["does not save a standalone build", "standalone", {}],
+    ["refuses a missing launcher", "missing", {}],
+    ["installs a chosen runtime over a missing launcher", "missing", { runtime: "node" as const }],
+    ["refuses an unidentified launcher", "bad-manifest", {}],
+    ["clears an unidentified launcher", "cleared", {}],
+    ["clears a wrapper named like a runtime", "cleared-node", {}],
+  ] as const)("%s from an earlier install", async (_case, kind, opts) => {
+    const dir = launcherDirs.make("openclaw-node-launcher-");
+    const launcher = path.join(dir, kind === "cleared-node" ? "node" : "openclaw");
+    if (kind === "standalone" || kind === "bad-manifest" || kind === "cleared") {
+      writeFileSync(
+        path.join(dir, "manifest.json"),
+        kind !== "standalone"
+          ? "{}"
+          : JSON.stringify({
+              schemaVersion: 1,
+              mode: "jit",
+              executable: { path: "openclaw" },
+              runtime: { path: "runtime" },
+              openclaw: { version: "2026.12.21" },
+              bun: { version: "1.4.4" },
+            }),
+      );
+    }
+    if (kind === "missing") {
+      vi.spyOn(fs, "stat").mockRejectedValueOnce(new Error("ENOENT"));
+    }
+    if (kind === "cleared" || kind === "cleared-node") {
+      vi.stubEnv("OPENCLAW_WRAPPER", "");
+    }
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [launcher, "node", "run", "--host", "gateway.local"],
+      environment: {},
+    });
+    await runNodeDaemonInstall({ force: true, ...opts });
+    if ((kind === "missing" && !("runtime" in opts)) || kind === "bad-manifest") {
+      expect(mocks.runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `starts through ${launcher}, which ${kind === "missing" ? "is no longer an executable file" : "could not be identified"}`,
+        ),
+      );
+      expect(mocks.service.install).not.toHaveBeenCalled();
+      return;
+    }
+    if (kind !== "standalone") {
+      expect(installedCommand()[0] === launcher).toBe(kind === "wrapper");
+    }
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      kind === "wrapper" ? launcher : undefined,
+    );
   });
 
   it.each([undefined, "fixture-secret"])(
@@ -416,6 +789,219 @@ describe("runNodeDaemonInstall", () => {
       CF_ACCESS_CLIENT_ID: "file",
       CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
     });
+  });
+
+  it.each([
+    { name: "keeps credentials the saved Gateway still references", expected: "installed" },
+    { name: "prefers credentials from the shell", shell: "rotated", expected: "rotated" },
+    { name: "drops credentials the saved Gateway no longer references", removed: true },
+    { name: "drops credentials installed for another Gateway", installedHost: "old host" },
+  ])("on reinstall $name", async ({ shell, removed, installedHost, expected }) => {
+    const env = (value?: string) => ({
+      CF_ACCESS_CLIENT_ID: value && `${value}-id`,
+      CF_ACCESS_CLIENT_SECRET: value && `${value}-secret`,
+    });
+    const ref = (id: string) => ({ source: "env", provider: "default", id });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "node",
+        "run",
+        "--host",
+        installedHost ?? "saved-gateway.local",
+        "--port",
+        "443",
+        "--tls",
+        "--display-name",
+        "--port=8443",
+      ],
+      environment: {
+        CF_ACCESS_CLIENT_ID: "installed-id",
+        CF_ACCESS_CLIENT_SECRET: "installed-secret",
+        OPENCLAW_GATEWAY_TOKEN: "stale-token",
+      },
+    });
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: {
+        host: "saved-gateway.local",
+        port: 443,
+        tls: true,
+        ...(removed
+          ? {}
+          : {
+              cloudflareAccess: {
+                clientId: ref("CF_ACCESS_CLIENT_ID"),
+                clientSecret: ref("CF_ACCESS_CLIENT_SECRET"),
+              },
+            }),
+      },
+    });
+
+    await withEnvAsync({ ...env(shell), OPENCLAW_GATEWAY_TOKEN: undefined }, () =>
+      runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment).toMatchObject({
+      ...env(expected),
+      OPENCLAW_GATEWAY_TOKEN: undefined,
+    });
+  });
+
+  it.each([
+    { name: "keeps the installed CA", expected: "/opt/installed.pem" },
+    { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
+    {
+      name: "drops the CA when the shell clears it",
+      ca: "",
+      expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
+    },
+    {
+      name: "keeps the installed CA over the bundle the CLI added for nvm",
+      ca: "/etc/ssl/certs/ca-certificates.crt",
+      ready: "1",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA over a Gateway egress proxy CA",
+      ca: "/state/secret-egress-proxy/gateway-1/trust-bundle.pem",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA in its environment file",
+      source: "file" as const,
+      expected: "/opt/installed.pem",
+    },
+  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/installed.pem" },
+      ...(source ? { environmentValueSources: { NODE_EXTRA_CA_CERTS: source } } : {}),
+    });
+
+    await withEnvAsync(
+      { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
+      () => runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_EXTRA_CA_CERTS).toBe(source);
+  });
+
+  it.each([
+    { name: "keeps the installed system CA setting", expected: "1" },
+    { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
+    {
+      name: "keeps the installed system CA setting in its environment file",
+      source: "file" as const,
+      expected: "1",
+      expectedSource: "file" as const,
+    },
+    {
+      name: "leaves an empty system CA setting in its environment file alone",
+      installed: "",
+      source: "file" as const,
+      expected: "",
+    },
+  ])("on reinstall $name", async ({ shell, installed = "1", source, expected, expectedSource }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_USE_SYSTEM_CA: installed },
+      ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
+    });
+
+    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell }, () => runNodeDaemonInstall({ force: true }));
+
+    expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
+  });
+
+  it.each<{
+    name: string;
+    service?: Record<string, string>;
+    shell?: Record<string, string>;
+    stops?: boolean;
+    keep?: string;
+    force?: boolean;
+  }>([
+    {
+      name: "stops when only the shell has a home",
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: "reinstall the node with OPENCLAW_HOME unset",
+    },
+    {
+      name: "stops when only the service has a home",
+      service: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: `reinstall the node with OPENCLAW_HOME=${quoteCliArg(path.resolve("b"))} set`,
+    },
+    {
+      name: "stops when the service has a state directory and the shell a home",
+      service: { OPENCLAW_STATE_DIR: "a/.openclaw" },
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: `OPENCLAW_STATE_DIR=${quoteCliArg(path.resolve("a", ".openclaw"))} set and OPENCLAW_HOME unset`,
+    },
+    { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
+    {
+      name: "accepts another home with the same state directory",
+      service: { OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      shell: { OPENCLAW_HOME: "b", OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      stops: false,
+    },
+    {
+      name: "stops when only the service has a config path",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      stops: true,
+      keep: `set OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} and run the command again`,
+    },
+    {
+      name: "accepts the service's config path from the shell",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      shell: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      stops: false,
+    },
+    {
+      name: "without --force leaves a loaded service alone",
+      shell: { OPENCLAW_HOME: "b" },
+      force: false,
+    },
+  ])("on reinstall $name", async ({ shell, service, stops, keep, force = true }) => {
+    const env = (values: Record<string, string> = {}): Record<string, string> =>
+      Object.fromEntries(
+        Object.entries({ HOME: "a", ...values }).map(([key, value]) => [key, path.resolve(value)]),
+      );
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: env(service),
+      managedDefinition: {
+        programArguments: [NODE_RUNTIME_PATH, "/opt/openclaw/dist/index.js", "node", "run"],
+        environment: env(),
+      },
+    });
+
+    await withEnvAsync(
+      {
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        ...env(shell),
+      },
+      () => runNodeDaemonInstall({ force }),
+    );
+
+    expect(mocks.service.install).toHaveBeenCalledTimes(stops === false ? 1 : 0);
+    expect(mocks.runtime.exit).toHaveBeenCalledTimes(stops ? 1 : 0);
+    if (stops) {
+      const message = mocks.runtime.error.mock.calls.join("\n");
+      expect(message).toContain(path.resolve("a", ".openclaw"));
+      expect(message).toContain(path.resolve("b", ".openclaw"));
+      expect(mocks.runtime.log.mock.calls.join("\n")).toContain(keep);
+    }
   });
 
   it.each([
@@ -512,7 +1098,7 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force, json });
     const warning =
-      "Systemd lingering is disabled for pi. The node service will stop when you log out. Run: sudo loginctl enable-linger pi";
+      "Systemd lingering is disabled for pi. The node service can stop after the last login session ends. Run: sudo loginctl enable-linger pi";
     const message = force
       ? expect.stringContaining("Service command:")
       : "Node service already loaded.";
@@ -563,6 +1149,14 @@ describe("runNodeDaemonStatus", () => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue(null);
     mocks.service.readRuntime.mockResolvedValue({ status: "running" });
+  });
+
+  it("keeps spaces and empty arguments distinct in the service command", async () => {
+    useLinuxPlatform();
+    const programArguments = ["node", "Build Box", ""];
+    mocks.service.readCommand.mockResolvedValue({ programArguments });
+    await runNodeDaemonStatus();
+    expect(output("log")).toContain("Command: node 'Build Box' ''");
   });
 
   it.each([

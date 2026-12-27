@@ -1322,6 +1322,9 @@ it
           provider.restart();
           await instance.startGateway();
           await provider.wait("resume:0:stream");
+          expect(provider.calls.find((call) => call.resumeInput)?.input).toContain(
+            marker(0, "stream"),
+          );
           await instance.crashGateway();
           const successor = saved();
           expect(successor?.lifecycleRunId).toEqual(expect.any(String));

@@ -299,11 +299,10 @@
   --radius: 10px;
 
   --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
-  --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
-  --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='42 58' stroke-linecap='round'/></svg>");
+  --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle/></svg>");
+  --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle/></svg>");
   --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
   --spinner-trace-stroke: 1.75px;
-  --spinner-trace-dash: 42 58;
 
   --scrollbar-size: 12px;
   --scrollbar-size-compact: 8px;
@@ -351,10 +350,6 @@
   --skeleton-highlight-strength: 12%;
   --skeleton-sweep-width: 50%;
   --skeleton-base-raised: color-mix(in srgb, var(--muted) 15%, transparent);
-  --text-shimmer-duration: 2.4s;
-  --text-shimmer-easing: ease-in-out;
-  --text-shimmer-highlight-strength: 100%;
-  --text-shimmer-sweep-width: 30%;
   --motion-sheet-duration: 441ms;
   --motion-sheet: 441ms
     linear(
@@ -415,8 +410,6 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle/></svg>");
-    --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle/></svg>");
-    --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle/></svg>");
     --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle/></svg>");
   }
 }
@@ -1093,31 +1086,9 @@ textarea,
   }
 }
 
-@keyframes text-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: -100% 0;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .text-shimmer.text-shimmer {
-    background-image: linear-gradient(
-      90deg,
-      var(--muted) 0%,
-      var(--muted) calc(50% - var(--text-shimmer-sweep-width) / 2),
-      color-mix(in srgb, var(--text) var(--text-shimmer-highlight-strength), var(--muted)) 50%,
-      var(--muted) calc(50% + var(--text-shimmer-sweep-width) / 2),
-      var(--muted) 100%
-    );
-    background-size: 200% 100%;
-    background-repeat: repeat-x;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
+@media (forced-colors: none) {
+  .text-shimmer {
+    -webkit-text-fill-color: var(--text);
   }
 }
 

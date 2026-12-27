@@ -27,6 +27,7 @@ import {
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface TelnyxProviderOptions {
+  ringTimeoutSec?: number;
   skipVerification?: boolean;
 }
 
@@ -225,7 +226,7 @@ export class TelnyxProvider implements VoiceCallProvider {
       webhook_url: input.webhookUrl,
       webhook_url_method: "POST",
       client_state: Buffer.from(input.callId).toString("base64"),
-      timeout_secs: 30,
+      timeout_secs: this.options.ringTimeoutSec ?? 30,
       ...buildTelnyxStreamingFields(input.streamUrl, input.streamAuthToken),
     };
     const result = await this.api.request<TelnyxCallResponse>("/calls", body);
