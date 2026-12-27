@@ -1,21 +1,21 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ISendEventResponse } from "matrix-js-sdk/lib/@types/requests.js";
 import { ConnectionError, HTTPError } from "matrix-js-sdk/lib/http-api/index.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { MatrixEvent } from "matrix-js-sdk/lib/models/event.js";
 import { MatrixScheduler } from "matrix-js-sdk/lib/scheduler.js";
 import type { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
-import {
-  captureMatrixSendCurrentness,
-  withMatrixSendCurrentness,
-  withoutMatrixSendCurrentness,
-} from "./send-currentness.js";
+import { captureMatrixSendContext, withMatrixSendCurrentness } from "./send-currentness.js";
 
 type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }
   | { kind: "rejected"; error: unknown };
 
 export class MatrixSendScheduler extends MatrixScheduler {
-  private readonly senders = new WeakMap<MatrixEvent, () => void>();
+  private readonly senders = new WeakMap<
+    MatrixEvent,
+    ReturnType<typeof AsyncLocalStorage.snapshot>
+  >();
   private readonly queue = new MatrixScheduler<SendOutcome>(
     this.retryAlgorithm,
     this.queueAlgorithm,
@@ -35,15 +35,13 @@ export class MatrixSendScheduler extends MatrixScheduler {
   override setProcessFunction(
     processEvent: (event: MatrixEvent) => Promise<ISendEventResponse>,
   ): void {
-    this.queue.setProcessFunction(async (event) => {
+    const processInContext = async (event: MatrixEvent): Promise<SendOutcome> => {
       let refusal: SendOutcome | undefined;
       try {
-        // The SDK starts encryption at the head of the queue. Restore only this
-        // sender's check so a retired caller cannot start key requests or stop a follower.
-        const assertCurrent = this.senders.get(event);
+        const sender = captureMatrixSendContext(this.client);
         const check = () => {
           try {
-            assertCurrent?.();
+            sender?.assertCurrent();
           } catch (error) {
             refusal = { kind: "rejected", error };
             if (event.status === EventStatus.ENCRYPTING) {
@@ -55,9 +53,9 @@ export class MatrixSendScheduler extends MatrixScheduler {
           }
         };
         const send = () => processEvent(event);
-        const result = assertCurrent
-          ? await withMatrixSendCurrentness(this.client, check, send)
-          : await withoutMatrixSendCurrentness(send);
+        const result = sender
+          ? await withMatrixSendCurrentness(this.client, check, send, sender.abortSignal)
+          : await send();
         return { kind: "sent", result };
       } catch (error) {
         // SDK 45 prepares events inside the queue. A key request can fail with
@@ -74,6 +72,15 @@ export class MatrixSendScheduler extends MatrixScheduler {
         }
         return { kind: "rejected", error };
       }
+    };
+    this.queue.setProcessFunction(async (event) => {
+      const resume = this.senders.get(event);
+      // Removal can race the SDK's processing microtask. The SDK already owns
+      // settlement of a canceled send, so never start work for the removed event.
+      if (!resume) {
+        return { kind: "rejected", error: new Error("Matrix send left the queue") };
+      }
+      return resume(processInContext, event);
     });
   }
 
@@ -82,12 +89,9 @@ export class MatrixSendScheduler extends MatrixScheduler {
     if (!queued) {
       return null;
     }
-    // Capture the live room check too. It is installed after transaction registration
-    // and can change while another room holds the queue.
-    const assertCurrent = captureMatrixSendCurrentness(this.client);
-    if (assertCurrent) {
-      this.senders.set(event, assertCurrent);
-    }
+    // SDK 45 starts encryption and retries in the first sender's promise chain.
+    // Restore each caller's own room, monitor and request context, even when empty.
+    this.senders.set(event, AsyncLocalStorage.snapshot());
     return queued
       .then((outcome) => {
         if (outcome.kind === "rejected") {
