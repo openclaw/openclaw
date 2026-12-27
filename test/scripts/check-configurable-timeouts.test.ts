@@ -188,6 +188,14 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       'client.request({ timeoutMs: 6300, ...JSON.parse(JSON.stringify({ timeoutMs: cfg.timeoutMs }, ["timeoutMs"])) });',
     ].join("\n"),
   );
+  write(
+    "src/json-spread.ts",
+    [
+      "request({ timeoutMs: 5000, ...JSON.parse(JSON.stringify({ timeoutMs: undefined })) });",
+      "{ const undefined = 42; request({ timeoutMs: 5100, ...JSON.parse(JSON.stringify({ timeoutMs: undefined })) }); }",
+      "request({ timeoutMs: 5200, ...JSON.parse(JSON.stringify({ timeoutMs: null }, undefined)) });",
+    ].join("\n"),
+  );
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
   write("src/constructor.ts", "new GatewayClient({ timeoutMs: 1900 });");
   write(
@@ -216,13 +224,36 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "request(Object.freeze({ timeoutMs: 1700 }));",
     ].join("\n"),
   );
-  write("apps/ios/Client.swift", "request.timeoutInterval = 42");
-  write("apps/android/Client.kt", "withTimeout(2_000L) { fetch() }");
+  write("apps/ios/Client.swift", "request.timeoutInterval = 42\nsend(\n    timeout: 12\n)");
+  write(
+    "apps/android/Client.kt",
+    "withTimeout(2_000L) { fetch() }\nsend(\n    timeout = 13\n)\nsend(Runnable {\n    val timeout = 14\n})",
+  );
   write("apps/linux/worker.py", "request(url, timeout=3)\nrequest(\n    url,\n    timeout=4,\n)");
   write("apps/linux/config.py", "timeout = 5\ndef poll(timeout=6):\n    return timeout");
   const tmuxScript = "skills/tmux/scripts/wait-for-text.sh";
   write(tmuxScript, readFileSync(new URL(`../../${tmuxScript}`, import.meta.url), "utf8"));
-  write("crates/client/src/request.rs", "client.timeout(Duration::from_secs(8))");
+  write(
+    "crates/client/src/request.rs",
+    [
+      "client.timeout(Duration::from_secs(8));",
+      "client.send(RequestOptions { timeout: 30, ..options });",
+      "send(",
+      "    request,",
+      "    &http::RequestOptions {",
+      "        timeout: 31,",
+      "        ..options",
+      "    },",
+      ");",
+      "client.send::<Reply>(RequestOptions { timeout: 32 });",
+      "let defaults = RequestOptions { timeout: 33 };",
+      "client.send({",
+      "    let defaults = RequestOptions { timeout: 34, ..options };",
+      "    defaults",
+      "});",
+      "struct RequestOptions { timeout: u64 }",
+    ].join("\n"),
+  );
   write("scripts/download.sh", "curl --max-time 60 example.test");
   write("apps/android/Other.kt", "withTimeout(settings.timeoutMs ?: 5000) { fetch() }");
   write(
@@ -240,6 +271,9 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
         expect.stringMatching(
           /^skills\/tmux\/scripts\/wait-for-text\.sh:\d+ fixed timeout=[1-9]\d*$/u,
         ),
+        "apps/android/Client.kt:6 fixed timeout = 14",
+        "crates/client/src/request.rs:11 fixed timeout: 33",
+        "crates/client/src/request.rs:13 fixed timeout: 34",
         "apps/linux/config.py:1 fixed timeout = 5",
         "apps/linux/config.py:2 fixed timeout=6",
         "src/remapped.ts:1 fixed timeoutMs: 2450",
@@ -262,10 +296,15 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   expect(findings).toEqual([
     "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
+    "apps/android/Client.kt:3 fixed timeout = 13",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
+    "apps/ios/Client.swift:3 fixed timeout: 12",
     "apps/linux/worker.py:1 fixed timeout=3",
     "apps/linux/worker.py:4 fixed timeout=4",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
+    "crates/client/src/request.rs:2 fixed timeout: 30",
+    "crates/client/src/request.rs:6 fixed timeout: 31",
+    "crates/client/src/request.rs:10 fixed timeout: 32",
     "scripts/download.sh:1 fixed --max-time 60",
     "src/array.ts:1 fixed timeoutMs: 3300",
     "src/axios.ts:1 fixed timeout: 5000",
@@ -291,6 +330,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/frozen.ts:5 fixed timeoutMs: 1700",
     "src/gateway/server-methods/example.ts:3 fixed timeoutMs: 5100",
     "src/gateway/server-methods/example.ts:4 fixed timeoutMs: 5200",
+    "src/json-spread.ts:1 fixed timeoutMs: 5000",
+    "src/json-spread.ts:2 fixed timeoutMs: 42",
     "src/kept.ts:1 fixed timeoutMs: 2900",
     "src/kept.ts:2 fixed timeoutMs: 3100",
     "src/kept.ts:4 fixed timeoutMs: 4100",

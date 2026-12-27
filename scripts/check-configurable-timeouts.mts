@@ -14,34 +14,43 @@ import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-ut
 const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
-function nativeCallArguments(text: string) {
+function nativeCallArguments(text: string, rust: boolean) {
   const offsets = new Set<number>();
-  const groups: boolean[] = [];
-  const tokens =
-    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+)?\w+\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
+  const groups: ("call" | "fields" | false)[] = [];
+  let startsArgument = false;
+  const tokens = rust
+    ? /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+\s*:|\w+|\S/gu
+    : /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+)?\w+\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
   for (const { 0: token, index } of text.matchAll(tokens)) {
     if (/^["'#/]/u.test(token)) {
       continue;
     }
     if (token.endsWith("(")) {
-      groups.push(token !== "(" && !/^(?:class|def|fun|func)\s/u.test(token));
-    } else if (token === "[" || token === "{") {
-      groups.push(false);
+      groups.push(token !== "(" && !/^(?:class|def|fun|func)\s/u.test(token) ? "call" : false);
+    } else if (token === "[" || token.endsWith("{")) {
+      groups.push(
+        rust && startsArgument && token.length > 1 && groups.at(-1) === "call" ? "fields" : false,
+      );
     } else if (token === "]" || token === "}" || token === ")") {
       groups.pop();
-    } else if (groups.at(-1)) {
+    } else if (
+      rust ? groups.at(-1) === "fields" && token.endsWith(":") : groups.at(-1) === "call"
+    ) {
       offsets.add(index);
     }
+    startsArgument = token.endsWith("(") || token === ",";
   }
   return offsets;
 }
 
 function nativeTimeouts(file: string, text: string) {
   const hits: TimeoutHit[] = [];
-  const args = /\.(?:kt|py|swift)$/u.test(file) ? nativeCallArguments(text) : undefined;
+  const args = /\.(?:kt|py|rs|swift)$/u.test(file)
+    ? nativeCallArguments(text, file.endsWith(".rs"))
+    : undefined;
   let offset = 0;
   const fixed =
-    /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{]|\\$))|(?:--(?:connect-timeout|max-time|timeout)|-TimeoutSec)\s+[1-9][0-9]*(?=\s|$)/gu;
+    /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:--(?:connect-timeout|max-time|timeout)|-TimeoutSec)\s+[1-9][0-9]*(?=\s|$)/gu;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
@@ -175,7 +184,7 @@ function inputForm(
   node: ts.CallExpression | ts.NewExpression,
   form: OptionsForm,
   checker: Checker,
-): OptionsForm | { jsonKeys: Set<string> } | undefined {
+): OptionsForm | KeyFilter | undefined {
   const method = objectMethod(node.expression);
   const transform = ts.isCallExpression(node) && dataTransform(node.expression, checker);
   if (
@@ -200,7 +209,7 @@ function inputForm(
   if (form === "json" && transform === "stringify") {
     const argument = node.arguments?.[1];
     if (isNullish(argument, checker)) {
-      return "options";
+      return () => true;
     }
     const list = argument && unwrapExpression(argument);
     if (list && ts.isArrayLiteralExpression(list)) {
@@ -210,7 +219,7 @@ function inputForm(
           .filter((key) => ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key))
           .map((key) => key.text),
       );
-      return { jsonKeys: keys };
+      return (key) => keys.has(key);
     }
   }
   return undefined;
@@ -369,14 +378,14 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const first = node.arguments?.[0];
       const input = first && inputForm(node, form, checker);
-      if (first && typeof input === "object") {
+      if (first && typeof input === "function") {
         const serialized = new Map(keys);
         collectOptions(
           first,
           serialized,
           new Set(seen),
           properties,
-          intersectKeys((key) => input.jsonKeys.has(key), include),
+          intersectKeys(input, include),
           "options",
         );
         for (const [key, propertyValue] of serialized) {
@@ -472,7 +481,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
       return node.text;
     }
-    if (resolveName && ts.isIdentifier(node)) {
+    if (resolveName && ts.isIdentifier(node) && !isNullish(node, checker)) {
       const initializer = constants.get(node.text);
       return initializer && fixedValue(initializer, false);
     }
