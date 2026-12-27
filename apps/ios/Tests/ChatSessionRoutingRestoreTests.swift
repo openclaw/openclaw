@@ -384,6 +384,14 @@ struct ChatSessionRoutingRestoreTests {
         app.apply(.dropped, to: .operator, route: nil)
         #expect(app.activeAgentID == (recoversWithEmptyRoster ? nil : "agent-b"))
         #expect(!app.isSelectableChatDraft(sessionKey: "agent:agent-a:ios-draft"))
+        #expect(app.displayAgents.map(\.id) == (recoversWithEmptyRoster ? [] : ["agent-b"]))
+        if recoversWithEmptyRoster {
+            // A cached sidebar action can arrive after access has changed.
+            app.setSelectedAgentId("agent-b")
+            #expect(app.selectedAgentId == nil)
+            #expect(app.activeAgentID == nil)
+            #expect(!app.isSelectableChatDraft(sessionKey: "agent:agent-b:ios-draft"))
+        }
         await gateway.disconnect()
     }
 

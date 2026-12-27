@@ -608,12 +608,7 @@ final class NodeAppModel {
         UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
     })
     var gatewayDefaultAgentId: String?
-    private struct ReconnectRoster {
-        let homeID: String?
-        let allowedIDs: Set<String>
-    }
-
-    private var reconnectRoster: ReconnectRoster?
+    private var reconnectRoster: [AgentSummary]?
     private var gatewayAgentRoster: [AgentSummary]?
     private var gatewayAgentRosterLoadFailed = false
     private(set) var isRetryingGatewayAgentRoster = false
@@ -629,6 +624,11 @@ final class NodeAppModel {
 
     var selectableGatewayAgents: [AgentSummary]? {
         self.gatewayAgentRoster?.filter(\.isSelectableAgent)
+    }
+
+    /// A successful empty list supersedes stale cached portraits, even offline.
+    var lastKnownSelectableAgents: [AgentSummary]? {
+        self.selectableGatewayAgents ?? self.reconnectRoster
     }
 
     var openChatRequestID: Int = 0
@@ -2449,6 +2449,8 @@ final class NodeAppModel {
     func setSelectedAgentId(_ agentId: String?, preservingFocusedChatSession: Bool = false) {
         let trimmed = (agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let nextSelectedAgentId = trimmed.isEmpty ? nil : trimmed
+        if let nextSelectedAgentId, let agents = self.lastKnownSelectableAgents,
+           !agents.contains(where: { $0.id == nextSelectedAgentId }) { return }
         let currentSelectedAgentId = self.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let selectedAgentChanged = currentSelectedAgentId != nextSelectedAgentId
         let stableID = GatewayStableIdentifier.exact(self.connectedGatewayID)
@@ -2456,7 +2458,6 @@ final class NodeAppModel {
             // Watch-started Talk may already target the next agent, so its key
             // comparison cannot retire recognition captured for the old agent.
             self.voiceWake.discardCaptureForRouteChange()
-            self.reconnectRoster = nil
         }
         self.selectedAgentId = nextSelectedAgentId
         if let stableID {
@@ -4034,10 +4035,8 @@ extension NodeAppModel {
 
     func isSelectableChatDraft(sessionKey: String) -> Bool {
         guard let agentID = OpenClawChatSessionKey.agentID(from: sessionKey) else { return false }
-        guard let agents = self.selectableGatewayAgents else {
-            guard !self.isOperatorGatewayConnected else { return false }
-            return self.reconnectRoster?.allowedIDs.contains(agentID) ?? (agentID == self.activeAgentID)
-        }
+        if self.isOperatorGatewayConnected, self.gatewayAgentRoster == nil { return false }
+        guard let agents = self.lastKnownSelectableAgents else { return agentID == self.activeAgentID }
         return agents.contains { $0.id == agentID }
     }
 
@@ -4228,10 +4227,7 @@ extension NodeAppModel {
     var activeAgentID: String? {
         let selected = Self.trimmedOrNil(self.selectedAgentId)
         let canonicalDefault = Self.trimmedOrNil(self.gatewayDefaultAgentId)
-        guard let agents = self.selectableGatewayAgents else {
-            if let reconnectRoster { return reconnectRoster.homeID }
-            return selected ?? canonicalDefault
-        }
+        guard let agents = self.lastKnownSelectableAgents else { return selected ?? canonicalDefault }
         return agents.first { $0.id == selected }?.id
             ?? agents.first { $0.id == canonicalDefault }?.id
             ?? agents.first?.id
@@ -5936,18 +5932,18 @@ extension NodeAppModel {
             deviceAuthGatewayID: deviceAuthGatewayID)
     }
 
-    /// Runs after every `connection` write; only an operator authority change has effects.
     /// An offline draft may use a verified route, never an agent already known
     /// to be unavailable. A connected socket must still load its own roster.
     private func clearLiveRoster(keepingRoute: Bool) {
         if !keepingRoute {
             self.reconnectRoster = nil
         } else if let agents = self.selectableGatewayAgents {
-            self.reconnectRoster = ReconnectRoster(homeID: self.activeAgentID, allowedIDs: Set(agents.map(\.id)))
+            self.reconnectRoster = agents
         }
         self.gatewayAgentRoster = nil
     }
 
+    /// Runs after every `connection` write; only an operator authority change has effects.
     private func operatorConnectionDidChange(from previous: GatewaySessionInfo?) {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
