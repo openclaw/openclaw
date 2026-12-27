@@ -2,6 +2,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { normalizeBasePath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { UI_COMMAND_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
@@ -126,6 +127,9 @@ export async function runSessionNavigationAction<TRouteId extends string>(
         severity: copied ? "success" : "error",
         message: t(copied ? "common.copied" : "common.copyFailed"),
       });
+      return;
+    }
+    if (postNativeExternalLink(href)) {
       return;
     }
     const opened = reserveExternalWindowForDeferredNavigation({
