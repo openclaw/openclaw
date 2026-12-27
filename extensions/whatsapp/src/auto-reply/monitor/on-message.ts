@@ -199,6 +199,7 @@ export function createWebOnMessageHandler(params: {
     // Share one transcript across broadcast agents, after DM or group admission.
     // Null records a completed attempt; undefined permits a later preflight.
     let preflightAudioTranscript: string | null | undefined;
+    let deferredEcho: typeof import("./audio-preflight.runtime.js").groupAudio | undefined;
     const hasAudioBody = hasWhatsAppAudioBody(msg);
     const canRunEarlyAudioPreflight =
       conversationKind === "group" || canRunDirectEarlyAudioPreflight;
@@ -230,7 +231,9 @@ export function createWebOnMessageHandler(params: {
         return;
       }
       try {
-        preflightAudioTranscript = (await transcribeWhatsAppAudioMessage(cfg, msg, route)) ?? null;
+        preflightAudioTranscript =
+          (await transcribeWhatsAppAudioMessage(deferredEcho?.suppress(cfg) ?? cfg, msg, route)) ??
+          null;
       } catch {
         // Non-fatal: store null so per-agent retries are suppressed.
         preflightAudioTranscript = null;
@@ -489,6 +492,9 @@ export function createWebOnMessageHandler(params: {
         "needsMentionText" in gating &&
         gating.needsMentionText === true
       ) {
+        if (cfg.tools?.media?.audio?.echoTranscript) {
+          deferredEcho = (await import("./audio-preflight.runtime.js")).groupAudio;
+        }
         await runAudioPreflightOnce();
         gating = await applyGroupGating(
           typeof preflightAudioTranscript === "string" ? preflightAudioTranscript : undefined,
@@ -519,6 +525,14 @@ export function createWebOnMessageHandler(params: {
     }
 
     await runAudioPreflightOnce();
+    if (deferredEcho && preflightAudioTranscript) {
+      await deferredEcho.send({
+        cfg,
+        transcript: preflightAudioTranscript,
+        accountId: route.accountId,
+        originatingTo: conversationId,
+      });
+    }
 
     const broadcastGroup = !configuredRoute.bindingResolution
       ? resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId })
