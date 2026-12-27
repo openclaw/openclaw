@@ -428,6 +428,7 @@ suite.define(() => {
         };
         await waitForTail();
         await composer.waitFor();
+        await waitForStartupCommit(selectedKey, selectedPane);
         const opening = selectStartupHistory(rpc, selectedKey);
         expect(opening).toHaveLength(1);
         expect(opening[0]).toMatchObject({
