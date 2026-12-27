@@ -55,7 +55,6 @@ import {
   holdsFailureNotificationForRetry,
   resolveTransientCronRetryDecision,
 } from "./timer-trigger.js";
-import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
 type CronScheduleOwnership = "current" | "stale";
 type CronTriggerOwnership = "current" | "stale";
@@ -102,8 +101,8 @@ export function applyJobResult(
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
-    scheduledRetry?: boolean;
     scheduleMode?: "advance" | "preserve";
+    recoverTriggeredCronRetry?: boolean;
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
     replacedOneShot?: boolean;
@@ -123,7 +122,6 @@ export function applyJobResult(
   const previousScheduleState = {
     enabled: job.enabled,
     lastRunAtMs: job.state.lastRunAtMs,
-    lastRunFailed: job.state.lastRunStatus === "error",
     lastRunIncomplete:
       job.state.lastRunStatus === "skipped" ||
       job.state.lastDeliveryStatus === "not-delivered" ||
@@ -131,7 +129,6 @@ export function applyJobResult(
     nextRunAtMs: job.state.nextRunAtMs,
     pacedNextRunAtMs: job.state.pacedNextRunAtMs,
     forcePreservedNextRunAtMs: job.state.forcePreservedNextRunAtMs,
-    pendingTriggerInterval: hasPendingCronTriggerInterval(job, result.startedAt),
   };
   const oneShotOccurrenceAtMs =
     opts.scheduleMode === "preserve"
@@ -538,55 +535,46 @@ export function applyJobResult(
     } else if (opts.scheduleMode === "preserve") {
       const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;
-      const priorRunFailed = previousConsecutiveErrors > 0 || previousScheduleState.lastRunFailed;
+      if (opts.recoverTriggeredCronRetry && completionStatus === "succeeded") {
+        const naturalNext =
+          nextRunAtMs === undefined
+            ? undefined
+            : computeNaturalNext(true, Math.min(result.endedAt, nextRunAtMs - 1));
+        if (naturalNext !== undefined && nextRunAtMs !== undefined && nextRunAtMs < naturalNext) {
+          const nextAfterCompletion = computeNaturalNext(true);
+          job.state.nextRunAtMs =
+            nextAfterCompletion === undefined
+              ? undefined
+              : Math.max(nextAfterCompletion, result.endedAt + resolveCronTriggerMinIntervalMs());
+          return finish();
+        }
+      }
       const naturalNext =
         nextRunAtMs !== undefined &&
         nextRunAtMs > result.startedAt &&
         nextRunAtMs !== job.state.startupCatchupAtMs &&
         result.status === "ok" &&
-        completionStatus === "succeeded" &&
-        (priorRunFailed || lastRunIncomplete) &&
-        opts.scheduledRetry !== false &&
+        (previousConsecutiveErrors > 0 || lastRunIncomplete) &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
-        job.pacing === undefined
+        job.pacing === undefined &&
+        !job.trigger
           ? computeNaturalNext(true, Math.min(result.endedAt, nextRunAtMs - 1))
           : undefined;
-      const triggerNaturalNext =
-        naturalNext !== undefined &&
-        opts.scheduledRetry === undefined &&
-        job.schedule.kind === "cron" &&
-        previousScheduleState.pendingTriggerInterval &&
-        nextRunAtMs !== undefined
-          ? computeNaturalNext(true, nextRunAtMs - resolveCronTriggerMinIntervalMs())
-          : undefined;
-      const pendingNaturalTriggerSlot =
-        triggerNaturalNext !== undefined &&
-        nextRunAtMs !== undefined &&
-        triggerNaturalNext <= nextRunAtMs;
       const earlyRetry =
         nextRunAtMs !== undefined &&
         naturalNext !== undefined &&
         nextRunAtMs < naturalNext &&
+        nextRunAtMs !== forcePreservedNextRunAtMs &&
         (job.schedule.kind !== "every" ||
-          opts.scheduledRetry ||
-          (nextRunAtMs !== forcePreservedNextRunAtMs &&
-            lastRunAtMs !== undefined &&
-            nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
-      const lateRetry =
-        nextRunAtMs !== undefined &&
+          (lastRunAtMs !== undefined && nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
+      if (
         naturalNext !== undefined &&
-        naturalNext < nextRunAtMs &&
-        (job.schedule.kind !== "every" ||
-          opts.scheduledRetry ||
-          (!job.trigger && priorRunFailed) ||
-          (lastRunAtMs !== undefined && nextRunAtMs > lastRunAtMs + job.schedule.everyMs));
-      if (naturalNext !== undefined && !pendingNaturalTriggerSlot && (earlyRetry || lateRetry)) {
-        const recoveredNext = computeNaturalNext(true);
-        job.state.nextRunAtMs =
-          recoveredNext !== undefined && job.trigger
-            ? Math.max(recoveredNext, result.endedAt + resolveCronTriggerMinIntervalMs())
-            : recoveredNext;
+        nextRunAtMs !== undefined &&
+        ((previousConsecutiveErrors > 0 && naturalNext < nextRunAtMs) ||
+          (earlyRetry && completionStatus === "succeeded"))
+      ) {
+        job.state.nextRunAtMs = naturalNext;
       } else {
         job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
@@ -836,8 +824,8 @@ export function applyOutcomeToAuthoritativeJob(
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
-    scheduledRetry?: boolean;
     triggerStateRetired?: boolean;
+    recoverTriggeredCronRetry?: boolean;
     request?: {
       preserveCadence: boolean;
       scheduleOwnershipAtMs: number;
@@ -921,12 +909,13 @@ export function applyOutcomeToAuthoritativeJob(
   const shouldDelete = applyJobResult(state, job, runResult, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
-    scheduledRetry: opts.scheduledRetry,
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" && !keepsLearning(job)
         ? "preserve"
         : "advance",
     scheduleOwnership,
+    recoverTriggeredCronRetry:
+      triggerOwnership === "current" && opts.recoverTriggeredCronRetry === true,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,

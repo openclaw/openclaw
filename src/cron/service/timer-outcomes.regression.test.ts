@@ -808,7 +808,7 @@ it.each([
 
   const forcedAt = startedAt + 65 * 60_000;
   apply(
-    { status: "ok", delivered: true, startedAt: forcedAt, endedAt: forcedAt + 10 },
+    { status: "ok", startedAt: forcedAt, endedAt: forcedAt + 10 },
     { scheduleMode: "preserve" },
   );
   const nextRunAtMs = computeJobNextRunAtMs(job, forcedAt + 10, { preserveEveryAnchor: true });
@@ -817,94 +817,6 @@ it.each([
   expect(job.state.forcePreservedNextRunAtMs).toBeUndefined();
   expect(needsCronTimerMaintenance(job, forcedAt + 20)).toBe(false);
   expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
-});
-
-it("keeps a quiet interval on its actual cadence after Run Now", () => {
-  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
-  const lateStart = anchorMs + 5 * 60_000;
-  const { job, apply } = outcomeFixture(lateStart, {
-    schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs },
-  });
-  apply({ status: "ok", delivered: false, deliverySuppressionReason: "silent" });
-  expect(job.state.nextRunAtMs).toBe(anchorMs + 65 * 60_000);
-  apply(
-    {
-      status: "ok",
-      delivered: true,
-      startedAt: anchorMs + 10 * 60_000,
-      endedAt: anchorMs + 11 * 60_000,
-    },
-    { scheduleMode: "preserve" },
-  );
-  expect(job.state.nextRunAtMs).toBe(anchorMs + 65 * 60_000);
-});
-
-it("keeps a healthy triggered interval after a failed Run Now", () => {
-  const anchorMs = Date.parse("2026-03-02T00:00:00Z");
-  const { job, apply } = outcomeFixture(anchorMs + 50 * 60_000, {
-    schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs },
-    trigger: { script: "return { fire: true }" },
-  });
-  apply({ status: "ok", delivered: true });
-  expect(job.state.nextRunAtMs).toBe(anchorMs + 110 * 60_000);
-  apply(
-    {
-      status: "error",
-      error: "429 rate limited",
-      startedAt: anchorMs + 55 * 60_000,
-      endedAt: anchorMs + 55 * 60_000 + 10,
-    },
-    { scheduleMode: "preserve" },
-  );
-  apply(
-    {
-      status: "ok",
-      delivered: true,
-      startedAt: anchorMs + 56 * 60_000,
-      endedAt: anchorMs + 56 * 60_000 + 10,
-    },
-    { scheduleMode: "preserve" },
-  );
-  expect(job.state.nextRunAtMs).toBe(anchorMs + 110 * 60_000);
-});
-
-it("keeps provider backoff when a forced report fails required delivery", () => {
-  const resetAt = startedAt + 3 * 24 * 60 * 60_000;
-  const { job, apply } = outcomeFixture(startedAt, {
-    schedule: { kind: "cron", expr: "0 0 * * *", tz: "UTC", staggerMs: 0 },
-    trigger: { script: "return { fire: true }" },
-    delivery: { mode: "webhook", to: "https://example.test/reports" },
-  });
-  apply({
-    status: "error",
-    error: "429 rate limited",
-    provider: "openai",
-    rateLimitResetAt: resetAt,
-  });
-  expect(job.state.nextRunAtMs).toBe(resetAt);
-  apply(
-    {
-      status: "ok",
-      delivered: false,
-      deliveryAttempted: true,
-      deliveryError: "HTTP 500",
-      startedAt: startedAt + 30 * 60_000,
-      endedAt: startedAt + 31 * 60_000,
-    },
-    { scheduleMode: "preserve" },
-  );
-  expect(job.state.lastDeliveryStatus).toBe("not-delivered");
-  expect(job.state.nextRunAtMs).toBe(resetAt);
-  apply(
-    {
-      status: "ok",
-      delivered: true,
-      startedAt: startedAt + 60 * 60_000,
-      endedAt: startedAt + 61 * 60_000,
-    },
-    { scheduleMode: "preserve" },
-  );
-  expect(job.state.nextRunAtMs).toBe(startedAt + 24 * 60 * 60_000);
 });
 
 it.each([
@@ -968,43 +880,25 @@ it("keeps a deferred startup catch-up when Run Now succeeds after a skip", () =>
 });
 
 it.each([
-  [
-    { kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt },
-    -5_000,
-    24 * 60 * 60_000,
-    false,
-  ],
-  [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6 * 60 * 60_000, false],
-  [{ kind: "every", everyMs: 60_000, anchorMs: startedAt }, -5_000, 70_000, true],
-  [{ kind: "cron", expr: "* * * * *", tz: "UTC", staggerMs: 0 }, 20_000, 120_000, true],
-] as const)(
-  "a forced success cancels the retry for %j",
-  (jobSchedule, endOffsetMs, nextMs, triggered) => {
-    const resetAt = startedAt + 45_000;
-    const { job, apply } = outcomeFixture(startedAt, {
-      schedule: jobSchedule,
-      trigger: triggered ? { script: "return { fire: true }" } : undefined,
-    });
-    apply({
-      status: "error",
-      error: "429 rate limited",
-      provider: "openai",
-      rateLimitResetAt: resetAt,
-    });
-    expect(job.state.nextRunAtMs).toBe(resetAt);
+  [{ kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt }, -5_000, 24],
+  [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6],
+] as const)("a forced success cancels the retry for %j", (jobSchedule, endOffsetMs, hours) => {
+  const resetAt = startedAt + 45_000;
+  const { job, apply } = outcomeFixture(startedAt, { schedule: jobSchedule });
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetAt,
+  });
+  expect(job.state.nextRunAtMs).toBe(resetAt);
 
-    apply(
-      {
-        status: "ok",
-        delivered: true,
-        startedAt: resetAt - 10_000,
-        endedAt: resetAt + endOffsetMs,
-      },
-      { scheduleMode: "preserve" },
-    );
-    expect(job.state.nextRunAtMs).toBe(startedAt + nextMs);
-  },
-);
+  apply(
+    { status: "ok", delivered: true, startedAt: resetAt - 10_000, endedAt: resetAt + endOffsetMs },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.nextRunAtMs).toBe(startedAt + hours * 60 * 60_000);
+});
 
 it.each([
   { path: "isolated", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 + 30 * 60_000 },
