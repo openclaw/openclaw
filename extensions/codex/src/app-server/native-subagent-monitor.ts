@@ -100,11 +100,12 @@ import {
   type CodexNativeSubagentNotification,
 } from "./native-subagent-notification.js";
 import {
-  canNativeParentConsumeCompletion,
+  nativeParentCompletionOwner,
   readNativeSubagentObservations,
   listNativePendingChildren,
   listNativeRequesterParents,
   observeNativeParentTurn,
+  isCapturedNativeReceiptCurrent,
   registerNativeSubagentParent,
   type NativeParentRegistration,
 } from "./native-subagent-parent-owner.js";
@@ -120,6 +121,7 @@ import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission
 import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-observation.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
+import { captureCodexTurnReceipt } from "./turn-router.js";
 
 function finalRecoveredCompletion(recovery: HistoryCompletion) {
   const completion = recovery.completion;
@@ -1421,6 +1423,31 @@ class Monitor {
     ) {
       this.submissions.observeTurn(readString(params, "threadId") ?? "", params.turn);
     }
+    const nativeNotification = readCodexNativeSubagentNotification(notification);
+    const receiptTurn = readString(params, "turnId");
+    const receiptParent =
+      nativeNotification.receipts.length && threadId ? this.parentStates.get(threadId) : undefined;
+    const arrivalOwner = receiptParent && nativeParentCompletionOwner(receiptParent, receiptTurn);
+    const waitCallId =
+      !replay &&
+      notification.method === "item/completed" &&
+      isJsonObject(params?.item) &&
+      params.item.tool === "wait"
+        ? readString(params.item, "id")
+        : undefined;
+    const capture = () =>
+      receiptParent && receiptTurn
+        ? arrivalOwner?.captureNativeWaitDecisions?.(
+            receiptParent.parentThreadId,
+            receiptTurn,
+            waitCallId,
+          )
+        : undefined;
+    const receiptContext =
+      !replay && arrivalOwner?.captureNativeWaitDecisions && receiptParent && params
+        ? captureCodexTurnReceipt(this.client, receiptParent.parentThreadId, params, capture)
+        : undefined;
+    const immediateGroup = receiptContext ? undefined : capture();
     if (
       notification.method === "rawResponseItem/completed" &&
       params &&
@@ -1473,15 +1500,48 @@ class Monitor {
       return;
     }
     const childState = threadId && !pendingNativeTurn ? this.currentChild(threadId) : undefined;
-    const nativeNotification = readCodexNativeSubagentNotification(notification);
-    if (parent && canNativeParentConsumeCompletion(parent, readString(params, "turnId"))) {
-      observeCodexNativeSubagentDeliveryReceipts({
-        state: parent,
-        notification: nativeNotification,
-        knownChildren: this.knownChildren.values(),
-        canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
-        applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
-      });
+    const recipient = nativeNotification.receipts.length
+      ? arrivalOwner
+      : parent && nativeParentCompletionOwner(parent, receiptTurn);
+    if (
+      parent &&
+      recipient &&
+      receiptTurn &&
+      (!nativeNotification.receipts.length || parent === receiptParent)
+    ) {
+      const apply = (receiptGroup: ReturnType<typeof capture>) => {
+        if (
+          this.disposed ||
+          !this.isCurrentParent(parent) ||
+          !isCapturedNativeReceiptCurrent(parent, receiptTurn, recipient)
+        ) {
+          return;
+        }
+        observeCodexNativeSubagentDeliveryReceipts({
+          state: parent,
+          notification: nativeNotification,
+          explicitWait: waitCallId !== undefined,
+          captureWaits:
+            receiptGroup &&
+            ((tracker, refresh) =>
+              receiptGroup(tracker, () => {
+                if (
+                  this.isCurrentParent(parent) &&
+                  isCapturedNativeReceiptCurrent(parent, receiptTurn, recipient)
+                ) {
+                  refresh();
+                }
+              })),
+          knownChildren: this.knownChildren.values(),
+          canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
+          applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
+        });
+      };
+      if (receiptContext) {
+        receiptContext(apply);
+      } else {
+        apply(immediateGroup);
+      }
     }
     if (
       replay !== "recovery" &&

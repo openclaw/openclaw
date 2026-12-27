@@ -41,6 +41,7 @@ it("remeasures fades when content grows or shrinks without resizing the scrollpo
   });
   const view = createRoot((dispose) => {
     const scroll = createSidebarScroll({
+      effectiveSessionSortMode: () => "updated",
       isConnected: true,
       navigationView: "customize",
       contextualSidebar: undefined,

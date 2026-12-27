@@ -17,11 +17,13 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 export type { ChatPaneProps } from "./chat-pane-inputs.ts";
 type PaneMethods = Pick<
   ChatPaneRuntime,
+  | "adoptPrefetchedHistory"
   | "prepareForEviction"
   | "discardStagedAttachments"
   | "resumeStagedAttachments"
   | "captureNavigationFace"
   | "focusComposerInput"
+  | "settleSessionSwitch"
   | "stageSelectionComment"
 > & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
@@ -30,6 +32,7 @@ export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
     | "transcriptLoading"
     | "transcriptReady"
     | "historyRecovering"
+    | "conversationHidden"
     | "conversationPresented"
     | "hasQueuedMessageEdit"
     | "runActivity"
@@ -84,6 +87,7 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       "transcriptLoading",
       "transcriptReady",
       "historyRecovering",
+      "conversationHidden",
       "conversationPresented",
       "hasQueuedMessageEdit",
       "runActivity",
@@ -134,10 +138,13 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       void runtime.awaitDomCommit();
     },
     methods: {
+      adoptPrefetchedHistory: (host, history, requestedCursor) =>
+        runtimes.get(host)?.adoptPrefetchedHistory(history, requestedCursor),
       prepareForEviction: (host) => runtimes.get(host)?.prepareForEviction(),
       discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
       captureNavigationFace: (host) => runtimes.get(host)?.captureNavigationFace(),
+      settleSessionSwitch: (host) => runtimes.get(host)?.settleSessionSwitch(),
       stageSelectionComment: (host, annotation) =>
         runtimes.get(host)?.stageSelectionComment(annotation) ?? false,
       focusComposerInput: (host) => runtimes.get(host)?.focusComposerInput() ?? false,

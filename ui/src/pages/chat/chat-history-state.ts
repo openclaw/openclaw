@@ -2,6 +2,7 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { classifyControlUiErrorOutcome } from "../../app/interaction-timing.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
@@ -14,6 +15,7 @@ import type {
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -61,6 +63,7 @@ type ChatHistoryLoadState =
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
         promise: Promise<ObservedChatHistoryResult | undefined>;
+        completedRun?: () => string | undefined;
         startup: boolean;
         deferBranches: boolean;
         fresh: boolean;
@@ -78,7 +81,12 @@ type ChatHistoryLoadState =
       deltaCursor?: string;
       sessionId?: string | null;
     }
-  | ({ phase: "failed"; message: string; retryable: boolean } & ChatHistoryLoadRequest);
+  | ({
+      phase: "failed";
+      message: string;
+      retryable: boolean;
+      outcome: ReturnType<typeof classifyControlUiErrorOutcome>;
+    } & ChatHistoryLoadRequest);
 
 type CommittedChatHistory = Extract<ChatHistoryLoadState, { phase: "committed" }>;
 
@@ -102,12 +110,19 @@ type ChatHistoryPaneRequests = {
   subscriptionReady?: Promise<boolean>;
   resumeOutboxOnSubscription?: () => void;
   openingSubscription?: { isCurrent: () => boolean; admit: () => void };
-  subscriptionError?: string;
+  subscriptionError?: Pick<
+    Extract<ChatHistoryLoadState, { phase: "failed" }>,
+    "message" | "outcome"
+  >;
   subscriptionRetry?: AbortController;
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
   historyRead?: AbortController;
+  ownInputLookup?: {
+    current: () => boolean;
+    resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
+  };
   retireOlderPages?: () => void;
   syncRetries: Map<
     "subscription" | "history",
@@ -233,6 +248,11 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
     return;
   }
   delete requests.historyRead;
+  delete requests.ownInputLookup;
+  const view = getChatPendingInputs(state);
+  if (view) {
+    delete view.ownCancellationRuns;
+  }
   requests.historyVersion += 1;
   if (!resume && isChatHistoryLoading(load)) {
     setChatHistoryLoad(state, { phase: "idle" });

@@ -36,11 +36,7 @@ import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/upd
 import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { inspectUpdateRepairDriverAdmission } from "../infra/update-repair-driver-admission.js";
-import {
-  formatUpdateRunOwnership,
-  recordedUpdateRunDrivers,
-  updateRunLastActivity,
-} from "../infra/update-run-activity.js";
+import { recordedUpdateRunDrivers, updateRunLastActivity } from "../infra/update-run-activity.js";
 import { getUpdateRun } from "../infra/update-run-reader.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { finishUpdateRun } from "../infra/update-run-write.js";
@@ -171,17 +167,18 @@ export function admitNodeOnlyTrialRetirement(
   env: NodeJS.ProcessEnv = process.env,
 ): Trial | undefined {
   const run = trial && getUpdateRun(trial.runId, { env });
-  if (
-    run?.status !== "running" ||
-    inspectUpdateRepairDriverAdmission([run], undefined).kind !== "conflict"
-  ) {
+  if (run?.status !== "running") {
+    return trial;
+  }
+  const admission = inspectUpdateRepairDriverAdmission([run], undefined);
+  if (admission.kind !== "conflict") {
     return trial;
   }
   const retryAt = new Date(updateRunLastActivity(run) + ABANDONED_UPDATE_RUN_MS).toISOString();
   throw new UpdatePreMutationError(
     "update-running",
     recordedUpdateRunDrivers(run).length
-      ? formatUpdateRunOwnership(run)
+      ? admission.message
       : `Earlier unstarted Gateway update ${run.runId} was active too recently for OpenClaw to treat it as abandoned. If no update is running, run ${formatCliCommand("openclaw update", env)} again after ${retryAt}.`,
   );
 }
@@ -356,11 +353,11 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
     return { root: installation.root, version: VERSION };
   }
   const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
-  const hello = owner.port
-    ? await confirmGatewayReachable({ port: owner.port, env, allowHttpVerification: false }).catch(
-        ignoreNonCleanupCommandError,
-      )
-    : undefined;
+  const hello = await confirmGatewayReachable({
+    port: owner.port,
+    env,
+    allowHttpVerification: false,
+  }).catch(ignoreNonCleanupCommandError);
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 

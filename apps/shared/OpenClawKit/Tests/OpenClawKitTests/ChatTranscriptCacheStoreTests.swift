@@ -1526,6 +1526,24 @@ final class ClientDatabaseLegacyImportTests: TemporaryDatabaseTestSuite, @unchec
         #expect(await store.loadCommands().map(\.id) == ["after-repair"])
     }
 
+    @Test func `only a failed legacy read asks for another import`() async throws {
+        let legacyURL = directory.appendingPathComponent("chat-cache.sqlite")
+        try createLegacyV2Database(at: legacyURL, gatewayID: "gw-other", commandID: "kept")
+        let retained = try OpenClawClientDatabases(directoryURL: directory, registeredGatewayIDs: ["gw-a"])
+        #expect(FileManager.default.fileExists(atPath: legacyURL.path))
+        #expect(!retained.hasUnreadLegacyDatabase)
+        try retained.close()
+
+        let readable = try Data(contentsOf: legacyURL)
+        try Data("locked".utf8).write(to: legacyURL)
+        let locked = try OpenClawClientDatabases(directoryURL: directory, registeredGatewayIDs: ["gw-other"])
+        #expect(locked.hasUnreadLegacyDatabase)
+
+        try readable.write(to: legacyURL)
+        locked.retryLegacyImport(registeredGatewayIDs: ["gw-other"])
+        #expect(await locked.store(gatewayID: "gw-other").loadCommands().map(\.id) == ["kept"])
+    }
+
     @Test func `forget removes an unreadable per gateway legacy database and sidecars`() throws {
         let databaseDirectory = directory.appendingPathComponent("databases", isDirectory: true)
         let legacyDirectory = directory.appendingPathComponent("chat-cache", isDirectory: true)

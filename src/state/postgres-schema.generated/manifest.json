@@ -57,6 +57,21 @@
       "file": "fragment-operator_approval_standing_grants.postgres.sql"
     },
     {
+      "id": "worker_guest_tickets",
+      "tables": [
+        "worker_guest_tickets"
+      ],
+      "indexes": [
+        "worker_guest_tickets_live_person",
+        "worker_guest_tickets_pending",
+        "worker_guest_tickets_usage",
+        "worker_guest_tickets_retention"
+      ],
+      "dependencies": [],
+      "activation": "first-use",
+      "file": "fragment-worker_guest_tickets.postgres.sql"
+    },
+    {
       "id": "worker_environment_session_attachments",
       "tables": [
         "worker_environment_session_attachments"

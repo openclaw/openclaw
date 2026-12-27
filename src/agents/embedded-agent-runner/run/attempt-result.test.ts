@@ -953,7 +953,7 @@ describe("trailing source progress at runtime settlement", () => {
     expect(result.sourceReplyDeliveryState).toBe("missing");
     expect(result.messagingToolSentTargets).toMatchObject([{ sourceReplyFinal: false }]);
     expect(result.messagingToolSentTexts).toEqual(["Started the run, I will report back."]);
-    expect(finalizerInstruction).toContain("Do not call tools in this step.");
+    expect(finalizerInstruction).toContain("Answer from the results already recorded.");
     expect(finalizerInstruction).toContain("answer exactly NO_REPLY");
   });
 

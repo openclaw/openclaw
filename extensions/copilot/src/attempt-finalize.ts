@@ -91,7 +91,7 @@ export async function completeCopilotAttempt(params: {
       : includePreparedUser(
           messages,
           recorder?.message,
-          input.trigger === "memory",
+          input.privateCompletion === true || input.trigger === "memory",
           currentRunUserKey,
         ));
   const result = createResult(input, {

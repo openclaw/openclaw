@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { deserialize } from "node:v8";
-import { zstdDecompressSync } from "node:zlib";
+import { threadId } from "node:worker_threads";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
@@ -150,10 +150,10 @@ export async function executeWorkspaceManifestComputation(
       preparedLocalManifest = undefined;
       const bytes = await requestGitWorkerEffect({
         type: "workspace.manifest.read",
-        input: { knownTreeRoot: records?.get("")?.treeRef },
+        input: { knownTreeRoot: records?.get("")?.treeRef, workerId: threadId },
       });
       // SAFETY: The state reader captures both arguments from the admitted request.
-      const [snapshot, action] = deserialize(zstdDecompressSync(bytes)) as Parameters<
+      const [snapshot, action] = deserialize(bytes) as Parameters<
         typeof executeLocalWorkspaceManifestRead
       >;
       if (snapshot.records) {
@@ -299,13 +299,10 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.reference": {
       const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
       const input = decodeManifestValue(command);
-      const empty =
+      const fingerprints =
         command.type === "workspace.manifest.initial"
-          ? createLocalWorkspaceManifestTree([])
+          ? prepareLocalWorkspaceFingerprints(new Map<string, never>(), "", null, Date.now())
           : undefined;
-      const fingerprints = empty
-        ? prepareLocalWorkspaceFingerprints(empty, empty.get("")!.treeRef, null, Date.now())
-        : undefined;
       const result = await withHashes(input.hashes, () =>
         readActualWorkspaceManifestImpl(
           {
@@ -319,7 +316,7 @@ export async function executeWorkspaceManifestComputation(
             preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
           },
           undefined,
-          fingerprints?.observe,
+          fingerprints && ((relative, identity) => fingerprints.observe(relative, identity)),
         ),
       );
       if (fingerprints) {
@@ -333,7 +330,12 @@ export async function executeWorkspaceManifestComputation(
           value: {
             rawManifest,
             manifestRef,
-            projectionFingerprints: fingerprints.encode(records, records.get("")!.treeRef),
+            projectionFingerprints: fingerprints.encode(
+              records,
+              records.get("")!.treeRef,
+              undefined,
+              Date.now(),
+            ),
           },
         };
       }

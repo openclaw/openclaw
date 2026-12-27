@@ -175,7 +175,7 @@ if (!gatewayRun) {
     if (child) stopChild(${GATEWAY_SERVICE_STOP_TIMEOUT_MS});
     else process.exit(0);
   }
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"]) process.on(signal, shutdown);
 
   // Another Gateway can share this launcher. Only one that explicitly selects another config
   // and state directory leaves the trial alone; defaults or a failed resolution keep it shared.
@@ -237,6 +237,7 @@ if (!gatewayRun) {
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
+      windowsHide: true,
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
     });
@@ -262,7 +263,6 @@ if (!gatewayRun) {
       if (stopping || budgetExpired) return;
       if (message?.type === "openclaw.usage-error") {
         usageExitCode = message.exitCode;
-        return;
       }
       if (message?.type !== "openclaw.ready" && message?.type !== "openclaw.trial") return;
       const current = readChildTrial();

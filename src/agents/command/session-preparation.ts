@@ -130,6 +130,7 @@ export async function prepareEmbeddedSessionState(params: {
     existingSnapshot: params.isNewSession ? undefined : currentSkillsSnapshot,
     librarySelections: sessionEntry?.skillLibrarySelections,
     skillFilter,
+    skillOverrides: sessionEntry?.toolOverrides?.skills,
     assertCurrent: () => assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
     resolveEligibility: () => ({
       nodeSkills: nodeSkillsEligibility,

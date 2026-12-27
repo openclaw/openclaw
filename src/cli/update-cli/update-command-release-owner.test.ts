@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,7 +8,7 @@ import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
 import type { PackageUpdateTransaction } from "../../infra/package-update-swap-contract.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
-import { createUpdateRun } from "../../infra/update-run-ledger.js";
+import { createUpdateRun, finishUpdateRun } from "../../infra/update-run-ledger.js";
 import { getUpdateRun } from "../../infra/update-run-reader.js";
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
@@ -37,12 +38,19 @@ import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
 import type * as SharedModule from "./shared.js";
 import type * as AdmissionModule from "./update-command-admission-report.js";
 import type * as AdmittedModule from "./update-command-admitted.js";
+import * as candidateModule from "./update-command-candidate-admission.js";
 import type * as ConfigModule from "./update-command-config.js";
 import type * as EngineModule from "./update-command-database-engine.js";
+import * as executionModule from "./update-command-execution.js";
 import type * as ImmutableModule from "./update-command-immutable.js";
 import type * as InitializationModule from "./update-command-initialization.js";
+import * as migratedModule from "./update-command-migrated.js";
+import * as nodeRuntimeModule from "./update-command-node-runtime.js";
+import * as postUpdateModule from "./update-command-post-update.js";
 import type * as RunModule from "./update-command-run.js";
 import { admitUpdateCommandRun } from "./update-command-run.js";
+import * as schemaModule from "./update-command-schema.js";
+import * as targetModule from "./update-command-target.js";
 import { recordUpdatePackageCompletion } from "./update-command-terminal.js";
 import { updateCommand } from "./update-command.js";
 
@@ -55,6 +63,7 @@ const defaultFacts = vi.hoisted(() => ({
   pid: 123,
   gateway: true,
   node: false,
+  nodeCommand: true,
   unreadable: false,
   kind: "package" as "git" | "package",
   storedChannel: "stable",
@@ -64,7 +73,7 @@ const release = vi.hoisted(() =>
   vi.fn<typeof ReleaseCliModule.runReleaseUpdateCli>(async () => undefined),
 );
 const legacy = vi.hoisted(() =>
-  vi.fn(async (_opts: unknown, _prepared: { nodeOnlyTrial?: Trial }) => {}),
+  vi.fn(async (..._args: Parameters<typeof AdmittedModule.runAdmittedUpdate>) => {}),
 );
 
 vi.mock("../../update/cli.js", async (original) => ({
@@ -79,12 +88,12 @@ vi.mock("../../daemon/service.js", async (original) => ({
       if (facts.unreadable) {
         throw new Error("service inspection unavailable");
       }
-      return facts.gateway || kind === "node"
+      return (kind === "node" ? facts.nodeCommand : facts.gateway)
         ? {
             programArguments: [
               process.execPath,
               path.join(facts.serviceRoot || facts.root, "dist/index.js"),
-              kind === "node" ? "node" : "gateway",
+              ...(kind === "node" ? ["node", "run"] : ["gateway"]),
             ],
             ...(facts.serviceStateDir
               ? { environment: { OPENCLAW_STATE_DIR: facts.serviceStateDir } }
@@ -173,6 +182,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await home.restore();
 });
 const options = () => ({ run: { runId: "routing-test", env: process.env } });
@@ -829,5 +839,368 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
     await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBeUndefined();
   } finally {
     process.argv = argv;
+  }
+});
+
+async function installThroughUpdateFlow(
+  args: Parameters<typeof AdmittedModule.runAdmittedUpdate>,
+  installedRoot: string | undefined,
+) {
+  const [opts, , recoveryState, , env, executeUpdate] = args;
+  vi.spyOn(targetModule, "resolveUpdateCommandTarget").mockResolvedValue({
+    root: facts.root,
+    mode: "pnpm",
+    updateInstallKind: "package",
+    configSnapshot: { valid: true, config: {} },
+    channel: "stable",
+    tag: "latest",
+  } as Awaited<ReturnType<typeof targetModule.resolveUpdateCommandTarget>>);
+  vi.spyOn(candidateModule, "withUpdateCandidateAdmission").mockImplementation(
+    async (_params, execute) => execute(),
+  );
+  vi.spyOn(schemaModule, "preflightUpdateCommandSchemas").mockResolvedValue(
+    {} as Awaited<ReturnType<typeof schemaModule.preflightUpdateCommandSchemas>>,
+  );
+  vi.spyOn(nodeRuntimeModule, "preparePackageUpdateRuntime").mockResolvedValue({
+    ok: true,
+    value: {},
+  } as Awaited<ReturnType<typeof nodeRuntimeModule.preparePackageUpdateRuntime>>);
+  const result: UpdateRunResult = {
+    status: "ok",
+    mode: "pnpm",
+    root: installedRoot,
+    steps: [],
+    durationMs: 0,
+  };
+  vi.spyOn(executionModule, "executeMutableUpdate").mockImplementation(async () => {
+    if (installedRoot) {
+      await fs.rename(facts.root, installedRoot);
+      await packageAt(facts.root);
+    }
+    return {
+      mutationStarted: true,
+      candidateOpenedState: false,
+      preManagedServiceStop: undefined,
+      ownedManagedUpdateContext: undefined,
+      recoveryEnv: undefined,
+      result,
+    };
+  });
+  vi.spyOn(migratedModule, "inspectActivatedUpdateState").mockResolvedValue(undefined);
+  const finishUpdate = vi.spyOn(postUpdateModule, "finishUpdate").mockResolvedValue(result);
+  const run = createUpdateRun({ trigger: "cli" }, { env });
+  await executeUpdate(
+    { ...opts, run: { runId: run.runId, env } },
+    { progress: {}, stop: () => {}, suspend: () => {}, resume: () => {} } as Parameters<
+      typeof executeUpdate
+    >[1],
+    {} as Parameters<typeof executeUpdate>[2],
+  );
+  expect(finishUpdate).toHaveBeenCalledOnce();
+  expect(recoveryState.triageTarget.failureResult).toMatchObject({ status: "ok" });
+}
+
+type NodeSelectionCase = {
+  name: string;
+  outcome?: Parameters<typeof finishUpdateRun>[1];
+  gateway?: boolean;
+  selectors?: string[];
+  version?: string;
+  schema?: number;
+  dryRun?: boolean;
+  active?: "serving" | "pending";
+  packageSchema?: number;
+  moved?: "new folder" | "unknown";
+  profile?: string;
+  loop?: boolean;
+  lock?: () => string;
+  service?:
+    | "same"
+    | "linked"
+    | "separate"
+    | "other state"
+    | "linked state"
+    | "missing package"
+    | "unreadable"
+    | "failed inspection";
+  kept: boolean;
+  message?: RegExp;
+};
+
+it.each<NodeSelectionCase>([
+  { name: "an update", kept: false, message: /newer version 2026\.12\.21.*uses 2026\.12\.18/u },
+  { name: "an update through the release route", gateway: true, kept: false },
+  {
+    name: "an already current installation",
+    outcome: { status: "skipped", reason: "already-current" },
+    kept: false,
+  },
+  { name: "only a previous selector", selectors: ["current.previous"], kept: false },
+  { name: "a failed update", outcome: { status: "failed", reason: "test" }, kept: true },
+  { name: "a rolled back update", outcome: { status: "rolled-back", reason: "test" }, kept: true },
+  { name: "a skipped update", outcome: { status: "skipped", reason: "test" }, kept: true },
+  { name: "a dry run", dryRun: true, kept: true },
+  {
+    name: "a dry run with an unreadable selector",
+    dryRun: true,
+    selectors: ["current"],
+    loop: true,
+    kept: true,
+  },
+  { name: "an older node version", version: "2026.12.17", kept: true },
+  {
+    name: "a different state schema",
+    schema: 2,
+    kept: true,
+    message: /openclaw update --tag 2026\.12\.21/u,
+  },
+  {
+    name: "a first release activation beside the old package",
+    gateway: true,
+    active: "serving",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "a release whose schema matches the node but not the old package",
+    gateway: true,
+    active: "serving",
+    packageSchema: 2,
+    kept: false,
+  },
+  {
+    name: "an already current package on the release route",
+    gateway: true,
+    outcome: { status: "skipped", reason: "already-current" },
+    kept: false,
+  },
+  {
+    name: "a prepared release that has not started",
+    gateway: true,
+    active: "pending",
+    kept: true,
+    message: /started with 2026\.12\.18, run openclaw update --tag 2026\.12\.18 /u,
+  },
+  {
+    name: "a prepared release with a different state schema",
+    gateway: true,
+    active: "pending",
+    schema: 2,
+    kept: true,
+    message: /openclaw update --tag 2026\.12\.21/u,
+  },
+  {
+    name: "a prepared release newer than the node",
+    gateway: true,
+    active: "pending",
+    version: "2026.12.17",
+    kept: true,
+  },
+  {
+    name: "a live activation lock",
+    lock: () => `${process.pid}:node`,
+    kept: true,
+    message:
+      /^Warning: .*run the same update command again, then start the node\..*Another node update holds/u,
+  },
+  {
+    name: "a first node update that is still running",
+    selectors: [],
+    lock: () => `${process.pid}:node`,
+    kept: true,
+    message: /^Warning: .*then start the node\..*Another node update holds/u,
+  },
+  {
+    name: "an unwritten activation lock",
+    lock: () => "",
+    kept: true,
+    message: /^Warning: .*Another node update holds/u,
+  },
+  {
+    name: "an update of the package the node service starts",
+    service: "same",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update of the package the node service starts through a link",
+    service: "linked",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update beside a node service with its own package",
+    service: "separate",
+    kept: true,
+    message: /its own copy of OpenClaw.*keeps running a version newer than 2026\.12\.18\.$/u,
+  },
+  {
+    name: "a release update beside a node service with its own package",
+    gateway: true,
+    active: "serving",
+    service: "separate",
+    kept: true,
+    message: /its own copy of OpenClaw.*keeps running a version newer than 2026\.12\.18\.$/u,
+  },
+  {
+    name: "a prepared release whose node service still starts the current package",
+    gateway: true,
+    active: "pending",
+    service: "same",
+    kept: true,
+    message: /started with 2026\.12\.18, run openclaw update --tag 2026\.12\.18 /u,
+  },
+  {
+    name: "an update beside a separate node service that reaches this state directory through a link",
+    service: "linked state",
+    kept: true,
+    message: /its own copy of OpenClaw/u,
+  },
+  {
+    name: "an update beside a node service for another state directory",
+    service: "other state",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update beside a node service without a package",
+    service: "missing package",
+    kept: true,
+    message: /^Warning: .*node service.*could not be determined/u,
+  },
+  {
+    name: "an update beside an unreadable node service",
+    service: "unreadable",
+    kept: true,
+    message: /^Warning: .*definition of the node service could not be read/u,
+  },
+  {
+    name: "an update beside a node service whose inspection fails",
+    service: "failed inspection",
+    kept: true,
+    message: /^Warning: .*service inspection unavailable/u,
+  },
+  {
+    name: "a package manager that moved the package",
+    moved: "new folder",
+    kept: false,
+    message: /uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update that names no package folder",
+    moved: "unknown",
+    kept: true,
+    message: /^Warning: .*package was not found/u,
+  },
+  {
+    name: "an update that names no package folder without a node version",
+    moved: "unknown",
+    selectors: [],
+    kept: true,
+  },
+  {
+    name: "a different state schema in a profile",
+    profile: "work",
+    schema: 2,
+    kept: true,
+    message: /run openclaw --profile work update --tag 2026\.12\.21\./u,
+  },
+  {
+    name: "a prepared release in a profile",
+    profile: "work",
+    gateway: true,
+    active: "pending",
+    kept: true,
+    message: /run openclaw --profile work update --tag 2026\.12\.18 to/u,
+  },
+  {
+    name: "a lock left by a dead process",
+    lock: () => `${spawnSync(process.execPath, ["-e", ""]).pid}:node`,
+    kept: false,
+  },
+])("settles the version a node runs after $name", async (entry) => {
+  const { outcome = { status: "succeeded" }, selectors = ["current.previous", "current"] } = entry;
+  facts.gateway = entry.gateway ?? false;
+  facts.node = !facts.gateway;
+  const directory = path.join(path.dirname(resolvePrefix()), "node-runtime");
+  const runtime = path.join(directory, "releases", "newer");
+  const selected =
+    process.platform === "win32"
+      ? path.join(runtime, "node_modules", "openclaw")
+      : path.join(runtime, "lib", "node_modules", "openclaw");
+  const releaseRoot = path.join(resolvePrefix(), "releases", "selected", "openclaw");
+  if (entry.active === "serving") {
+    await converted();
+  }
+  for (const [root, version, state] of [
+    [facts.root, entry.active ? "2026.12.16" : "2026.12.18", entry.packageSchema ?? 1],
+    ...(entry.active ? [[releaseRoot, "2026.12.18", 1] as const] : []),
+    [selected, entry.version ?? "2026.12.21", entry.schema ?? 1],
+  ] as const) {
+    await packageAt(root);
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version, openclaw: { schemaVersions: { state } } }),
+    );
+  }
+  for (const name of selectors) {
+    await fs.symlink(entry.loop ? name : runtime, path.join(directory, name), "junction");
+  }
+  const lock = path.join(directory, "activation.lock");
+  if (entry.lock) {
+    await fs.writeFile(lock, entry.lock());
+  }
+  facts.nodeCommand = Boolean(entry.service) && entry.service !== "unreadable";
+  if (entry.service === "linked") {
+    facts.serviceRoot = `${facts.root}-link`;
+    await fs.symlink(facts.root, facts.serviceRoot, "junction");
+  } else if (entry.service === "separate" || entry.service === "missing package") {
+    facts.serviceRoot = path.join(path.dirname(resolvePrefix()), "node-service");
+    if (entry.service === "separate") {
+      await packageAt(facts.serviceRoot);
+    }
+  } else if (entry.service === "other state") {
+    facts.serviceRoot = path.join(path.dirname(resolvePrefix()), "node-service");
+    facts.serviceStateDir = path.join(path.dirname(resolvePrefix()), "other-state");
+  } else if (entry.service === "linked state") {
+    facts.serviceRoot = path.join(path.dirname(resolvePrefix()), "node-service");
+    await packageAt(facts.serviceRoot);
+    facts.serviceStateDir = path.join(path.dirname(resolvePrefix()), "linked-state");
+    await fs.symlink(path.dirname(directory), facts.serviceStateDir, "junction");
+  }
+  const finish = async () => {
+    facts.unreadable = entry.service === "failed inspection";
+    facts.node = Boolean(entry.service);
+    if (entry.active === "pending") {
+      await unstartedTrial({ target: path.relative(resolvePrefix(), releaseRoot) });
+      return;
+    }
+    finishUpdateRun(createUpdateRun({ trigger: "cli" }).runId, outcome);
+  };
+  if (facts.gateway) {
+    release.mockImplementationOnce(finish);
+  } else {
+    legacy.mockImplementationOnce(async (...args) => {
+      if (entry.moved) {
+        const root = entry.moved === "unknown" ? undefined : `${facts.root}-moved`;
+        await installThroughUpdateFlow(args, root);
+      }
+      await finish();
+    });
+  }
+  vi.stubEnv("OPENCLAW_PROFILE", entry.profile);
+  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+
+  await updateCommand({ ...options(), dryRun: entry.dryRun });
+
+  const names = await fs.readdir(directory);
+  expect(names.filter((name) => name.startsWith("current")).toSorted()).toEqual(
+    entry.kept ? selectors.toSorted() : [],
+  );
+  expect(names.includes("activation.lock")).toBe(Boolean(entry.lock));
+  if (entry.message) {
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(entry.message));
+  } else if (entry.kept) {
+    expect(error).not.toHaveBeenCalled();
   }
 });

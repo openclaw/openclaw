@@ -115,6 +115,99 @@ describe("openai completions transport requests", () => {
     });
   });
 
+  describe("null-arguments continuation over HTTP", () => {
+    const malformedArguments = {
+      errorCode: "malformed_tool_call_arguments",
+      errorMessage: expect.stringContaining("malformed JSON arguments"),
+    };
+    it.each(["openai-completions-transport", "openai-completions-simple"] as const)(
+      "runs a call that opens with null and continues as an object (%s)",
+      async (entry) => {
+        await withServer(
+          (_req, res) => {
+            startSse(res);
+            writeSse(
+              res,
+              makeCompletionsChunk({
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_proof1",
+                    type: "function",
+                    function: { name: "read", arguments: null },
+                  },
+                ],
+              }),
+            );
+            writeSse(
+              res,
+              makeCompletionsChunk({
+                tool_calls: [{ index: 0, function: { arguments: { path: "MEMORY.md" } } }],
+              }),
+            );
+            writeSse(res, makeCompletionsChunk({}, "tool_calls"));
+            res.end("data: [DONE]\n\n");
+          },
+          async (baseUrl) => {
+            const createStream =
+              entry === "openai-completions-transport"
+                ? createOpenAICompletionsTransportStreamFn()
+                : streamSimpleOpenAICompletions;
+            const { result, events } = await collectStream(
+              createStream(makeCompletionsModel({ baseUrl }), replyContext("read MEMORY.md"), {
+                apiKey: "test-key",
+              }),
+            );
+            expect(result.stopReason).toBe("toolUse");
+            expect(result.content).toEqual([
+              {
+                type: "toolCall",
+                id: "call_proof1",
+                name: "read",
+                arguments: { path: "MEMORY.md" },
+              },
+            ]);
+            expect(events.filter((event) => event.type === "toolcall_end")).toHaveLength(1);
+          },
+        );
+      },
+    );
+
+    it("keeps the typed rejection when a null-only call ends on a clean [DONE]", async () => {
+      await withServer(
+        (_req, res) => {
+          startSse(res);
+          writeSse(
+            res,
+            makeCompletionsChunk({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_proof1",
+                  type: "function",
+                  function: { name: "read", arguments: null },
+                },
+              ],
+            }),
+          );
+          res.end("data: [DONE]\n\n");
+        },
+        async (baseUrl) => {
+          const { result, events } = await collectStream(
+            createOpenAICompletionsTransportStreamFn()(
+              makeCompletionsModel({ baseUrl }),
+              replyContext("read MEMORY.md"),
+              { apiKey: "test-key" },
+            ),
+          );
+          expect(result).toMatchObject({ stopReason: "error", ...malformedArguments });
+          expect(result.content).toEqual([]);
+          expect(events.some((event) => event.type === "toolcall_end")).toBe(false);
+        },
+      );
+    });
+  });
+
   it(
     "honors turn timeout and pinned SDK retries over real completions HTTP",
     () =>

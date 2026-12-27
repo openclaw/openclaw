@@ -174,7 +174,8 @@ function installCapturedPluginModuleResolver(bun: BunPluginRuntime | undefined):
               `Bun cannot resolve plugin module URL ${url.href} without confusing its filename with a query or fragment. Rename the file to remove "?" or "#".`,
             );
           }
-          return { path: `${filename}${url.search}${url.hash}`, namespace: "file" };
+          const query = url.search || (url.hash ? "?" : "");
+          return { path: `${filename}${query}${url.hash}`, namespace: "file" };
         });
       },
     });

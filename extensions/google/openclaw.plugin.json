@@ -1279,9 +1279,10 @@
       "paths": [{ "path": "webSearch.headers.*", "expected": "string" }]
     }
   },
+  "providerUsageProfileTypes": { "google": ["oauth"] },
   "contracts": {
     "decisionProviders": ["google"],
-    "mediaUnderstandingProviders": ["google"],
+    "mediaUnderstandingProviders": ["google", "google-vertex"],
     "embeddingProviders": ["gemini", "google"],
     "imageGenerationProviders": ["google"],
     "musicGenerationProviders": ["google"],
@@ -1306,6 +1307,12 @@
         "video": 10
       },
       "nativeDocumentInputs": ["pdf"]
+    },
+    "google-vertex": {
+      "capabilities": ["audio"],
+      "defaultModels": {
+        "audio": "gemini-2.5-flash"
+      }
     }
   },
   "configGroups": [

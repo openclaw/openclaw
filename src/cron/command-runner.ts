@@ -1,5 +1,6 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
@@ -168,6 +169,7 @@ export async function runCronCommandJob(params: {
       termination !== "no-output-timeout" &&
       termination !== "signal";
     const status: CronRunStatus = ok && !cleanupFailure ? "ok" : "error";
+    const silent = !result.stdoutTruncatedBytes && result.stdout.trim() === SILENT_REPLY_TOKEN;
     const rawSummary = buildCronCommandSummary({
       stdout: result.stdout,
       stderr: result.stderr,
@@ -201,7 +203,11 @@ export async function runCronCommandJob(params: {
             : undefined;
     return {
       status,
-      ...(prepared ? { replyDisposition: prepared.terminalReply.disposition } : {}),
+      ...(silent
+        ? { replyDisposition: "silent" as const }
+        : prepared
+          ? { replyDisposition: prepared.terminalReply.disposition }
+          : {}),
       ...(error ? { error } : {}),
       ...(failureNotificationDetail
         ? {

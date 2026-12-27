@@ -26,8 +26,8 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 **While running**
 
 - Edits and config reloads apply to the next run.
-- Pressing Stop, or removing or disabling the job from another turn, cancels the active run. A running automation can remove itself and still finish its reply.
-- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. It is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
+- Pressing Stop, or removing or disabling the job from another turn, cancels the active run. So does [lowering the role](/concepts/multi-user#lowering-someones-role) of the person it runs as. A running automation can remove itself and still finish its reply.
+- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. If a job that reports to a webhook runs out of time, it can stay active for up to 10 more seconds to send that failure. The limit is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
 
 **Afterwards**
 
@@ -67,6 +67,12 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 
   </Accordion>
 </AccordionGroup>
+
+## Suggested reminders
+
+When you mention a trip, a deadline, or a price worth watching, the agent answers you and may then offer reminders or checks that would help. Tick the ones you want and choose **Submit**. Only those are saved, and nothing is saved before you choose. **Skip** saves nothing.
+
+If you don't want these offers in a chat, tell the agent there. Offers appear only after messages you type in the Control UI, WebChat, the TUI connected to a Gateway, or the iOS, macOS, Android, and Linux apps. They do not appear in Talk, in incognito chats, in messaging apps such as Telegram, or after requests sent from elsewhere, such as Voice Wake, the API, or `openclaw agent`. You also won't get them from agents that run through Codex, Copilot, Muse, or a CLI such as Claude Code. Everywhere else, you can still ask for a reminder.
 
 ## Promoting a repeated job into an automation
 

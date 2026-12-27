@@ -344,25 +344,34 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         respond(false, undefined, scope.error);
         return;
       }
-      const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const { ProviderKeySetInConfigError, saveModelProviderApiKey } =
+        await import("../../commands/models/auth-api-key.js");
       const requestedProfileId =
         typeof params.profileId === "string" && params.profileId.trim()
           ? params.profileId.trim()
           : undefined;
-      const {
-        profileId,
-        warning: configWarning,
-        billingRouteWarnings,
-        modelAccess,
-      } = await saveModelProviderApiKey({
+      const saved = await saveModelProviderApiKey({
         config,
         provider,
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
         agentId: scope.agentId,
         agentDir: scope.agentDir,
+        ...(expectedOwnerId !== undefined ? { keepSharedKey: true } : {}),
         assertCurrent,
+      }).catch((error: unknown) => {
+        if (!(error instanceof ProviderKeySetInConfigError)) {
+          throw error;
+        }
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { mutationAccepted: false },
+        });
+        return undefined;
       });
+      if (!saved) {
+        return;
+      }
+      const { profileId, warning: configWarning, billingRouteWarnings, modelAccess } = saved;
       if (modelAccess) {
         log.info(modelAccess);
       }
@@ -746,6 +755,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 profile.configuredForProvider = true;
               }
               const credential = store.profiles[prof.profileId];
+              if (providerUsageRuntime.accountProviders.has(prof.profileId)) {
+                profile.accountUsage = true;
+              }
               profile.refreshExpiresAt =
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
@@ -811,6 +823,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ? {
                   providerId: usageKey,
                   windows: usage.windows,
+                  ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
                   ...(usage.summary ? { summary: usage.summary } : {}),
                   ...(usage.plan ? { plan: usage.plan } : {}),
                   ...(usage.billing?.length ? { billing: usage.billing } : {}),

@@ -129,6 +129,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("persists the placing sender's non-owner ceiling before dialing", async () => {
+  const { place } = dial({});
+  const callId = expectPlaced(await place({ senderIsOwner: false }));
+  expect(persist.mock.calls[0]?.[1]).toMatchObject({ callId, metadata: { senderIsOwner: false } });
+});
+
 it.each([
   ["a callee turn of a group-placed call", "outbound", "agent:main:telegram:group:-1"],
   ["a callee turn of an inbound call", "inbound", undefined],
@@ -152,6 +158,8 @@ it.each([
     // Another turn of the same session that is not answering that call keeps today's policy.
     const sameSession = ctx.activeCalls.get(await placed({ requesterSessionKey: callee }));
 
+    expect(nested?.metadata?.senderIsOwner).toBe(direction === "inbound" ? false : undefined);
+    expect(sameSession?.metadata?.senderIsOwner).toBeUndefined();
     expect(nested?.metadata?.requesterSessionKey).toBe(callee);
     expect(nested?.metadata?.originRequesterSessionKey).toBe(origin);
     expect(sameSession?.metadata?.originRequesterSessionKey).toBeUndefined();

@@ -14,17 +14,14 @@ is_mainline_drift_critical_path_for_merge() {
 print_file_list_with_limit() {
   local label="$1"
   local file_path="$2"
-  local limit="${3:-12}"
-
-  local count
-  count=$(wc -l < "$file_path" | tr -d ' ') || return 1
-  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  local count="$3"
+  local limit=12
   if [ "$count" -eq 0 ]; then
     return 0
   fi
 
   echo "$label ($count):" || return 1
-  sed -n "1,${limit}p" "$file_path" | sed 's/^/  - /' || return 1
+  sed -n "1,${limit}s/^/  - /p" "$file_path" || return 1
   if [ "$count" -gt "$limit" ]; then
     echo "  ... +$((count - limit)) more" || return 1
   fi
@@ -193,13 +190,13 @@ mainline_drift_requires_sync() (
   fi
 
   if [ "$overlap_count" -gt 0 ] || [ "$critical_count" -gt 0 ]; then
-    print_file_list_with_limit "Mainline files overlapping prepared files" "$overlap_file" || return 2
-    print_file_list_with_limit "Mainline files touching merge-critical infrastructure" "$critical_file" || return 2
+    print_file_list_with_limit "Mainline files overlapping prepared files" "$overlap_file" "$overlap_count" || return 2
+    print_file_list_with_limit "Mainline files touching merge-critical infrastructure" "$critical_file" "$critical_count" || return 2
     echo "Mainline drift relevance: relevant input changes found." || return 2
     return 0
   fi
 
-  print_file_list_with_limit "Mainline-only drift files" "$delta_file" || return 2
+  print_file_list_with_limit "Mainline-only drift files" "$delta_file" "$delta_count" || return 2
   echo "Mainline drift relevance: no overlap with prepared files and no critical infra drift." || return 2
   return 1
 )

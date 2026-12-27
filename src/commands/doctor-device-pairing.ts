@@ -342,7 +342,11 @@ async function collectLocalDeviceAuthFindings(
     }
     const cachedScopes = normalizeDeviceAuthScopes(entry.scopes);
     const pairedScopes = normalizeDeviceAuthScopes(pairedToken.scopes);
-    if (cachedScopes.join("\n") !== pairedScopes.join("\n")) {
+    const scopesGrantSameAccess =
+      cachedScopes.join("\n") === pairedScopes.join("\n") ||
+      (roleScopesAllow({ role, requestedScopes: cachedScopes, allowedScopes: pairedScopes }) &&
+        roleScopesAllow({ role, requestedScopes: pairedScopes, allowedScopes: cachedScopes }));
+    if (!scopesGrantSameAccess) {
       findings.push({
         ...finding,
         requirement: "local-scopes-mismatch",

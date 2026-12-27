@@ -239,7 +239,9 @@ Before a fallback, OpenClaw retries the same model:
 | `history`      | `true`  | Newly saved failure notices                           |
 | `cronWebhooks` | `true`  | Cron completion and failure webhooks                  |
 
-Credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and file paths are removed for everyone. This matches patterns and is not a privacy guarantee. `messages.groupChat.providerErrorDetails` is an alias for `group`; the new key wins. `history: false` does not change old notices, and `cronWebhooks: false` does not change local cron run history.
+OpenClaw filters credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and paths. Outside groups and channels, it preserves the exact public address `claude.ai/settings/usage`. Patterns can miss private details.
+
+`group` overrides its alias `messages.groupChat.providerErrorDetails`. Disabling `history` leaves old notices intact. Disabling `cronWebhooks` leaves local cron history intact.
 
 ### Candidate chain rules
 

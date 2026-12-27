@@ -363,13 +363,12 @@ it.each([
   },
 );
 
-it("does not offer notes when node approval must finish outside the initiating turn", async () => {
+it("reports a denied node command to the agent when Discord voice cannot ask inline", async () => {
   const followup = mockFollowup("deny", { "node.invoke": nodeFixture().handle });
   const tool = approvalTool({ host: "node", ...externalRoute("discord-voice") });
   const result = await tool.execute("node-voice", { command: "ls" });
   expect(result.details.status).toBe("approval-unavailable");
-  expect(gatewayParams(requestApproval)[0]).not.toHaveProperty("acceptsNote");
-  await followup;
+  expect((await followup).message).toContain("Exec denied");
 });
 
 it("keeps ask=always prompts for gateway runs with durable trust", async () => {
@@ -691,18 +690,31 @@ describe("placed device sessions", () => {
       "node.invoke": (params: unknown) => {
         const invoke = requireRecord(params, "node invoke");
         if (invoke.command === "system.run.prepare") {
-          const { command, security, ask } = requireRecord(invoke.params, "prepare params");
+          const { command, security, ask, env } = requireRecord(invoke.params, "prepare params");
+          expect(env).toMatchObject({ PROJECT_NAME: "demo" });
+          expect(env).not.toHaveProperty("PYTHONPLATLIBDIR");
           prepared.push({ command, security, ask });
         }
         return node.handle(params);
       },
     });
     const { tool, buildExecSpec } = placedTool("node-1");
-    expectCompleted(await tool.execute("placed-argv", { command: "node --version" }), "ok");
+    expectCompleted(
+      await tool.execute("placed-argv", {
+        command: "node --version",
+        env: { PYTHONPLATLIBDIR: "lib64", PROJECT_NAME: "demo" },
+      }),
+      "ok",
+    );
     expect(prepared).toEqual([
       { command: expect.arrayContaining(["node --version"]), security: "full", ask: "off" },
     ]);
     expectDeviceReview();
+    expect(buildExecSpec).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: expect.objectContaining({ PYTHONPLATLIBDIR: "lib64", PROJECT_NAME: "demo" }),
+      }),
+    );
     expect(buildExecSpec).toHaveBeenCalledOnce();
     expect(node.runs).toEqual([]);
   });

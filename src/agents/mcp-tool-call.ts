@@ -7,7 +7,7 @@ import {
   type StandardSchemaV1,
 } from "@modelcontextprotocol/client";
 import { McpSessionInputRefusalError } from "./mcp-error.js";
-import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
+import { mcpToolCallOutcomeSchema } from "./mcp-sdk-compatibility.js";
 
 export { Client };
 
@@ -44,7 +44,10 @@ export class SessionMcpClient extends Client {
     }
     const [request, options] = args;
     if (request.method === "tools/call") {
-      return super.request(request, mcpCallToolResultSchema, options);
+      if (this.getProtocolEra() === "modern") {
+        this.acceptResultType("tools/call", "task");
+      }
+      return super.request(request, mcpToolCallOutcomeSchema, options);
     }
     return super.request(request, options);
   }

@@ -32,6 +32,7 @@ import {
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
+  markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
 } from "./session-transcript-index.js";
 import {
@@ -150,6 +151,7 @@ describe("searchSessionTranscripts", () => {
           { type: "text", text: "Found the marker beside beta.toml in 西東京市." },
           { type: "text", text: "An unrelated visit to 大阪府庁." },
           { type: "text", text: "明日はＪＲ東日本の運行を確認します" },
+          { type: "text", text: `${"context ".repeat(80)}İ🚉\u0000生成ａｉ活用の事例です` },
         ],
       },
     });
@@ -160,6 +162,12 @@ describe("searchSessionTranscripts", () => {
       ["東京 阪府", [1, 2]],
       ["parser 東京 阪府", [0, 1, 2]],
       ["ＪＲ東日本", [3]],
+      ["ｊＲ東日本", [3]],
+      ["ＡＩ活用", [4]],
+      ["Ａｉ活用", [4]],
+      ["ａｉ活用", [4]],
+      ["ＡＩ活用 ｊＲ東日本", [3, 4]],
+      ["ＡＩ活用 ｊＲ大阪", undefined],
     ] as const) {
       const { hits } = searchSessionTranscripts({
         ...scope,
@@ -167,7 +175,10 @@ describe("searchSessionTranscripts", () => {
         match: "prefix",
         includeMatchLines: true,
       });
-      expect(hits[0]?.matchLines).toEqual(expected);
+      expect(hits.map((hit) => hit.matchLines)).toEqual(expected ? [expected] : []);
+      if (expected && query.includes("活用")) {
+        expect(hits[0]?.snippet).toContain("İ🚉 生成ａｉ活用の事例です");
+      }
     }
   });
 
@@ -267,16 +278,22 @@ describe("searchSessionTranscripts", () => {
       }
       await appendTranscriptMessage(
         { agentId, env: env(), sessionId: "session-1", sessionKey, storePath },
-        { message: { role: "user", content: [{ type: "text", text: "readonly search needle" }] } },
+        {
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "readonly search needle 生成ａｉ活用の事例です" }],
+          },
+        },
       );
       const databasePath = storePath ?? resolveOpenClawAgentSqlitePath({ agentId, env: env() });
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
 
-      expect(
-        searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query: "needle", storePath })
-          .hits,
-      ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      for (const query of ["needle", "ＡＩ活用"]) {
+        expect(
+          searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query, storePath }).hits,
+        ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      }
       expect(isOpenClawAgentDatabaseOpen(databasePath)).toBe(false);
     },
   );
@@ -499,6 +516,7 @@ describe("searchSessionTranscripts", () => {
     try {
       for (const options of [
         { limit: 3 },
+        { limit: 3, recentWindow: true },
         { limit: 25 },
         { limit: 25, order: "recent" },
         { limit: 3, sessionId: "permitted", role: "assistant" },
@@ -812,6 +830,38 @@ describe("searchSessionTranscripts", () => {
     );
   });
 
+  it("keeps other matching chats visible when one chat repeats the term", async () => {
+    await replaceTranscriptEvents(transcriptScope("quiet", "agent:main:quiet"), [
+      messageEvent("quiet-hit", null, {
+        role: "user",
+        content: [
+          { type: "text", text: "please review ticket 741826 before the 明天开会 sync later" },
+        ],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("busy", "agent:main:busy"),
+      Array.from({ length: 30 }, (_, index) =>
+        messageEvent(`busy-${index}`, index === 0 ? null : `busy-${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `741826 明天开会 ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("741826");
+    const sessionKeys = ["agent:main:quiet", "agent:main:busy"];
+
+    for (const query of ["741826", "开会"]) {
+      const result = search(query, { match: "prefix", limit: 25, sessionKeys, recentWindow: true });
+      expect(result.hits).toHaveLength(25);
+      expect(result.truncated).toBe(true);
+      expect(result.hits.filter((hit) => hit.sessionKey === "agent:main:quiet")).toHaveLength(1);
+      expect(result.hits.map((hit) => hit.score)).toEqual(
+        result.hits.map((hit) => hit.score).toSorted((a, b) => b - a),
+      );
+    }
+  });
+
   it("reaches an older substring match through an indexed word in the same conversation", async () => {
     await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
       messageEvent("best", null, {
@@ -908,6 +958,10 @@ describe("searchSessionTranscripts", () => {
         content: [{ type: "text", text: "abandoned branch" }],
       }),
     ] as unknown as TranscriptEvent[]);
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId),
+      { agentId: "main", env: env() },
+    );
     await appendTranscriptEvent(scope, {
       type: "leaf",
       id: "leaf-large",

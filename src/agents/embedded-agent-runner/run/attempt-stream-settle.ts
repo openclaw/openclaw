@@ -617,6 +617,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        inputTransforms: providerTextTransforms?.input,
+        preserveAudioHistory: attempt.thinkLevel === "persistent",
+        readAudioOwner:
+          attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
+            ? input.abortSignal
+            : undefined,
         supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
@@ -672,6 +678,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     );
   };
   const sessionFork = attempt.sessionForkRequest;
+  let forkSearchAdmitted = false;
   const settledRequest =
     attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
@@ -690,6 +697,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
             applySessionForkRequest(payload, sessionFork, {
               api: attempt.model.api,
               allowedTools: attempt.toolExecutionAllow ?? [],
+              nativeWebSearchAllowedByToolPolicy: forkSearchAdmitted,
             }),
         }
       : settledRequest
@@ -799,6 +807,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ),
   );
   const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
+  forkSearchAdmitted = nativeWebSearchAllowedByToolPolicy === true;
   if (input.codeModeControlsEnabled) {
     session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
       config: attempt.config,
@@ -836,13 +845,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const effectiveAgentTransport = agentTransportOverride ?? session.agent.transport;
   session.agent.transport = effectiveAgentTransport;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  const serverToolClearingEnabled =
+  const skipsClientPruning =
     contextPruning?.mode === "cache-ttl" &&
     isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
-  if (serverToolClearingEnabled) {
+  if (skipsClientPruning && contextPruning.anthropicToolClearing) {
     const baseStreamFn = session.agent.streamFn;
     session.agent.streamFn = (model, context, options) => {
-      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning?.tools } };
+      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning.tools } };
       return baseStreamFn(model, context, requestOptions);
     };
   }
@@ -855,7 +864,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   return {
     supportsNativeAudio,
-    serverToolClearingEnabled,
+    skipsClientPruning,
     effectiveAgentTransport,
     effectiveExtraParams,
     effectivePromptCacheRetention,

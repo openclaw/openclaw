@@ -30,11 +30,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import {
   isPairedDeviceTokenIdentityCurrent,
+  resolveBrowserApprovalKey,
   listApprovedPairedDeviceRoles,
 } from "../infra/device-pairing-identity.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  SessionAccessRefusedError,
+} from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -86,7 +90,7 @@ import {
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
+import { GatewaySecretChangedRefusal, OperatorRefusalError } from "./operator-refusal.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
@@ -133,7 +137,7 @@ export function admitSessionPrincipalScope(
   if (operation === "activity-summary") {
     throw new OperatorRefusalError("role-denies");
   }
-  throw new Error("Session principal has no current run authority.");
+  throw new SessionAccessRefusedError("Session principal has no current run authority.");
 }
 
 export function refuseSessionPrincipalAccess(
@@ -145,6 +149,9 @@ export function refuseSessionPrincipalAccess(
     (error.code === ErrorCodes.FORBIDDEN || error.code === ErrorCodes.INVALID_REQUEST)
   ) {
     throw new OperatorRefusalError("invitation-ended");
+  }
+  if (error.code === ErrorCodes.FORBIDDEN || error.code === ErrorCodes.INVALID_REQUEST) {
+    throw new SessionAccessRefusedError(error.message);
   }
   throw new Error(error.message);
 }
@@ -200,7 +207,7 @@ type Facts = (
         "profileId" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
-  | { kind: "live"; authority: AdmittedRunOperatorAuthority }
+  | { kind: "live"; authority: AdmittedRunOperatorAuthority; held?: boolean }
   | {
       kind: "person";
       snapshot: {
@@ -317,6 +324,33 @@ export async function assertSignInRemains(
     (ownerAccount === undefined || !accounts.includes(ownerAccount))
   ) {
     throw new OperatorRefusalError("sign-in-ended");
+  }
+}
+
+export async function assertProfileSignInRemains(
+  profileId: string,
+  context: OperatorAdmissionContext,
+): Promise<void> {
+  if (profileId === GATEWAY_OWNER_PROFILE_ID) {
+    return;
+  }
+  const identity = await prepareUserProfileIdentity(profileId);
+  try {
+    await assertSignInRemains(identity, context, undefined);
+  } finally {
+    identity.release();
+  }
+}
+
+export async function assertRoleOnlySignInRemains(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  context: OperatorAdmissionContext,
+): Promise<void> {
+  if (authority?.roleOnly) {
+    await assertProfileSignInRemains(
+      authority.profileId,
+      context.resolveGatewayContext?.() ?? context,
+    );
   }
 }
 
@@ -564,7 +598,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     live?.openclawIdPrincipal ??
     (facts.kind === "recorded" ? facts.snapshot.openclawIdPrincipal : gateway?.openclawIdPrincipal);
   const device = gateway?.device ?? live?.device;
-  const publicKey = paired && sha256Hex(paired.publicKey);
+  const source = gateway?.authPolicy ?? live?.authPolicy;
+  const browserKey =
+    paired &&
+    (source?.authMethod === "token"
+      ? resolveBrowserApprovalKey(paired)
+      : sha256Hex(paired.publicKey));
   const capturedSharedGeneration = gateway?.sharedGeneration ?? live?.sharedGeneration;
   let issuedFacts: AdmittedRunOperatorRoleFacts | undefined;
   try {
@@ -648,7 +687,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       }
       scopes = intersectOperatorScopes(scopes, channel.operatorProfile.scopes);
     }
-    const source = gateway?.authPolicy ?? live?.authPolicy;
     const policy = source
       ? resolveGatewayAuthPolicyGrant(config, { ...source, browserOrigin: undefined })
       : undefined;
@@ -660,12 +698,18 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
             policy?.methodEnabled !== undefined)))
         ? undefined
         : capturedSharedGeneration;
+    let secretChanged = false;
     if (sharedGeneration !== undefined) {
       if (!context.sharedGatewaySessionGenerationState) {
         throw new GatewayOperatorAccessUnavailableError();
       }
       if (context.sharedGatewaySessionGenerationState.requiredGeneration !== sharedGeneration) {
-        refuse();
+        secretChanged =
+          !principal &&
+          (prepared.ingressAuth.mode === "token" || prepared.ingressAuth.mode === "password");
+        if (!secretChanged) {
+          refuse();
+        }
       }
     }
     if (
@@ -686,12 +730,21 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         refuse();
       }
     }
-    if (device && live) {
+    if (device && secretChanged) {
+      if (
+        !paired ||
+        paired.deviceId !== device.deviceId ||
+        !listApprovedPairedDeviceRoles(paired).includes("operator") ||
+        paired.tokens?.operator?.revokedAtMs
+      ) {
+        refuse();
+      }
+    } else if (device && live) {
       if (
         !isPairedDeviceTokenIdentityCurrent(paired ?? null, "operator", device, []) &&
         (!paired ||
           paired.deviceId !== device.deviceId ||
-          device.key !== publicKey ||
+          device.key !== browserKey ||
           paired.tokens?.operator?.revokedAtMs)
       ) {
         refuse();
@@ -705,10 +758,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       );
       const tokenlessIdentityCurrent =
         !principal &&
-        (source?.authMethod === "trusted-proxy" || source?.authMethod === "tailscale") &&
+        (source?.authMethod === "trusted-proxy" ||
+          source?.authMethod === "tailscale" ||
+          source?.authMethod === "token") &&
         paired &&
         paired.deviceId === device.deviceId &&
-        device.key === publicKey &&
+        device.key === browserKey &&
         listApprovedPairedDeviceRoles(paired).includes("operator") &&
         !paired.tokens?.operator?.revokedAtMs;
       const listedBrowserApproved =
@@ -720,9 +775,11 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
         refuse();
       }
+      const token = paired?.tokens?.operator;
+      const tokenScopes = token?.scopes ?? [];
       scopes = intersectOperatorScopes(scopes, [
         ...(tokenCurrent
-          ? (paired?.tokens?.operator?.scopes ?? [])
+          ? intersectOperatorScopes(tokenScopes, token?.person?.deviceScopes ?? tokenScopes)
           : (paired?.approvedScopes ?? paired?.scopes ?? [])),
         ...(policy?.grant ?? []),
       ]);
@@ -817,6 +874,9 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     if (scopes.length === 0 && !recapOnly) {
       throw new OperatorRefusalError("role-denies");
     }
+    if (secretChanged) {
+      throw new GatewaySecretChangedRefusal();
+    }
     const originalModels =
       live?.modelPolicy ??
       ((facts.kind === "gateway" || facts.kind === "channel" || facts.kind === "local-owner") &&
@@ -837,9 +897,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       openclawIdPrincipal: principal,
       device:
         live?.device ??
-        (device && paired && publicKey ? { deviceId: device.deviceId, key: publicKey } : undefined),
+        (device && paired && browserKey
+          ? { deviceId: device.deviceId, key: browserKey }
+          : undefined),
       deviceScopeCeiling: live?.deviceScopeCeiling,
       authPolicy: source,
+      roleOnly: facts.kind === "person" || live?.roleOnly,
       sharedGeneration: capturedSharedGeneration,
       ingress: live?.ingress,
       scopes,
@@ -847,6 +910,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       recoverySnapshot: gateway ?? live?.recoverySnapshot,
       recoverySnapshotUnavailableReason: live?.recoverySnapshotUnavailableReason,
       source: live?.source,
+      ...(facts.kind === "live" &&
+        facts.held && {
+          invocation: facts.authority.invocation,
+          signal: facts.authority.signal,
+          retain: facts.authority.retain,
+        }),
       channelRecoverySource:
         facts.kind === "channel"
           ? {

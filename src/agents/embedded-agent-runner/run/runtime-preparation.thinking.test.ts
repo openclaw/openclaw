@@ -42,7 +42,9 @@ import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-run
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
 import { createRunEntryCandidatePlanner } from "../run-entry-runtime.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { RUNTIME_AUTH_REFRESH_MIN_DELAY_MS } from "./helpers.js";
+import * as modelHarness from "./model-harness.js";
 import { createModelOwnershipFixture } from "./model-setup.ownership.test-support.js";
 import { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
@@ -245,6 +247,37 @@ describe("selected route thinking metadata at runtime preparation", () => {
     return { runtime, plan, order, next };
   }
 
+  it("projects ultra with the physical model when a logical alias has a different ladder", async () => {
+    const resolve = modelHarness.resolveEmbeddedRunEffectiveModel;
+    using deployment = vi.spyOn(modelHarness, "resolveEmbeddedRunEffectiveModel");
+    deployment.mockImplementation((input) => {
+      const resolved = resolve(input);
+      return {
+        ...resolved,
+        effectiveModel: { ...resolved.effectiveModel, id: "wire-deployment" },
+      };
+    });
+    using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
+    policy.mockImplementation(({ context }) => ({
+      levels: [{ id: "low" }, { id: context.modelId === MODEL_ID ? "xhigh" : "high" }],
+      defaultLevel: "low",
+    }));
+    const { runtime } = await prepareEmbeddedRoute("platform", false, true, false);
+    try {
+      const active = runtime.snapshot();
+      expect(active.effectiveModel.id).toBe("wire-deployment");
+      expect(active.canRetryThinkingLevel("xhigh")).toBe(true);
+      const effort = prepareEmbeddedThinking(
+        "ultra",
+        active.projectThinkingLevel ?? active.effectiveModel,
+      );
+      expect(effort.providerThinkingLevel).toBe("high");
+    } finally {
+      runtime.stopRuntimeAuthRefreshTimer();
+      selectedHarness.id = "codex";
+    }
+  });
+
   it("keeps the admitted implicit level on a header-only renewal", async () => {
     using exchange = vi
       .spyOn(providerRuntime, "prepareProviderRuntimeAuth")
@@ -406,6 +439,8 @@ describe("selected route thinking metadata at runtime preparation", () => {
         const next = runtime.snapshot();
         expect(next.lastProfileId).toBe(first.lastProfileId);
         expect(next.canRetryThinkingLevel("low")).toBe(!success);
+        expect(next.projectThinkingLevel?.("ultra")).toBe(success ? "high" : "xhigh");
+        expect(first.projectThinkingLevel?.("ultra")).toBe("xhigh");
         expect(next.thinkLevel).toBe(expected);
         expect(next.attemptedThinking).toContain("low");
         expect(first.canRetryThinkingLevel("low")).toBe(true);
