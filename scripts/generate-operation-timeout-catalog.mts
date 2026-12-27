@@ -896,7 +896,7 @@ function native({ file, text: source }: Source, add: Add) {
       );
     }
     const calls =
-      /(?:\$\(|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*(?:\.[\w.-]+)+)["']?\s+([^\s)]+)/gu;
+      /(?:\$\(|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*\.[\w.-]+)["']?\s+([^\s)]+)/gu;
     for (const m of text.matchAll(calls)) {
       if (!m[1] && !m[0].startsWith("Get-InstallerTimeoutMs")) {
         continue;
