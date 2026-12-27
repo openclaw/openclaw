@@ -59,27 +59,7 @@ export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
-// Only carry edits to options still shared by the original request and the
-// provider's validated copy. A replacement by either side breaks that link.
-function copiedOptions(issued: unknown, returned: unknown, validated: unknown) {
-  if (issued !== validated || issued === returned) {
-    return undefined;
-  }
-  const options = asOptionalRecord(issued);
-  const edited = asOptionalRecord(returned);
-  if (!options || !edited) {
-    return undefined;
-  }
-  const result = { ...options };
-  for (const key of Object.keys(options)) {
-    if (Object.hasOwn(edited, key)) {
-      result[key] = edited[key];
-    }
-  }
-  return result;
-}
-
-function restoreCopiedClear(
+function prepareCopiedClear(
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
   template: Record<string, unknown> | undefined,
@@ -89,46 +69,27 @@ function restoreCopiedClear(
   const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
   const configured = bodyTemplate ?? template;
   const input = asOptionalRecord(payload.chat_template_kwargs);
-  const returnedThinking = payload.thinking;
+  const returnedThinking = asOptionalRecord(payload.thinking);
   // Compare only configured reasoning controls. A deep copy loses object
   // identity, and a newly injected field still needs full provider cleanup.
   const retained = ["enable_thinking", "thinking", "reasoning"].filter(
     (key) => Object.hasOwn(body, key) && isDeepStrictEqual(payload[key], body[key]),
   );
-  return (original: Record<string, unknown>, checked: Record<string, unknown>) => {
+  const restore = (original: Record<string, unknown>, checked: Record<string, unknown>) => {
     checked.reasoning_effort = null;
     // The body has been reapplied to the replacement. Keep only the local
     // controls so a hook retaining its result cannot edit the next request.
     for (const key of retained) {
       checked[key] = payload[key];
     }
-    const issued = asOptionalRecord(original.thinking);
-    const saved = issued && thinking?.get(issued);
-    if (thinking && saved && issued) {
-      const edited = copiedOptions(issued, returnedThinking, checked.thinking);
-      if (edited && edited.type === issued.type) {
-        // Reconciliation can rerun the patch. Only tag our own detached
-        // copy so an unrelated object cannot bypass the provider's switch.
-        thinking.set(edited, saved);
-        checked.thinking = edited;
-      }
-    }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
     if (input && configured && validated) {
-      const output = { ...validated };
-      const prior = asOptionalRecord(original.chat_template_kwargs);
-      for (const key of Object.keys(configured)) {
-        const edited = copiedOptions(prior?.[key], input[key], validated[key]);
-        if (edited) {
-          output[key] = edited;
-        }
-      }
       const hasSwitch = Object.hasOwn(configured, "enable_thinking");
       const enabled = switches?.get(original);
       if (input.enable_thinking !== enabled) {
-        checked.chat_template_kwargs = output;
         return;
       }
+      const output = { ...validated };
       if (
         Object.hasOwn(configured, "reasoning_effort") &&
         input.reasoning_effort === configured.reasoning_effort
@@ -150,6 +111,42 @@ function restoreCopiedClear(
       checked.chat_template_kwargs = applyValidatedPayload({ ...input }, output);
     }
   };
+
+  return (original: Record<string, unknown>, merged: Record<string, unknown>) => {
+    const issued = asOptionalRecord(original.thinking);
+    const saved = issued && thinking?.get(issued);
+    if (
+      thinking &&
+      saved &&
+      issued &&
+      merged.thinking === issued &&
+      returnedThinking &&
+      returnedThinking !== issued &&
+      returnedThinking.type === issued.type
+    ) {
+      // Register only a request-local copy. Reconciliation can reapply the
+      // provider patch without mistaking it for a new thinking mode.
+      const edited = { ...returnedThinking };
+      thinking.set(edited, saved);
+      merged.thinking = edited;
+    }
+    const prior = asOptionalRecord(original.chat_template_kwargs);
+    const mergedTemplate = asOptionalRecord(merged.chat_template_kwargs);
+    if (configured && input && prior && mergedTemplate && input !== prior) {
+      // The second merge can replay pre-hook values. Keep edits from the
+      // returned template unless the merge replaced the original option.
+      const edited = applyValidatedPayload({ ...input }, mergedTemplate, prior);
+      for (const key of ["enable_thinking", "preserve_thinking", "reasoning_effort"]) {
+        if (Object.hasOwn(mergedTemplate, key)) {
+          edited[key] = mergedTemplate[key];
+        } else {
+          delete edited[key];
+        }
+      }
+      merged.chat_template_kwargs = edited;
+    }
+    return () => restore(original, merged);
+  };
 }
 
 function createCopiedClearPolicy(
@@ -164,7 +161,7 @@ function createCopiedClearPolicy(
     object,
     { body: Record<string, unknown>; template: typeof template }
   >();
-  const copies = new WeakMap<object, ReturnType<typeof restoreCopiedClear>>();
+  const copies = new WeakMap<object, ReturnType<typeof prepareCopiedClear>>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const switches =
     template || body.chat_template_kwargs ? new WeakMap<object, unknown>() : undefined;
@@ -209,7 +206,7 @@ function createCopiedClearPolicy(
             }
             // Record the retained clear before the extra body is reapplied to a copy.
             if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
-              copies.set(copy, restoreCopiedClear(copy, body, template, switches, thinking));
+              copies.set(copy, prepareCopiedClear(copy, body, template, switches, thinking));
             } else {
               copies.delete(copy);
             }

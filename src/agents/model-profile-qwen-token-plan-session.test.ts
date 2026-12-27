@@ -533,11 +533,11 @@ const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-t
 it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
   "keeps a nested edit from %s for just the current request",
   async (key) => {
-    const template = { formatting: { compact: true } };
-    const extraParams =
+    const template = { formatting: { compact: true }, language: "en" };
+    const params = (settings: Record<string, unknown>) =>
       key === "extra_body"
-        ? { extra_body: { reasoning_effort: null, chat_template_kwargs: template } }
-        : { extra_body: { reasoning_effort: null }, [key]: template };
+        ? { extra_body: { reasoning_effort: null, chat_template_kwargs: settings } }
+        : { extra_body: { reasoning_effort: null }, [key]: settings };
     const model = makeProviderModelFixture<"openai-completions">({
       id: "qwen4-max",
       provider: "qwen",
@@ -546,7 +546,7 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
       reasoning: true,
       compat: binaryTemplate,
     });
-    const stream = configuredTransport(model, "high", extraParams);
+    const stream = configuredTransport(model, "high", params(template));
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
@@ -557,7 +557,7 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
       const formatting = args.formatting;
       assert(formatting && typeof formatting === "object" && "compact" in formatting);
       formatting.compact = false;
-      return { input, args };
+      return { input, args, formatting };
     }
     for (const result of ["in-place", "shallow", "deep", "edit-copy"]) {
       const edited = await send(stream, async (source) => {
@@ -578,18 +578,27 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
       expect(await send(stream)).toEqual(original);
     }
 
-    const off = configuredTransport(model, "off", extraParams);
+    const offTemplate = { ...template, enable_thinking: false };
+    const off = configuredTransport(model, "off", params(offTemplate));
     const repaired = await captureCompletion(model, "off").send(off, (input) => {
-      const { input: copy, args } = editFormatting(structuredClone(input));
-      Object.assign(args, { enable_thinking: true, reasoning_effort: "high" });
+      const { input: copy, args, formatting } = editFormatting(structuredClone(input));
+      Reflect.deleteProperty(formatting, "compact");
+      Object.assign(formatting, { indent: 2 });
+      Object.assign(args, { language: "fr", enable_thinking: true, reasoning_effort: "high" });
       return { ...copy, reasoning: { effort: "high" } };
     });
     expect(repaired).toMatchObject({
       reasoning_effort: null,
-      chat_template_kwargs: { enable_thinking: false, formatting: { compact: false } },
+      chat_template_kwargs: { enable_thinking: false, language: "fr", formatting: { indent: 2 } },
     });
     expect(repaired).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+    expect(repaired).not.toHaveProperty("chat_template_kwargs.formatting.compact");
     expect(repaired).not.toHaveProperty("reasoning");
+    expect(offTemplate).toEqual({
+      formatting: { compact: true },
+      language: "en",
+      enable_thinking: false,
+    });
     expect(await send(stream)).toEqual(original);
   },
 );

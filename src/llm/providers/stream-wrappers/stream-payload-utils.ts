@@ -28,7 +28,7 @@ type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
     thinking?: WeakMap<object, object>;
     copies: WeakMap<
       object,
-      (original: Record<string, unknown>, validated: Record<string, unknown>) => void
+      (original: Record<string, unknown>, merged: Record<string, unknown>) => () => void
     >;
   };
 };
@@ -100,13 +100,14 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            const restore = overrides?.copies.get(replacement);
-            if (restore && edited) {
+            const prepare = overrides?.copies.get(replacement);
+            if (prepare && edited) {
               overrides?.copies.delete(replacement);
               const before = { ...replacement };
               const validated = { ...before };
+              const restore = prepare(edited, validated);
               patchPayload(validated);
-              restore(edited, validated);
+              restore();
               applyValidatedPayload(replacement, validated, before);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
             } else {
