@@ -26,6 +26,7 @@ import {
 } from "../reply-payload.js";
 import {
   buildTerminalAgentRunFailureReplyPayload,
+  logObservedReplyDeliveryFailure,
   logReplyFailureAfterDelivery,
 } from "./agent-runner-failure-reply.js";
 import { takeCommandSessionMetadataChanges } from "./command-session-metadata.js";
@@ -555,7 +556,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     }
     if (finalReplyDelivered) {
       logReplyFailureAfterDelivery();
-      void state.markObservedReplyDelivery().catch(() => {});
+      void state.markObservedReplyDelivery().catch(() => {
+        logObservedReplyDeliveryFailure();
+      });
     }
     failDispatchReplyOperation(error, "failed");
     if (!didDeliverVisiblePartialReply || finalReplyDelivered) {

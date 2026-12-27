@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
@@ -288,6 +288,53 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     } else {
       expect(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
       expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("logs a static warning when the delivery observer rejects during dispatch recovery", async () => {
+    const sentinel = "secret-dispatch-observer-sentinel";
+    const onObservedReplyDelivery = vi.fn().mockRejectedValue(new Error(sentinel));
+    applyLoggingConfig({
+      file: path.join(tempDirs.make("dispatch-observer-failure-"), "gateway.log"),
+      consoleLevel: "debug",
+    });
+    setVerbose(true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const params = createVisibleDispatchParams(
+        async (_ctx, options) => {
+          await options?.turnAdoptionLifecycle?.onAdopted();
+          options?.replyOperation?.markSourceReplyDelivered();
+          options?.onAgentRunTerminalOutcome?.("completed");
+          throw new Error("settlement failed");
+        },
+        {
+          replyOptions: {
+            ...adoptedOptions(),
+            onObservedReplyDelivery,
+          },
+        },
+      );
+      const result = await dispatchReplyFromConfig(params);
+      await nextEventLoopTurn();
+      expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+      expect(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+      const allOutput = [...logSpy.mock.calls, ...warnSpy.mock.calls, ...errorSpy.mock.calls]
+        .flat()
+        .map(String)
+        .join("\n");
+      const observerFailureWarnings = warnSpy.mock.calls.filter((call) =>
+        call.map(String).join(" ").includes("Observed reply delivery callback failed"),
+      );
+      expect(allOutput).not.toContain(sentinel);
+      expect(observerFailureWarnings).toHaveLength(1);
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     }
   });
 

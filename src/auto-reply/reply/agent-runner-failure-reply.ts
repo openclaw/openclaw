@@ -559,6 +559,10 @@ export function logReplyFailureAfterDelivery(): void {
   log.warn("Reply recovery caught an error after final delivery");
 }
 
+export function logObservedReplyDeliveryFailure(): void {
+  log.warn("Observed reply delivery callback failed");
+}
+
 export function buildTerminalAgentRunFailureReplyPayload(params: {
   replyExpectation: ReplyExpectation;
   visibleReplyDelivered: boolean;

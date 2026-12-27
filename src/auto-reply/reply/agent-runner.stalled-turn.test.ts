@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  raceWithTimeoutResult,
+} from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import {
@@ -17,6 +22,8 @@ import { createChatSendLateFollowupDisposition } from "../../gateway/server-meth
 import { createChatSendLateReplyFinalizer } from "../../gateway/server-methods/chat-send-source-finalization.js";
 import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
 import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
+import { isVerbose, setVerbose } from "../../globals.js";
+import { resetLogger } from "../../logging/logger.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -119,6 +126,8 @@ async function createStalledRun(
     originatingChannel?: string;
     sourceReplyDeliveryMode?: FollowupRun["run"]["sourceReplyDeliveryMode"];
     onObservedReplyDelivery?: () => Promise<void>;
+    onAgentRunTerminalOutcome?: (outcome: string) => void;
+    resolveReplyDelivery?: () => Promise<"delivered" | "missing" | "pending">;
     skillLibraryAuthoring?: FollowupRun["run"]["skillLibraryAuthoring"];
   } = {},
 ): Promise<StalledRun> {
@@ -174,6 +183,8 @@ async function createStalledRun(
       opts: {
         [REPLY_OPERATION_RUN_STATE]: runState,
         onObservedReplyDelivery: options.onObservedReplyDelivery,
+        onAgentRunTerminalOutcome: options.onAgentRunTerminalOutcome,
+        resolveReplyDelivery: options.resolveReplyDelivery,
       },
       sessionCtx: {
         Provider: "telegram",
@@ -242,6 +253,27 @@ function createQueuedRequest(
   return queued;
 }
 
+function createSettledTurnResult(
+  runId: string,
+  result: {
+    payloads: Array<{ text: string }>;
+    meta: Record<string, never>;
+    sourceReplyDeliveryState?: "delivered";
+  } = { payloads: [], meta: {} },
+) {
+  return {
+    runId,
+    outcome: {
+      kind: "settled" as const,
+      status: "ok" as const,
+      result,
+      resolved: { provider: "anthropic", model: "claude" },
+      fallback: { exhausted: false, attempts: [] },
+      autoCompactionCount: 0,
+    },
+  };
+}
+
 describe("runReplyAgent stalled turn continuation", () => {
   beforeEach(() => {
     setRuntimeConfigSnapshot({});
@@ -271,6 +303,135 @@ describe("runReplyAgent stalled turn continuation", () => {
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
   });
+
+  it.each([
+    { label: "a successful message_tool_only reply", steered: false },
+    { label: "a steered message_tool_only reply", steered: true },
+  ] as const)(
+    "awaits the in-flight delivery observer before settling $label",
+    async ({ steered }) => {
+      const cleanup = createDeferred();
+      const firstCleanup = createDeferred();
+      const finalizationReached = createDeferred();
+      const onObservedReplyDelivery = vi.fn(() =>
+        steered && onObservedReplyDelivery.mock.calls.length === 1
+          ? firstCleanup.promise
+          : cleanup.promise,
+      );
+      executeAgentTurnMock.mockImplementationOnce(
+        async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+          replyOperation?.markSourceReplyDelivered();
+          if (steered) {
+            firstCleanup.resolve();
+            replyOperation?.markSteeredInputAccepted({ inboundAudio: false });
+            replyOperation?.markSourceReplyDelivered();
+          }
+          return createSettledTurnResult("delivered-run");
+        },
+      );
+      const { operation, run } = await createStalledRun({
+        sourceReplyDeliveryMode: "message_tool_only",
+        onObservedReplyDelivery,
+        resolveReplyDelivery: async () => {
+          finalizationReached.resolve();
+          return "delivered";
+        },
+      });
+      try {
+        await finalizationReached.promise;
+        expect(onObservedReplyDelivery).toHaveBeenCalledTimes(steered ? 2 : 1);
+        const stateBeforeCleanup = await raceWithTimeoutResult<"settled" | "pending">(
+          run.then(() => "settled"),
+          50,
+          "pending",
+        );
+        expect(stateBeforeCleanup).toBe("pending");
+        cleanup.resolve();
+        await expect(run).resolves.toBeUndefined();
+        expect(onObservedReplyDelivery).toHaveBeenCalledTimes(steered ? 2 : 1);
+      } finally {
+        firstCleanup.resolve();
+        cleanup.resolve();
+        await run.catch(() => {});
+        operation.complete();
+        await operation.ownerSettlement;
+      }
+    },
+  );
+
+  it.each([
+    { mode: "automatic", settles: false },
+    { mode: "automatic", settles: true },
+    { mode: "message_tool_only", settles: false },
+    { mode: "message_tool_only", settles: true },
+  ] as const)(
+    "keeps rejecting observer details out of console and verbose logs ($mode, settles=$settles)",
+    async ({ mode, settles }) => {
+      const sentinel = "secret-reply-body-sentinel";
+      const onObservedReplyDelivery = vi.fn().mockRejectedValue(new Error(sentinel));
+      const onAgentRunTerminalOutcome = vi.fn();
+      executeAgentTurnMock.mockImplementationOnce(
+        async ({
+          replyOperation,
+          opts,
+        }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+          replyOperation?.markSourceReplyDelivered();
+          if (settles) {
+            opts?.onAgentRunTerminalOutcome?.("completed");
+            return createSettledTurnResult("delivered-run", {
+              payloads: [],
+              meta: {},
+              sourceReplyDeliveryState: "delivered",
+            });
+          }
+          throw new Error("settlement failed");
+        },
+      );
+      const prevVerbose = isVerbose();
+      setVerbose(true);
+      resetLogger();
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { operation, run } = await createStalledRun({
+          sourceReplyDeliveryMode: mode,
+          onObservedReplyDelivery,
+          onAgentRunTerminalOutcome,
+        });
+        try {
+          await expect(run).resolves.toBeUndefined();
+          expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+          if (settles) {
+            expect(operation.result).toBeNull();
+            expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("completed");
+          }
+        } finally {
+          operation.complete();
+          await operation.ownerSettlement;
+        }
+        await nextEventLoopTurn();
+        const allOutput = [...logSpy.mock.calls, ...warnSpy.mock.calls, ...errorSpy.mock.calls]
+          .flat()
+          .map(String)
+          .join("\n");
+        const observerFailureWarnings = warnSpy.mock.calls.filter((call) =>
+          call.map(String).join(" ").includes("Observed reply delivery callback failed"),
+        );
+        expect(allOutput).not.toContain(sentinel);
+        expect(observerFailureWarnings).toHaveLength(1);
+        if (settles) {
+          expect(allOutput).not.toContain("Reply recovery caught an error after final delivery");
+        }
+      } finally {
+        logSpy.mockRestore();
+        warnSpy.mockRestore();
+        errorSpy.mockRestore();
+        setVerbose(prevVerbose);
+        resetLogger();
+      }
+    },
+  );
 
   it.each([
     ["automatic", "settlement failed"],
@@ -343,17 +504,12 @@ describe("runReplyAgent stalled turn continuation", () => {
           throw new Error("settlement failed");
         },
       )
-      .mockImplementationOnce(async () => ({
-        runId: "queued-followup-run",
-        outcome: {
-          kind: "settled",
-          status: "ok",
-          result: { payloads: [{ text: "Follow-up answer" }], meta: {} },
-          resolved: { provider: "anthropic", model: "claude" },
-          fallback: { exhausted: false, attempts: [] },
-          autoCompactionCount: 0,
-        },
-      }));
+      .mockImplementationOnce(async () =>
+        createSettledTurnResult("queued-followup-run", {
+          payloads: [{ text: "Follow-up answer" }],
+          meta: {},
+        }),
+      );
     const stalled = await createStalledRun({
       sourceReplyDeliveryMode: "message_tool_only",
       onObservedReplyDelivery,

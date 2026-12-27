@@ -49,6 +49,7 @@ import {
   executePreparedReplyAgentRun,
   prependCompactionNotices,
 } from "./agent-runner-execute.js";
+import { logObservedReplyDeliveryFailure } from "./agent-runner-failure-reply.js";
 import { createShouldEmitToolOutput, createShouldEmitToolResult } from "./agent-runner-helpers.js";
 import {
   prepareReplyRunOptions,
@@ -537,21 +538,26 @@ export async function runReplyAgent(
       return hasVisiblePartialReply() || blockReplyPipeline?.didStream() === true;
     };
     bindReplyOperationTyping(replyOperation, typing);
-    let observedSourceReplyDelivery = false;
-    const notifyObservedReplyDelivery = async () => {
-      if (replyOperation.sourceReplyDelivered) {
-        if (observedSourceReplyDelivery) {
-          return;
-        }
-        observedSourceReplyDelivery = true;
+    const observeSourceReplyDelivery = async () => {
+      try {
+        await runOpts.onObservedReplyDelivery?.();
+      } catch {
+        logObservedReplyDeliveryFailure();
       }
-      await runOpts.onObservedReplyDelivery?.();
+    };
+    let observedSourceReplyDelivery: Promise<void> | undefined;
+    const notifyObservedReplyDelivery = (): Promise<void> => {
+      if (!replyOperation.sourceReplyDelivered) {
+        return Promise.resolve(runOpts.onObservedReplyDelivery?.());
+      }
+      observedSourceReplyDelivery ??= observeSourceReplyDelivery();
+      return observedSourceReplyDelivery;
     };
     const observeReplyBestEffort = () => {
-      void notifyObservedReplyDelivery().catch(logObservedDeliveryError);
+      void notifyObservedReplyDelivery();
     };
     const stopSourceReplyObservation = replyOperation.onSourceReplyDelivered(() => {
-      observedSourceReplyDelivery = false;
+      observedSourceReplyDelivery = undefined;
       if (followupRun.run.sourceReplyDeliveryMode === "message_tool_only") {
         observeReplyBestEffort();
       }
@@ -711,8 +717,4 @@ export async function runReplyAgent(
     }
     retireUnadoptedReplySource(controllerInput);
   }
-}
-
-function logObservedDeliveryError(error: unknown): void {
-  logVerbose(`observed reply delivery callback failed: ${String(error)}`);
 }
