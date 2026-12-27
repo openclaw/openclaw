@@ -1,4 +1,5 @@
 use std::io::{self, BufRead, Read, Write};
+use std::time::Duration;
 
 fn read_reply(input: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
@@ -21,6 +22,11 @@ fn main() -> io::Result<()> {
     output.flush()?;
     writeln!(output, "request 2 {}", read_reply(&mut input)?)?;
     output.flush()?;
-    writeln!(output, "complete {}", read_reply(&mut input)?)?;
+    let second = read_reply(&mut input).inspect_err(|_| {
+        if std::env::args().nth(1).as_deref() == Some("--hold-on-disconnect") {
+            std::thread::sleep(Duration::from_secs(15));
+        }
+    })?;
+    writeln!(output, "complete {second}")?;
     output.flush()
 }

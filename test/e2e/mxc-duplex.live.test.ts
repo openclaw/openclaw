@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { tempWorkspace } from "openclaw/plugin-sdk/temp-path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import mxc from "../../extensions/mxc/index.js";
+import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { requireSandboxBackendFactory } from "../../src/agents/sandbox/backend.js";
 import { resolveSandboxConfigForAgent } from "../../src/agents/sandbox/config.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../src/process/supervisor/cancellation-policy.js";
@@ -24,23 +25,33 @@ async function sendReply(stdin: ManagedRunStdin): Promise<string> {
   return reply;
 }
 
-describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transport", () => {
+const liveMxc = parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true;
+
+describe.runIf(liveMxc)("Windows MXC duplex transport", () => {
+  let compiledHelper: Buffer;
+  beforeAll(async () => {
+    expect(process.platform).toBe("win32");
+    expect(["arm64", "x64"]).toContain(process.arch);
+    await using build = await tempWorkspace({ rootDir: tmpdir(), prefix: "mxc-duplex-build-" });
+    const executable = path.join(build.dir, "duplex helper.exe");
+    const fixture = fileURLToPath(new URL("../fixtures/mxc-duplex.rs", import.meta.url));
+    const target = process.arch === "arm64" ? "aarch64" : "x86_64";
+    await promisify(execFile)("rustc", [
+      fixture,
+      "--target",
+      `${target}-pc-windows-msvc`,
+      "-o",
+      executable,
+    ]);
+    compiledHelper = readFileSync(executable);
+  }, 60_000);
+
   it.each(["complete", "disconnect", "cancel"] as const)(
     "%s while the headless guest is waiting for a reply",
     async (outcome) => {
-      expect(process.platform).toBe("win32");
-      expect(["arm64", "x64"]).toContain(process.arch);
       await using workspace = await tempWorkspace({ rootDir: tmpdir(), prefix: "mxc-duplex-" });
       const helper = path.join(workspace.dir, "duplex helper.exe");
-      const fixture = fileURLToPath(new URL("../fixtures/mxc-duplex.rs", import.meta.url));
-      const target = process.arch === "arm64" ? "aarch64" : "x86_64";
-      await promisify(execFile)("rustc", [
-        fixture,
-        "--target",
-        `${target}-pc-windows-msvc`,
-        "-o",
-        helper,
-      ]);
+      writeFileSync(helper, compiledHelper, { flag: "wx" });
 
       mxc.register(
         createTestPluginApi({
@@ -62,7 +73,7 @@ describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transpo
         agentWorkspaceDir: workspace.dir,
       });
       const spec = await backend.buildExecSpec({
-        argv: [helper],
+        argv: outcome === "cancel" ? [helper, "--hold-on-disconnect"] : [helper],
         command: helper,
         workdir: workspace.dir,
         env: {},
@@ -127,6 +138,7 @@ describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transpo
           stdin.end();
         } else {
           const cancelBudget = GRACEFUL_CANCEL_TIMEOUT_MS + 3_000;
+          expect(isPidAlive(guestPid)).toBe(true);
           const cancelledAt = performance.now();
           expect(cancelledAt - launchStarted + cancelBudget).toBeLessThan(
             Math.min(timeoutMs, guestTimeoutMs),
