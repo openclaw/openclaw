@@ -171,10 +171,8 @@ export function* iterateForkCustomRows(
   const path = sql.lit("$.customType");
   const position =
     /* kysely-allow-raw: unary plus keeps SQLite on the custom entry index. */
-    sql<number>`+${sql.ref("active.active_position")}`;
-  const storedType =
-    /* kysely-allow-raw: rows without stored facts read the projection those facts are built from. */
-    sql`coalesce(${jsonPathValue(db, sql.ref("facts.dependency_navigation_json"), path)},
+    sql<number>`+${/* kysely-allow-raw: fixed column. */ sql.ref("active.active_position")}`;
+  const storedType = sql`coalesce(${jsonPathValue(db, /* kysely-allow-raw: fixed column. */ sql.ref("facts.dependency_navigation_json"), path)},
       CASE WHEN ${jsonNativeFieldsValid(db, navigation)} THEN ${jsonPathValue(db, navigation, path)} END)`;
   const rows = projection.hasUnindexedPrefix
     ? iterateUnindexedForkRows(projection, "custom", beforeRawSeq)
