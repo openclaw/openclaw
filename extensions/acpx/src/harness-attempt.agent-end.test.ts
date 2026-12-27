@@ -3885,7 +3885,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           if (index === 1) {
             await params.onEvent?.(usageUpdate(10_000));
           }
-          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text, messageId });
+          const event = { type: "text_delta", stream: "output", text, messageId } as const;
+          await params.onOutputEvent?.(event);
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
