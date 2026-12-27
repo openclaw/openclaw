@@ -37,6 +37,7 @@ import {
   SESSION_SEARCH_SNIPPET_TOKENS,
   sessionTranscriptSearchFtsQuery,
   sessionTranscriptSearchLimit,
+  takeSessionSpreadSearchHits,
   transcriptLineAt,
   validateSessionTranscriptSearchQuery,
 } from "./session-transcript-search-policy.js";
@@ -240,6 +241,7 @@ function* readSessionTranscriptSearch(
       )?.count ?? 0,
     );
   }
+  const recentWindow = params.recentWindow === true && params.order !== "recent";
   let substringTerms: string[] = [];
   let scanTruncated = false;
   let hits: SessionTranscriptSearchResult["hits"];
@@ -607,7 +609,6 @@ function* readSessionTranscriptSearch(
           .select("mapped.id")
           .orderBy("mapped.id", "desc")
           .limit(count);
-      const recentWindow = params.recentWindow === true && !recent;
       const scanWindowed = recentWindow && substringTerms.length > 0;
       const scannedIds = scanWindowed
         ? executeSqliteQuerySync(database.db, newestRows(SESSION_SEARCH_SCAN_WINDOW + 1)).rows.map(
@@ -624,7 +625,7 @@ function* readSessionTranscriptSearch(
         ),
       );
       const selectedHits =
-        recent || !useFts
+        recent || (!useFts && !recentWindow)
           ? windowedCandidates.orderBy(order).limit(limit + 1)
           : db
               .with(
@@ -639,17 +640,34 @@ function* readSessionTranscriptSearch(
               .selectFrom("scores")
               .crossJoin("session_transcript_fts")
               .where((eb) => eb(fullText.identity(textIndex), "=", eb.ref("scores.fts_rowid")))
-              .where("scores.rank", "in", (eb) =>
-                eb
-                  .selectFrom("scores")
-                  .select("rank")
-                  .orderBy("rank", ranking.order)
-                  .limit(limit + 1),
+              .$if(!recentWindow, (builder) =>
+                builder.where("scores.rank", "in", (eb) =>
+                  eb
+                    .selectFrom("scores")
+                    .select("rank")
+                    .orderBy("rank", ranking.order)
+                    .limit(limit + 1),
+                ),
+              )
+              .$if(recentWindow, (builder) =>
+                builder.orderBy((eb) =>
+                  eb.fn
+                    .agg<number>("row_number")
+                    .over((window) =>
+                      window
+                        .partitionBy("scores.session_key")
+                        .orderBy("scores.rank", ranking.order)
+                        .orderBy(orderedTimestamp, "desc")
+                        .orderBy("session_transcript_fts.message_id", "asc")
+                        .orderBy("scores.fts_rowid"),
+                    ),
+                ),
               )
               .select(["scores.session_key", "scores.fts_rowid", "scores.rank"])
               .orderBy("scores.rank", ranking.order)
               .orderBy(orderedTimestamp, "desc")
               .orderBy("session_transcript_fts.message_id", "asc")
+              .orderBy("scores.fts_rowid")
               .limit(limit + 1);
       const withHits = db.with(
         (cte) => cte("hits").materialized(),
@@ -709,7 +727,9 @@ function* readSessionTranscriptSearch(
   } while (substringTerms.length > 0);
   return {
     found: true,
-    hits: hits.slice(0, limit),
+    hits: recentWindow
+      ? takeSessionSpreadSearchHits(hits, limit, (hit) => hit.sessionKey)
+      : hits.slice(0, limit),
     truncated: hits.length > limit || scanTruncated,
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };
