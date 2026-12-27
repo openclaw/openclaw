@@ -685,8 +685,15 @@ struct ChatSessionsCodingTests {
             if case let .completedWork(work) = row { return work }
             return nil
         }
-        if ["foreign-final", "steer-foreign-final"].contains(scope) {
+        if scope == "steer-foreign-final" {
             #expect(groups.isEmpty && settled == raw)
+            return
+        }
+        if scope == "foreign-final" {
+            // The calls share an activity group; another run's answer does not claim them as its work.
+            #expect(groups.map(\.isActivityRun) == [true])
+            #expect(groups.first?.messages.map(\.transcriptMessageID) == ["b-work", "nested-row"])
+            #expect(settled.count == raw.count - 1 && settled.last == raw.last)
             return
         }
         if ["foreign-mixed-after", "foreign-empty-after"].contains(scope) {
@@ -869,8 +876,18 @@ struct ChatSessionsCodingTests {
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false, activeRunIDs: [outputRun]) == raw)
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false, searchActive: true) == raw)
         let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
-        if ["invalid", "suffix-mismatch", "suffix-no-final", "suffix-unsupported"].contains(scope) {
+        if scope == "suffix-unsupported" {
             #expect(settled == raw)
+            return
+        }
+        if ["invalid", "suffix-mismatch", "suffix-no-final"].contains(scope) {
+            let groups = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+                if case let .completedWork(work) = row { return work }
+                return nil
+            }
+            #expect(groups.map(\.isActivityRun) == [true])
+            #expect(groups.first?.messages.map(\.transcriptMessageID) == ["b-work", "nested-row"])
+            #expect(settled.count == raw.count - 1 && settled.last == raw.last)
             return
         }
         let work = settled.compactMap { row -> [String]? in

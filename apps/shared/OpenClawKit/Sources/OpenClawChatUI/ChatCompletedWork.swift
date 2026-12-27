@@ -183,10 +183,14 @@ extension ChatTranscriptRow {
             message.workRunID ?? untaggedRunID
         }
         #if os(iOS)
+        var parentCalls = Set<String>()
         var groupingLaunches = false
-        // A nested call groups by its run: the dispatcher call that made it may have no row of its own.
+        // Once finished, a nested call groups by its run: the dispatcher that made it has no row of its own.
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
-            message.isActivityRow || (message.isNestedToolActivity && runID(message) != nil)
+            message.isActivityRow || (message.isNestedToolActivity &&
+                (runID(message).map(liveToolRunIDs.contains) == true ||
+                    (message.workRunID != nil && (finished || message.content
+                            .contains { $0.parentToolCallId.map(parentCalls.contains) == true }))))
         }
         #else
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
@@ -198,6 +202,7 @@ extension ChatTranscriptRow {
             defer {
                 run.removeAll(keepingCapacity: true)
                 #if os(iOS)
+                parentCalls.removeAll(keepingCapacity: true)
                 groupingLaunches = false
                 #endif
             }
@@ -254,6 +259,7 @@ extension ChatTranscriptRow {
                 if let previous = run.last, runID(previous) != runID(message), !message.resumesProjectedTurn {
                     flush()
                 }
+                parentCalls.formUnion(message.content.filter(\.isToolCall).compactMap(\.id))
                 #endif
                 run.append(message)
                 continue
