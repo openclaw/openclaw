@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { OpenShellFsBridge } from "./fs-bridge.js";
 import {
   createMirrorBackendMock,
@@ -374,4 +374,50 @@ it("omits owned recovery stages and host-only entries from admitted listings", a
       expectedPolicyPath: "/sandbox",
     }),
   ).resolves.toEqual([{ name: "real.txt", isDirectory: false, isFile: true }]);
+});
+
+it("includes nested published mirror roots in admitted listings", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox/nested/agent";
+  bridge = createBridge({
+    agentWorkspaceDir: agentDir(),
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await seedLocal("nested/readme.txt", "host-tree");
+  await fs.mkdir(agentDir(), { recursive: true });
+  await fs.writeFile(path.join(agentDir(), "agent.txt"), "agent-tree");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/nested",
+      expectedPolicyPath: "/sandbox/nested",
+    }),
+  ).resolves.toEqual([
+    { name: "agent", isDirectory: true, isFile: false },
+    { name: "readme.txt", isDirectory: false, isFile: true },
+  ]);
+});
+
+it("keeps host filesystem paths out of mirror listing errors", async () => {
+  await seedLocal("unreadable/child.txt", "secret");
+  const readdirSpy = vi.spyOn(fs, "readdir").mockRejectedValue(
+    Object.assign(new Error("EACCES: permission denied, scandir '/gateway/host/unreadable'"), {
+      code: "EACCES",
+    }),
+  );
+  try {
+    let error: Error | undefined;
+    try {
+      await bridge.copySourceAdmission.readDirectory({
+        filePath: "/sandbox/unreadable",
+        expectedPolicyPath: "/sandbox/unreadable",
+      });
+    } catch (caught) {
+      error = caught instanceof Error ? caught : new Error(String(caught));
+    }
+    expect(error?.message).toContain("permission denied");
+    expect(error?.message).toContain("/sandbox/unreadable");
+    expect(error?.message).not.toContain("/gateway/host/unreadable");
+  } finally {
+    readdirSpy.mockRestore();
+  }
 });

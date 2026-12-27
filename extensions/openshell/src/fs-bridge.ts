@@ -321,12 +321,23 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       ? path.posix.relative(currentRoot.remote, target.containerPath)
       : "";
     const rootDirectory = relativeDir === "" || relativeDir === ".";
-    return await listMirrorAdmittedDirectory({
-      hostRoot: target.mountHostRoot,
-      relativeDir: rootDirectory ? "" : relativeDir,
-      rootDirectory,
-      directoryPath: target.hostPath,
-    });
+    try {
+      return await listMirrorAdmittedDirectory({
+        hostRoot: target.mountHostRoot,
+        relativeDir: rootDirectory ? "" : relativeDir,
+        rootDirectory,
+        directoryPath: target.hostPath,
+        directoryRemotePath: target.containerPath,
+        publishedRoots: containerMounts.map((mount) => mount.remote),
+      });
+    } catch (error) {
+      const permissionDenied =
+        hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM");
+      throw new Error(
+        `Sandbox copy listing failed (${permissionDenied ? "permission denied" : "filesystem error"}): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
+        { cause: error },
+      );
+    }
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

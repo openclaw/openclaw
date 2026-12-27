@@ -69,6 +69,8 @@ export async function listMirrorAdmittedDirectory(params: {
   relativeDir: string;
   rootDirectory: boolean;
   directoryPath: string;
+  directoryRemotePath: string;
+  publishedRoots: readonly string[];
 }): Promise<MirrorAdmittedDirectoryEntry[]> {
   const excludeDirs = params.rootDirectory
     ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS
@@ -93,7 +95,28 @@ export async function listMirrorAdmittedDirectory(params: {
       entries.push({ name, isDirectory: false, isFile: true });
     }
   }
-  return entries;
+  const nestedNames = new Set<string>();
+  for (const root of params.publishedRoots) {
+    if (root === params.directoryRemotePath) {
+      continue;
+    }
+    const relative = path.posix.relative(params.directoryRemotePath, root);
+    if (
+      !relative ||
+      relative === ".." ||
+      relative.startsWith("../") ||
+      path.posix.isAbsolute(relative)
+    ) {
+      continue;
+    }
+    nestedNames.add(relative.split("/")[0]!);
+  }
+  for (const name of [...nestedNames].toSorted()) {
+    if (!entries.some((entry) => entry.name === name)) {
+      entries.push({ name, isDirectory: true, isFile: false });
+    }
+  }
+  return entries.toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
 export async function isMirrorWorkdir(
