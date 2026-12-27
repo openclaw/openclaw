@@ -107,10 +107,10 @@ const EgressProxyExactHostSchema = z
   .superRefine((host, ctx) => {
     try {
       normalizeExactAllowedHost(host);
-    } catch (error) {
+    } catch {
       ctx.addIssue({
         code: "custom",
-        message: error instanceof Error ? error.message : "Invalid allowed host",
+        message: "must be one exact hostname without a scheme, path, wildcard, or port",
       });
     }
   });
