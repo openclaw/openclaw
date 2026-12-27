@@ -216,7 +216,7 @@ sidebarTitle: "Voice and speech"
     key. To sign in, run `openclaw models auth login --provider openai`.
 
     Supported voices are `cove` (default), `arbor`, `breeze`, `ember`, `juniper`,
-    `maple`, `sol`, `spruce`, and `vale`.
+    `maple`, `sol`, `spruce`, `vale`, `aube`, `bubbie`, `haetsal`, `hanul`, `himari`, `leher`, `miko`, `neer`, `porto`, `rindo`, `rio`, `rivage`, `selva`, `sonna`, `tinta`, and `viola`.
 
     | Client | Model key | Voice key |
     | --- | --- | --- |

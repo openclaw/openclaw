@@ -125,13 +125,13 @@ explicitly.
 
 Select the model in **Settings → Talk** or set `talk.realtime.model`:
 
-| Model                         | Authentication                                  | Voices                                                                                    |
-| ----------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `gpt-live-1`                  | OpenAI Platform key                             | Default `marin`; see the [voice list](/providers/openai/voice-and-speech)                 |
-| `gpt-live-1.2` (camera input) | Platform key with access to the model           | See the [voice list](/providers/openai/voice-and-speech)                                  |
-| `gpt-live-1-codex`            | ChatGPT sign-in, falling back to a Platform key | `arbor`, `breeze`, `cove` (default), `ember`, `juniper`, `maple`, `sol`, `spruce`, `vale` |
-| `gpt-live-1.1-codex`          | ChatGPT sign-in only                            | Same as `gpt-live-1-codex`                                                                |
-| Account-issued, unlisted      | Platform key                                    | `marin`, `cedar`                                                                          |
+| Model                         | Authentication                                  | Voices                                                                                                                                                                                                                                    |
+| ----------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gpt-live-1`                  | OpenAI Platform key                             | Default `marin`; see the [voice list](/providers/openai/voice-and-speech)                                                                                                                                                                 |
+| `gpt-live-1.2` (camera input) | Platform key with access to the model           | See the [voice list](/providers/openai/voice-and-speech)                                                                                                                                                                                  |
+| `gpt-live-1-codex`            | ChatGPT sign-in, falling back to a Platform key | `arbor`, `breeze`, `cove` (default), `ember`, `juniper`, `maple`, `sol`, `spruce`, `vale`, `aube`, `bubbie`, `haetsal`, `hanul`, `himari`, `leher`, `miko`, `neer`, `porto`, `rindo`, `rio`, `rivage`, `selva`, `sonna`, `tinta`, `viola` |
+| `gpt-live-1.1-codex`          | ChatGPT sign-in only                            | Same as `gpt-live-1-codex`                                                                                                                                                                                                                |
+| Account-issued, unlisted      | Platform key                                    | `marin`, `cedar`                                                                                                                                                                                                                          |
 
 | Client                      | GPT-Live support                                                                                     |
 | --------------------------- | ---------------------------------------------------------------------------------------------------- |
