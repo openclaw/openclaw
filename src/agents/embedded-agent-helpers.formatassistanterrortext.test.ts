@@ -549,6 +549,34 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each([
+    ["HTTP 503 Service Unavailable", "overloaded"],
+    ["too many concurrent requests", "rate_limit"],
+  ])("preserves a real %s between two quoted phrases", (failure, reason) => {
+    const signal = buildAssistantFailoverSignal(
+      makeAssistantMessageFixture({
+        errorMessage: `Upstream reported "invalid value" before returning ${failure} for "chat".`,
+        stopReason: "error",
+      }),
+    );
+    const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+    expect(classification).toMatchObject({ reason });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it("recognizes a separate rejection after a quoted label", () => {
+    const signal = buildAssistantFailoverSignal(
+      makeAssistantMessageFixture({
+        errorMessage:
+          'Server said "invalid value" earlier. Invalid value for "mode": "too many concurrent requests".',
+        stopReason: "error",
+      }),
+    );
+    const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+    expect(classification).toMatchObject({ reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
+
   it.each(["too many requests", 'quoted "HTTP 503" and [data]'])(
     "ignores a quoted rejection of %s without hiding the following diagnostic",
     (input) => {
@@ -790,25 +818,32 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
-  it("retains fields preceding a clipped SDK message without retrying its rejected input", () => {
-    const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
-    for (const hint of ["invalid value", "too many concurrent requests"]) {
-      const error = new APIError(
-        400,
-        { code: "invalid_value", hint, message },
-        undefined,
-        new Headers(),
-      );
-      const signal = buildAssistantFailoverSignal(
-        makeAssistantMessageFixture(projectProviderError(error)),
-      );
-      expect(signal.details?.[0]).toContain("... [truncated]");
-      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
-      const retry = hint === "too many concurrent requests";
-      expect(classification).toMatchObject({ reason: retry ? "rate_limit" : "format" });
-      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
-    }
-  });
+  it.each([false, true])(
+    "retains fields preceding a clipped SDK message (nested hint %s)",
+    (nested) => {
+      const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
+      for (const hint of ["invalid value", "too many concurrent requests"]) {
+        const error = new APIError(
+          400,
+          {
+            code: "invalid_value",
+            hint: nested ? { code: "invalid_value", message: hint } : hint,
+            message,
+          },
+          undefined,
+          new Headers(),
+        );
+        const signal = buildAssistantFailoverSignal(
+          makeAssistantMessageFixture(projectProviderError(error)),
+        );
+        expect(signal.details?.[0]).toContain("... [truncated]");
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        const retry = hint === "too many concurrent requests";
+        expect(classification).toMatchObject({ reason: retry ? "rate_limit" : "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+      }
+    },
+  );
 
   it("ignores only a matching clipped SDK copy of a confirmed rejected value", () => {
     const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;

@@ -210,8 +210,10 @@ const REJECTED_LABEL =
 const REQUEST_LABEL = /\b(?:invalid request|param(?:eter)? incorrect)(?:\s*:)?\s*/iu;
 const REJECTED_VALUE = new RegExp(`${REJECTED_LABEL.source}$`, "iu");
 const REJECTED_REQUEST = new RegExp(`${REQUEST_LABEL.source}$`, "iu");
-const REJECTED_STRING = new RegExp(
-  `(${REJECTED_LABEL.source}|${REQUEST_LABEL.source})(${/"(?:[^"\\]|\\.)*"/u.source})`,
+// Consume every complete quoted string. Otherwise a quoted label can
+// turn its closing quote into an opener and hide the service error after it.
+const QUOTED_INPUT = new RegExp(
+  `(${REJECTED_LABEL.source}|${REQUEST_LABEL.source})?(${/"(?:[^"\\]|\\.)*"/u.source})`,
   "giu",
 );
 
@@ -233,8 +235,9 @@ function omitRejectedValue(source: string, purpose: RejectionPurpose, asJson = f
 
 function cleanProse(prose: string, purpose: RejectionPurpose): string {
   return prose.replace(
-    REJECTED_STRING,
-    (match: string, prefix: string, quoted: string, start: number) =>
+    QUOTED_INPUT,
+    (match: string, prefix: string | undefined, quoted: string, start: number) =>
+      prefix !== undefined &&
       isRejectedValue(prefix, prose.slice(start + match.length)) &&
       typeof safeParseJson(quoted) === "string"
         ? prefix + omitRejectedValue(quoted, purpose)
@@ -375,9 +378,9 @@ function withoutRepeatedPreview(detail: string, raw: string) {
   if (message.startsWith(prefix) || body.startsWith(prefix)) {
     return "";
   }
-  // SDK serialization sorts keys. Keep earlier fields, which may carry
-  // independent service evidence, only removing the matching message suffix.
-  const field = prefix.indexOf(',"message":"');
+  // Earlier fields can contain nested messages. Only the last message
+  // can be clipped, and its preceding siblings must form a complete object.
+  const field = prefix.lastIndexOf(',"message":"');
   if (field > 0 && prefix.startsWith("{") && body.startsWith(`{${prefix.slice(field + 1)}`)) {
     const preceding = prefix.slice(0, field) + "}";
     if (isRecord(safeParseJson(preceding))) {
