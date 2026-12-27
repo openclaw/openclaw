@@ -18,6 +18,7 @@ export type DiagnosticTraceContext = {
   readonly spanId?: string;
   readonly parentSpanId?: string;
   readonly localParent?: true;
+  readonly httpRequest?: true;
   readonly traceFlags?: string;
 };
 
@@ -73,6 +74,7 @@ export function normalizeDiagnosticTraceContext(
       ...(candidate.spanId ? { spanId: candidate.spanId } : {}),
       ...(candidate.parentSpanId ? { parentSpanId: candidate.parentSpanId } : {}),
       ...(candidate.localParent === true ? { localParent: true } : {}),
+      ...(candidate.httpRequest === true ? { httpRequest: true } : {}),
       ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
     },
     isLocalDiagnosticSpan(candidate),
@@ -149,6 +151,7 @@ export function createDiagnosticTraceContext(
     {
       traceId,
       spanId,
+      ...(input.httpRequest ? { httpRequest: true } : {}),
       ...(input.localParent && parentSpanId && parentSpanId !== spanId
         ? { localParent: true }
         : {}),
@@ -173,6 +176,7 @@ export function createChildDiagnosticTraceContext(
     traceId: parent.traceId,
     spanId: input.spanId,
     parentSpanId,
+    httpRequest: input.httpRequest,
     localParent:
       parentSpanId === parent.spanId && isLocalDiagnosticSpan(parent) ? true : input.localParent,
     traceFlags: input.traceFlags ?? parent.traceFlags,
@@ -198,6 +202,7 @@ export function freezeDiagnosticTraceContext(
       ...(context.spanId ? { spanId: context.spanId } : {}),
       ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
       ...(context.localParent ? { localParent: true as const } : {}),
+      ...(context.httpRequest ? { httpRequest: true as const } : {}),
       ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
     }),
     isLocalDiagnosticSpan(context),

@@ -38,7 +38,9 @@ export async function runWithGatewayHttpTrace(
   run: () => Promise<void>,
 ): Promise<void> {
   const parent = readProxyTraceparent(req);
-  const trace = parent ? createChildDiagnosticTraceContext(parent) : createDiagnosticTraceContext();
+  const trace = parent
+    ? createChildDiagnosticTraceContext(parent, { httpRequest: true })
+    : createDiagnosticTraceContext({ httpRequest: true });
   const finish = startDiagnosticGatewayHttpSpan(
     trace,
     req.method ?? "",

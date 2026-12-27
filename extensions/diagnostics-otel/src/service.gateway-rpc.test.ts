@@ -66,7 +66,7 @@ const completed = { durationMs: 100, outcome: "completed" } as const;
 
 test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
   const parent = createDiagnosticTraceContext();
-  const request = createChildDiagnosticTraceContext(parent);
+  const request = createChildDiagnosticTraceContext(parent, { httpRequest: true });
   let start:
     | ((
         trace: DiagnosticTraceContext,
@@ -126,7 +126,12 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   const child = spanNamed(spans, "openclaw.run")!;
   expect(child.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
   expect(child.attributes["openclaw.parent_missing"]).toBeUndefined();
-  const probe = createDiagnosticTraceContext();
+  const probe = createDiagnosticTraceContext({ httpRequest: true });
+  const forwarded = createDiagnosticTraceContext({
+    httpRequest: true,
+    parentSpanId: "1234567890abcdef",
+  });
+  start?.(forwarded, "POST", "https")(202);
   let copiedParent: DiagnosticTraceContext | undefined;
   const unsubscribe = onInternalDiagnosticEvent((event) => {
     if (event.type === "message.received") {
@@ -148,12 +153,15 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   }
   expect(resolve?.(probe)).toBeUndefined();
   expect(resolve?.(run.trace)?.spanId).toBe(child.spanContext().spanId);
-  for (const started of [true, false]) {
-    const late = {
-      channel: "hook",
-      trace: structuredClone(createChildDiagnosticTraceContext(started ? copiedParent! : probe)),
-    };
-    if (started) {
+  const scopes = [
+    structuredClone(createChildDiagnosticTraceContext(copiedParent!)),
+    structuredClone(createChildDiagnosticTraceContext(probe)),
+    probe,
+    forwarded,
+  ];
+  for (const [index, scope] of scopes.entries()) {
+    const late = { channel: "hook", trace: scope };
+    if (index % 2 === 0) {
       emit({ type: "message.dispatch.started", ...late, source: "http" });
     }
     emit({ type: "message.processed", ...late, ...completed });
@@ -166,11 +174,11 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
         span.name === "openclaw.message.processed" &&
         span.attributes["openclaw.channel"] === "hook",
     );
-  expect(lateMessages.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
-  expect(lateMessages.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
-    true,
-    true,
-  ]);
+  expect(lateMessages).toHaveLength(scopes.length);
+  for (const messageSpan of lateMessages) {
+    expect(messageSpan.parentSpanContext).toBeUndefined();
+    expect(messageSpan.attributes["openclaw.parent_missing"]).toBe(true);
+  }
 });
 
 test("marks only unresolved local parents, not intentional roots", async () => {

@@ -223,8 +223,17 @@ export function createDiagnosticsTraceRuntime(
     return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
   };
   const messageParentContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) => {
+    const diagnostic = internalOrTrustedTraceContext(evt, metadata);
+    if (diagnostic?.httpRequest && diagnostic.spanId) {
+      const http =
+        activeGatewayHttpSpans.get(diagnostic.spanId)?.spanContext() ??
+        retainedHttpContexts.get(
+          retainedTrustedSpanContextKey(diagnostic.traceId, diagnostic.spanId),
+        );
+      return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
+    }
     const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
-    return parent === null && !internalOrTrustedTraceContext(evt, metadata)?.localParent
+    return parent === null && !diagnostic?.localParent
       ? internalOrTrustedExplicitParentContext(evt, metadata)
       : parent;
   };
