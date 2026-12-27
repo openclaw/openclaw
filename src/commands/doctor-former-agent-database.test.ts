@@ -769,3 +769,25 @@ it("does not move a database whose own owner differs from its registry entry", a
     expect(fs.existsSync(former)).toBe(true);
   });
 });
+
+it.each([
+  ["cannot be parsed", "{ agents: { entries: "],
+  [
+    "is invalid",
+    '{ gateway: { mode: "local" }, plugins: { enabled: false }, agents: { entries: 7 } }',
+  ],
+])("moves no store while the config %s (holds steady)", async (_label, broken) => {
+  await withFormerStore(async ({ stateDir }) => {
+    const kept = databaseAt(stateDir, "elsewhere");
+    seedClaim({ databaseAgentId: "main", databasePath: kept, key: "agent:main:kept" });
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    fs.writeFileSync(path.join(stateDir, "openclaw.json"), broken);
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+    await expect(
+      runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true }),
+    ).rejects.toThrow();
+    expect(fs.existsSync(path.join(stateDir, "archive", "agents"))).toBe(false);
+    expect(fs.existsSync(kept)).toBe(true);
+  });
+});
