@@ -17,6 +17,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { cronFailureDetailLines } from "../cron/failure-notification-text.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -674,13 +675,14 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   webhookToken?: unknown;
   ssrfPolicy?: SsrFPolicy;
 }): void {
-  const renewalNoticeRequested =
-    params.failureNotificationDetail?.kind === "missing-creator-channel" &&
-    params.evt.failureNotificationDelivery !== undefined;
+  const renewal =
+    params.failureNotificationDetail?.kind === "missing-creator-channel"
+      ? params.failureNotificationDetail
+      : undefined;
   if (
     params.job &&
     params.resolveCronAgent &&
-    !renewalNoticeRequested &&
+    !(renewal && params.evt.failureNotificationDelivery !== undefined) &&
     !params.quietTrigger &&
     !params.admissionDeferredReason &&
     ((params.evt.status === "skipped" &&
@@ -712,19 +714,21 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         throw new Error("Automation owner conversation is unavailable");
       }
       const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
+      const text = renewal
+        ? [
+            `Automation "${job.name}" did not start.`,
+            ...cronFailureDetailLines(undefined, renewal, {
+              endedOneTime: job.schedule.kind === "at" && job.state.oneShotEnded,
+            }),
+          ].join("\n")
+        : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`;
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
         jobId: job.id,
         runStartedAt: params.evt.runAtMs,
         conversation: { sessionKey },
-        payloads: [
-          {
-            text: redactSensitiveText(
-              `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
-            ),
-          },
-        ],
+        payloads: [{ text: redactSensitiveText(text) }],
         deliveryAttemptFence: null,
       });
       if (!result.ok) {

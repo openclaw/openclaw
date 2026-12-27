@@ -645,18 +645,6 @@ function buildFailureAlertPayload(params: {
         ? "conversation"
         : undefined;
   const refusal = params.status === "error" ? readOperatorRefusalCause(params.error) : undefined;
-  let oneTimeNotice: string | undefined;
-  if (params.endedOneTime && params.route.mode !== "webhook") {
-    if (refusal === "automation-channel-and-gateway") {
-      oneTimeNotice =
-        "Leave the original disabled and choose a future time for the replacement one-time automation.";
-    } else if (!refusal && signInFailure) {
-      oneTimeNotice = ONE_TIME_RUN_ENDED;
-    } else if (!refusal && params.failureNotificationDetail?.kind === "missing-creator-channel") {
-      oneTimeNotice =
-        "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.";
-    }
-  }
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
   const nextRunAtMs = params.job.state.nextRunAtMs;
@@ -681,13 +669,14 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal
+        : refusal && params.failureNotificationDetail?.kind !== "missing-creator-channel"
           ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,
               {
                 modelTarget,
+                endedOneTime: params.endedOneTime,
                 latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
                 nextRunShown: nextRunTimestamp !== undefined,
                 legacySetupTimeout:
@@ -703,7 +692,9 @@ function buildFailureAlertPayload(params: {
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
-    ...(oneTimeNotice ? [oneTimeNotice] : []),
+    ...(params.endedOneTime && signInFailure && !refusal && params.route.mode !== "webhook"
+      ? [ONE_TIME_RUN_ENDED]
+      : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" &&
     params.route.mode !== "webhook" &&

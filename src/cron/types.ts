@@ -156,7 +156,10 @@ export type CronRunDiagnostic = CronRunDiagnostics["entries"][number];
 
 export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>;
 
-type MissingCreatorChannel = { kind: "missing-creator-channel" };
+type MissingCreatorChannel = {
+  kind: "missing-creator-channel";
+  requiresGatewayAuthorization: boolean;
+};
 
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }

@@ -14,6 +14,7 @@ import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission
 import * as sessionNotice from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   dispatchGatewayCronFinishedNotifications,
   sendGatewayCronFailureAlert,
@@ -222,7 +223,9 @@ it.each([
   { route: "webhook", failedPost: true },
   { route: "unavailable", failedPost: false },
   { route: "disabled", failedPost: false },
+  { route: "disabled with Gateway", failedPost: false },
   { route: "below threshold", failedPost: false },
+  { route: "below threshold with Gateway", failedPost: false },
 ] as const)(
   "posts one channel renewal notice with $route alerts (post failed = $failedPost)",
   async ({ route, failedPost }) => {
@@ -232,7 +235,12 @@ it.each([
       { sessionKey: dashboard },
       { sessionId: "dashboard-session", updatedAt: 1 },
     );
-    const error = new MissingCronCreatorChannelError("scheduled").message;
+    const requiresGatewayAuthorization =
+      route === "disabled with Gateway" || route === "below threshold with Gateway";
+    const detail = { kind: "missing-creator-channel", requiresGatewayAuthorization } as const;
+    const error = requiresGatewayAuthorization
+      ? operatorRefusalText("automation-channel-and-gateway", "run this automation")
+      : new MissingCronCreatorChannelError("scheduled").message;
     const logger = { warn: vi.fn() };
     const resolveCronAgent = () => ({ agentId: "main", cfg: getRuntimeConfigSnapshot()! });
     const finished = vi.fn<NonNullable<CronServiceDeps["onEvent"]>>((evt, details) => {
@@ -261,8 +269,8 @@ it.each([
         status: "error",
         executionStarted: false,
         error,
-        errorClassification: { kind: "missing-creator-channel" },
-        failureNotificationDetail: { kind: "missing-creator-channel" },
+        errorClassification: detail,
+        failureNotificationDetail: detail,
       }) as const;
     const { context, job, resolver } = await createNoticeFixture({
       runIsolatedAgentJob: blocked,
@@ -275,14 +283,16 @@ it.each([
         }
       },
     });
-    const belowThreshold = route === "below threshold";
+    const belowThreshold = route === "below threshold" || route === "below threshold with Gateway";
     const failureAlert = {
       owner: { after: 1 },
       channel: { after: 1, channel: "whatsapp", to: "owner" },
       webhook: { after: 1, mode: "webhook", to: webhookUrl },
       unavailable: { after: 1, channel: "whatsapp", to: "owner" },
       disabled: false,
+      "disabled with Gateway": false,
       "below threshold": { after: 2 },
+      "below threshold with Gateway": { after: 2 },
     } as const;
     await context.cron.update(job.id, {
       ...(route === "webhook" ? { sessionTarget: `session:${dashboard}` as const } : {}),
@@ -314,15 +324,37 @@ it.each([
         expect.objectContaining({ jobId: job.id, status: "error" }),
         expect.objectContaining({
           runNotStarted: true,
-          failureNotificationDetail: { kind: "missing-creator-channel" },
+          failureNotificationDetail: detail,
         }),
       );
-      const suppressed = belowThreshold || route === "disabled";
+      const suppressed = belowThreshold || failureAlert[route] === false;
       if (suppressed) {
         await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
         expect(send).not.toHaveBeenCalled();
         expect(enqueue).not.toHaveBeenCalled();
-        expect(await shownNoticeRoles(SESSION, "did not start")).toEqual(["assistant"]);
+        const text = [
+          'Automation "Health check" did not start.',
+          ...(requiresGatewayAuthorization
+            ? [
+                'This automation has no recorded creator channel. Chat access alone can\'t renew its original Gateway authorization. To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
+              ]
+            : [
+                "The creator's channel is missing.",
+                'In the creator\'s conversation, ask the agent to save the same tool list from the original account. Set toolsAllowMode to "exact" to exclude default tools.',
+              ]),
+          ...(belowThreshold
+            ? []
+            : [
+                requiresGatewayAuthorization
+                  ? "Leave the original disabled and choose a future time for the replacement one-time automation."
+                  : "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.",
+              ]),
+        ].join("\n");
+        expect(await readProjectedMessages(SESSION)).toMatchObject([
+          { role: "assistant", content: [{ type: "text", text }] },
+        ]);
+        expect(handoff).not.toHaveBeenCalled();
+        expect(peekSystemEvents(SESSION)).toEqual([]);
         return;
       }
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());

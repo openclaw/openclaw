@@ -607,8 +607,14 @@ describe("CronService failure repair", () => {
           runResult: {
             status: "error",
             error: "missing creator channel",
-            errorClassification: { kind: "missing-creator-channel" },
-            failureNotificationDetail: { kind: "missing-creator-channel" },
+            errorClassification: {
+              kind: "missing-creator-channel",
+              requiresGatewayAuthorization: false,
+            },
+            failureNotificationDetail: {
+              kind: "missing-creator-channel",
+              requiresGatewayAuthorization: false,
+            },
           },
         },
         async (f) => {

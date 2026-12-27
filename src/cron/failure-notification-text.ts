@@ -1,4 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
+import { operatorRefusalGuidance } from "../gateway/operator-refusal.js";
 import { CRON_CREATOR_CHANNEL_RECOVERY } from "./scheduled-tool-policy.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
@@ -100,6 +101,7 @@ export function cronFailureDetailLines(
     modelTarget?: "automation" | "conversation";
     nextRunShown?: boolean;
     legacySetupTimeout?: boolean;
+    endedOneTime?: boolean;
   } = {},
 ): readonly string[] {
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
@@ -158,10 +160,18 @@ export function cronFailureDetailLines(
     ];
   }
   if (failureNotificationDetail.kind === "missing-creator-channel") {
-    return [
-      "The automation couldn't start because its creator's channel is missing.",
-      CRON_CREATOR_CHANNEL_RECOVERY,
-    ];
+    const replace = failureNotificationDetail.requiresGatewayAuthorization;
+    const lines = replace
+      ? [operatorRefusalGuidance("automation-channel-and-gateway")]
+      : ["The creator's channel is missing.", CRON_CREATOR_CHANNEL_RECOVERY];
+    if (options.endedOneTime) {
+      lines.push(
+        replace
+          ? "Leave the original disabled and choose a future time for the replacement one-time automation."
+          : "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.",
+      );
+    }
+    return lines;
   }
   if (failureNotificationDetail.kind === "command-exit") {
     return [`Cause: command exited with code ${failureNotificationDetail.exitCode}`];

@@ -612,14 +612,18 @@ async function runCronIsolatedAgentTurnInTrace(
                 !isCronLaneTimeout &&
                 !interruptedByRestart &&
                 !lifecycleAbortController.signal.aborted
-                  ? ({ kind: "missing-creator-channel" } as const)
+                  ? ({
+                      kind: "missing-creator-channel",
+                      requiresGatewayAuthorization:
+                        params.job.operatorSource?.source.kind === "gateway",
+                    } as const)
                   : undefined;
               const error =
                 recoveryClassification?.trim() && !interruptedByRestart
                   ? resolveRecoveryClassification(true)
                   : isCronLaneTimeout
                     ? abortReason()
-                    : missingCreatorChannel && params.job.operatorSource?.source.kind === "gateway"
+                    : missingCreatorChannel?.requiresGatewayAuthorization
                       ? operatorRefusalText("automation-channel-and-gateway", "run this automation")
                       : normalizeCronRunErrorText(err);
               const failover = findErrorProperty(err, (candidate) =>
