@@ -4,7 +4,7 @@ The native workload compares exact installable OpenClaw packages on Docker and r
 
 Use a disposable Linux proof host with Node 24 or newer, npm, Git, tar, a task-owned Docker daemon and sufficient disk for both packages and images. Rootless Podman needs cgroups v2 and an active systemd user manager. The workloads verify the selected Docker socket, daemon ID and data root. They require an empty container inventory and remove their own fixtures. The containerized workload also requires passwordless `sudo rm -rf` access to its temporary sample directories.
 
-Build both packages with `scripts/package-openclaw-for-docker.mjs`. Supply their SHA-256 digests and the exact published stable version. Each package must contain `dist/build-info.json` with its full commit ID. The native workload also verifies the sandbox image archive digest and image ID.
+Build both packages with `scripts/package-openclaw-for-docker.mjs`. Supply their SHA-256 digests and the exact published stable version. Each package must contain `dist/build-info.json` with its full commit ID. The native workload also verifies the sandbox image archive digest and image ID. Preload the expected image on the dedicated Docker daemon before running the workload.
 
 ## Native Docker and Podman
 
@@ -20,7 +20,7 @@ node scripts/perf/sandbox-native-admission-measure.mjs \
   --output /proof/results/podman.jsonl
 ```
 
-Run the same workload with `--backend docker` and the Docker arguments. The default workload uses five interleaved pairs, 85 existing runtimes, 67 managed worktrees, 3,779 historical directories and three warm turns per sample. It records startup, first and warm Files access, first and warm chat, health, CPU, memory, engine operations and host load. It verifies workspace contents and runtime registrations, physical IDs and running state. A separate matched pair measures idle-maintenance contention when enough registrations qualify. Both arms must perform the same eligible and settled work. Ordinary pairs wait until idle work settles.
+Run the same workload with `--backend docker` and the Docker arguments. The default workload uses five interleaved pairs, 85 existing runtimes, 67 managed worktrees, 3,779 historical directories and three repeated turns in the same session per sample. It records startup, first and warm Files access, first and warm chat, health, CPU, memory, engine operations and host load. It verifies workspace contents and runtime registrations, physical IDs and running state. A separate matched pair measures idle-maintenance contention when enough registrations qualify. Both arms must perform the same eligible and settled work. Ordinary pairs wait until idle work settles.
 
 To prove the shared upgrade on either engine, add `--shared-upgrade`. A smaller correctness run can also use `--upgrade-only --pairs 1 --sandboxes 3 --managed 2 --entries 32 --repetitions 2`. The published Gateway must create a shared runtime that can read a private marker. After upgrade, Files opens the new shared directory, the previous runtime stays stopped under its original name and the replacement cannot read the marker. The proof recovers a writable-layer marker from the stopped runtime, restores one selected shared file through the host, and opens it through Files.
 

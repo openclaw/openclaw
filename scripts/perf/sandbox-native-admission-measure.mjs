@@ -353,12 +353,7 @@ const rpc = async (method, params = {}) => {
 const list = async () => json(await cli(["sandbox", "list", "--json"])).containers;
 const inspect = (id) => JSON.parse(engine(["inspect", id]))[0];
 const key = (i) => `agent:${i < managed ? "main" : "other"}:dashboard:native-admission-${i}`;
-const measuredKeys = [
-  ...new Set([key(0), ...Array.from({ length: repetitions }, (_, i) => key(i % managed))]),
-];
-const activeKeys = [
-  ...new Set([...measuredKeys, ...Array.from({ length: Math.min(4, count) }, (_, i) => key(i))]),
-];
+const activeKeys = Array.from({ length: Math.min(4, count) }, (_, i) => key(i));
 async function spawnNode(label, args, options) {
   try {
     const child = spawn(process.execPath, args, options);
@@ -771,7 +766,9 @@ try {
     assert.match(values["sandbox-image-id"] ?? "", /^sha256:[a-f0-9]{64}$/u);
     imageArchiveSha256 = await digest(values["sandbox-image-archive"]);
     assert.equal(imageArchiveSha256, values["sandbox-image-sha256"]);
-    engine(["load", "--input", values["sandbox-image-archive"]]);
+    if (backend === "podman") {
+      engine(["load", "--input", values["sandbox-image-archive"]]);
+    }
   }
   const imageExists = () => {
     try {
@@ -782,7 +779,12 @@ try {
     }
   };
   if (!imageExists()) {
-    assert(!values["sandbox-image-archive"], "Image archive did not contain the expected tag");
+    assert(
+      !values["sandbox-image-archive"],
+      backend === "docker"
+        ? "Preload the expected sandbox image on the dedicated Docker daemon"
+        : "Image archive did not contain the expected tag",
+    );
     engine([
       "build",
       "-t",
@@ -980,7 +982,7 @@ for line in sys.stdin:
       const warmFiles = [];
       const warm = [];
       for (let n = 0; n < repetitions; n++) {
-        warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
+        warm.push(await measured("warm", key(0), runtimeFor(key(0))));
         if (!contention) {
           warmFiles.push(await measuredFiles(filesKey, filesRuntime));
         }
@@ -1367,7 +1369,10 @@ for line in sys.stdin:
       const candidate = summary.after[metric][quantile];
       if (baseline === 0 && candidate > 0) {
         introduced.push({ metric, quantile, before: baseline, after: candidate });
-      } else if (candidate > baseline && candidate >= baseline * 1.2) {
+      }
+      const warmCalls =
+        metric === "warmInspects" || (metric.startsWith("warm") && metric.endsWith("Calls"));
+      if (candidate > baseline && (warmCalls || (baseline > 0 && candidate >= baseline * 1.2))) {
         regressions.push({
           metric,
           quantile,
@@ -1417,8 +1422,12 @@ for line in sys.stdin:
   }
   try {
     if (storeVerified) {
-      for (const id of runtimeIds()) {
-        owned.add(id);
+      const containers = engine(["ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"]);
+      for (const row of containers.trim().split("\n")) {
+        const [id, name] = row.split("\t");
+        if (name?.startsWith(prefix)) {
+          owned.add(id);
+        }
       }
     }
   } catch (error) {

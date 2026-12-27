@@ -1258,7 +1258,9 @@ try {
       const after = summary.after[metric][percentile];
       if (before === 0 && after > 0) {
         introduced.push({ metric, percentile, before, after });
-      } else if (after > before && after >= before * 1.2) {
+      }
+      const preparedCalls = metric.startsWith("prepared") && metric.endsWith("Calls");
+      if (after > before && (preparedCalls || (before > 0 && after >= before * 1.2))) {
         regressions.push({ metric, percentile, before, after });
       }
     }
