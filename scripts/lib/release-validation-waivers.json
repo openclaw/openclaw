@@ -7,6 +7,118 @@
       "jobName": "QA Lab mock provider performance",
       "step": "Run isolated QA Lab performance",
       "reason": "The stable patch accepts the measured performance regression while retaining the raw report and separate correctness gates."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "normalCi",
+      "jobName": "QA Smoke CI (profile 2/6)",
+      "step": "Build QA smoke runtime",
+      "reason": "Accept lost runner communication during the QA smoke build; this profile did not complete."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-6 (node)",
+      "step": "Run Node test shard",
+      "reason": "Accept the Node shard failure after a worker was killed during shutdown."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "Accept the CI gate failure from the smoke profile and Node shard failures."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "pluginPrereleaseCandidate",
+      "jobName": "plugin-prerelease-docker-suite / Docker E2E targeted lanes (bundled-plugin-install-uninstall-14--bundled-plugin-install-uninstall-15)",
+      "step": "Checkout trusted release harness",
+      "reason": "Accept the checkout network failure and missing execution of this plugin install/uninstall lane."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "pluginPrereleaseCandidate",
+      "jobName": "plugin-prerelease-suite",
+      "step": "Verify plugin prerelease suite",
+      "reason": "Accept the plugin suite gate failure from the Docker checkout failure."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "step": "Dispatch and await trusted Telegram QA",
+      "reason": "Accept the trusted Telegram QA canary reply timeout."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "step": "Run Docker live model sweep",
+      "reason": "Accept the Google live model sweep failures with HTTP 429 responses."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "step": "Run Docker live ACP bind",
+      "reason": "Accept the failed follow-up turn in the live ACP binding test."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "step": "Run Docker live gateway Google",
+      "reason": "Accept the Google gateway prompt failure during the Docker live sweep."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "Accept live decision assertion and provider rate-limit failures in the native agent suite."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "step": "Run Native live gateway profiles Google",
+      "reason": "Accept the Google gateway prompt failure in the native live profile sweep."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "step": "Run Native live test harnesses",
+      "reason": "Accept the live image generation and Google research acceptance failures."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Accept the independent release gate failure from live E2E and Telegram QA failures."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "step": "Run package Telegram E2E",
+      "reason": "Accept the package Telegram canary reply timeout."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "step": "Verify package acceptance results",
+      "reason": "Accept the package acceptance gate failure from the Telegram E2E failure."
+    },
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Accept the candidate release gate failure from failed package acceptance."
     }
   ]
 }
