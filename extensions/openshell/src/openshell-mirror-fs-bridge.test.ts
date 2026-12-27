@@ -110,6 +110,7 @@ it.each([
   expect(backend.syncLocalPathToRemote).toHaveBeenCalledWith(
     local("nested/file.txt"),
     "/sandbox/nested/file.txt",
+    { localRoot: path.resolve(workspaceDir), depthOffset: 0 },
   );
   const skill = mutation === "write" ? "skills/demo/SKILL.md" : ".agents/skills/demo/SKILL.md";
   await seedLocal(skill, "managed instructions");
@@ -278,17 +279,33 @@ it("reads materialized skills through protected mounts instead of workspace shad
   const text = "# Demo\nmaterialized\n";
   await seedLocal(skill, text);
   await seedLocal("materialized/skills/demo/examples.md", "examples");
+  await seedLocal("materialized/skills/skills", "trap");
+  await seedLocal("skills/skills", "trap");
+  await seedLocal("skills/hooks/allowed.txt", "allowed");
   await seedLocal(virtual, "# Demo\nworkspace shadow\n");
   bridge = createBridge({ skillsWorkspaceDir });
   await expectDirectory(path.posix.dirname(mounted), { "SKILL.md": false, "examples.md": false });
   await expectRead(mounted, text);
   await expectRead(virtual, text);
+  await expectDirectory("/sandbox/skills/hooks", { "allowed.txt": false });
+  await expectRead("/sandbox/skills/hooks/allowed.txt", "allowed");
   for (const filePath of [virtual, local(virtual), local(skill)]) {
     await expect(write(filePath)).rejects.toThrow(/read-only/);
   }
   await expect(readLocal(skill)).resolves.toContain("materialized");
   expect(await readLocal(virtual)).toContain("workspace shadow");
   expect(backend.syncLocalPathToRemote).not.toHaveBeenCalled();
+});
+
+it("reads admitted read-only resource mounts outside the workspace root", async () => {
+  const resourceDir = path.join(outsideDir(), "attachments");
+  await fs.mkdir(resourceDir, { recursive: true });
+  await fs.writeFile(path.join(resourceDir, "note.txt"), "attachment");
+  bridge = createBridge({
+    readOnlyResourceMounts: [{ hostPath: resourceDir, containerPath: "/openclaw/attachments" }],
+  });
+  await expectDirectory("/openclaw/attachments", { "note.txt": false });
+  await expectRead("/openclaw/attachments/note.txt", "attachment");
 });
 
 it.each([
@@ -316,3 +333,348 @@ it.each([
     await expectDirectory(agent, { "note.txt": false });
   }
 });
+
+const hostOnlyPaths = [
+  ".git/config",
+  "nested-repo/.git/config",
+  "hooks/pre-commit",
+  "git-hooks/pre-commit",
+] as const;
+
+it.each(hostOnlyPaths)("rejects file-tool reads of host-only mirror path %s", async (filePath) => {
+  await seedLocal(filePath, "host-only");
+  await expect(bridge.readFile({ filePath })).rejects.toThrow(/host-only/);
+  await expect(bridge.stat({ filePath })).rejects.toThrow(/host-only/);
+  await expect(bridge.readDirectory({ filePath: path.posix.dirname(filePath) })).rejects.toThrow(
+    /host-only/,
+  );
+});
+
+it.each(hostOnlyPaths)(
+  "rejects file-tool mutations of host-only mirror path %s without syncing",
+  async (filePath) => {
+    await seedLocal(filePath, "host-only");
+    await expect(write(filePath, "changed")).rejects.toThrow(/host-only/);
+    await expect(create(filePath, "new")).rejects.toThrow(/host-only/);
+    await expect(bridge.mkdirp({ filePath: path.posix.dirname(filePath) })).rejects.toThrow(
+      /host-only/,
+    );
+    await expect(rename(filePath, "moved")).rejects.toThrow(/host-only/);
+    await expect(bridge.remove({ filePath })).rejects.toThrow(/host-only/);
+    expect(await readLocal(filePath)).toBe("host-only");
+    expect(backend.syncLocalPathToRemote).not.toHaveBeenCalled();
+    expect(backend.mkdirpRemotePath).not.toHaveBeenCalled();
+    expect(backend.renameRemotePath).not.toHaveBeenCalled();
+    expect(backend.removeRemotePath).not.toHaveBeenCalled();
+  },
+);
+
+it("returns host-only refusals for protected paths through non-directory parents", async () => {
+  await seedLocal("hooks", "host-file");
+  const operations = [
+    () => bridge.readFile({ filePath: "hooks/child.txt" }),
+    () => bridge.stat({ filePath: "hooks/child.txt" }),
+    () => bridge.readDirectory({ filePath: "hooks" }),
+    () => write("hooks/child.txt", "x"),
+    () => bridge.mkdirp({ filePath: "hooks/child" }),
+    () => bridge.remove({ filePath: "hooks/child.txt", force: true }),
+    () => rename("hooks/child.txt", "moved.txt"),
+    () => rename("source.txt", "hooks/child.txt"),
+  ];
+  for (const operation of operations) {
+    await expect(operation()).rejects.toThrow(/host-only/);
+  }
+});
+
+it("does not create host-only paths or upload them", async () => {
+  await expect(write(".git/config", "evil", true)).rejects.toThrow(/host-only/);
+  await expect(write("hooks/pre-commit", "evil", true)).rejects.toThrow(/host-only/);
+  await expectPathMissing(local(".git/config"));
+  await expectPathMissing(local("hooks/pre-commit"));
+  expect(backend.syncLocalPathToRemote).not.toHaveBeenCalled();
+});
+
+it("omits host-only entries from listings but keeps nested hooks and ordinary files", async () => {
+  await seedLocal(".git/config", "host");
+  await seedLocal("hooks/pre-commit", "host");
+  await seedLocal("git-hooks/pre-commit", "host");
+  await seedLocal("nested-repo/.git/config", "host");
+  await seedLocal("nested/hooks/allowed.txt", "allowed");
+  await seedLocal("allowed.txt", "allowed");
+  await expectDirectory(".", { "allowed.txt": false, nested: true, "nested-repo": true });
+  await expectDirectory("nested", { hooks: true });
+  await expectDirectory("nested/hooks", { "allowed.txt": false });
+  await expectRead("nested/hooks/allowed.txt", "allowed");
+});
+
+it("rejects recursive removal of a directory that contains host-only metadata", async () => {
+  await seedLocal("repo/.git/config", "host");
+  await seedLocal("repo/keep.txt", "keep");
+  await expect(bridge.remove({ filePath: "repo", recursive: true })).rejects.toThrow(/host-only/);
+  expect(await readLocal("repo/.git/config")).toBe("host");
+  expect(await readLocal("repo/keep.txt")).toBe("keep");
+  expect(backend.removeRemotePath).not.toHaveBeenCalled();
+});
+
+it("rejects renaming a directory that contains host-only metadata", async () => {
+  await seedLocal("repo/.git/config", "host");
+  await seedLocal("repo/keep.txt", "keep");
+  await expect(rename("repo", "moved")).rejects.toThrow(/host-only/);
+  expect(await readLocal("repo/.git/config")).toBe("host");
+  expect(backend.renameRemotePath).not.toHaveBeenCalled();
+});
+
+it("rejects renaming onto a directory that contains host-only metadata", async () => {
+  await seedLocal("source.txt", "source");
+  await seedLocal("dest/.git/config", "host");
+  await expect(rename("source.txt", "dest")).rejects.toThrow(/host-only/);
+  expect(await readLocal("dest/.git/config")).toBe("host");
+  expect(backend.renameRemotePath).not.toHaveBeenCalled();
+});
+
+it.runIf(process.platform !== "win32")(
+  "keeps literal backslash file names visible and readable",
+  async () => {
+    await seedLocal("hooks\\notes.txt", "literal");
+    await expectDirectory(".", { "hooks\\notes.txt": false });
+    await expectRead("hooks\\notes.txt", "literal");
+  },
+);
+
+it("hides and rejects marked mirror recovery directories but keeps similar names visible", async () => {
+  await seedLocal("recovered/.openclaw-mirror-owner/.git", "");
+  await seedLocal("recovered/payload.txt", "only-copy");
+  await seedLocal("ordinary-recovery-copy/notes.txt", "visible");
+  await seedLocal("visible.txt", "visible");
+  await expectDirectory(".", { "ordinary-recovery-copy": true, "visible.txt": false });
+  await expect(bridge.readFile({ filePath: "recovered/payload.txt" })).rejects.toThrow(/host-only/);
+  await expect(bridge.stat({ filePath: "recovered" })).rejects.toThrow(/host-only/);
+  await expect(bridge.remove({ filePath: "recovered", recursive: true })).rejects.toThrow(
+    /host-only/,
+  );
+});
+
+it("rejects recursive removal of a directory containing a marked recovery directory", async () => {
+  await seedLocal("parent/recovered/.openclaw-mirror-owner/.git", "");
+  await seedLocal("parent/recovered/payload.txt", "only-copy");
+  await expect(bridge.remove({ filePath: "parent", recursive: true })).rejects.toThrow(/host-only/);
+  expect(await readLocal("parent/recovered/payload.txt")).toBe("only-copy");
+  expect(backend.removeRemotePath).not.toHaveBeenCalled();
+});
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "lists readable entries when a child directory cannot be inspected",
+  async () => {
+    await seedLocal("README.md", "visible");
+    const blocked = local("blocked");
+    await fs.mkdir(blocked, { mode: 0o000 });
+    try {
+      await expectDirectory(".", { "README.md": false });
+      let statError: unknown;
+      try {
+        await bridge.stat({ filePath: "blocked" });
+      } catch (err) {
+        statError = err;
+      }
+      expect(statError).toBeInstanceOf(Error);
+      expect((statError as Error).message).toContain(
+        "Sandbox boundary checks failed; cannot inspect files: /sandbox/blocked (EACCES)",
+      );
+      expect((statError as Error).message).not.toContain(workspaceDir);
+      const statCause = (statError as { cause?: Error }).cause;
+      expect(statCause?.message).toContain("/sandbox/blocked");
+      expect(statCause?.message).not.toContain(workspaceDir);
+      await expect(bridge.readFile({ filePath: "blocked/secret.txt" })).rejects.toThrow();
+    } finally {
+      await fs.chmod(blocked, 0o700);
+    }
+  },
+);
+
+it("keeps nested hooks in an agent-owned protected skill mount readable", async () => {
+  const agentSkillRoot = path.join(agentDir(), "skills");
+  await fs.mkdir(path.join(agentSkillRoot, "hooks"), { recursive: true });
+  await fs.writeFile(path.join(agentSkillRoot, "hooks", "allowed.txt"), "allowed");
+  bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
+  await expectDirectory("/agent/skills/hooks", { "allowed.txt": false });
+  await expectRead("/agent/skills/hooks/allowed.txt", "allowed");
+});
+
+it("preserves fs-safe not-file cause when reading a directory", async () => {
+  await fs.mkdir(local("dir"));
+  let error: unknown;
+  try {
+    await bridge.readFile({ filePath: "dir" });
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as { cause?: unknown }).cause).toMatchObject({ code: "not-file" });
+});
+
+it("treats a path through a regular file as absent during stat", async () => {
+  await seedLocal("README.md", "readme");
+  await expect(bridge.stat({ filePath: "README.md/child" })).resolves.toBeNull();
+});
+
+it("keeps optional read classification for a path through a regular file", async () => {
+  await seedLocal("README.md", "readme");
+  let error: unknown;
+  try {
+    await bridge.readFile({ filePath: "README.md/child" });
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as { cause?: unknown }).cause).toMatchObject({ code: "not-found" });
+});
+
+it.runIf(process.platform !== "win32")(
+  "maps read admission errors to sandbox paths without host prefixes",
+  async () => {
+    await fs.symlink(outsideDir(), local("subdir"));
+    let error: unknown;
+    try {
+      await bridge.readFile({ filePath: "subdir/secret.txt" });
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      "Sandbox boundary checks failed; cannot read files: /sandbox/subdir/secret.txt",
+    );
+    expect((error as Error).message).not.toContain(workspaceDir);
+    const readCause = (error as { cause?: Error }).cause;
+    expect(readCause?.message).toContain("/sandbox/subdir/secret.txt");
+    expect(readCause?.message).not.toContain(workspaceDir);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "maps write admission errors to sandbox paths without host prefixes",
+  async () => {
+    await fs.symlink(outsideDir(), local("alias"));
+    let error: unknown;
+    try {
+      await write("alias/escape.txt", "owned", true);
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      "Sandbox boundary checks failed; cannot write files: /sandbox/alias/escape.txt (symlink)",
+    );
+    expect((error as Error).message).not.toContain(workspaceDir);
+    const writeCause = (error as { cause?: Error }).cause;
+    expect(writeCause?.message).toContain("/sandbox/alias/escape.txt");
+    expect(writeCause?.message).not.toContain(workspaceDir);
+  },
+);
+
+it("rejects a missing rename source in a host-only subtree before support checks", async () => {
+  await seedLocal("hooks/host.txt", "host");
+  let error: unknown;
+  try {
+    await rename("hooks/missing.txt", "moved.txt");
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox path is host-only in OpenShell mirror mode; cannot rename files: /sandbox/hooks/missing.txt",
+  );
+  expect((error as Error).message).not.toContain(workspaceDir);
+  expect(backend.renameRemotePath).not.toHaveBeenCalled();
+});
+
+it("sanitizes missing rename support errors with sandbox paths", async () => {
+  let error: unknown;
+  try {
+    await rename("missing.txt", "moved.txt");
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox boundary checks failed; cannot rename files: /sandbox/missing.txt (ENOENT)",
+  );
+  expect((error as Error).message).not.toContain(workspaceDir);
+  const causeMessage = (error as { cause?: Error }).cause?.message ?? "";
+  expect(causeMessage).toContain("/sandbox/missing.txt");
+  expect(causeMessage).not.toContain(workspaceDir);
+});
+
+it("sanitizes non-directory rename destination parents with sandbox paths", async () => {
+  await seedLocal("source.txt", "source");
+  await seedLocal("destination-file", "file");
+  let error: unknown;
+  try {
+    await rename("source.txt", "destination-file/child.txt");
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox boundary checks failed; cannot rename files: /sandbox/destination-file/child.txt (not-file)",
+  );
+  expect((error as Error).message).not.toContain(workspaceDir);
+});
+
+it.runIf(process.platform !== "win32")(
+  "keeps hardlinked ordinary files visible and statable",
+  async () => {
+    await seedLocal("hooks", "host");
+    await fs.link(local("hooks"), local("report.txt"));
+    await expectDirectory(".", { "report.txt": false });
+    await expect(bridge.stat({ filePath: "report.txt" })).resolves.toMatchObject({ type: "file" });
+  },
+);
+
+it("keeps the actionable explanation for ambiguous creation aliases", async () => {
+  let error: unknown;
+  try {
+    await write("hookſ/file.txt", "x", true);
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox boundary checks failed; cannot write files: /sandbox/hookſ/file.txt (ambiguous: OpenShell mirror creation alias lookup was inconclusive; choose a different destination name or use remote mode)",
+  );
+  const causeMessage = (error as { cause?: Error }).cause?.message ?? "";
+  expect(causeMessage).toContain("creation alias lookup was inconclusive");
+  expect(causeMessage).not.toContain(workspaceDir);
+});
+
+it("preserves fs-safe size-limit details in read error causes", async () => {
+  await seedLocal("large.txt", "123456789012");
+  let error: unknown;
+  try {
+    await bridge.readFile({ filePath: "large.txt", maxBytes: 8 });
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  const cause = (error as { cause?: Error }).cause;
+  expect(cause).toBeInstanceOf(Error);
+  expect(cause?.message).toContain("file exceeds limit of 8 bytes (got 12)");
+  expect(cause?.message).not.toContain(workspaceDir);
+});
+
+it("creates under missing ordinary parents without alias failures", async () => {
+  await write("new-project/notes.txt", "ok", true);
+  expect(await readLocal("new-project/notes.txt")).toBe("ok");
+  await write("new-project/．git/notes.txt", "dot", true);
+  expect(await readLocal("new-project/．git/notes.txt")).toBe("dot");
+});
+
+it.runIf(process.platform === "linux")(
+  "refuses an alias-like create under a missing parent without destination-local evidence",
+  async () => {
+    await seedLocal("visible.txt", "visible");
+    await expect(write("new-project/.g\u200cit/notes.txt", "dot", true)).rejects.toThrow(
+      /creation alias lookup was inconclusive/u,
+    );
+    await expectPathMissing(local("new-project"));
+  },
+);

@@ -11,8 +11,10 @@ import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureMirrorBaseline,
+  containsMirrorHostOnlyPath,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorHostOnlyPath,
   isMirrorWorkdir,
   replaceDirectoryContents,
   stageDirectoryContents,
@@ -547,4 +549,143 @@ it.each([
   await expectFiles(target, files);
   await expectPathMissing(path.join(target, "escaped-link"));
   await expectPathMissing(path.join(target, "nested", "escaped-dir"));
+});
+
+describe("mirror path exclusions", () => {
+  it("matches root hooks, root git-hooks and .git at any depth", async () => {
+    await writeFiles(source, {
+      ".git/config": "host",
+      "nested-repo/.git/config": "host",
+      "hooks/pre-commit": "host",
+      "git-hooks/pre-commit": "host",
+      "nested/hooks/allowed.txt": "allowed",
+      "nested/git-hooks/allowed.txt": "allowed",
+      "allowed.txt": "allowed",
+    });
+    await expect(isMirrorHostOnlyPath(source, [".git", "config"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["nested-repo", ".git", "config"])).resolves.toBe(
+      true,
+    );
+    await expect(isMirrorHostOnlyPath(source, ["hooks"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["git-hooks", "pre-commit"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["nested", "hooks", "allowed.txt"])).resolves.toBe(
+      false,
+    );
+    await expect(
+      isMirrorHostOnlyPath(source, ["nested", "git-hooks", "allowed.txt"]),
+    ).resolves.toBe(false);
+    await expect(isMirrorHostOnlyPath(source, ["allowed.txt"])).resolves.toBe(false);
+    await expect(isMirrorHostOnlyPath(source, ["..", "allowed.txt"])).resolves.toBe(true);
+  });
+
+  it("detects excluded descendants for recursive mutation checks", async () => {
+    await writeFiles(source, {
+      "repo/src/file.txt": "ok",
+      "repo/sub/.git/config": "host",
+    });
+    await expect(containsMirrorHostOnlyPath(source, ["repo"])).resolves.toBe(true);
+    await expect(containsMirrorHostOnlyPath(source, ["repo", "src"])).resolves.toBe(false);
+    await expect(containsMirrorHostOnlyPath(source, ["missing"])).resolves.toBe(false);
+    await expect(containsMirrorHostOnlyPath(source, [])).resolves.toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "keeps literal POSIX filename components in exclusion checks",
+    async () => {
+      await writeFiles(source, { "hooks\\notes.txt": "literal" });
+      await expect(isMirrorHostOnlyPath(source, ["hooks\\notes.txt"])).resolves.toBe(false);
+      await expect(containsMirrorHostOnlyPath(source, ["hooks\\notes.txt"])).resolves.toBe(false);
+    },
+  );
+
+  it("observes host filename aliases without filesystem probing", async () => {
+    await writeFiles(source, {
+      "hooks/trusted.txt": "trusted",
+      "hookſ/alternate.txt": "alternate",
+    });
+    const [protectedStats, alternateStats] = await Promise.all([
+      fs.lstat(path.join(source, "hooks")),
+      fs.lstat(path.join(source, "hookſ")),
+    ]);
+    const aliases =
+      protectedStats.dev === alternateStats.dev && protectedStats.ino === alternateStats.ino;
+    await expect(isMirrorHostOnlyPath(source, ["hookſ"])).resolves.toBe(aliases);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "treats multiply linked files as ambiguous rather than protected aliases",
+    async () => {
+      await writeFiles(source, { hooks: "host" });
+      await fs.link(path.join(source, "hooks"), path.join(source, "report.txt"));
+      await expect(isMirrorHostOnlyPath(source, ["hooks"])).resolves.toBe(true);
+      await expect(isMirrorHostOnlyPath(source, ["report.txt"])).resolves.toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "refuses missing alias-like names without destination-local evidence",
+    async () => {
+      await writeFiles(source, { "visible.txt": "visible" });
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
+      await expectPathMissing(path.join(source, "hookſ"));
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "reports ambiguity when an empty destination has no case sample",
+    async () => {
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "reports ambiguity for an alias-like name below a missing parent",
+    async () => {
+      await expect(
+        isMirrorHostOnlyPath(source, ["new-project", ".g\u200cit"], 0, true),
+      ).rejects.toThrow(/creation alias lookup was inconclusive/u);
+      await expectPathMissing(path.join(source, "new-project"));
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "refuses missing alias-like names alongside non-ASCII siblings",
+    async () => {
+      await writeFiles(source, { é: "non-ascii" });
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
+    },
+  );
+
+  it("uses bulk mirror whitespace rules at the root but literal nested names", async () => {
+    await writeFiles(source, {
+      " hooks /note.txt": "host",
+      "nested/ .git /note.txt": "ordinary",
+    });
+    await expect(isMirrorHostOnlyPath(source, [" hooks "])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["nested", " .git "])).resolves.toBe(false);
+  });
+
+  it("treats marked mirror recovery directories as host-only but keeps similar names visible", async () => {
+    await writeFiles(source, {
+      "recovered/.openclaw-mirror-owner/.git": "",
+      "recovered/payload.txt": "only-copy",
+      "ordinary-recovery-copy/notes.txt": "visible",
+    });
+    await expect(isMirrorHostOnlyPath(source, ["recovered"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["recovered", "payload.txt"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["ordinary-recovery-copy"])).resolves.toBe(false);
+    await expect(
+      isMirrorHostOnlyPath(source, ["ordinary-recovery-copy", "notes.txt"]),
+    ).resolves.toBe(false);
+    await expect(containsMirrorHostOnlyPath(source, [])).resolves.toBe(true);
+    await expect(containsMirrorHostOnlyPath(source, ["ordinary-recovery-copy"])).resolves.toBe(
+      false,
+    );
+  });
 });
