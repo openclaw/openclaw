@@ -226,7 +226,10 @@ class WearChatEventFlowTest {
           )
         }
         post(chatB)
-        if (warm) notifier.showReplyFailure(chatB, manager.activeNotifications.single().tag, "phone-a", "gateway-a", "My reply", errorCode = null)
+        if (warm) {
+          flow.vm.editDraft(WearDraftTarget("phone-a", "gateway-a", "main", chatB), "Earlier draft")
+          notifier.showReplyFailure(chatB, manager.activeNotifications.single().tag, "phone-a", "gateway-a", "My reply", errorCode = "gateway_changed")
+        }
         val original =
           manager.activeNotifications
             .single()
@@ -247,6 +250,7 @@ class WearChatEventFlowTest {
         }
         assertEquals(chatB, flow.state.selectedSession?.key)
         assertFalse(flow.state.loading)
+        assertEquals(if (warm) "Earlier draft\n\nMy reply" else null, flow.vm.drafts.value[flow.state.draftTarget]?.text)
         flow.send()
         assertEquals(listOf(chatB), flow.sentSessionKeys)
         assertEquals("gateway-a", flow.sentGatewayRoute)
