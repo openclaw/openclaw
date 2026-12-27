@@ -268,13 +268,23 @@ function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string 
     return undefined;
   }
   try {
-    const read = withOpenClawAgentDatabaseReadOnly(({ db }) => readExistingAgentSchemaMeta(db), {
-      agentId: candidate.agentId,
-      path: database,
-      env,
-    });
-    if (!read.found || !read.value?.agentId) {
-      return "its owner could not be read";
+    const schema = readSchema(database);
+    if (schema.version > 0 && schema.version < OPENCLAW_AGENT_SCHEMA_VERSION) {
+      if (!schema.agentId) {
+        return "its owner could not be read";
+      }
+      if (schema.agentId !== candidate.agentId) {
+        return `it belongs to agent ${schema.agentId}, not ${candidate.agentId}`;
+      }
+    } else {
+      const read = withOpenClawAgentDatabaseReadOnly(({ db }) => readExistingAgentSchemaMeta(db), {
+        agentId: candidate.agentId,
+        path: database,
+        env,
+      });
+      if (!read.found || !read.value?.agentId) {
+        return "its owner could not be read";
+      }
     }
     if (!candidate.interrupted) {
       return undefined;

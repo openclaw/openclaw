@@ -649,6 +649,33 @@ it("repairs a former store after an earlier Doctor upgraded only the files", asy
   });
 });
 
+it.each([{}, { OPENCLAW_UPDATE_IN_PROGRESS: "1" }])(
+  "archives a former store that still has an older schema (%o)",
+  async (env) => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      await closeOpenClawAgentDatabasesAsync();
+      setSchemaVersion(former, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+      await withEnvAsync(env, () => archive(config({ scribe: {} })));
+      expect(fs.existsSync(former)).toBe(false);
+      expect(fs.existsSync(path.join(archiveOf(stateDir, 1), "archive.json"))).toBe(true);
+    });
+  },
+);
+
+it("leaves an older former store that records another owner", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    setSchemaVersion(former, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const database = new DatabaseSync(former);
+    database.exec("UPDATE schema_meta SET agent_id = 'other'");
+    database.close();
+    fs.copyFileSync(former, `${former}.next`);
+    fs.renameSync(`${former}.next`, former);
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
 it("leaves the main agent folder", async () => {
   await withFormerStore(async ({ stateDir }) => {
     const main = databaseAt(stateDir, "main");
