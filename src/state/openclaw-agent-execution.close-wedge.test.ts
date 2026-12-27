@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadSessionEntryForAdmission } from "../config/sessions/session-accessor.sqlite-entry-admission.js";
@@ -35,6 +36,7 @@ import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execu
 import { readAgentDatabaseExecutionAuthority } from "./openclaw-agent-execution-authority.js";
 import type { AgentDatabaseExecutionScope } from "./openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution.js";
+import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import {
@@ -46,6 +48,7 @@ const fault = vi.hoisted(() => ({
   marker: "close-wedge-kill-marker",
   enabled: new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT),
   workers: new Set<Worker>(),
+  ownerByGeneration: new WeakMap<Int32Array, Worker>(),
 }));
 
 vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
@@ -136,6 +139,16 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
           closeWedgeEnabled: fault.enabled,
         }),
       );
+      // Shared brokers can reuse an older worker. Track the exact native lifetime
+      // carrying each operation before the request crosses the worker boundary.
+      const post = worker.postMessage.bind(worker);
+      worker.postMessage = (message: unknown, transfers) => {
+        const authority = isRecord(message) && message.executionAuthority;
+        if (isRecord(authority) && authority.native instanceof Int32Array) {
+          fault.ownerByGeneration.set(authority.native, worker);
+        }
+        post(message, transfers);
+      };
       fault.workers.add(worker);
       worker.once("exit", () => fault.workers.delete(worker));
       return worker;
@@ -403,8 +416,8 @@ it("reopens a native generation lost between operations before dispatch", async 
   expect(await readEntries(execution, "healthy")).toMatchObject({ entries: [] });
   const claim = execution.captureGenerationClaim();
   expect(() => claim.assertCurrent()).not.toThrow();
-  const agentWorker = [...fault.workers].at(-1);
-  expect(agentWorker).toBeDefined();
+  const agentWorker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(agentWorker);
   const { databaseClaim: admission } = await loadSessionEntryForAdmission(session);
   await using _admission = releaseOnExit(admission);
   const reader = "reader" in admission && admission.reader;
@@ -412,7 +425,7 @@ it("reopens a native generation lost between operations before dispatch", async 
     throw new Error("Expected a retained admission reader");
   }
 
-  await agentWorker!.terminate();
+  await agentWorker.terminate();
   const claimFailure = () => {
     try {
       claim.assertCurrent();
@@ -422,6 +435,10 @@ it("reopens a native generation lost between operations before dispatch", async 
     return undefined;
   };
   expect(isSqliteWorkerError(claimFailure(), "unavailable")).toBe(true);
+
+  // A read alone cannot create a successor. Keep the worker's unavailable outcome.
+  await expect(reader.readEntry(() => {}, "full")).rejects.toMatchObject({ code: "unavailable" });
+  expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
 
   let dispatched = 0;
   expect(
@@ -435,17 +452,23 @@ it("reopens a native generation lost between operations before dispatch", async 
   expect(replacement?.identity).toBe(claim.identity);
   expect(replacement?.incarnation).not.toBe(claim.incarnation);
   expect(isSqliteWorkerError(claimFailure(), "unavailable")).toBe(true);
-  const replacementWorker = [...fault.workers].at(-1);
-  expect(replacementWorker).toBeDefined();
+  assert.isDefined(replacement);
+  const replacementWorker = fault.ownerByGeneration.get(replacement.authority.native);
+  assert.isDefined(replacementWorker);
   // Chat retains its admission across tool calls; a recovered worker is not a reset.
   for (let read = 0; read < 2; read++) {
+    let afterRead: (() => void) | undefined;
     await expect(
       reader.withRead(
         { sessionKeys: [session.sessionKey] },
         () => {},
-        (result) => result.entries,
+        (result, assertCurrent) => {
+          afterRead = assertCurrent;
+          return result.entries;
+        },
       ),
     ).resolves.toMatchObject([{ entry: { sessionId: "retained", lifecycleRevision: "original" } }]);
+    expect(afterRead).toThrow(/consumption has ended/iu);
     await expect(reader.readEntry(() => {}, "full")).resolves.toMatchObject({
       entry: { sessionId: "retained", lifecycleRevision: "original" },
     });
@@ -454,17 +477,36 @@ it("reopens a native generation lost between operations before dispatch", async 
 
   // Delay a real read's return until native loss and recovery have both settled.
   const readFacts = entryReadFacts.readSessionEntriesWithRetainedFacts;
+  let queuedIncarnation: string | undefined;
   const interruptedRead = vi
     .spyOn(entryReadFacts, "readSessionEntriesWithRetainedFacts")
     .mockImplementationOnce(async (...args) => {
       const result = await readFacts(...args);
-      await replacementWorker!.terminate();
-      expect(await readEntries(execution, "recovered-again")).toMatchObject({ entries: [] });
+      // Queue another read while the old generation is live. The writer ahead
+      // of it retires that generation and prepares its same-file successor.
+      const queued = createDeferred();
+      const recovery = runOpenClawAgentWorkerWrite(session, async () => {
+        await queued.promise;
+        await replacementWorker.terminate();
+        return readEntries(execution, "recovered-again");
+      });
+      const following = reader.withRead(
+        { sessionKeys: [session.sessionKey] },
+        () => {},
+        (read) => read.databaseIdentity?.incarnation,
+      );
+      queued.resolve();
+      const [recovered, incarnation] = await Promise.all([recovery, following]);
+      expect(recovered).toMatchObject({ entries: [] });
+      queuedIncarnation = incarnation;
       return result;
     });
   try {
     await expect(reader.readEntry(() => {}, "full")).rejects.toMatchObject({ code: "unavailable" });
     expect(interruptedRead).toHaveBeenCalledOnce();
+    expect(queuedIncarnation).toBeDefined();
+    expect(queuedIncarnation).not.toBe(replacement.incarnation);
+    expect(queuedIncarnation).toBe(execution.capturePreparedGenerationClaim()?.incarnation);
   } finally {
     interruptedRead.mockRestore();
   }
