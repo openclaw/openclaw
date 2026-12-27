@@ -11,7 +11,7 @@ import { decodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 
 type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
 
-export function gatewayHostForComparison(host: string): string {
+function gatewayHostForComparison(host: string): string {
   return host.includes(":") ? (parseCanonicalIpAddress(host)?.toString() ?? host) : host;
 }
 
