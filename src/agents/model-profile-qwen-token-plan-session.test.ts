@@ -185,21 +185,31 @@ it.each([
   ["zai", "glm-5.2", "disabled"],
   ["xiaomi", "mimo-v2.5", "enabled"],
 ] as const)(
-  "keeps in-place thinking edits local to one off request on %s/%s",
+  "keeps thinking edits local to one off request on %s/%s",
   async (providerId, id, generated) => {
     const configured = { type: "enabled", clear_thinking: true };
     const { send } = captureConfiguredClear(providerId, id, "off", configured);
-    const edited = await send((body) => {
-      assert(body && typeof body === "object" && "thinking" in body);
-      const { thinking } = body;
-      assert(thinking && typeof thinking === "object" && "clear_thinking" in thinking);
-      thinking.clear_thinking = false;
-    });
-    expect(edited).toMatchObject({
-      reasoning_effort: null,
-      thinking: { type: "enabled", clear_thinking: false },
-    });
-    expect(configured.clear_thinking).toBe(true);
+    for (const result of ["in-place", "shallow", "deep"]) {
+      const edited = await send((body) => {
+        assert(body && typeof body === "object" && "thinking" in body);
+        const { thinking } = body;
+        assert(thinking && typeof thinking === "object" && "clear_thinking" in thinking);
+        thinking.clear_thinking = false;
+        if (result === "shallow") {
+          return { ...body };
+        }
+        if (result === "deep") {
+          return Promise.resolve(structuredClone(body));
+        }
+        return undefined;
+      });
+      expect(edited).toMatchObject({
+        reasoning_effort: null,
+        thinking: { type: "enabled", clear_thinking: false },
+      });
+      expect(configured.clear_thinking).toBe(true);
+      expect(await send()).toMatchObject({ reasoning_effort: null, thinking: configured });
+    }
 
     // A fresh object is an independent edit, even when its fields are identical.
     const replaced = await send(async (body) => {

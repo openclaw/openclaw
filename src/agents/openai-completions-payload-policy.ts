@@ -119,14 +119,20 @@ function createCopiedClearPolicy(
   if (body?.reasoning_effort !== null || !options?.onPayload) {
     return undefined;
   }
+  const controls = new WeakMap<object, Record<string, unknown>>();
   const copies = new WeakMap<object, ReturnType<typeof restoreCopiedClear>>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const switches =
     template || body.chat_template_kwargs ? new WeakMap<object, unknown>() : undefined;
   return {
-    // The payload patch runs on both the input and any replacement. Neither
-    // may expose configured controls, even briefly through a property setter.
-    extraBody() {
+    // Both merges must use the same request-local controls. Cloning again
+    // on a replacement would undo edits the hook made before copying.
+    extraBody(payload: Record<string, unknown>) {
+      const original = controls.get(payload);
+      if (original) {
+        controls.delete(payload);
+        return original;
+      }
       const local = { ...body };
       for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
         const source = asOptionalRecord(body[key]);
@@ -138,6 +144,7 @@ function createCopiedClearPolicy(
           }
         }
       }
+      controls.set(payload, local);
       return local;
     },
     options: {
@@ -146,8 +153,16 @@ function createCopiedClearPolicy(
       onPayload: wrapProviderPayloadHook(
         options.onPayload,
         (input, result) => {
+          const original = asOptionalRecord(input);
+          const local = original && controls.get(original);
+          if (original) {
+            controls.delete(original);
+          }
           const copy = asOptionalRecord(result);
           if (copy && copy !== input) {
+            if (local) {
+              controls.set(copy, local);
+            }
             // Record the retained clear before the extra body is reapplied to a copy.
             if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
               copies.set(copy, restoreCopiedClear(copy, body, template, switches));
@@ -217,7 +232,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
               `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
             );
           }
-          Object.assign(payload, policy?.extraBody() ?? extraBody);
+          Object.assign(payload, policy?.extraBody(payload) ?? extraBody);
           if (
             Object.hasOwn(extraBody, "tool_choice") &&
             (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
