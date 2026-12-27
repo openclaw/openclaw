@@ -9,9 +9,18 @@ import {
   controlUiSessionUrl,
   installMockGateway,
   navigateToControlUiSession,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
+import {
+  createCronRunsResult,
+  cronJobsListResponse,
+  cronListResponseFixture,
+} from "../test-helpers/cron.ts";
+import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Mobile shell geometry" });
 const sessionKey = "agent:main:main";
@@ -440,5 +449,136 @@ suite.define(() => {
         }
       },
     );
+  });
+
+  const phoneBackOptions = {
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+    locale: "en-US",
+  } as const;
+
+  async function openSessionAFromSessions(page: Page) {
+    await installMockGateway(page, {
+      methodResponses: { "sessions.list": chatSessionListResponse() },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    const row = page.locator(
+      '.session-row[data-session-key="agent:main:session-a"] a.session-row__main',
+    );
+    await row.waitFor();
+    await row.tap();
+    await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+  }
+
+  async function expectDrawerState(page: Page, open: boolean) {
+    const toggle = navigationDrawerToggle(page);
+    if (open) {
+      await expect(page.locator(".shell--nav-drawer-open")).toBeVisible();
+      await expect.poll(() => toggle.getAttribute("aria-expanded")).toBe("true");
+    } else {
+      await expect(page.locator(".shell--nav-drawer-open")).toHaveCount(0);
+      await expect(page.locator(".shell-nav")).toHaveAttribute("inert", "");
+      await expect.poll(() => toggle.getAttribute("aria-expanded")).toBe("false");
+    }
+  }
+
+  it("closes the mobile drawer on first Back and returns to Sessions on second Back", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await openSessionAFromSessions(page);
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+
+      await page.goBack();
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+    });
+  });
+
+  it.each(["escape", "backdrop", "widen"] as const)(
+    "leaves no extra Back step after closing the mobile drawer via %s",
+    async (closeMethod) => {
+      await suite.withPage(phoneBackOptions, async ({ page }) => {
+        await openSessionAFromSessions(page);
+        await navigationDrawerToggle(page).tap();
+        await expectDrawerState(page, true);
+
+        if (closeMethod === "escape") {
+          await page.keyboard.press("Escape");
+          await expectDrawerState(page, false);
+        } else if (closeMethod === "backdrop") {
+          await page.locator(".shell-nav-backdrop").click({ position: { x: 375, y: 400 } });
+          await expectDrawerState(page, false);
+        } else {
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await expect(page.locator(".shell--nav-drawer-open")).toHaveCount(0);
+          await expect(page.locator(".shell-nav")).not.toHaveClass(/nav-drawer/);
+        }
+
+        await page.goBack();
+        await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+      });
+    },
+  );
+
+  it("closes only the drawer on Back after opening Automations from the menu", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await installMockGateway(page, {
+        featureMethods: [...cronSidebarFeatureMethods, "cron.get", "cron.runs", "cron.status"],
+        methodResponses: {
+          "sessions.list": chatSessionListResponse(),
+          "cron.list": cronListResponseFixture(cronJobsListResponse([])),
+          "cron.runs": createCronRunsResult([]),
+          "cron.status": { enabled: true, jobs: 0, nextWakeAtMs: null },
+        },
+      });
+      await seedChatSettings(page, suite.server.baseUrl, { railShortcuts: ["route:cron"] });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(".sidebar-rail")
+        .getByRole("link", { name: "Automations", exact: true })
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "cron", pathname: "/automations" });
+      await expectDrawerState(page, true);
+
+      await page.goBack();
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "cron", pathname: "/automations" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+    });
+  });
+
+  it("returns to the first chat in one Back after choosing another chat from the menu", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await installMockGateway(page, {
+        methodResponses: { "sessions.list": chatSessionListResponse() },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
+        )
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+      await expectDrawerState(page, false);
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+    });
   });
 });

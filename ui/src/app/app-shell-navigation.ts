@@ -129,7 +129,11 @@ export class ShellNavigationOwner {
       isNativeMobileHost() ||
       isNativeEmbedHost()
     ) {
-      this.host.closeNavDrawer({ restoreFocus: routeId !== "new-session", finishMotion: true });
+      this.host.closeNavDrawer({
+        restoreFocus: routeId !== "new-session",
+        finishMotion: true,
+        replaceHistory: true,
+      });
     }
     context.navigate(
       routeId,

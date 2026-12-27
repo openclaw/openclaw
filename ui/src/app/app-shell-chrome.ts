@@ -53,6 +53,7 @@ import {
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import { openShellNewSession, type ShellNewSessionHost } from "./app-shell-new-session.ts";
 import { ShellPanelOwner, type ShellPanelHost } from "./app-shell-panels.ts";
+import { bindNavDrawerHistory, closeNavDrawerHistory, openNavDrawerHistory } from "./browser.ts";
 import type { ApplicationNavigationOptions } from "./context.ts";
 import {
   clearLazyShellAction,
@@ -148,6 +149,10 @@ export class ShellChromeOwner {
       listen(window, "dragover", this.handleUnhandledFileDrag),
       listen(window, "drop", this.handleUnhandledFileDrag),
       observeNavigationLayout(this.handleWindowResize),
+      bindNavDrawerHistory({
+        isOpen: () => host.navDrawerOpen,
+        dismiss: () => host.closeNavDrawer({ restoreFocus: true }),
+      }),
     ];
     for (const type of [CHAT_HISTORY_RECOVERY_CHANGED_EVENT, CHAT_PANE_LIFECYCLE_CHANGED_EVENT]) {
       this.listeners.push(listen(host.element, type, () => host.invalidate()));
@@ -221,6 +226,7 @@ export class ShellChromeOwner {
       }
       host.navDrawerTrigger = trigger ?? visibleNavDrawerToggle(host) ?? null;
       host.navDrawerOpen = true;
+      openNavDrawerHistory();
       setToastInNavDrawer(host, true);
       void host.updateComplete.then(() => {
         if (!host.isConnected || !host.navDrawerOpen) {
@@ -283,6 +289,7 @@ export class ShellChromeOwner {
     setToastInNavDrawer(host, false);
     host.navDrawerOpen = false;
     host.navDrawerTrigger = null;
+    closeNavDrawerHistory(options.replaceHistory ? "replace" : "pop");
     if (drawerWasOpen && options.finishMotion) {
       this.finishNavigationMotion();
     }

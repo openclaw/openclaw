@@ -38,6 +38,7 @@ import { createShellViewCallbacks } from "./app-shell-view-callbacks.ts";
 import { readShellView, type ShellView } from "./app-shell-view-state.ts";
 import { ApplicationShell, type ShellViewHost } from "./app-shell-view.tsx";
 import type { ApplicationRuntime } from "./bootstrap.ts";
+import { clearNavDrawerHistory } from "./browser.ts";
 import type { ApplicationContext } from "./context.ts";
 import { syncControlUiSystemChrome } from "./control-ui-presentation.ts";
 import type { SolidReadinessShell } from "./control-ui-readiness-solid.ts";
@@ -383,6 +384,7 @@ export class ShellOwner
   private resetShellState() {
     this.resetConnectionFeedback();
     this.outboxStoreRuntime?.invalidate();
+    clearNavDrawerHistory();
     this.navDrawerOpen = false;
     this.desktopNavigationExpanded = false;
     this.navigationAutoCollapse = NAVIGATION_AUTO_COLLAPSE_IDLE;
