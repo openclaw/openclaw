@@ -55,7 +55,6 @@ import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-sett
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
-import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
 import { shouldMergeConsecutiveTurns } from "./embedded-agent-helpers/turns.js";
 import { endsTurnWithFinalSend } from "./embedded-agent-message-tool-source-reply.js";
 import {
@@ -71,8 +70,6 @@ import {
 } from "./embedded-agent-runner/history.js";
 import { resolvePromptCacheInputs } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-history.js";
-import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
-import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
@@ -406,33 +403,6 @@ async function readPlan(
     config: cfg,
     workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
   });
-  // A Responses request drops OpenAI reasoning written before the latest model switch, which the
-  // transcript's model snapshots record; read as the foreground reads them, once, for a history
-  // that holds such reasoning.
-  let switchedAt: Promise<number | undefined> | undefined;
-  const staleReasoningBefore = async (messages: AgentMessage[]) => {
-    if (dropStaleOpenAIReasoning(messages, Number.POSITIVE_INFINITY) === messages) {
-      return undefined;
-    }
-    switchedAt ??= SessionManager.openAsync(
-      scope,
-      undefined,
-      resolveEmbeddedSessionContextLimits({ contextTokenBudget: contextWindow }),
-      signal,
-    ).then((opened) => {
-      const { lastSnapshot, latestSwitchTimestamp } = readModelSnapshotState(opened);
-      const current = {
-        timestamp: Date.now(),
-        provider: route.provider,
-        modelApi: replayModel.api,
-        modelId: route.model,
-      };
-      return lastSnapshot && !isSameModelSnapshot(lastSnapshot, current)
-        ? current.timestamp
-        : (latestSwitchTimestamp ?? undefined);
-    });
-    return switchedAt;
-  };
   // The foreground request reads this window of the history: rows its replay sanitizer projects
   // for this route (background results as user turns, silent and failed replies dropped,
   // thinking the route's policy removes), heartbeat rows filtered and the conversation's
@@ -444,9 +414,9 @@ async function readPlan(
           messages: [...messages],
           provider: route.provider,
           modelApi: replayModel.api,
+          model: replayModel,
           policy: replayPolicy,
           config: cfg,
-          latestModelSwitchTimestamp: staleReasoningBefore,
         })
       ).messages,
     );

@@ -180,8 +180,11 @@ struct ChatSendAck {
 
 impl ChatSendAck {
     fn completed_run(&self) -> bool {
-        self.status == "ok"
-            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+        self.status == "ok" || self.aborted_run()
+    }
+
+    fn aborted_run(&self) -> bool {
+        self.status == "timeout" && self.summary.as_deref() == Some("aborted")
     }
 }
 
@@ -227,6 +230,10 @@ impl ChatSendResult {
 
     pub(crate) fn completed_run(&self) -> bool {
         matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
+    }
+
+    pub(crate) fn aborted_run(&self) -> bool {
+        matches!(&self.ack, QuickChatAck::Run(run) if run.aborted_run())
     }
 
     pub(crate) fn side_reply(&self) -> Option<Value> {
