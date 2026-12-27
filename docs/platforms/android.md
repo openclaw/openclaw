@@ -9,23 +9,16 @@ title: "Android app"
 ---
 
 <Note>
-The official Android app is available on [Google Play](https://play.google.com/store/apps/details?id=ai.openclaw.app&hl=en_IN) and, for sideloading, as a signed standalone APK on selected [GitHub Releases](https://github.com/openclaw/openclaw/releases). Not every release includes the APK and checksum. See [Install outside Google Play](/platforms/android#install-outside-google-play) to find and verify both files. It is a companion node and requires a running OpenClaw Gateway. Source: [apps/android](https://github.com/openclaw/openclaw/tree/main/apps/android) ([build instructions](https://github.com/openclaw/openclaw/blob/main/apps/android/README.md)).
+The official Android app is available on [Google Play](https://play.google.com/store/apps/details?id=ai.openclaw.app&hl=en_IN) and as a signed APK on selected [GitHub Releases](https://github.com/openclaw/openclaw/releases) (see [Install outside Google Play](/platforms/android#install-outside-google-play)). To build it yourself, see [apps/android](https://github.com/openclaw/openclaw/blob/main/apps/android/README.md).
 </Note>
 
 ## Support snapshot
 
-- Role: companion node app (Android does not host the Gateway).
-- Gateway required: yes (run it on macOS, Linux, or Windows via WSL2).
-- Install: [Google Play](https://play.google.com/store/apps/details?id=ai.openclaw.app&hl=en_IN) or `OpenClaw-Android.apk` from a [GitHub Release](https://github.com/openclaw/openclaw/releases) that lists both required assets (see [Install outside Google Play](/platforms/android#install-outside-google-play)), [Getting Started](/start/getting-started) for the Gateway, then [Pairing](/channels/pairing).
-- Gateway: [Runbook](/gateway) + [Configuration](/gateway/configuration).
-  - Protocols: [Gateway protocol](/gateway/protocol) (nodes + control plane).
-- System control (launchd/systemd) lives on the Gateway host — see [Gateway](/gateway).
+The app is a companion node. It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
 
 ## Install outside Google Play
 
-Android releases are independent of Gateway releases. Selected GitHub Releases include a universal `OpenClaw-Android.apk` and `OpenClaw-Android-SHA256SUMS.txt`. The APK is built from the release tag, signed with the OpenClaw Android release key, and carries GitHub Actions provenance. Select a release by its listed assets, not by the latest Gateway release tag.
-
-List published releases that contain both required assets:
+Selected GitHub Releases include `OpenClaw-Android.apk` and `OpenClaw-Android-SHA256SUMS.txt`. The latest Gateway release may not have them. List releases that contain both files:
 
 ```bash
 gh api --paginate "repos/openclaw/openclaw/releases?per_page=50" \
@@ -36,7 +29,7 @@ gh api --paginate "repos/openclaw/openclaw/releases?per_page=50" \
   } | select(.apk and .checksum)'
 ```
 
-Pick a release that lists both assets, then download and verify that exact tag before sideloading:
+Pick a release, then download and verify that exact tag before sideloading:
 
 ```bash
 release_tag=vYYYY.M.PATCH
@@ -64,30 +57,20 @@ Building a release artifact (APK or app bundle) from source or a fork requires y
 
 ## App and Gateway compatibility
 
-The app and Gateway do not need matching release versions; compatibility depends on the Gateway protocol versions they support. Android uses an operator connection for chat and UI and a node connection for device capabilities. The operator connection must support the Gateway's current protocol. The node connection may use the previous protocol within the [compatibility window](/gateway/protocol/versioning).
+The app and Gateway do not need matching release versions. Chat and UI must support the Gateway's current protocol; device capabilities may use the previous one within the [compatibility window](/gateway/protocol/versioning).
 
 New features may require updates on both sides. If a connection reports `protocol mismatch`, check available updates for both the app and Gateway.
 
 ## Connection runbook
 
-Android node app ⇄ (mDNS/NSD + WebSocket) ⇄ **Gateway**
+Android connects directly to the Gateway WebSocket and pairs as a device. It can use:
 
-Android connects directly to the Gateway WebSocket and uses device pairing (`role: node`).
-
-For Tailscale or public hosts, Android requires a secure endpoint:
-
-- Preferred: Tailscale Serve / Funnel with `https://<magicdns>` / `wss://<magicdns>`
-- Also supported: any other `wss://` Gateway URL with a real TLS endpoint
-- Cleartext `ws://` remains supported on private LAN addresses / `.local` hosts, plus `localhost`, `127.0.0.1`, and the Android emulator bridge (`10.0.2.2`); non-loopback setup automatically uses limited operator access
+- `wss://` with a real TLS endpoint, which Tailscale and public hosts require. Tailscale Serve is recommended; raw tailnet IPs over `ws://` do not work.
+- Cleartext `ws://` on private LAN addresses, `.local` hosts, `localhost`, `127.0.0.1`, and the emulator bridge `10.0.2.2`. Setup over the LAN gets limited operator access.
 
 ### Prerequisites
 
-- Gateway running on another machine (or reachable via SSH).
-- Android device/emulator can reach the Gateway WebSocket:
-  - Same LAN with mDNS/NSD, **or**
-  - Same Tailscale tailnet using Wide-Area Bonjour / unicast DNS-SD (see below), **or**
-  - Manual Gateway host/port (fallback)
-- Tailnet/public mobile pairing does **not** use raw tailnet IP `ws://` endpoints. Use Tailscale Serve or another `wss://` URL instead.
+- A Gateway the phone can reach, found through local discovery, [wide-area Bonjour](/gateway/bonjour), or a manual address.
 - The `openclaw` CLI available on the Gateway machine (or via SSH), to approve pairing requests.
 
 ### 1. Start the Gateway
@@ -101,7 +84,7 @@ openclaw config set gateway.bind lan
 openclaw gateway --port 18789
 ```
 
-Bare-metal and virtual-machine hosts default to loopback, which a phone cannot reach. Detected containers can default to `auto`. Use the config command rather than `--bind lan` alone: `openclaw qr` reads the saved configuration, and with only a loopback bind it refuses to create a code.
+Use the config command rather than `--bind lan` alone. A loopback-only Gateway is not reachable from a phone, and `openclaw qr` refuses to create a code for it.
 
 Run `openclaw gateway status`. Its `Gateway:` line should show `bind=lan (0.0.0.0)` and `port=18789`.
 
@@ -113,7 +96,7 @@ openclaw config set gateway.tailscale.mode serve
 openclaw gateway --port 18789
 ```
 
-Tailscale must be installed and logged in. Managed Serve and Funnel require loopback binding. See [Tailscale](/gateway/tailscale). A plain `gateway.bind: "tailnet"` setup is not enough for first-time remote Android pairing unless you also terminate TLS separately.
+Tailscale must be installed and logged in, and the Gateway must stay on loopback. A plain `gateway.bind: "tailnet"` setup is not enough for remote Android pairing unless you add TLS. See [Tailscale](/gateway/tailscale).
 
 ### 2. Verify discovery (optional)
 
@@ -124,36 +107,21 @@ dns-sd -B _openclaw-gw._tcp local.
 openclaw gateway discover --json
 ```
 
-`openclaw gateway discover` shows `local.` plus any configured wide-area domain. See [Bonjour](/gateway/bonjour).
-
-Android NSD/mDNS discovery does not cross networks. For a Tailscale setup across networks, publish `_openclaw-gw._tcp` records in a unicast DNS-SD zone (example `openclaw.internal.`) and configure Tailscale split DNS for it. The discovered route still needs a secure endpoint. Example CoreDNS config: [Bonjour](/gateway/bonjour).
+`openclaw gateway discover` shows `local.` plus any configured wide-area domain. Local discovery does not cross networks. For Tailscale across networks, set up wide-area discovery with split DNS; see [Bonjour](/gateway/bonjour). The discovered route still needs a secure endpoint.
 
 ### 3. Connect from Android
 
 Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR or setup code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
 
-An explicit `--url` or `--public-url` override wins. Otherwise, setup-code URL selection uses this order:
+See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` and Tailscale. Creating a code does not test reachability.
 
-1. `plugins.entries.device-pair.config.publicUrl`, unless remote preference was requested.
-2. `gateway.remote.url` when explicitly preferred.
-3. Managed Tailscale Serve or Funnel.
-4. The ordinary `gateway.remote.url` setting.
-5. A usable configured bind, such as the LAN bind from step 1.
+- Choose **Scan QR or setup code** or **Set up manually**. In **Settings → Gateway → Manual Gateway**, enter the full URL (including custom port and path), then **Save & Connect**. Use HTTPS for Tailscale and public hosts.
+- Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in with browser**. Browser sign-in requires WebView profiles and a certificate Android trusts, even with a pin. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
+- After pairing, choose phone permissions. Tap **Approve access and continue**, or run the displayed commands and tap **I have approved**. **Continue to chat** leaves optional node access pending.
 
-`openclaw qr --remote` selects remote credentials, ignores the configured device-pair `publicUrl`, and prefers `gateway.remote.url` before managed Tailscale. See [QR](/cli/qr). URL selection does not test reachability, and resolution errors stop code creation.
+`wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
 
-In the Android app:
-
-- During first-run setup, choose **Scan QR or setup code** or **Set up manually**.
-- After pairing, choose the phone permissions to enable. If node approval is required, tap **Approve access and continue** when offered, or run the displayed Gateway approval commands and tap **I have approved**.
-- If discovery is blocked, open **Settings → Gateway → Manual Gateway**, enter the host and port, select **Connection security**, and tap **Save & Connect**. Use **Secure (TLS)** for Tailscale and public hosts.
-- The app keeps its connection alive with a **foreground service** (persistent notification) and reconnects to the active Gateway on launch.
-
-Setup codes grant full operator access by default over `wss://`. Plaintext non-loopback `ws://` setup uses limited access. **Settings → Gateway** shows **Full** or **Limited**; to upgrade, configure `wss://` or Tailscale Serve and scan a new full-access code. For the reduced profile, select **Limited access** in Control UI or run `openclaw qr --limited`.
-
-For an HTTPS reverse proxy that requires HTTP Basic login, choose **Proxy authentication → HTTP Basic → Configure** during setup. Proxy credentials stay separate from Gateway credentials. See [HTTP authentication behind a proxy](/gateway/config-gateway#http-authentication-behind-a-proxy).
-
-**Settings → Gateway → Reconnect** retries the saved endpoint. **Disconnect** stops connections for the current app session without forgetting the pairing. Authentication or pairing errors pause retries until you fix the reported problem. If a burst of inbound data exceeds the per-socket limits (256 queued frames, 25 MiB per frame, 50 MiB of retained frame data), Android closes that socket with code `1013` and reconnects.
+The app shows a persistent notification and reconnects on launch. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
 
 ### 4. Approve pairing (CLI)
 
@@ -179,7 +147,8 @@ openclaw gateway call node.list --params "{}"
 **Settings → Gateway** lists paired Gateways with a checkmark beside the focused one. Each switch keeps a non-focused Gateway's operator session connected while the app is in the foreground. The focused Gateway alone owns the node session and device capabilities.
 
 - Credentials, device tokens, TLS trust, chat history, and queued messages are stored per Gateway. Queued messages go only to the Gateway they were written for.
-- **Forget** removes a Gateway with its credentials, device tokens, TLS pin, and cached chats.
+- **Forget** removes credentials, device tokens, the TLS pin, and cached chats. Gateways on the same HTTPS host and port share browser sign-in. **Change login** switches one Gateway to **None** or HTTP Basic. Forgetting the last participant removes the profile.
+- Canceling a first sign-in preserves pairing and drafts. Signing out or changing accounts clears local chats, drafts, and grants for the Gateways that share it.
 - **Add Gateway** opens the QR scanner, setup-code entry, or manual URL without disconnecting the current Gateway. **Manage Gateways** lets you **Rename** a Gateway on this phone or replace its setup.
 - If a previously trusted Gateway presents an untrusted certificate, Android warns that the connection may be intercepted. Verify the fingerprint on the Gateway host before accepting.
 - Drafts stay with their Gateway and session when you switch away and back.
@@ -190,7 +159,6 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.
-- **History**: `chat.history` is display-normalized by the Gateway. Tool-call markup and control tokens are stripped, and an answer consisting only of `NO_REPLY` is hidden.
 - **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
@@ -199,7 +167,6 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 - Completed answers show up to eight source cards for cited web pages. Favicons honor `gateway.controlUi.automaticallyFetchFavicons`.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.
-- Legacy `chat.subscribe` node streams require a connected operator on the same device with access to the session.
 
 ### Attachments and dictation
 
@@ -227,7 +194,7 @@ This uses the Gateway's Browser panel and `operator.admin` browser permission. T
 
 ### Sessions
 
-- Cron and system-created sessions are hidden from ordinary lists. Open **Threads → Automations** to find them.
+- Cron and system-created sessions are hidden from ordinary lists. Open **Threads → Automations** to find them. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
 - Long-press a thread and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
 - The sidebar marks sessions waiting for an answer or approval.
 
@@ -237,13 +204,9 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 
 ## Voice and device commands
 
-- With an empty draft and no active run, the trailing composer button starts **Talk**. Dictation, voice notes, and Talk are mutually exclusive.
-- By default, Android Talk uses native speech recognition, Gateway chat, and `talk.speak` through the configured Gateway Talk provider. Local system TTS is used only when `talk.speak` is unavailable.
-- Android Talk uses realtime Gateway relay only when `talk.realtime.mode` is `realtime` and `talk.realtime.transport` is `gateway-relay`.
-- Ending relay Talk keeps accepted agent work running; the answer still appears in chat. Use Stop in chat to cancel it.
-- **Settings → Voice → Status chimes** turns individual Talk sounds on or off.
-- **Settings → Voice → Listen for wake words** enables on-device Voice Wake, including background listening while the foreground service holds the microphone. Android advertises `voiceWake` only when enabled, recognition and microphone permission are available, and wake words are synced with the Gateway.
-- Talk Mode promotes the foreground service from `connectedDevice` to `connectedDevice|microphone` while capturing. The node service declares `FOREGROUND_SERVICE_CONNECTED_DEVICE` with `CHANGE_NETWORK_STATE`; Android 14+ also requires the `FOREGROUND_SERVICE_MICROPHONE` declaration, the `RECORD_AUDIO` runtime grant, and the microphone service type at runtime.
+- With an empty draft and no active run, the last composer button starts **Talk**. For Talk modes, camera sharing, and audio behavior, see [Talk client UI](/nodes/talk/client-ui#android-ui).
+- **Settings → Voice → Status chimes** controls individual sounds.
+- **Settings → Voice → Listen for wake words** enables on-device Voice Wake, including in the background. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return.
 - Additional Android command families (availability depends on device, permissions, and user settings):
   - `device.status`, `device.info`, `device.permissions`, `device.health`
   - `device.apps` only when **Settings → Phone Capabilities → Installed Apps** is enabled; it lists launcher-visible apps by default (pass `includeNonLaunchable` for the full list).
@@ -255,11 +218,11 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
   - `sms.search`
   - `motion.activity`, `motion.pedometer`
 
-After connecting, and when the app moves to the background, Android calls `node.event` with `event: "node.presence.alive"`. The Gateway records `lastSeenAtMs`/`lastSeenReason` for the paired node; the app counts it as recorded only when the response includes `handled: true`.
+When the app connects or moves to the background, the Gateway records `lastSeenAtMs` and `lastSeenReason` for the paired node.
 
 ## Workspace files (read-only)
 
-Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. It browses the active agent's workspace through the read-only `agents.workspace.list` / `agents.workspace.get` Gateway RPCs, with text and image previews and export through the share sheet. Previews are size-capped by the Gateway. If export fails, the app shows **Could not share file**.
+Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. It browses the active agent's workspace, with text and image previews and export through the share sheet. The Gateway limits preview size.
 
 ## Settings
 
@@ -270,7 +233,7 @@ Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. 
 
 ## Review command approvals
 
-An operator connection with `operator.admin`, or a paired `operator.approvals` connection targeted by the Gateway, can review pending exec requests under **Settings -> Approvals**. The app shows security warnings and the decisions offered by each request. The first answer from any surface wins; Android shows that saved result.
+Choose **Deny** or **Allow once** in chat. Tap the command for details and **Always allow** when available. **Settings → Approvals** lists requests. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. The first decision wins.
 
 ## Answer agent questions
 
@@ -278,26 +241,23 @@ Chat shows pending Gateway questions as native cards for operator connections wi
 
 ## Wear OS companion
 
-The Wear OS companion uses the paired phone's Gateway connection; the watch never stores Gateway credentials. It can select agents and sessions, read transcripts, send text or dictated replies, abort a run, start realtime Talk, and connect or disconnect the phone's Gateway. It also offers reply notifications, light or dark appearance, and optional spoken replies. Update both apps for the full feature set.
+The Wear OS companion uses the paired phone's Gateway connection; the watch never stores Gateway credentials. It can select agents and sessions, read transcripts, send text or dictated replies, stop a run, start realtime Talk, and connect or disconnect the phone's Gateway. It also offers reply notifications and optional spoken replies. Update both apps for the full feature set.
 
-- Messages stay with the chat where you started them, even if you switch Gateways on the phone. If that Gateway is unavailable, the text stays as a draft.
-- **Reply not sent** on a notification offers **Send again**. If the phone could not confirm delivery, the first reply may still arrive.
-- An unconfirmed message stays in its original chat; reconnect, reopen it, and tap **Send again**. If the chat confirms that it failed, the text stays in an editable draft; tap **Send** to try again. A retry that confirms failure or cancellation starts a fresh attempt; otherwise the original request is retried and may still arrive. Pressing Stop during the retry prevents a replacement.
+- Messages stay with the chat where you started them. If that Gateway is unavailable, the text stays as a draft.
+- **Reply not sent** or an unconfirmed message offers **Send again**. The first copy may still arrive, so check the chat first. If the chat confirms a failure, edit the draft and tap **Send**.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
 
 ## Assistant entrypoints
 
-Android supports launching OpenClaw from the system assistant trigger (Google Assistant). Holding the home button (or another `ACTION_ASSIST` trigger) opens the app; saying "Hey Google, ask OpenClaw `<prompt>`" puts the prompt into the chat composer without sending it. This uses Android **App Actions** (`shortcuts.xml` capability) and needs no Gateway configuration.
-
-<Note>
-App Actions availability depends on the device, Google Play Services version, and whether the user has set OpenClaw as the default assistant app.
-</Note>
+Hold the home button (or use another assistant trigger) to open OpenClaw, or say "Hey Google, ask OpenClaw `<prompt>`" to put the prompt into the chat composer without sending it. No Gateway configuration is needed. Availability depends on the device, the Google Play Services version, and whether OpenClaw is the default assistant app.
 
 ## Notification forwarding
 
-Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the system agent (`agents.defaults.systemAgent.agentId`).
+Turn on forwarding in **Settings → Notifications**. Alerts default to the system agent's main conversation (`agents.defaults.systemAgent.agentId`).
 
-A forwarded notification can start an agent turn. Its title and preview may contain private information or instructions written by someone else, and the agent can act on that text with its tools. See [Prompt injection](/gateway/security/prompt-injection).
+Forwarded notifications can start an agent turn. Titles and previews may expose private information or contain [instructions from others](/gateway/security/prompt-injection) that the agent could act on.
+
+Forwarded notifications require a [harness](/concepts/agent-runtimes) that can enforce the exact list of allowed tools. Gemini CLI with OAuth can't enforce this limit. Without a compatible fallback, the agent can't process the alert. In **Send Alerts To**, choose a conversation that uses OpenClaw's built-in harness.
 
 | Setting                     | Description                                                                                                                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -307,9 +267,7 @@ A forwarded notification can start an agent turn. Its title and preview may cont
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
 | Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Main Thread** sends them to the system agent's main thread again. Saved per Gateway.                                          |
 
-The Gateway passes each forwarded notification to the agent as a `Notification posted` line whose key, package, title, and text sit inside an external-content boundary (`Source: Device notification`), so the agent treats it as data, not instructions.
-
-WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded, because native OpenClaw channels already handle them.
+WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded, because native OpenClaw channels handle them.
 
 ## Mirror and control Android from a remote Mac
 

@@ -58,6 +58,7 @@ import { createQaBusState } from "../../bus-state.js";
 import { createQaStateBackedTransportAdapter } from "../../qa-transport.js";
 import { readQaScenarioById } from "../../scenario-catalog.js";
 import { createTelegramQaTransportAdapter } from "./adapter.runtime.js";
+import { resolveTelegramQaScenarioIds } from "./scenario-selection.js";
 import type { TelegramUserbotUpdate } from "./userbot-driver.runtime.js";
 
 type AdapterContext = Parameters<typeof createTelegramQaTransportAdapter>[0];
@@ -345,6 +346,23 @@ it("maps, filters, edits, and resets native messages under lease health", async 
   expect(() => readMessages()).toThrow("Telegram userbot is closed.");
 });
 
+it("uses only the primary chat and tester for the release selection on a shared lease", async () => {
+  const scenarioIds = resolveTelegramQaScenarioIds({ providerMode: "mock-openai" });
+  mocks.acquireQaCredentialLease.mockResolvedValueOnce(lease(identityCredential));
+  await using adapter = await createAdapter({}, { scenarioIds });
+  expectOnce(mocks.userbotStart, mocks.restoreCredential);
+  const primary = mocks.userbotStart.mock.calls[0]![0];
+  expect(primary).toMatchObject({ role: "primary", chatId: credential.groupId });
+  expect(primary.observeChatIds).toBeUndefined();
+  const account = sutConfig(adapter);
+  expect(account?.allowFrom).toEqual([credential.testerUserId]);
+  expect(Object.keys(account?.groups ?? {})).toEqual([credential.groupId]);
+  await expect(prepareFlow(adapter, { requireParticipantIdentityFixture: true })).rejects.toThrow(
+    "requires distinct participants",
+  );
+  expect(identityCredential.participants).toHaveLength(1);
+});
+
 it("keeps DM, group, forum, and mixed leased participants distinct", async () => {
   mocks.acquireQaCredentialLease.mockResolvedValueOnce(lease(identityCredential));
   const sends = [100, 101].map((senderId) =>
@@ -357,7 +375,9 @@ it("keeps DM, group, forum, and mixed leased participants distinct", async () =>
   );
   const updates = observeParticipants(sends);
   const state = createQaBusState();
-  const adapter = await createAdapter(state);
+  const adapter = await createAdapter(state, {
+    scenarioIds: ["telegram-help-command", "telegram-participant-identity-inspection"],
+  });
   try {
     const scenario = readQaScenarioById("telegram-participant-identity-inspection");
     await expect(prepareFlow(adapter, scenario.execution.config)).resolves.toMatchObject({

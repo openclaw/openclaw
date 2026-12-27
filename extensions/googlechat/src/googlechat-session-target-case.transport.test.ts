@@ -1,4 +1,4 @@
-import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
+import { createOpenClawCodingToolsAsync } from "openclaw/plugin-sdk/agent-harness";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createTestRegistry,
@@ -76,6 +76,7 @@ describe("session-derived Google Chat delivery", () => {
       loopback.baseUrl = baseUrl;
       await withOpenClawTestState({ prefix: "googlechat-session-target-" }, async (state) => {
         const config: OpenClawConfig = {
+          plugins: { allow: ["googlechat"] },
           agents: { entries: { main: { workspace: state.workspaceDir } } },
           channels: {
             googlechat: {
@@ -114,7 +115,14 @@ describe("session-derived Google Chat delivery", () => {
 
         requests.length = 0;
 
-        const tools = createOpenClawCodingTools({
+        const tools = await createOpenClawCodingToolsAsync({
+          toolConstructionPlan: {
+            includeBaseCodingTools: false,
+            includeShellTools: false,
+            includeChannelTools: true,
+            includeOpenClawTools: true,
+            includePluginTools: false,
+          },
           config,
           agentId: "main",
           sessionKey: SESSION_KEY,

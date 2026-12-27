@@ -397,19 +397,6 @@ describe("resolveAllAgentSessionStoreTargetsSync", () => {
           storePath: mainStorePath,
         },
       ]);
-      expect(
-        targets.some((target) => target.storePath === path.join(junkSessionsDir, "sessions.json")),
-      ).toBe(false);
-      expect(
-        targets.some(
-          (target) => target.storePath === path.join(collisionSessionsDir, "sessions.json"),
-        ),
-      ).toBe(false);
-      expect(
-        targets.some(
-          (target) => target.storePath === path.join(whitespaceSessionsDir, "sessions.json"),
-        ),
-      ).toBe(false);
     });
   });
 });

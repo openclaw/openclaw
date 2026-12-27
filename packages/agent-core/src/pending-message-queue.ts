@@ -1,3 +1,4 @@
+import { separateRequestInputs } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import type { AgentMessage, QueueMode } from "./types.js";
 
@@ -61,7 +62,9 @@ export class PendingMessageQueue {
     const messages = (this.inFlight.length > 0 ? this.inFlight : this.messages).filter(
       (message) => !isOpenClawSystemUpdateMessage(message),
     );
-    const boundary = messages.findIndex((message) => this.afterTool.has(message));
+    const boundary = messages.findIndex(
+      (message) => this.afterTool.has(message) || separateRequestInputs.has(message),
+    );
     const end = boundary < 0 ? messages.length : boundary;
     return messages.slice(0, this.mode === "all" ? end : Math.min(1, end));
   }
@@ -98,9 +101,16 @@ export class PendingMessageQueue {
     return next !== undefined && !this.submitted.has(next);
   }
 
-  drain(): AgentMessage[] {
+  drain({ joiningPrompt = false } = {}): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
     let count = this.mode === "all" ? input.length : 1;
+    const separate = input.findIndex((message) => separateRequestInputs.has(message));
+    if (joiningPrompt && separate === 0) {
+      return [];
+    }
+    if (separate >= 0) {
+      count = Math.min(count, Math.max(1, separate));
+    }
     const boundary = input.findIndex((message) => !this.submitted.has(message));
     if (boundary > 0) {
       count = Math.min(count, boundary);

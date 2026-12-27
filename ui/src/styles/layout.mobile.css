@@ -743,10 +743,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
     padding: 10px 8px;
   }
 
-  .data-table-pagination__info {
-    text-align: center;
-  }
-
   .data-table-pagination__controls {
     justify-content: center;
   }

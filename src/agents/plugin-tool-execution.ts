@@ -21,7 +21,7 @@ import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result
 
 export type PluginToolExecutionCapabilities = Pick<
   OpenClawPluginToolContext<2>,
-  "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
+  "sessionExec" | "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
 export function preparePluginToolExecutionCapabilities(params: {
@@ -215,8 +215,10 @@ export function preparePluginToolExecutionCapabilities(params: {
                 throw new Error("Sandbox command output limit is outside the supported range.");
               }
               const cleanup = prepareSandboxProcessCleanup(backend, {});
+              const commandArgv = [...argv];
               const spec = await backend.buildExecSpec({
-                command: argv.map(shellEscape).join(" "),
+                command: commandArgv.map(shellEscape).join(" "),
+                argv: commandArgv,
                 workdir: workspaceDir,
                 env: cleanup.env,
                 usePty: false,

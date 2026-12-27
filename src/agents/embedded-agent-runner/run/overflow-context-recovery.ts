@@ -1,5 +1,4 @@
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
-import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
@@ -24,7 +23,11 @@ import {
   extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
-import { resolveFailoverClassificationFromError } from "../../failover-error.js";
+import {
+  getFailoverHttpStatus,
+  resolveFailoverClassificationFromError,
+} from "../../failover-error.js";
+import { isRequestBodyTooLarge } from "../../failover/context-overflow-tables.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import type { FailoverClassification } from "../../failover/signal.js";
@@ -172,12 +175,12 @@ async function maintainAfterRecoveryCompaction(
 
 export async function compactForEngineRequest(
   input: EmbeddedRunCompactionRecoveryInput,
-): Promise<void> {
+): Promise<boolean> {
   const { provider, model } = input.modelSelection;
   if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
     declineEngineCompaction(input.runParams.runId);
     log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
-    return;
+    return false;
   }
   input.assertRecoveryActive();
   const compaction = await compactEmbeddedRunForRecovery(input, {
@@ -192,13 +195,18 @@ export async function compactForEngineRequest(
   input.assertRecoveryActive();
   if (result.compacted) {
     input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
-    return;
+    return true;
+  }
+  if (input.attempt.boundarySummaryFailure) {
+    log.warn(`Summary fallback for ${provider}/${model} wrote no checkpoint`);
+    return false;
   }
   declineEngineCompaction(input.runParams.runId);
   log.warn(
     `[context-engine] requested compaction compacted nothing for ${provider}/${model}; ` +
       `ignoring further requests this run: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
   );
+  return false;
 }
 
 export async function recoverEmbeddedRunOverflow(
@@ -423,7 +431,10 @@ async function recoverRequestTooLarge(
     input.aborted ||
     input.signalOwnedInterruption ||
     !errorText ||
-    !matchesContextOverflowMessage(errorText, "request-body-too-large") ||
+    !isRequestBodyTooLarge(
+      errorText,
+      input.promptError ? getFailoverHttpStatus(input.promptError) : undefined,
+    ) ||
     readProviderOverflowError(input) !== undefined ||
     (input.promptError
       ? resolveFailoverClassificationFromError(input.promptError, input.modelSelection.provider)
@@ -499,7 +510,9 @@ function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): str
   }
   if (input.promptError) {
     const text = formatErrorMessage(input.promptError);
-    return isLikelyContextOverflowError(text) ? text : undefined;
+    return isLikelyContextOverflowError(text, getFailoverHttpStatus(input.promptError))
+      ? text
+      : undefined;
   }
   const assistant = input.assistantOverflowCandidate?.message;
   const classification = input.assistantOverflowCandidate?.classification;

@@ -28,10 +28,16 @@ export {
   type MlDsa87Verifier,
 } from "./v2/browser-device.js";
 export * from "./v2/software-ml-dsa.js";
+export * from "./v2/libcrux-ml-dsa.js";
+export { libcruxSha256 } from "./v2/libcrux-pin.js";
 export {
+  clientRecoveryKitLines,
+  clientRecoveryKitRole,
+  clientRecoveryKitSubject,
   issueClientRecoveryKit,
   withClientRecoverySeed,
   type ClientRecoveryContext,
+  type ClientRecoveryKitDocument,
 } from "./v2/recovery-kit.js";
 export * from "./v2/recovery-enrollment.js";
 export * from "./v2/recovery-request.js";
@@ -51,6 +57,7 @@ export {
   type BindingRequest,
   type ClawBinding,
 } from "./v2/binding.js";
+export { sameGeneration } from "./v2/generation.js";
 export * from "./v2/grant-snapshot.js";
 export {
   signGrantPublication,
@@ -63,3 +70,5 @@ export * from "./v2/discovery-projection.js";
 export * from "./v2/reset.js";
 export * from "./v2/channel.js";
 export * from "./v2/registration-lease.js";
+export * from "./v2/join.js";
+export * from "./v2/succession.js";

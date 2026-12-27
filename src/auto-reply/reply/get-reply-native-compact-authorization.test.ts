@@ -1,22 +1,22 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { loadExactSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
 import { maybeResolveNativeSlashCommandFastReply } from "./get-reply-native-slash-fast-path.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { createTypingController } from "./typing.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-native-command-refusal-");
 
 describe("native command authorization delivery", () => {
   it.each(["compact", "stop"])(
     "delivers /%s refusal through the real command router",
     async (name) => {
-      const workspaceDir = tempDirs.make("openclaw-native-command-refusal-");
+      const workspaceDir = tempDirs.make();
       const storePath = path.join(workspaceDir, "sessions.json");
       const sessionKey = "agent:main:discord:slash:denied-sender";
       const body = `/${name}`;

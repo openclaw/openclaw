@@ -9,12 +9,7 @@ import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   createOperationalRunInstanceRef,
@@ -23,12 +18,14 @@ import {
 import { toClientToolDefinitions, toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createHostWorkspaceEditTool } from "./agent-tools.read.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ClientToolDefinition } from "./command/shared-types.js";
 import {
   findClientToolNameConflicts,
   isClientToolNameConflictError,
 } from "./embedded-agent-runner/tool-name-allowlist.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
@@ -69,7 +66,7 @@ function toolFixture(name: string, execute: AgentTool["execute"]): AgentTool {
 function executeExec(
   options: Parameters<typeof createExecTool>[0],
   callId: string,
-  params: unknown = {},
+  params: unknown,
 ) {
   return executeTool(createExecTool(options), callId, params);
 }
@@ -117,14 +114,17 @@ describe("agent tool definition adapter", () => {
     });
   });
 
-  it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
-    "carries a structured denial code from a thrown %s refusal into details",
-    async (toolName) => {
+  it.each([
+    ["exec", false],
+    ["node_exec", true],
+    ["gateway_exec", false],
+    ["sandbox_exec", false],
+  ])(
+    "carries a structured denial from a thrown %s refusal into details (expired=%s)",
+    async (toolName, timedOut) => {
       const result = await executeTool(
         toolFixture(toolName, async () => {
-          throw Object.assign(new Error("exec denied: allowlist miss"), {
-            code: "SYSTEM_RUN_DENIED",
-          });
+          throw execDeniedError("exec denied: allowlist miss", { timedOut });
         }),
         "denial-call",
       );
@@ -135,6 +135,7 @@ describe("agent tool definition adapter", () => {
         error: "exec denied: allowlist miss",
         code: "SYSTEM_RUN_DENIED",
       });
+      expect((result.details as { timedOut?: boolean }).timedOut).toBe(timedOut || undefined);
     },
   );
 
@@ -256,7 +257,7 @@ describe("agent tool definition adapter", () => {
           });
         const admission = prepareAdmission();
         let replacement: ReturnType<typeof prepareAdmission> | undefined;
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const release = createDeferred();
         const file = path.join(dir, "protected-effect.txt");
         const write = async () => {
@@ -307,10 +308,7 @@ describe("agent tool definition adapter", () => {
               prepared.dispose();
             }
           });
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, execution, "Tool skipped preparation"),
-            signal,
-          );
+          await entered.waitBefore(execution, "Tool skipped preparation", signal);
           if (owner === "closed") {
             admission.close();
           } else if (owner === "replaced") {

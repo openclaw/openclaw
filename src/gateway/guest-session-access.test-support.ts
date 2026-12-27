@@ -43,6 +43,7 @@ type GuestGatewayOptions = {
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
+  session?: OpenClawConfig["session"];
   worktreeMaxCount?: OpenClawConfig["worktreeMaxCount"];
   onInvitedEvent?: (event: GatewayEvent) => void;
   onSenderEvent?: (event: GatewayEvent) => void;
@@ -213,7 +214,7 @@ async function startInvitedGuestGateway(
         },
       },
       plugins: plugins ?? { slots: { memory: "none" } },
-      ...(options.approvalOwnership ? { session: { dmScope: "main" as const } } : {}),
+      session: options.approvalOwnership ? { dmScope: "main" as const } : options.session,
       tools: options.tools ?? {
         profile: "minimal",
         alsoAllow: [

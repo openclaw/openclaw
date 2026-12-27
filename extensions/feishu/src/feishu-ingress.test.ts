@@ -1,4 +1,4 @@
-import type * as Lark from "@larksuiteoapi/node-sdk";
+import * as Lark from "@larksuiteoapi/node-sdk";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
@@ -8,6 +8,7 @@ import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runt
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as client from "./client.js";
 import { feishuDedupeState } from "./dedup-state.js";
 import { claimUnprocessedFeishuMessage, finalizeFeishuMessageProcessing } from "./dedup.js";
 import { resolveFeishuMessageDedupeKey } from "./dedupe-key.js";
@@ -17,7 +18,7 @@ import {
   createFeishuDurableIngress,
   type FeishuIngressLifecycle,
 } from "./feishu-ingress.js";
-import { monitorWebhook } from "./monitor.transport.js";
+import { monitorWebhook, monitorWebSocket } from "./monitor.transport.js";
 import {
   createFeishuWebhookTestAccount,
   getGatewayPort,
@@ -185,6 +186,104 @@ describe("Feishu durable ingress", () => {
       });
     });
   });
+
+  it.each(["initial connection", "SDK reconnect"])(
+    "reconnects once after silent forced close on %s",
+    async (phase) => {
+      await withQueue(async (queue, startIngress) => {
+        const enqueue = vi
+          .spyOn(queue, "enqueue")
+          .mockRejectedValue(new Error("sqlite unavailable"));
+        const ingress = startIngress({ queue });
+        const account = createFeishuWebhookTestAccount("default");
+        account.config.connectionMode = "websocket";
+        const factory = vi.spyOn(client, "createFeishuWSClient");
+        const start = vi.spyOn(Lark.WSClient.prototype, "start").mockResolvedValue(undefined);
+        const close = vi.spyOn(Lark.WSClient.prototype, "close");
+        const controller = new AbortController();
+        const setSocketTerminator = vi.fn(ingress.setSocketTerminator);
+        const statusSink = vi.fn();
+        vi.useFakeTimers();
+        const monitor = monitorWebSocket({
+          account: { ...account, appId: "test", appSecret: "test" },
+          accountId: account.accountId,
+          eventDispatcher: { invoke: ingress.invoke } as Lark.EventDispatcher,
+          setSocketTerminator,
+          statusSink,
+          abortSignal: controller.signal,
+          runtime: createNonExitingRuntimeEnv(),
+        });
+        try {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(start).toHaveBeenCalledOnce();
+          const callbacks = factory.mock.calls[0]?.[1];
+          if (
+            !callbacks?.onError ||
+            !callbacks.onReady ||
+            !callbacks.onReconnecting ||
+            !callbacks.onReconnected
+          ) {
+            throw new Error("Missing WebSocket lifecycle callbacks");
+          }
+          if (phase === "SDK reconnect") {
+            const pending = createDeferred<void>();
+            enqueue.mockImplementationOnce(async () => {
+              await pending.promise;
+              throw new Error("sqlite unavailable");
+            });
+            const previous = expect(
+              ingress.invoke(messageEnvelope("evt-old-socket")),
+            ).rejects.toThrow("sqlite unavailable");
+            try {
+              await vi.advanceTimersByTimeAsync(0);
+              expect(enqueue).toHaveBeenCalledOnce();
+              callbacks.onReconnecting();
+              callbacks.onReconnected();
+            } finally {
+              pending.resolve();
+              await vi.advanceTimersByTimeAsync(2_000);
+              await previous;
+            }
+            expect(close).not.toHaveBeenCalled();
+            expect(start).toHaveBeenCalledOnce();
+            enqueue.mockClear();
+          }
+          const failed = expect(ingress.invoke(messageEnvelope("evt-ws-fail"))).rejects.toThrow(
+            "sqlite unavailable",
+          );
+          await vi.advanceTimersByTimeAsync(1_000);
+          await failed;
+          expect(enqueue).toHaveBeenCalledTimes(3);
+          expect(close).toHaveBeenCalledWith({ force: true });
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(start).toHaveBeenCalledTimes(2);
+          expect(start.mock.contexts[1]).not.toBe(start.mock.contexts[0]);
+          setSocketTerminator.mockClear();
+          statusSink.mockClear();
+          callbacks.onReady();
+          callbacks.onError(new Error("WebSocket reconnect exhausted after 3 attempts"));
+          callbacks.onReconnecting();
+          callbacks.onReconnected();
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(setSocketTerminator).not.toHaveBeenCalled();
+          expect(statusSink).not.toHaveBeenCalled();
+          expect(start).toHaveBeenCalledTimes(2);
+        } finally {
+          try {
+            controller.abort();
+            await monitor;
+            await vi.advanceTimersByTimeAsync(2_000);
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+        expect(close).toHaveBeenCalledTimes(2);
+        expect(close.mock.contexts[0]).toBe(start.mock.contexts[0]);
+        expect(close.mock.contexts[1]).toBe(start.mock.contexts[1]);
+        expect(factory).toHaveBeenCalledTimes(2);
+      });
+    },
+  );
 
   it("returns non-2xx when durable append fails", async () => {
     await withQueue(async (queue, startIngress) => {

@@ -399,6 +399,8 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           modelIdentifier: connectParams.client.modelIdentifier,
           instanceId: connectParams.client.instanceId,
         };
+        const { knownModelCatalogRevision } = connectParams;
+        delete connectParams.knownModelCatalogRevision;
         const markHandshakeFailure = (cause: string, meta?: Record<string, unknown>) => {
           connectFailureCause = cause;
           setHandshakeState("failed");
@@ -511,7 +513,12 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
                 connectPhase = "attach";
                 await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
                 runDetachedConnectWork(
-                  () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
+                  () =>
+                    publishConnectModelCatalog(
+                      params,
+                      authenticatedRequestDispatcher,
+                      knownModelCatalogRevision,
+                    ),
                   (error) =>
                     logGateway.debug(
                       `connection model catalog unavailable: ${formatForLog(error)}`,

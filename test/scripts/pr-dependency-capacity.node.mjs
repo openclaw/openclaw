@@ -56,6 +56,7 @@ function fixture(t) {
   mkdirSync(repo);
   mkdirSync(join(repo, ".git"));
   mkdirSync(bin);
+  writeFileSync(join(bin, "package.json"), '{"type":"commonjs"}\n');
   const env = {
     PATH: bin + delimiter + process.env.PATH,
     HOME: root,

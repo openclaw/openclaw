@@ -3,12 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
-import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createSessionEntryWithTranscript } from "../config/sessions/session-accessor.entry-mutation.js";
 import {
   loadSessionEntry,
@@ -541,9 +537,9 @@ describe("client voice session lifecycle", () => {
       const storePath = path.join(harness.stateDir, "concurrent", "sessions.sqlite");
       await fs.mkdir(path.dirname(storePath), { recursive: true });
       await fs.writeFile(storePath, "");
-      const firstEntered = createDeferred();
+      const firstEntered = createTestCheckpoint();
       const releaseFirst = createDeferred();
-      const secondEntered = createDeferred();
+      const secondEntered = createTestCheckpoint();
       const resolveTarget = targetReads.resolveSessionSqliteTargetInWorker;
       const discoveries: Array<ReturnType<typeof resolveTarget>> = [];
       const discoveryLifetime = new AbortController();
@@ -571,24 +567,14 @@ describe("client voice session lifecycle", () => {
       void first.catch(() => {});
       let second: Promise<string> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(firstEntered.promise, first, "First writer did not enter"),
-          signal,
-        );
+        await firstEntered.waitBefore(first, "First writer did not enter", signal);
         second = ensureClientVoiceAgentSessionEntry({
           agentId: "main",
           storePath,
           sessionKey: "agent:main:talk:second",
         });
         void second.catch(() => {});
-        await withinTest(
-          awaitGateBeforeSettlement(
-            secondEntered.promise,
-            second,
-            "Second discovery did not enter",
-          ),
-          signal,
-        );
+        await secondEntered.waitBefore(second, "Second discovery did not enter", signal);
         expect(agentDatabaseWriteAdmissionState.acquisition).toBeDefined();
         releaseFirst.resolve();
         const ids = await withinTest(Promise.all([first, second]), signal);

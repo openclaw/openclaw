@@ -331,7 +331,6 @@ openclaw-sidebar-agent-roster {
   flex-basis: 12px;
 }
 .sidebar-session-team-state .session-glyph__ring {
-  --spinner-art: initial;
   inset: 0;
 }
 @media (hover: none), (pointer: coarse) {

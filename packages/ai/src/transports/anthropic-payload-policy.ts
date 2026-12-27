@@ -9,6 +9,7 @@ import { isAnthropicOAuthApiKey } from "../providers/anthropic-auth-headers.js";
 import {
   ANTHROPIC_CLAUDE_CODE_VERSION,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   usesClaudeFable5MessagesContract,
 } from "../providers/anthropic-model-contract.js";
@@ -31,9 +32,10 @@ import {
 } from "../utils/system-prompt-cache-boundary.js";
 import {
   DEFAULT_ANTHROPIC_BASE_URL,
+  isOfficialAnthropicMessagesEndpoint,
   resolveAnthropicBaseUrl,
-  resolveAnthropicMessagesUrl,
 } from "./anthropic-endpoint.js";
+import { ANTHROPIC_MESSAGES_API, resolveAnthropicWireApi } from "./anthropic-messages-api.js";
 import { resolveProviderEndpoint, resolveProviderRequestCapabilities } from "./host-policy.js";
 import { parsePositiveInteger } from "./transport-utils.js";
 
@@ -87,7 +89,8 @@ export function supportsAnthropicServerSideFallback(model: Model<"anthropic-mess
   return (
     (usesClaudeFable5MessagesContract(model) ||
       resolveClaudeOpus5ModelIdentity(model) !== undefined ||
-      resolveClaudeSonnet55ModelIdentity(model) !== undefined) &&
+      resolveClaudeSonnet55ModelIdentity(model) !== undefined ||
+      resolveClaudeOpusSonnet56ModelIdentity(model) !== undefined) &&
     isDirectAnthropicModel(model)
   );
 }
@@ -152,10 +155,8 @@ function supportsProfileCacheRetention(
   profile: "provider" | "transport",
 ): boolean {
   const managed = profile === "transport";
-  if (
-    model.api !== "anthropic-messages" &&
-    !(managed && model.api === "openclaw-anthropic-messages-transport")
-  ) {
+  const api = managed ? resolveAnthropicWireApi(model.api) : model.api;
+  if (api !== ANTHROPIC_MESSAGES_API) {
     return false;
   }
   const { endpointClass } = resolveProviderEndpoint(model);
@@ -164,10 +165,7 @@ function supportsProfileCacheRetention(
       return false;
     }
     if (managed) {
-      return (
-        URL.parse(resolveAnthropicMessagesUrl(model.baseUrl))?.href ===
-        DEFAULT_ANTHROPIC_BASE_URL + "/v1/messages"
-      );
+      return isOfficialAnthropicMessagesEndpoint(model.baseUrl);
     }
     const baseUrl = model.baseUrl ?? process.env.ANTHROPIC_BASE_URL?.trim();
     const root = DEFAULT_ANTHROPIC_BASE_URL + "/";

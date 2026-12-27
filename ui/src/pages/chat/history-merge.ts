@@ -460,6 +460,41 @@ export function getChatSessionProjection(
   return scopedProjection;
 }
 
+export function advanceProjectedInputLeaf(
+  owner: ChatSessionProjectionOwner,
+  entryId: string,
+  inputIndex = owner.chatMessages.length - 1,
+): boolean {
+  const current = chatSessionProjections.get(owner);
+  const projection = current?.projection;
+  const input = projection?.entries[inputIndex];
+  if (
+    !current ||
+    !projection ||
+    input?.pending ||
+    input?.identity?.id !== entryId ||
+    !input.identity.sequence ||
+    input.message !== owner.chatMessages[inputIndex]
+  ) {
+    return false;
+  }
+  const leaf = owner.chatDisplayedLeafEntryId;
+  const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
+  const followsLeaf =
+    leaf === null
+      ? input.identity.sequence === 1
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.identity.sequence - 1);
+  if (!followsLeaf) {
+    return false;
+  }
+  current.projection = {
+    ...projection,
+    scope: { ...projection.scope, activeLeafEntryId: entryId },
+  };
+  owner.chatDisplayedLeafEntryId = entryId;
+  return true;
+}
+
 export function getChatRunProjection(owner: object, runId: string) {
   return chatSessionProjections.get(owner)?.projection?.runs[runId];
 }

@@ -16,13 +16,14 @@ function boundRelay(withLogs = true, captureContent = false) {
   const spans: ReadableSpan[] = [];
   const logs: LogRecord[] = [];
   const relay = createControlUiTelemetryRelay();
-  relay.bind({
+  const sink = {
     resource: resourceFromAttributes({ "service.name": "openclaw-control-ui" }),
     captureContent,
-    exportSpan: (span) => spans.push(span),
+    exportSpan: (span: ReadableSpan) => spans.push(span),
     ...(withLogs ? { emitLog: (record: LogRecord) => logs.push(record) } : {}),
-  });
-  return { relay, spans, logs };
+  };
+  relay.bind(sink);
+  return { relay, spans, logs, sink };
 }
 
 function otlpSpan(overrides: Record<string, unknown> = {}) {
@@ -187,11 +188,40 @@ describe("Control UI telemetry relay", () => {
     expect(spans).toEqual([]);
   });
 
-  it("drops everything once the service unbinds", () => {
-    const { relay, spans } = boundRelay();
+  it("drops everything once a started service unbinds", async () => {
+    const { relay, spans, sink } = boundRelay();
+    await relay.starting(async () => relay.bind(sink));
     relay.bind(undefined);
-    expect(relay.active).toBe(false);
+    expect(relay.accepting).toBe(false);
     expect(relay.relay(faroBody([otlpSpan()]))).toEqual({ spans: 0, logs: 0 });
+    relay.bind(sink);
     expect(spans).toEqual([]);
+  });
+
+  it("holds batches while the service starts and exports them once it binds", async () => {
+    const relay = createControlUiTelemetryRelay();
+    const exported: ReadableSpan[] = [];
+    let dropped = await relay.starting(async () => {
+      expect(relay.accepting).toBe(true);
+      for (let batch = 0; batch < 17; batch += 1) {
+        expect(relay.relay(faroBody([otlpSpan()]))).toEqual({ spans: 0, logs: 0 });
+      }
+      relay.bind({
+        resource: resourceFromAttributes({ "service.name": "openclaw-control-ui" }),
+        captureContent: false,
+        exportSpan: (span) => exported.push(span),
+      });
+    });
+    expect({ exported: exported.length, dropped }).toEqual({ exported: 16, dropped: 1 });
+
+    relay.bind(undefined);
+    dropped = await relay.starting(async () => {
+      relay.relay(faroBody([otlpSpan()]));
+    });
+    expect({ accepting: relay.accepting, exported: exported.length, dropped }).toEqual({
+      accepting: false,
+      exported: 16,
+      dropped: 0,
+    });
   });
 });

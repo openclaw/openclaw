@@ -48,7 +48,6 @@ import {
   waitForAgentCommandCallAfter,
   waitForAssertion,
 } from "./agent.test-harness.js";
-import type { AgentCommandCall } from "./agent.test-harness.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 
 const mocks = getAgentTestMocks();
@@ -185,7 +184,7 @@ export function registerCompactionSessionSettlementCase() {
     primeMainAgentRun();
     const context = makeContext();
     let trackedSessionId: string | undefined;
-    mocks.agentCommand.mockImplementation(async (call: AgentCommandCall) => {
+    mocks.agentCommand.mockImplementation(async (call) => {
       const onSessionIdChanged = call.onSessionIdChanged;
       if (typeof onSessionIdChanged !== "function") {
         throw new Error("expected session id change callback");

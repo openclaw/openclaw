@@ -17,6 +17,11 @@ export type SkillLibraryWorkerAuthority = {
   ownerDevice?: boolean;
   config: OpenClawConfig;
 };
+export type SkillLibrarySelectionRead = {
+  selections: SkillLibrarySelection[];
+  revisions: Array<{ description: string; slug?: string } | undefined>;
+};
+
 export type SkillLibraryReadQueries = {
   profile: { input: undefined; output: string };
   entry: { input: { skillId: string; write?: boolean }; output: SkillLibraryEntry };
@@ -33,17 +38,16 @@ export type SkillLibraryReadQueries = {
     input: { skillId: string; revision?: string; selectedRevision?: string };
     output: Pick<SkillsLibraryReadResult, "entry" | "revisions"> & { manifestJson: string };
   };
-  seed: { input: undefined; output: SkillLibrarySelection[] };
+  seed: { input: undefined; output: SkillLibrarySelectionRead };
   session: {
     input: undefined;
-    output: {
-      selections: SkillLibrarySelection[];
+    output: SkillLibrarySelectionRead & {
       presentation: SkillLibraryReadQueries["presentation"]["output"];
     };
   };
   change: {
     input: { current: readonly SkillLibrarySelection[]; params: SkillsLibraryActivateParams };
-    output: SkillLibrarySelection[];
+    output: SkillLibrarySelectionRead;
   };
   pins: {
     input: readonly SkillLibrarySelection[];

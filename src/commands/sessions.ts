@@ -13,23 +13,24 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../packages/terminal-core/src/table.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
-import { resolveCurrentSessionAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { createModelCatalogView } from "../agents/model-catalog-view.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
-import { prepareCliProviderClassifier } from "../agents/model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { resolveRuntimePolicySessionKey } from "../auto-reply/reply/runtime-policy-session-key.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveBaseConversationId } from "../channels/plugins/session-conversation.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
-import { resolveFreshSessionTotalTokens, resolveSessionTotalTokens } from "../config/sessions.js";
 import { resolveProjectedSessionContextTokens } from "../config/sessions/context-token-provenance.js";
 import { listSessionEntriesReadOnly } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import {
+  resolveFreshSessionTotalTokens,
+  resolveSessionTotalTokens,
+} from "../config/sessions/types.js";
 import { resolveStoredSessionKeyForAgentStore } from "../gateway/session-store-key.js";
 import { info } from "../globals.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -38,14 +39,12 @@ import { classifySessionKind, type SessionKind } from "../sessions/classify-sess
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
-import { resolveAgentRuntimeLabel } from "../status/agent-runtime-label.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
 } from "../utils/delivery-context.read.js";
 import { formatTokenCount } from "../utils/token-format.js";
 import { resolveCommandSessionStoreTargets } from "./session-store-targets.js";
-import { resolveSessionDisplayModelRef } from "./sessions-display-model.js";
 import {
   formatSessionAgeCell,
   formatSessionFlagsCell,
@@ -138,6 +137,10 @@ const formatKindCell = (kind: SessionKind, rich: boolean) => {
   return colorize(rich, colors[kind], kind);
 };
 
+function resolveSessionAgentId(sessionKey: string, storeAgentId: string): string {
+  return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId;
+}
+
 function resolveSessionStoreDisplayPath(target: { agentId: string; storePath: string }): string {
   return resolveSqliteTargetFromSessionStorePath(target.storePath, {
     agentId: target.agentId,
@@ -163,6 +166,7 @@ function stripChannelRecipientPrefix(
 export async function sessionsCommand(
   opts: {
     json?: boolean;
+    statusOnly?: boolean;
     store?: string;
     active?: string;
     agent?: string;
@@ -171,14 +175,14 @@ export async function sessionsCommand(
   },
   runtime: RuntimeEnv,
 ) {
+  if (opts.statusOnly && !opts.json) {
+    const message = "--status-only requires --json.";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   const signal = getAsyncWorkSignal();
   const aggregateAgents = opts.allAgents === true;
   // Saved catalogs can reuse the derived plugin index only with a captured configuration.
   const { config: cfg } = await captureRuntimeConfigAsyncReader({ capture: true })();
-  const { resolveModelContextTokenProjection } = await import("../agents/context.js");
-  const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
-  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
-  const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
   const targets = resolveCommandSessionStoreTargets({ cfg, opts });
 
   let activeMinutes: number | undefined;
@@ -197,26 +201,70 @@ export async function sessionsCommand(
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
   }
 
-  const classifyCliProvider = prepareCliProviderClassifier(cfg);
   const activeSince = activeMinutes === undefined ? undefined : Date.now() - activeMinutes * 60_000;
   const allEntries = targets.flatMap((target) => {
     return listSessionEntriesReadOnly({
       agentId: target.agentId,
       storePath: target.storePath,
       projection: "list",
+      includeParticipants: !opts.statusOnly,
       clone: false,
     })
       .filter(({ entry }) => activeSince === undefined || entry.updatedAt >= activeSince)
       .map(({ sessionKey, entry }) => ({ agentId: target.agentId, entry, sessionKey }));
   });
   const totalCount = allEntries.length;
-  const sessionEntries = sortAndLimitBy(
+  const selected = sortAndLimitBy(
     allEntries,
     limit,
     (a, b) => (b.entry.updatedAt ?? 0) - (a.entry.updatedAt ?? 0),
-  ).map(({ agentId: storeAgentId, entry, sessionKey }) => {
+  );
+  const hasMore = selected.length < totalCount;
+  const jsonMetadata = () => {
+    const aggregate = aggregateAgents || targets.length > 1;
+    return {
+      path: aggregate || !targets[0] ? null : resolveSessionStoreDisplayPath(targets[0]),
+      stores: aggregate
+        ? targets.map((target) => ({
+            agentId: target.agentId,
+            path: resolveSessionStoreDisplayPath(target),
+          }))
+        : undefined,
+      allAgents: aggregateAgents ? true : undefined,
+      count: selected.length,
+      totalCount,
+      limitApplied: limit ?? null,
+      hasMore,
+      activeMinutes: activeMinutes ?? null,
+    };
+  };
+  if (opts.statusOnly) {
+    if (!signal?.aborted) {
+      writeRuntimeJson(runtime, {
+        ...jsonMetadata(),
+        sessions: selected.map(({ agentId, sessionKey, entry }) => ({
+          agentId: resolveSessionAgentId(sessionKey, agentId),
+          key: sessionKey,
+          status: entry.status,
+        })),
+      });
+    }
+    return;
+  }
+
+  const { resolveCurrentSessionAgentRuntimeMetadata } =
+    await import("../agents/agent-runtime-metadata.js");
+  const { resolveModelContextTokenProjection } = await import("../agents/context.js");
+  const { prepareCliProviderClassifier } = await import("../agents/model-selection.js");
+  const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
+  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+  const { resolveAgentRuntimeLabel } = await import("../status/agent-runtime-label.js");
+  const { resolveSessionDisplayModelRef } = await import("./sessions-display-model.js");
+  const classifyCliProvider = prepareCliProviderClassifier(cfg);
+  const sessionEntries = selected.map(({ agentId: storeAgentId, entry, sessionKey }) => {
     const row = toSessionDisplayRow(sessionKey, entry);
-    const agentId = parseAgentSessionKey(row.key)?.agentId ?? storeAgentId;
+    const agentId = resolveSessionAgentId(row.key, storeAgentId);
     const acpSessionKey = resolveStoredSessionKeyForAgentStore({
       cfg,
       agentId,
@@ -264,7 +312,8 @@ export async function sessionsCommand(
     const acpMeta = acpSessionMetadata[index];
     const acpRuntime = acpMeta != null;
     let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
-    if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
+    const acpDisplayRef = acpRuntime && isAcpSessionKey(acpSessionKey);
+    if (acpDisplayRef) {
       const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
       modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
     }
@@ -281,9 +330,11 @@ export async function sessionsCommand(
       acpRuntime,
       acpBackend: acpMeta?.backend,
     });
-    const catalogKey = `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
-    let pendingCatalog = catalogs.get(catalogKey);
-    if (!pendingCatalog) {
+    const catalogKey = acpDisplayRef
+      ? undefined
+      : `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
+    let pendingCatalog = catalogKey === undefined ? undefined : catalogs.get(catalogKey);
+    if (catalogKey !== undefined && !pendingCatalog) {
       const readSavedCatalog = () =>
         limitSavedCatalog(() => {
           if (signal?.aborted) {
@@ -490,25 +541,10 @@ export async function sessionsCommand(
   if (signal?.aborted) {
     return;
   }
-  const hasMore = rows.length < totalCount;
 
   if (opts.json) {
-    const multi = targets.length > 1;
-    const aggregate = aggregateAgents || multi;
     writeRuntimeJson(runtime, {
-      path: aggregate || !targets[0] ? null : resolveSessionStoreDisplayPath(targets[0]),
-      stores: aggregate
-        ? targets.map((target) => ({
-            agentId: target.agentId,
-            path: resolveSessionStoreDisplayPath(target),
-          }))
-        : undefined,
-      allAgents: aggregateAgents ? true : undefined,
-      count: rows.length,
-      totalCount,
-      limitApplied: limit ?? null,
-      hasMore,
-      activeMinutes: activeMinutes ?? null,
+      ...jsonMetadata(),
       sessions: rows.map(({ row, displayModelRef: modelRef }) => {
         return Object.assign(row, {
           createdActor: row.createdActor && structuredClone(row.createdActor),

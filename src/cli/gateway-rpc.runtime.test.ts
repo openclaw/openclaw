@@ -68,7 +68,11 @@ const forwardingCases: Forwarding[] = [
   timeoutCase(undefined, undefined, 30_000),
   timeoutCase(undefined, 10_000, 10_000),
   timeoutCase("15000", 600_000, 15_000),
-  [["node.list", target, {}, extra], { ...target, ...extra }],
+  [["node.list", target, {}, extra], { ...target, ...extra, caps: ["personal-session-pins"] }],
+  [
+    ["sessions.list", target, { pinned: true }, { caps: [] }],
+    { ...target, method: "sessions.list", params: { pinned: true }, caps: [] },
+  ],
   [["sessions.send", {}, message], { method: "sessions.send", params: message }],
   [["sessions.history", {}, message], { method: "sessions.history", params: message }, "subagent"],
   ...["sessions.send", "sessions.steer", "chat.send", "agent", "sessions.create"].map(

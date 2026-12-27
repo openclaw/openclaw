@@ -245,12 +245,12 @@ def preserve_stale_pr(expected_pr_url="", expected_pr_head=""):
         fail("Generated pull request moved before stale auto-merge reconciliation.")
     if read_remote_head() != stale_pr_head:
         fail("Generated branch moved before stale auto-merge reconciliation.")
-    record = gh("read_auto_merge_record_for_head", stale_pr_head, stale_pr_url, capture=True)
+    record = gh("read_auto_merge_record_for_head", stale_pr_head, stale_pr_url, "intent", capture=True)
     if record.split("\t", 1)[1]:
         # Disarming has no head-CAS API. It can conservatively pause a concurrent
         # successor, but must never overwrite its commits or enable stale output.
         gh("disable_auto_merge", stale_pr_url)
-        record = gh("read_auto_merge_record_for_head", stale_pr_head, stale_pr_url, capture=True)
+        record = gh("read_auto_merge_record_for_head", stale_pr_head, stale_pr_url, "intent", capture=True)
         if record.split("\t", 1)[1]:
             fail("Stale generated pull request still has auto-merge enabled.")
     if read_remote_head() != stale_pr_head:

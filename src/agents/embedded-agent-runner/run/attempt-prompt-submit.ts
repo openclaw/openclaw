@@ -1,3 +1,4 @@
+import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
@@ -5,6 +6,8 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -42,6 +45,7 @@ import {
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
+import type { RequestContextObservation } from "./preemptive-compaction.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import {
@@ -86,6 +90,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "skipPreparedUserTurnMessage"
     | "afterRepetition"
     | "suppressNextUserMessagePersistence"
+    | "replyOperation"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
@@ -96,6 +101,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   appendContext?: string;
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
+  measureRequestBoundaryCompaction?: (compact: () => Promise<void>) => Promise<void>;
   /** The switch view this attempt opens its model's run with; its replies record it. */
   contextHandoff?: { record: ContextHandoffRecord; runId: string };
   images: ImageContent[];
@@ -115,7 +121,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
     extendsRequest?: MeasuredRequestContext,
-  ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
+  ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
   persistToolResultProjections: () => Promise<void>;
   recordPrepWait?: (name: string, startedAt: number) => void;
   startProviderRequestPreparation?: () => void;
@@ -215,41 +221,39 @@ export async function submitEmbeddedAttemptPrompt(input: {
           if (tokenPressureStartedAt !== undefined) {
             recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
           }
-          const requestAnchor = foregroundRequest
+          const observation = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
             : undefined;
           assertRequestCurrent();
-          if (foregroundRequest && input.compactBeforeRequest) {
-            let compactionStartedAt = measure ? Date.now() : undefined;
-            const finishCompactionCheck = () => {
-              if (compactionStartedAt !== undefined) {
-                recordPrepWait?.("model-dispatch.compaction-check", compactionStartedAt);
-                compactionStartedAt = undefined;
-              }
+          const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
+          if (foregroundRequest && compactBeforeRequest) {
+            const compact = async () => {
+              await compactBeforeRequest(
+                async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
+                  await input.onModelRequest?.(
+                    compactionModel,
+                    compactionContext,
+                    compactionOptions?.signal,
+                    input.prepareRequestTokenPressure?.(compactionContext),
+                    extendsRequest,
+                  );
+                  assertRequestCurrent();
+                  input.startProviderRequestPreparation?.();
+                  return baseStreamFn(compactionModel, compactionContext, compactionOptions);
+                },
+                model,
+                context,
+                options,
+                observation?.previousRequest,
+                fixedTokenPressure,
+                observation?.projectedPressure,
+                assembledView,
+              );
+              assertRequestCurrent();
             };
-            await input.compactBeforeRequest(
-              async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
-                finishCompactionCheck();
-                await input.onModelRequest?.(
-                  compactionModel,
-                  compactionContext,
-                  compactionOptions?.signal,
-                  input.prepareRequestTokenPressure?.(compactionContext),
-                  extendsRequest,
-                );
-                assertRequestCurrent();
-                input.startProviderRequestPreparation?.();
-                return baseStreamFn(compactionModel, compactionContext, compactionOptions);
-              },
-              model,
-              context,
-              options,
-              requestAnchor,
-              fixedTokenPressure,
-              assembledView,
-            );
-            finishCompactionCheck();
-            assertRequestCurrent();
+            await (measureRequestBoundaryCompaction
+              ? measureRequestBoundaryCompaction(compact)
+              : compact());
           }
           assertRequestCurrent();
           input.assertHostActive?.();
@@ -271,6 +275,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
             assertRequestCurrent();
           }
+          let requestOptions = options;
           if (foregroundRequest) {
             if (!attemptDispatched && input.contextHandoff) {
               emitContextHandoff({
@@ -281,10 +286,44 @@ export async function submitEmbeddedAttemptPrompt(input: {
               });
             }
             attemptDispatched = true;
-            projectionRecorder?.markSentToProvider?.();
+            const recordings = readUnsentTurnRecordings(attempt.replyOperation, projectionRecorder);
+            if (!recordings.some(({ recorder }) => recorder === projectionRecorder)) {
+              projectionRecorder?.markSentToProvider?.();
+            }
+            const submitted = recordings.filter(({ recorder }) => {
+              const key = persistedUserTurnKey(recorder);
+              return (
+                key &&
+                context.messages.some(
+                  (message) =>
+                    message.role === "user" &&
+                    "idempotencyKey" in message &&
+                    message.idempotencyKey === key &&
+                    readPersistedMediaFacts(message)?.some(isRecordedAudioFact),
+                )
+              );
+            });
+            if (submitted.length) {
+              const confirm = async () => {
+                for (const { recorder } of submitted) {
+                  recorder.markSentToProvider?.(assertRequestCurrent);
+                  await recorder.waitForRuntimePersistence();
+                }
+              };
+              requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
+                {
+                  ...options,
+                  onResponse: async (response, responseModel) => {
+                    await confirm();
+                    return options?.onResponse?.(response, responseModel);
+                  },
+                },
+                ({ kind }) => (kind === "provider_stream_opened" ? confirm() : undefined),
+              );
+            }
           }
           input.startProviderRequestPreparation?.();
-          const stream = await baseStreamFn(model, context, options);
+          const stream = await baseStreamFn(model, context, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
@@ -485,13 +524,27 @@ type EmbeddedAttemptPromptErrorOutcome = {
   };
 };
 
+/** Saves accepted messages the closing attempt withdrew, in order, for the next attempt to read. */
+export async function saveWithdrawnMail(
+  session: AgentSession,
+  mail: readonly UserMessage[] = [],
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const message of mail) {
+    signal?.throwIfAborted();
+    if (await session.sessionManager.appendMessageAsync(message)) {
+      session.messages.push(message);
+    }
+  }
+}
+
 export async function handleEmbeddedAttemptPromptError(input: {
   activeSession: AgentSession;
   attempt: PromptErrorAttempt;
   error: unknown;
   markYieldAborted: () => void;
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
-  withdrawnYieldMail?: readonly UserMessage[];
+  withdrawnMail?: readonly UserMessage[];
   yieldAbortSettled: Promise<void> | null;
   yieldDetected: boolean;
   yieldMessage: string | null;
@@ -512,12 +565,11 @@ export async function handleEmbeddedAttemptPromptError(input: {
         input.activeSession.sessionManager,
         async () => {
           const rewritten = await stripSessionsYieldArtifacts(input.activeSession);
-          for (const message of input.withdrawnYieldMail ?? []) {
-            input.attempt.abortSignal?.throwIfAborted();
-            if (await input.activeSession.sessionManager.appendMessageAsync(message)) {
-              input.activeSession.messages.push(message);
-            }
-          }
+          await saveWithdrawnMail(
+            input.activeSession,
+            input.withdrawnMail,
+            input.attempt.abortSignal,
+          );
           return rewritten;
         },
       );

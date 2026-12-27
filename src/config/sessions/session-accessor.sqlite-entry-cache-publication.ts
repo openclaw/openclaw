@@ -26,6 +26,7 @@ import {
   assertSessionEntryCreationTarget,
   type SessionEntryCreationTarget,
   projectSessionSharingEntry,
+  currentSessionCreationDatabaseIdentity,
   readSessionEntryCreationIdentity,
   type SessionEntryCacheDatabase,
   type CreationDatabase,
@@ -208,6 +209,22 @@ export function runWithSessionEntryCreationPublication<T>(
 ): Promise<T> {
   const creation = preparedSharingChanges.operations.get(operation);
   return preparedSharingChanges.current.run(creation, run);
+}
+
+export function readSessionEntryCreationDatabaseIdentity(
+  operation: SessionEntryCreationOperation,
+  target: { agentId: string; sessionKey: string },
+): string | undefined {
+  const creation = preparedSharingChanges.operations.get(operation);
+  if (
+    !creation?.active ||
+    creation !== preparedSharingChanges.current.getStore() ||
+    creation.agentId !== target.agentId ||
+    creation.sessionKey !== target.sessionKey
+  ) {
+    return undefined;
+  }
+  return currentSessionCreationDatabaseIdentity(creation);
 }
 
 export function assertSessionEntryCreationPublication(

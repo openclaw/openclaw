@@ -7,6 +7,7 @@ import { chatImageDisplayKey, isChatThumbnail } from "../../../lib/chat/row-disp
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { payloads } from "../attachment-payload-lifecycle.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 import { ImageFrame, updateImagePreview, type ImagePresentation } from "./chat-image-frame.tsx";
 import {
@@ -53,11 +54,13 @@ export type MessageImageProps = {
   previewBounds?: ChatImagePreviewSize;
 };
 
-const CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS = 30_000;
+const IMAGE_HANDOFF_IDLE_MS = 30_000;
 
 type RetainedInlineImage = {
   status: "retaining";
   previewUrl: string;
+  previewBlob?: Blob;
+  controller?: AbortController;
   timeout?: ReturnType<typeof setTimeout>;
 };
 
@@ -65,6 +68,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
+  let inlineBlob: Blob | undefined;
   let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
   const displayKey = (image: ImageBlock) => chatImageDisplayKey(image, previewWidth);
   let currentImage: ImageBlock | undefined;
@@ -77,7 +81,11 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   let pendingPreview: Promise<unknown> | undefined;
   let imageKey = Symbol("image-presentation");
   let frameSize: ReturnType<typeof resolveChatImagePreviewSize> | undefined;
-  let retainedImage: RetainedInlineImage | { status: "unavailable" } | undefined;
+  let retainedImage:
+    | RetainedInlineImage
+    | { status: "downloaded"; previewUrl: string }
+    | { status: "unavailable" }
+    | undefined;
   let admitted = false;
   let stopObserving: (() => void) | undefined;
   const observeFrame = (element: Element | undefined) => {
@@ -132,15 +140,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       return;
     }
     if (
-      retainedImage?.status === "retaining" &&
-      loadedElement?.getAttribute("src") !== retainedImage.previewUrl
-    ) {
-      if (event.type === "error") {
-        failImage();
-      } else {
-        releaseRetainedImage();
-      }
-    } else if (
       event.type === "error" &&
       !managed &&
       currentImage?.url &&
@@ -226,8 +225,11 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         isCanonicalInboundMediaSource(image.url) &&
         loadedElement?.getAttribute("src") === previous.url &&
         loadedElement.naturalWidth > 0
-          ? { status: "retaining", previewUrl: previous.url }
+          ? { status: "retaining", previewUrl: previous.url, previewBlob: inlineBlob }
           : undefined;
+      inlineBlob = image.url?.startsWith("blob:")
+        ? Array.from(payloads.values()).find((item) => item.previewUrl === image.url)?.blob
+        : undefined;
       const inlineReplacement =
         options?.localSubmission &&
         previous &&
@@ -260,6 +262,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
           scope: row.scope,
         };
       }
+      releaseRetainedImage();
       releaseChatMediaResourceOwner(refreshImage);
       return { previewUrl: thumbnail.url };
     }
@@ -301,7 +304,8 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       return renderManagedImage(image, subscriptionOptions);
     }
     const availability = resolveAssistantAttachmentAvailability(source, subscriptionOptions);
-    const decodeFailed = retainedImage?.status === "unavailable";
+    const retained = retainedImage;
+    const decodeFailed = retained?.status === "unavailable";
     const failure = availability.status === "unavailable" ? availability : undefined;
     const displayUrl =
       availability.status === "available"
@@ -315,7 +319,9 @@ export function createMessageImagePresentation(props: MessageImageProps) {
             previewWidth,
           )
         : availability.status === "checking" || failure?.unconfirmed
-          ? loadedElement?.getAttribute("src")
+          ? retained?.status === "downloaded"
+            ? retained.previewUrl
+            : loadedElement?.getAttribute("src")
           : undefined;
     if (!displayUrl || decodeFailed) {
       loadedElement = undefined;
@@ -356,15 +362,17 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     }
 
     if (!managed) {
-      const retained = retainedImage;
       if (
-        availability.status === "available" &&
         retained?.status === "retaining" &&
-        retained.timeout === undefined
+        availability.status === "available" &&
+        !retained.controller
       ) {
-        retained.timeout = setTimeout(() => failImage(), CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS);
+        void downloadThumbnail(retained, displayUrl);
       }
-      return { previewUrl: displayUrl };
+      return {
+        previewUrl: retained?.previewUrl ?? displayUrl,
+        previewBlob: retained?.status === "retaining" ? retained.previewBlob : loadedBlob,
+      };
     }
     return renderManagedImage(image, subscriptionOptions, displayUrl);
   }
@@ -451,11 +459,63 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     return element;
   }
 
+  async function downloadThumbnail(retained: RetainedInlineImage, source: string) {
+    const controller = new AbortController();
+    retained.controller = controller;
+    const resetTimeout = () => {
+      clearTimeout(retained.timeout);
+      retained.timeout = setTimeout(failImage, IMAGE_HANDOFF_IDLE_MS);
+    };
+    resetTimeout();
+    try {
+      const response = await fetch(source, {
+        mode: "same-origin",
+        referrerPolicy: "no-referrer",
+        signal: controller.signal,
+      });
+      if (retainedImage !== retained) {
+        return;
+      }
+      if (!response.ok || !response.body) {
+        failImage();
+        return;
+      }
+      const reader = response.body.getReader();
+      const chunks: BlobPart[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (retainedImage !== retained) {
+          return;
+        }
+        if (done) {
+          clearTimeout(retained.timeout);
+          loadedElement = undefined;
+          loadedBlob = new Blob(chunks, { type: response.headers.get("content-type") ?? "" });
+          retainedImage = { status: "downloaded", previewUrl: URL.createObjectURL(loadedBlob) };
+          refreshImage();
+          return;
+        }
+        if (value.byteLength) {
+          chunks.push(value);
+          resetTimeout();
+        }
+      }
+    } catch {
+      if (retainedImage === retained) {
+        failImage();
+      }
+    }
+  }
+
   function releaseRetainedImage() {
     const retained = retainedImage;
     retainedImage = undefined;
     if (retained?.status === "retaining") {
       clearTimeout(retained.timeout);
+      retained.controller?.abort();
+    } else if (retained?.status === "downloaded") {
+      URL.revokeObjectURL(retained.previewUrl);
+      loadedBlob = undefined;
     }
   }
 
@@ -471,7 +531,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   }
 
   const retireHandoff = () => {
-    if (retainedImage?.status !== "retaining") {
+    if (
+      retainedImage?.status !== "retaining" &&
+      (retainedImage?.status !== "downloaded" || loadedElement)
+    ) {
       return;
     }
     releaseRetainedImage();

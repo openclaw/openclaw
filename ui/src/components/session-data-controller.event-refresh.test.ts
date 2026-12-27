@@ -15,6 +15,7 @@ import type { SessionGateway } from "../lib/sessions/session-capability.ts";
 import { SwarmRosterHydrator } from "../lib/sessions/swarm-roster.ts";
 import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
 import { loadSidebarPagination } from "./session-data-events.ts";
@@ -171,11 +172,7 @@ function createFilteredSessionController(
     controller,
     list,
     publishPresence: (instanceId: string) =>
-      emitEvent({
-        type: "event",
-        event: "presence",
-        payload: { presence: [{ instanceId, ts: 1 }] },
-      }),
+      emitEvent(gatewayEventFrame("presence", { presence: [{ instanceId, ts: 1 }] })),
     expectRows: (count: number) => expect(controller.sessionsResult?.sessions).toHaveLength(count),
     expectQuery: (query: ListOptions) =>
       expect(list).toHaveBeenLastCalledWith(expect.objectContaining(query)),
@@ -204,16 +201,14 @@ function createFilteredSessionController(
       controller.resetSessionList();
     },
     publishSessionChanged: (payload: Record<string, unknown> = {}) =>
-      emitEvent({
-        type: "event" as const,
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        gatewayEventFrame("sessions.changed", {
           sessionKey: "agent:main:remote-change",
           agentId: "main",
           reason: "archive",
           ...payload,
-        },
-      }),
+        }),
+      ),
     publishAgentRoster: (agentIds: string[] | null) => {
       agentsState.agentsList = agentIds
         ? {

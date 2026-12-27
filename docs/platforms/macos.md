@@ -7,40 +7,32 @@ read_when:
 title: "macOS app"
 ---
 
-The macOS app is the OpenClaw **menu bar companion**: native tray UI, macOS
-permission prompts, notifications, WebChat, voice input, a hosted-widget panel,
-and Mac-hosted node tools such as `system.run`.
+The macOS app is the OpenClaw **menu bar companion**. It shows status, handles
+macOS permissions and notifications, offers chat and voice input, and lets agents
+use this Mac as a node.
 
-Use **Quick Chat** for a Spotlight-style main-session composer without opening a full window. Press Option-Space (⌥Space) by default, choose it from the menu bar menu, or record another shortcut in **Dashboard → Settings → This Mac → App**.
-
-The native chat accepts image attachments through its picker, paste, and drag
-and drop. Assistant-generated images render inline and open in a larger preview.
+Turn on [Quick Chat](/platforms/mac/webchat#quick-chat-bar) in
+**Dashboard → Settings → This Mac → App** to open a small composer with Option-Space (⌥Space).
 
 Only need the CLI and Gateway? Start with [Getting started](/start/getting-started).
 
 ## Requirements
 
-**OpenClaw.app requires macOS 26.2 (Tahoe) or later starting with 2026.10.10**
-(including builds from `main`). This also applies to its native `openclaw-mac`
-helper. Releases **2026.10.3** through **2026.10.9** (including the pinned
-**2026.10.3** installers below) declare a minimum of macOS 15.0 for both.
+Minimum macOS versions:
 
-[Voice Wake and push-to-talk](/platforms/mac/voicewake#requirements) have a
-separate requirement: macOS 26.2 or newer in **2026.10.10** and later releases
-(and builds from `main`), and macOS 26 or newer in **2026.10.3** through
-**2026.10.9**.
+| Release                                          | App and `openclaw-mac` | [Voice Wake and push-to-talk](/platforms/mac/voicewake#requirements) |
+| ------------------------------------------------ | ---------------------- | -------------------------------------------------------------------- |
+| **2026.10.10** and later, and builds from `main` | macOS 26.2 (Tahoe)     | macOS 26.2                                                           |
+| **2026.10.3** through **2026.10.9**              | macOS 15.0             | macOS 26                                                             |
 
-The CLI and Gateway need a [supported Node version](/install/node). Official
-Node 24 and Node 26 macOS binaries support macOS 13.5 or later. For Macs below
-the native app's requirement, install the CLI and Gateway with the
-[installer script](/install#recommended-installer-script).
-
-Building from source also requires the toolchain listed in
-[macOS developer setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#prerequisites).
+On older Macs, install the CLI and Gateway with the
+[installer script](/install#recommended-installer-script). They need a
+[supported Node version](/install/node); official Node 24 and Node 26 binaries
+support macOS 13.5 or later.
 
 ## Download
 
-Download a macOS installer from the published **2026.10.3** release (declared minimum: macOS 15.0):
+Download the **2026.10.3** release (minimum: macOS 15.0):
 
 | Your Mac                              | Installer                                                                                                           |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -48,270 +40,165 @@ Download a macOS installer from the published **2026.10.3** release (declared mi
 | Intel                                 | [Intel DMG](https://github.com/openclaw/openclaw/releases/download/v2026.10.3/OpenClaw-2026.10.3-x86_64.dmg)        |
 | Either architecture, or you're unsure | [Universal DMG](https://github.com/openclaw/openclaw/releases/download/v2026.10.3/OpenClaw-2026.10.3.dmg)           |
 
-These download links are pinned to **2026.10.3**; **2026.10.9** is the last
-macOS app release that declares macOS 15.0. For newer builds (starting with
-**2026.10.10**, macOS 26.2 or later is required) or ZIP archives, see
-[OpenClaw GitHub releases](https://github.com/openclaw/openclaw/releases).
-Some releases only ship CLI, evidence, or Windows assets. If the newest release
-has no macOS app asset, use the newest one that does, or build from source with
+**2026.10.9** is the last release that supports macOS 15.0. For newer builds or ZIP
+archives, see [OpenClaw GitHub releases](https://github.com/openclaw/openclaw/releases).
+If the newest release has no macOS app, use the newest one that does, or build
+from source with
 [macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md).
 
-If the app reports **OpenClaw app update required**, its bundled runtime cannot
-read the local state schema. Choose **Open Downloads** and install a compatible
-app for your Gateway's release channel, or wait for one; keep your state and
-credentials intact. The older app's Doctor cannot downgrade the schema.
+If the app reports **OpenClaw app update required**, it is too old to read your
+local state. Choose **Open Downloads** and install a compatible app, or wait for
+one. Keep your state and credentials; the older app cannot downgrade them.
 
 ## First run
 
-Install and launch **OpenClaw.app**. On a fresh installation with no saved
-Gateway or configuration, a progress window prepares the bundled runtime, starts
-a Gateway on **This Mac**, and opens the dashboard's onboarding conversation. It
-never joins a discovered Gateway automatically. Choose **Set up manually** to use
-native setup instead.
+Install and launch **OpenClaw.app**. On a fresh installation, it starts a Gateway
+on **This Mac** and opens onboarding in the dashboard, which connects your AI and
+guides memory import, channels, and permissions. It never joins a discovered
+Gateway automatically. Choose **Set up manually** for native setup, which also
+opens if automatic setup fails.
 
-The dashboard connects your AI, shows what it selected, and offers alternatives.
-From the setup card you can choose another Gateway or review this Mac's
-permissions. OpenClaw then guides memory import, channels, and permissions in the
-same conversation. Grant macOS permissions any time from
-**Dashboard → Settings → This Mac → Permissions**.
-
-If runtime preparation, Gateway startup or authentication, or dashboard loading
-fails, the window switches to the matching native setup step with the error. An
-older Gateway without automatic AI setup opens the native AI picker. Native setup
-is also available from the menu: choose **This Mac** or enter an existing
-Gateway's address, then select an AI connection to run its live model check.
-
-Existing installations and remote connections keep their saved setup. After
-verifying a primary model, OpenClaw opens agent chat in your chosen view (native
-or dashboard). A utility-only model opens **Ask OpenClaw** to add a primary model.
-
-Automatic setup preserves an existing configured model. Otherwise it tries saved
-OpenClaw auth profiles, a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, then eligible local models in Llama, Ollama, LM Studio,
-or llama.cpp. It activates the first connection that passes a live completion. If
-none works, it installs or enables the official Codex plugin and uses its login
-or asks you to sign in with ChatGPT. Apple Foundation Models is never selected
-as the primary model, and native Claude/Codex conversation discovery stays off.
+Automatic setup keeps a model you already configured. Otherwise it uses the first
+connection that answers a live test, in this order: saved OpenClaw auth profiles,
+a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+then local models in Llama, Ollama, LM Studio, or llama.cpp. If none works, it
+installs or enables the Codex plugin and uses its login or asks you to sign in
+with ChatGPT.
 
 When setup reuses Codex, the card says **Using your existing Codex login ·
-sessions shared with Codex**. Codex owns authentication and token refresh in the
-Gateway user's `CODEX_HOME` (or `~/.codex`); OpenClaw does not copy the OAuth
-tokens. Choose **Use a separate login** on the card to sign in to an isolated
-OpenClaw agent home. You can also change providers or sign in separately through
-**Model Setup**. See [Codex login and isolation](/start/onboarding#codex-login-and-isolation).
+sessions shared with Codex**. OpenClaw does not copy the tokens from `CODEX_HOME`
+(or `~/.codex`). Choose **Use a separate login** for an isolated one. See
+[Codex login and isolation](/start/onboarding#codex-login-and-isolation).
 
-For the CLI/Gateway setup path, use [Getting started](/start/getting-started).
-For permission recovery, use [macOS permissions](/platforms/mac/permissions).
+To add another Gateway, open **Connection… → Gateways → Add Gateway**, or choose
+**Get the apps → Open in Mac app** on its website. See
+[browser sign-in](/platforms/mac/remote#connect-with-your-browser).
 
-To add another Gateway for dashboard and chat access, open
-**Connection… → Gateways → Add Gateway** and enter its hostname or HTTPS address.
-Cloudflare Access Gateways let you sign in with your personal account in the
-default browser. You can also start from **Get the apps → Open in Mac app** on
-the Gateway's website. See [browser sign-in](/platforms/mac/remote#connect-with-your-browser).
+## Settings
 
 Choose **Settings…** from the menu bar or press Cmd-, to open Dashboard settings.
-**This Mac** contains app preferences, local capabilities, browser login import,
-cookie sync, and permissions. Device voice controls appear under
-**Settings → Talk → This Mac**, and app update preferences under
-**Settings → Updates → This Mac**. These device controls appear only in the
-macOS app's embedded Dashboard, not in an ordinary browser.
+These pages appear only in the app's embedded Dashboard:
 
-Choose **Navigate → Systems** to open the machine inventory, including desktops
-and active workers.
+- **This Mac**: app preferences, capabilities, browser login import, cookie sync,
+  and [permissions](/platforms/mac/permissions)
+- **Talk → This Mac**: voice controls
+- **Updates → This Mac**: app updates
+- **Notifications**: the app's native notification permission
 
-**This Mac → Capabilities → Desktop sharing** is on by default. It exposes this
-Mac's Screen Sharing service in **Systems**, separately from **Computer Control**
-and **Keep computer awake**. Enable Screen Sharing in
-**System Settings → General → Sharing** and approve the node's desktop capability
-when requested. See
-[paired node desktops](/gateway/config-browser-ui-desktop#paired-node-desktops).
-
-Enabling a sensitive capability opens a native confirmation with **Cancel** as
-the default. Closing the Dashboard page cancels a pending confirmation.
+**This Mac → Capabilities → Desktop sharing** is on by default. It shows this Mac's
+Screen Sharing service under **Navigate → Systems**. Enable Screen Sharing in
+**System Settings → General → Sharing** and approve the node's desktop capability.
+See [paired node desktops](/gateway/config-browser-ui-desktop#paired-node-desktops).
 
 ## Connection
 
-Choose **Connection…** to open the small native window even when the Gateway
-is unreachable. Its **Connection** tab contains local Gateway status, remote/SSH
-options, Tailscale, and discovery; **Gateways** manages saved Gateway profiles.
-The developer toggle in **This Mac → Developer** adds a **Debug** tab and enables
-**Inspect Element** in the Dashboard and widget panel context menus.
-**About OpenClaw** opens the **About** tab with version and build information;
-**Copy Build Info** copies the version, commit, and build timestamp.
+**Connection…** opens a native window that works even when the Gateway is
+unreachable:
 
-If the app-managed local Gateway is missing, outdated, or broken, the Connection
-tab offers **Install Gateway**, **Update Gateway**, or **Repair Gateway**. For an
-incompatible Gateway newer than the app, **Set Up Gateway** lets you review the
-setup choice. Independently managed Gateways keep their own update workflow.
-
-App-local settings (permissions, Quick Chat, voice, updates) live in
-**Dashboard → Settings → This Mac** and need a Gateway release that includes
-those pages. **Open Dashboard Settings** in the Connection tab opens them.
+- **Connection**: local Gateway status, remote/SSH options, Tailscale, and
+  discovery. If the app-managed Gateway needs attention, it offers **Install
+  Gateway**, **Update Gateway**, **Repair Gateway**, or **Set Up Gateway**.
+- **Gateways**: saved Gateway profiles.
+- **About**: version and build information, with **Copy Build Info**.
+- **Debug**: appears after you turn on **This Mac → Developer**, which also enables
+  **Inspect Element** in the Dashboard.
 
 ## Updates
 
-Open **Dashboard → Settings → Updates → This Mac** to turn automatic app updates
-on or off, choose **Check for Updates…**, and see the installed app version and
-build. The page explains when updates are unavailable, including while a named
-app profile is active.
+Open **Dashboard → Settings → Updates → This Mac** to turn automatic updates on or
+off or **Check for Updates…**. Updates are unavailable while a named app profile is
+active.
 
-If the Gateway rejects the app's protocol version, the app shows an update alert
-that names both protocol versions and which side needs updating: run
-`openclaw update` on an older Gateway host, or install a newer Mac app from the
-[download options](#download). Different release numbers alone do not trigger
-this alert.
+The dashboard update card names what it will update:
 
-The dashboard update card names what the app will update:
+- **Update Mac app + Gateway**: the app owns the local Gateway. The app updates
+  first, then updates and restarts its Gateway.
+- **Update Gateway**: you use a remote Gateway or one you manage yourself. Only
+  that Gateway is updated.
 
-- **Update Mac app + Gateway** means the signed app owns the local launchd
-  Gateway. Sparkle updates the app first; after relaunch, the app automatically
-  updates and restarts its Gateway at the matching version, then verifies the
-  connection.
-- **Update Gateway** means the app is connected to a remote Gateway, a manually
-  managed local Gateway, or another install the app does not own. The button
-  runs that Gateway's normal update flow instead of changing the Mac app.
-
-Either button asks for confirmation first; Sparkle starts only after you choose
-**Update Mac app and restart**.
-
-A failed coordinated update stays in its setup-style window with retry,
-[update guide](/install/updating), and Discord actions. Automatic repair never
+A failed update offers retry and the [update guide](/install/updating). Repair never
 downgrades a newer Gateway or overrides an `extended-stable` channel pin.
 
-After a successful update, the agent in your most recently used direct webchat
-session gets a one-time update event so it can welcome you back. The app skips
-this when a remote Gateway is older than the app.
+If the app and Gateway use different protocol versions, an alert says which side
+needs updating: run `openclaw update` on an older Gateway host, or
+[install a newer app](#download). Different release numbers alone are fine.
 
-Sparkle follows the Gateway's `update.channel` setting. `beta` and `dev` opt in
-to beta app builds; `extended-stable` accepts only extended-stable app releases,
-so it stays quiet when no matching app release exists. `stable`, missing, and
-unknown values stay on stable app builds.
+App updates follow the Gateway's `update.channel`. `beta` and `dev` get beta app
+builds, `extended-stable` gets only extended-stable app releases, and any other
+value gets stable builds.
 
 ## Open dashboard links
 
-For a saved Gateway added with [browser sign-in](/platforms/mac/remote#connect-with-your-browser),
-the dashboard uses that profile's Keychain-backed personal session. You do not
-need a second sign-in inside the embedded browser. **Reconnect** in
-**Connection… → Gateways** renews an expired session.
+A saved Gateway added with [browser sign-in](/platforms/mac/remote#connect-with-your-browser)
+opens its dashboard already signed in. Use **Reconnect** in
+**Connection… → Gateways** to renew an expired session.
 
-For a remote Gateway with identity-aware authentication, the app opens the
-dashboard at its sign-in address: HTTPS `gateway.publicOrigin` for trusted-proxy
-authentication, or the managed Tailscale Serve address when Tailscale identity is
-enabled (Serve does not require `gateway.publicOrigin`). Sign in inside the
-dashboard window if the profile has no saved browser session. The native device
-connection keeps its configured transport, including SSH, and its credentials are
-not sent to the dashboard or sign-in provider. Shared-secret Gateways without a
-personal sign-in route use the shared owner profile, as does a Serve Gateway
-while Serve is starting or recovering.
+For a remote Gateway with trusted-proxy authentication, the dashboard opens at
+HTTPS `gateway.publicOrigin`; with Tailscale identity, at its Tailscale Serve
+address. Gateways without a personal sign-in use the shared owner profile.
 
-The account card at the bottom-left shows your name, the current Gateway, its
-status, and an outbox count of unresolved messages. Its **Gateway** section
-switches Gateways, opens one in another window (Command-click or Control-click),
-and offers **Gateway settings…** and, when available, **Set as primary…**.
+The account card at the bottom-left shows the current Gateway and unresolved
+outgoing messages. Use it to switch Gateways or open one in another window
+(Command-click or Control-click).
 
-The default Chat landing restores the last page you visited for that Gateway,
-such as **Usage**. Explicit session links take precedence.
+External links open as a **Mac tab** in the chat side panel's **Browser** tab,
+next to the **Agent browser tabs** that the Gateway controls. Links in Settings
+open in the default browser.
 
-In the embedded dashboard, an external web link opens as a **Mac tab** in the
-**Browser** tab of the chat side panel, or in the Browser dock on non-chat
-routes. While Settings is open, links open in the default browser. Mac tabs sit
-alongside **Agent browser tabs**, which the Gateway-controlled browser backs.
-
-- Use the tab strip, URL bar, and back, forward, reload, stop, and
-  **Open in Default Browser** controls to manage the active Mac tab. Titlebar
-  back/forward and trackpad swipes navigate dashboard history instead.
-- A failed load keeps the address and shows **Reload**. A page whose content keeps
-  quitting reloads automatically at most twice.
-- Opening the same link again reuses its tab. Mac tabs belong to each window and
-  survive chat session switches.
-- **Annotate** and **Inspect** capture a snapshot of a Mac tab to share page
-  context with the agent. Navigating that tab away discards the capture.
-- Press **⌘F** or **Ctrl+F** in a focused Mac tab to find text. **Return** and
-  **Shift+Return** move between matches; **Escape** closes the find bar.
-- Right-click an external link for **Open in Browser Panel**,
-  **Open in Default Browser**, or **Copy Link**. Modified clicks and
-  pointer-activated downloads use the default browser.
-- Drag the empty header space beside the side-panel tabs, or in the docked chat
-  panel, to move the window.
-
-Regular browser-hosted Control UI pages keep their normal link behavior unless
-you enable the Browser panel link preference.
+- Right-click a link for **Open in Browser Panel**, **Open in Default Browser**, or
+  **Copy Link**.
+- **Annotate** and **Inspect** share a snapshot of a Mac tab with the agent.
+  Navigating away discards it.
+- Press **⌘F** or **Ctrl+F** in a Mac tab to find text.
 
 ## Import browser logins
 
-Choose **Import browser logins** in **Dashboard → Settings → This Mac → Browser** to discover Chrome-family profiles. OpenClaw does not read other apps' browser data until you request this; macOS may ask for access. Choose a profile from the banner's **Import** control (Touch ID may be required). Only cookies are copied, into an isolated managed profile; passwords never leave the source browser. See [Browser](/cli/browser) for the import flow and the `browser.allowSystemProfileImport` gate.
-
-Import is available in Local mode. Switching modes does not undo cookies already copied.
+Choose **Import browser logins** in **Dashboard → Settings → This Mac → Browser** and pick a Chrome-family profile. macOS or Touch ID may ask for access. Only cookies are copied, into an isolated managed profile; passwords never leave the source browser. Import works in Local mode only, and switching modes does not remove copied cookies. See [Browser](/cli/browser) for details and the `browser.allowSystemProfileImport` gate.
 
 ## Sync cookies to a remote computer
 
-Import copies cookies once into a profile on the same Mac. When your Gateway and agent browser run on a **separate computer** (a dedicated box, a headless Linux host, or a cloud container), turn on cookie sync so this Mac keeps that remote browser signed in to the sites you choose.
+When your Gateway and agent browser run on a **separate computer**, cookie sync keeps that browser signed in to sites you choose. It is **off by default** and needs remote mode and an external CLI on this Mac.
 
-Open **Dashboard → Settings → This Mac → Browser**. Cookie sync is **off by default** and is available only in remote mode with an external CLI on this Mac. Turn on cookie sync, add the sites you want kept in sync to the **Domains** allowlist (for example `github.com` and `accounts.google.com`), and set the **Target profile** that receives them (the managed profile name on the remote Gateway, `imported` by default). A status row shows whether sync is running.
+In **Dashboard → Settings → This Mac → Browser**, turn on cookie sync, add sites to the **Domains** allowlist (for example `github.com` and `accounts.google.com`), and set the **Target profile** on the remote Gateway (`imported` by default). An empty allowlist syncs nothing.
 
-While enabled, the app runs [`openclaw browser cookie-sync --watch`](/cli/browser#cookie-sync-to-a-remote-gateway) against the connected Gateway. Cookies are decrypted locally (one macOS Keychain or Touch ID prompt per session) and sent over the existing encrypted Gateway connection. Only allowlisted domains are sent, and cookie values are never logged. An empty allowlist syncs nothing. As with import, some Google sessions use device-bound session credentials (DBSC) that stay tied to this Mac and may still require re-authentication after sync; for those sites, drive the browser on the Mac itself through the [browser node proxy](/cli/browser#remote-browser-control-node-host-proxy) instead.
+The app runs [`openclaw browser cookie-sync --watch`](/cli/browser#cookie-sync-to-a-remote-gateway). Cookies are decrypted on this Mac (one Keychain or Touch ID prompt per session) and sent over the Gateway connection. Values are never logged. Some Google sessions are tied to this Mac and may still ask you to sign in again; for those sites, use the [browser node proxy](/cli/browser#remote-browser-control-node-host-proxy).
 
 ## Choose a Gateway mode
 
 | Mode   | Use it when                                                                    | Detail page                                        |
 | ------ | ------------------------------------------------------------------------------ | -------------------------------------------------- |
-| Local  | This Mac should run the Gateway and keep it alive with launchd.                | [Gateway on macOS](/platforms/mac/bundled-gateway) |
+| Local  | This Mac should run the Gateway.                                               | [Gateway on macOS](/platforms/mac/bundled-gateway) |
 | Remote | Another host runs the Gateway; this Mac controls it over SSH, LAN, or Tailnet. | [Remote control](/platforms/mac/remote)            |
-
-The app's Mac node uses its bundled runtime in both modes. Only an app-owned
-local Gateway and cookie sync need the separate CLI install. See
-[Gateway on macOS](/platforms/mac/bundled-gateway) for manual recovery.
 
 ## What the app owns
 
-Device preferences stay on this Mac; the embedded Dashboard shows the settings
-UI and asks the app to open native permission, shortcut, microphone-test, or
-browser-import panels.
+The app runs one Mac node that combines the widget panel, camera and screen
+capture, notifications, location, and computer control with the CLI node host's
+system, browser, plugin, skill, and MCP commands. Approved commands run with the
+app's macOS permissions.
 
-- Menu bar status, notifications, health, WebChat, and the floating Quick Chat bar.
-- macOS permission prompts for screen, microphone, speech, automation, and accessibility.
-- One Mac node that combines the native widget panel, camera/screen capture, notifications,
-  location, and computer control with the CLI node host's system, browser,
-  plugin, skill, and MCP commands.
-- Exec approval prompts for Mac-hosted commands.
-- App-context execution for approved shell commands, preserving the app's macOS
-  permission attribution while the CLI runtime owns shared node policy.
-- Remote-mode SSH tunnels or direct Gateway connections.
-
-For native `system.run`, the app adds tool folders such as Homebrew and
-`~/.local/bin` to its `PATH` without loading shell startup files. Relaunch the
-app after changing tool installation folders. Request-level `PATH` overrides are
-blocked.
-
-In the embedded Control UI, **Dashboard → Settings → Notifications** shows the app's native
-notification permission instead of browser push because the app delivers notifications natively.
+For `system.run`, the app adds tool folders such as Homebrew and `~/.local/bin` to
+`PATH` without loading shell startup files. Relaunch the app after changing tool
+folders. Requests cannot override `PATH`.
 
 ## macOS detail pages
 
-| Task                                     | Read                                                                                                      |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Install or debug the CLI/Gateway service | [Gateway on macOS](/platforms/mac/bundled-gateway)                                                        |
-| Keep state out of cloud-synced folders   | [Gateway on macOS](/platforms/mac/bundled-gateway#state-directory-on-macos)                               |
-| Debug app discovery and connectivity     | [Gateway on macOS](/platforms/mac/bundled-gateway#debug-app-connectivity)                                 |
-| Understand launchd behavior              | [Gateway on macOS](/platforms/mac/bundled-gateway)                                                        |
-| Fix permissions or signing/TCC issues    | [macOS permissions](/platforms/mac/permissions)                                                           |
-| Detect the Mac you most recently used    | [Active computer presence](/nodes/presence)                                                               |
-| Connect to a remote Gateway              | [Remote control](/platforms/mac/remote)                                                                   |
-| Read menu bar status and health checks   | [Menu bar](/platforms/mac/menu-bar), [Health checks](/platforms/mac/health)                               |
-| Use the embedded chat UI                 | [WebChat](/platforms/mac/webchat)                                                                         |
-| Use voice wake or push-to-talk           | [Voice wake](/platforms/mac/voicewake)                                                                    |
-| Present hosted widgets in the Mac panel  | [Widget panel](/platforms/mac/canvas)                                                                     |
-| Host PeekabooBridge for UI automation    | [Peekaboo bridge](/platforms/mac/peekaboo)                                                                |
-| Configure command approvals              | [Exec approvals](/tools/exec-approvals)                                                                   |
-| Inspect Mac node commands and app IPC    | [macOS IPC](/platforms/mac/xpc)                                                                           |
-| Capture logs                             | [macOS logging](/platforms/mac/logging)                                                                   |
-| Build from source                        | [macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md) |
-| Browse and install skills from the app   | [Skills in the macOS app](/platforms/mac/skills)                                                          |
+- [Keep state out of cloud-synced folders](/platforms/mac/bundled-gateway#state-directory-on-macos)
+- [Debug app connectivity](/platforms/mac/bundled-gateway#debug-app-connectivity)
+- [Permissions and signing/TCC issues](/platforms/mac/permissions)
+- [Active computer presence](/nodes/presence)
+- [Menu bar](/platforms/mac/menu-bar) and [health checks](/platforms/mac/health)
+- [WebChat](/platforms/mac/webchat)
+- [Voice wake and push-to-talk](/platforms/mac/voicewake)
+- [Widget panel](/platforms/mac/canvas)
+- [Peekaboo bridge](/platforms/mac/peekaboo)
+- [macOS IPC](/platforms/mac/xpc)
+- [macOS logging](/platforms/mac/logging)
+- [Skills in the macOS app](/platforms/mac/skills)
 
 ## Related
 
 - [Platforms](/platforms)
-- [Getting started](/start/getting-started)
-- [Onboarding](/start/onboarding) - the macOS app's first-run flow: where the Gateway runs, runtime install, and connecting a provider
+- [Onboarding](/start/onboarding)
 - [Gateway](/gateway)
 - [Exec approvals](/tools/exec-approvals)

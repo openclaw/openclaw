@@ -5,6 +5,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
@@ -194,7 +195,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
-  it.each(["retry", "choose-workspace", "ssh"] as const)(
+  it.each(["retry", "choose-workspace"] as const)(
     "retains a saved project after failed discovery until %s resolves the choice",
     async (recovery) => {
       replaceBrowserPreference("ws://gateway.example", "main", {
@@ -205,28 +206,15 @@ describe("DraftSubmissionFlow submit gates", () => {
       const discovery = createDeferred<ProjectsListResult>();
       const availability = createDeferred<ProjectsCheckoutOptionsResult>();
       let projects = discovery.promise;
-      const { place, flow, context, gateway } = withMessage({
-        methods: [...projectMethods, "environments.list"],
+      const { place, flow, context } = withMessage({
+        methods: projectMethods,
         scopes: adminScopes,
         request: (method) =>
-          method === "environments.list"
-            ? Promise.resolve({
-                environments: [
-                  {
-                    id: "node:ssh:Cedar",
-                    type: "node",
-                    status: "available",
-                    sessionHost: false,
-                    capabilities: ["ssh", "system.run"],
-                  },
-                ],
-                profiles: [],
-              })
-            : method === "projects.list"
-              ? projects
-              : method === "projects.checkoutOptions"
-                ? availability.promise
-                : Promise.resolve({ repositoryStatus: "not_git", branches: [] }),
+          method === "projects.list"
+            ? projects
+            : method === "projects.checkoutOptions"
+              ? availability.promise
+              : Promise.resolve({ repositoryStatus: "not_git", branches: [] }),
       });
       const read = place.browser.refreshProjects();
       expectGate(flow, "preference-restore", "Restoring your last session setup…");
@@ -242,11 +230,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       await flow.submit(undefined, true);
       expect(context.sessions.createResult).not.toHaveBeenCalled();
 
-      if (recovery === "ssh") {
-        await gateway.inventory.start();
-        place.selectDevice("ssh:Cedar");
-        expect(place.execNode).toBe("ssh:Cedar");
-      } else if (recovery === "choose-workspace") {
+      if (recovery === "choose-workspace") {
         place.applyFolder("/workspace");
       } else {
         projects = Promise.resolve({
@@ -263,9 +247,6 @@ describe("DraftSubmissionFlow submit gates", () => {
       await flow.submit();
       expect(context.sessions.createResult).toHaveBeenCalledOnce();
       const params = vi.mocked(context.sessions.createResult).mock.calls[0]?.[0];
-      if (recovery === "ssh") {
-        expect(params).toHaveProperty("execNode", "ssh:Cedar");
-      }
       if (recovery === "retry") {
         expect(params).toHaveProperty("projectId", "registered");
       } else {
@@ -509,9 +490,7 @@ describe("DraftSubmissionFlow submit gates", () => {
             : undefined;
       if (missingScope) {
         discovery.reject(
-          new GatewayRequestError({
-            code: "FORBIDDEN",
-            message: `missing scope: ${missingScope}`,
+          gatewayRequestError("FORBIDDEN", `missing scope: ${missingScope}`, {
             details: { code: "MISSING_SCOPE", missingScope, requiredScopes: [missingScope] },
           }),
         );
@@ -594,9 +573,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       fixture.context.gateway.snapshot.hello!.auth!.scopes = ["operator.read", "operator.write"];
       discovery.reject(
         result === "forbidden"
-          ? new GatewayRequestError({
-              code: "FORBIDDEN",
-              message: "missing scope: operator.admin",
+          ? gatewayRequestError("FORBIDDEN", "missing scope: operator.admin", {
               details: {
                 code: "MISSING_SCOPE",
                 missingScope: "operator.admin",

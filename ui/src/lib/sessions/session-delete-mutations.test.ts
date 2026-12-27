@@ -5,6 +5,7 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { formatUiError } from "../format-error.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListScope } from "./session-capability.ts";
@@ -587,16 +588,14 @@ describe("optimistic session deletion", () => {
       await h.waitForDeleteRequest(h.alpha.key);
       for (const target of targets) {
         h.emitEvent(sessionChanged({ sessionKey: target.key, reason: "send", ...target }));
-        h.emitEvent({
-          type: "event",
-          event: "session.message",
-          payload: {
+        h.emitEvent(
+          gatewayEventFrame("session.message", {
             sessionKey: target.key,
             reason: "message",
             session: target,
             hasActiveRun: false,
-          },
-        });
+          }),
+        );
       }
       staleList.resolve(sessionsResult([h.alpha, h.beta, h.sibling], 1));
       h.setListResponse();

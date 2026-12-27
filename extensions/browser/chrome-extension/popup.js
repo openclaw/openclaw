@@ -35,7 +35,9 @@ async function refresh() {
       ? "Connected"
       : status.state === "connecting"
         ? "Connecting…"
-        : "OpenClaw relay unavailable";
+        : status.state === "error" && status.hint
+          ? "Relay unavailable. Open Settings for help."
+          : "OpenClaw relay unavailable";
   accessMode.textContent = status.accessMode === "selected" ? "Selected tabs" : "All tabs";
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (tab?.id === undefined) {

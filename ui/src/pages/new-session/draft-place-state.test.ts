@@ -52,7 +52,7 @@ const repositoryReady = (state: Place, kind = "git") =>
 const emptyWorkspace = {
   agentId: "main",
   message: "",
-  titleSource: "Start empty",
+  titleSource: "Start an empty workspace",
   worktree: true,
   worktreeSource: "empty",
 };
@@ -77,21 +77,47 @@ function pendingRepository(preference: NewSessionPreference) {
   return { ...fixture, discovery };
 }
 
+it("submits the same isolated checkout for a remembered preference and a new selection", async () => {
+  const submit = async (remembered: boolean) => {
+    const { state, browser, discovery } = pendingRepository({ worktree: remembered });
+    try {
+      state.adoptAgentDefaults();
+      discovery.resolve(GIT);
+      await repositoryReady(state);
+      expect(state.worktree).toBe(remembered);
+      if (!remembered) {
+        state.selectWorktree(true);
+      }
+      return createParams(state, "Inspect");
+    } finally {
+      state.modelControl.reset();
+      browser.disconnect();
+    }
+  };
+  const restored = await submit(true);
+  expect(restored).toMatchObject({ worktree: true });
+  expect(await submit(false)).toEqual(restored);
+});
+
 it("shows and submits New worktree for a restored managed clone folder", async () => {
-  const { state, request, readPreference } = createRepositoryFixture();
+  const { state, request, readPreference, browser } = createRepositoryFixture();
   const folder = "/workspace/managed-clone";
   readPreference.mockReturnValue({ workspace: "/workspace", folder, worktree: false });
   request.mockImplementation(async (method) =>
     method === "fs.listDir" ? { path: folder, entries: [] } : { ...GIT, requiresWorktree: true },
   );
 
-  state.adoptAgentDefaults();
-  await repositoryReady(state);
-
-  expect(state.currentCheckoutUnavailableReason).toBe(
-    "Use an isolated worktree for this project and agent",
-  );
-  expect(createParams(state, "Inspect the clone")).toMatchObject({ cwd: folder, worktree: true });
+  try {
+    state.adoptAgentDefaults();
+    await repositoryReady(state);
+    expect(state.currentCheckoutUnavailableReason).toBe(
+      "Use an isolated worktree for this project and agent",
+    );
+    expect(createParams(state, "Inspect the clone")).toMatchObject({ cwd: folder, worktree: true });
+  } finally {
+    state.modelControl.reset();
+    browser.disconnect();
+  }
 });
 
 const cloudProfile: DraftCloudProfile = {
@@ -383,7 +409,7 @@ describe("DraftPlaceState repository selection", () => {
       });
       if (!explicitFolder) {
         expect(state.placementPreferenceReady).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       }
       discovery.resolve({
         repositoryStatus: explicitFolder ? "not_git" : "git",
@@ -395,9 +421,11 @@ describe("DraftPlaceState repository selection", () => {
       if (explicitFolder) {
         state.selectNewWorkspace();
         expect(state.freshWorkspace).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       } else {
-        expect(createParams(state, "Start empty")).not.toHaveProperty("worktreeBaseRef");
+        expect(createParams(state, "Start an empty workspace")).not.toHaveProperty(
+          "worktreeBaseRef",
+        );
       }
     },
   );
@@ -447,7 +475,7 @@ describe("DraftPlaceState repository selection", () => {
       expect(state).toMatchObject({ freshWorkspace: true, placementPreferenceReady: true });
       discovery.resolve(GIT);
       await repositoryReady(state);
-      expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+      expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
     },
   );
 

@@ -37,7 +37,14 @@ const catalog = {
     sessionAutomation: {
       created: "Created",
       pause: "Pause",
+      pauseAll: "Pause all",
+      pauseAllLabel: "Pause all automations in this session",
+      pausing: "Pausing…",
+      pauseFailed: "Couldn’t pause all automations. Check your access and try again.",
       resume: "Resume",
+      resumeLabel: "Resume automations paused together in this session",
+      resuming: "Resuming…",
+      resumeFailed: "Couldn’t resume all automations. Check your access and try again.",
       open: "Open automation",
       pausedSchedule: "Paused · {schedule}",
       runStarted: "Started {name}",
@@ -81,8 +88,6 @@ const catalog = {
       paused: "Paused",
       pending: "Pending",
       goal: {
-        pursuing: "Pursuing goal",
-        active: "Goal active",
         paused: "Goal paused",
         achieved: "Goal achieved",
         blocked: "Goal blocked",
@@ -347,11 +352,11 @@ const catalog = {
       showCommands: "Show commands",
       copyStagedResult: "Copy staged result reference",
       inspectCloud: "Review the first cloud version",
-      takeCloud: "Use the first cloud version",
+      saveCopy: "Save the first cloud version beside your file",
       copyInspectCommand: "Copy cloud inspect command",
-      copyTakeCommand: "Copy take-cloud command",
+      copySaveCommand: "Copy keep-both command",
       commandHelp:
-        "Run these in Bash or zsh (Git Bash on Windows). If inspect says the path does not exist, the cloud deleted it; verify and remove the local path manually. If checkout reports a file/directory conflict, move or remove the blocking local path, then retry. If the staged ref is missing, the notice is stale; do not change the local path.",
+        "Run these in Bash or zsh (Git Bash on Windows). Saving puts the cloud version in a new folder beside your file, with .cloud- in its name, and leaves your file unchanged. To use it, replace your file with it and delete that folder. If Git says the path is not in the staged ref, the cloud deleted it; verify and remove the local path manually. If the staged ref is missing, the notice is stale; do not change the local path.",
       commandsUnavailable:
         "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
       dismiss: "Dismiss workspace conflict notice",

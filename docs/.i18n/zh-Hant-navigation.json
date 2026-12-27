@@ -55,7 +55,6 @@
             "zh-TW/install/node",
             "zh-TW/install/node-compatibility",
             "zh-TW/install/bun",
-            "zh-TW/install/bun-compatibility",
             "zh-TW/install/standalone",
             "zh-TW/install/nix"
           ]
@@ -374,8 +373,7 @@
                     "zh-TW/concepts/active-memory/recommended-setup",
                     "zh-TW/concepts/active-memory/troubleshooting"
                   ]
-                },
-                "zh-TW/concepts/dreaming"
+                }
               ]
             },
             "zh-TW/concepts/compaction"

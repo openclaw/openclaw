@@ -1,7 +1,11 @@
 /* @vitest-environment jsdom */
 import { faro, type OTELApi } from "@grafana/faro-web-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { traceGatewayRequest } from "../api/gateway-request-trace.ts";
+import {
+  captureChatSend,
+  traceChatReply,
+  traceGatewayRequest,
+} from "../api/gateway-request-trace.ts";
 import { startBrowserTelemetry } from "./browser-telemetry.runtime.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 
@@ -11,7 +15,11 @@ vi.mock("@grafana/faro-web-sdk", async (importOriginal) => {
   return {
     ...actual,
     initializeFaro: vi.fn(),
-    faro: { api: { getOTEL: vi.fn() }, pause: vi.fn() },
+    faro: {
+      api: { getOTEL: vi.fn() },
+      pause: vi.fn(),
+      instrumentations: { instrumentations: [], remove: vi.fn() },
+    },
   };
 });
 
@@ -21,19 +29,28 @@ type FakeSpan = {
   endTime?: number;
   ended: number;
   parent?: unknown;
+  attributes: Record<string, unknown>;
 };
 
 function fakeOtel() {
   const spans: FakeSpan[] = [];
   const tracer = {
     startSpan: (name: string, options: { startTime?: number }, parent?: unknown) => {
-      const span: FakeSpan = { name, startTime: options.startTime, ended: 0, parent };
+      const span: FakeSpan = {
+        name,
+        startTime: options.startTime,
+        ended: 0,
+        parent,
+        attributes: {},
+      };
       spans.push(span);
       return {
         end: (endTime?: number) => {
           span.ended += 1;
           span.endTime = endTime;
         },
+        setAttributes: (attributes: Record<string, unknown>) =>
+          Object.assign(span.attributes, attributes),
         isRecording: () => true,
         spanContext: () => ({ traceId: "t", spanId: span.name }),
       };
@@ -58,6 +75,7 @@ afterEach(() => {
     stop();
   }
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function track() {
@@ -77,13 +95,13 @@ function track() {
   });
   stops.push(stop);
   let requestId = 0;
-  const beginRequest = () => {
+  const beginRequest = (method = "sessions.list") => {
     const timing = {
       id: String(++requestId),
-      method: "sessions.list",
+      method,
       startedAtMs: Date.now(),
     };
-    const trace = traceGatewayRequest("sessions.list");
+    const trace = traceGatewayRequest(method);
     if (!trace) {
       throw new Error("Expected request tracing to be installed");
     }
@@ -104,6 +122,102 @@ function track() {
 }
 
 describe("Control UI interaction tracker", () => {
+  it.each([200, 400])(
+    "keeps request timing when an unused reservation is released at %s ms",
+    (releaseAt) => {
+      const { spans, beginRequest } = track();
+      const startedAt = Date.now();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      const releaseSubmission = captureChatSend("unused-send");
+      const request = beginRequest();
+      vi.advanceTimersByTime(50);
+      request.release();
+      vi.advanceTimersByTime(releaseAt - 50);
+      releaseSubmission?.();
+      vi.advanceTimersByTime(150);
+      const background = beginRequest();
+      expect(background.context).toBeUndefined();
+      background.release();
+      expect(spans.find(({ name }) => name === "ui.keydown")).toMatchObject({
+        ended: 1,
+        endTime: startedAt + 50,
+      });
+    },
+  );
+
+  it("refreshes the current admission window when a reserved send starts", () => {
+    const { beginRequest } = track();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const releaseSubmission = captureChatSend("prompt-send");
+    vi.advanceTimersByTime(200);
+    traceChatReply("prompt-send", "sent");
+    const send = beginRequest("chat.send");
+    vi.advanceTimersByTime(100);
+    const following = beginRequest();
+    expect(following.context).toBe(send.context);
+    expect(following.context).toBeDefined();
+    releaseSubmission?.();
+    following.release();
+    send.release();
+  });
+
+  it("keeps a delayed Send on its submitting interaction without changing ambient requests", () => {
+    const { spans, beginRequest } = track();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const releaseSubmission = captureChatSend("delayed-send");
+    expect(releaseSubmission).toBeDefined();
+    vi.advanceTimersByTime(750);
+
+    const background = beginRequest();
+    expect(background.context).toBeUndefined();
+    background.release();
+    document.body.appendChild(document.createElement("button")).click();
+    const newer = beginRequest();
+    const releaseDuplicate = captureChatSend("delayed-send");
+    releaseDuplicate?.();
+
+    traceChatReply("delayed-send", "sent");
+    const send = beginRequest("chat.send");
+    const reply = spans.find(({ name }) => name === "ui.chat.reply");
+    expect(send.context).toBeDefined();
+    expect(send.context).toBe(reply?.parent);
+    expect(send.context).not.toBe(newer.context);
+    expect(spans.filter(({ name }) => name === "ui.keydown")).toHaveLength(1);
+
+    releaseSubmission?.();
+    send.release();
+    newer.release();
+    vi.advanceTimersByTime(300);
+    expect(spans.find(({ name }) => name === "ui.keydown")?.ended).toBe(1);
+  });
+
+  it.each(["released", "expired", "stopped"])(
+    "does not export an unused or %s Send reservation",
+    (outcome) => {
+      const { spans, beginRequest, stop } = track();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      const releaseSubmission = captureChatSend("unused-send");
+      expect(releaseSubmission).toBeDefined();
+      if (outcome === "released") {
+        releaseSubmission?.();
+        vi.advanceTimersByTime(750);
+      } else if (outcome === "expired") {
+        vi.advanceTimersByTime(10_000);
+      } else {
+        document.body.appendChild(document.createElement("button")).click();
+        stop();
+      }
+      traceChatReply("unused-send", "sent");
+      if (outcome !== "stopped") {
+        beginRequest("chat.send").release();
+        expect(spans.find(({ name }) => name === "ui.chat.reply")?.parent).toBeUndefined();
+      }
+      releaseSubmission?.();
+      expect(spans.filter(({ name }) => name === "ui.keydown")).toEqual([]);
+      stop();
+    },
+  );
+
   it("parents requests started by a click and ends the click span at the last request", () => {
     const { spans, beginRequest } = track();
     const button = document.body.appendChild(document.createElement("button"));
@@ -190,5 +304,42 @@ describe("Control UI interaction tracker", () => {
     vi.advanceTimersByTime(300);
     expect(beginRequest().context).toBeUndefined();
     expect(spans.filter(({ name }) => name.startsWith("ui."))).toEqual([]);
+  });
+
+  it("extends a click over the long tasks that render its result", () => {
+    const pending: PerformanceEntry[] = [];
+    vi.stubGlobal(
+      "PerformanceObserver",
+      class {
+        static supportedEntryTypes = ["longtask"];
+        observe() {}
+        disconnect() {}
+        takeRecords = () => pending.splice(0);
+      },
+    );
+    const longTask = (startTime: number, duration: number) =>
+      pending.push({ startTime: startTime - performance.timeOrigin, duration } as PerformanceEntry);
+    const { spans, beginRequest } = track();
+    longTask(Date.now() - 500, 100);
+    document.body.appendChild(document.createElement("button")).click();
+    const request = beginRequest();
+    vi.advanceTimersByTime(400);
+    request.release();
+    const responseEnd = Date.now();
+    longTask(responseEnd + 10, 120);
+    longTask(responseEnd + 140, 60);
+    longTask(responseEnd + 400, 150);
+    vi.advanceTimersByTime(300);
+
+    expect(spans[0]).toMatchObject({
+      name: "ui.click",
+      ended: 1,
+      endTime: responseEnd + 200,
+      attributes: {
+        "ui.longtask.count": 2,
+        "ui.longtask.total_ms": 180,
+        "ui.longtask.max_ms": 120,
+      },
+    });
   });
 });

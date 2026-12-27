@@ -16,6 +16,8 @@ it("prepares unchanged frozen fields once across row revisions and delivery hist
   const stringify = JSON.stringify;
   const encodings = new Map<object, number>();
   let fullEnvelopeEncodings = 0;
+  let fullRowEncodings = 0;
+  let patchHeaderEncodings = 0;
   let patchEncodings = 0;
   let fieldPreparations = 0;
   let deliveries = 0;
@@ -33,6 +35,12 @@ it("prepares unchanged frozen fields once across row revisions and delivery hist
     }
     if (value && typeof value === "object" && "set" in value && "remove" in value) {
       patchEncodings++;
+    } else if (value && typeof value === "object" && "key" in value && !("full" in value)) {
+      if ("sessionId" in value) {
+        fullRowEncodings++;
+      } else {
+        patchHeaderEncodings++;
+      }
     }
     if (value === first || value === replacement) {
       encodings.set(value, (encodings.get(value) ?? 0) + 1);
@@ -84,7 +92,9 @@ it("prepares unchanged frozen fields once across row revisions and delivery hist
     expect(fieldPreparations).toBe(12 * audiences);
     expect([...encodings.values()]).toEqual([1, 1]);
     expect(fullEnvelopeEncodings).toBe(audiences + 1);
+    expect(fullRowEncodings).toBe(audiences + 1);
     expect(patchEncodings).toBe(11 * audiences + 1);
+    expect(patchHeaderEncodings).toBeLessThanOrEqual(patchEncodings);
   } finally {
     encoding.mockRestore();
     preparing.mockRestore();
@@ -118,6 +128,7 @@ it.each([undefined, 'agent"🦞\\'])(
           const plan = owner.prepareDelivery(current, undefined, undefined, diff);
           expect(bytes(full) - bytes(patch)).toBe(offset);
           expect(plan.rows?.wire[0]).toEqual(offset > 0 ? patch : full);
+          expect(plan.rows?.encoded[0]).toBe(offset > 0 ? JSON.stringify(patch) : undefined);
         } finally {
           owner.clear();
         }

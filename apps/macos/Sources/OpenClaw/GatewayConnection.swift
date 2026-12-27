@@ -53,6 +53,35 @@ actor GatewayConnection: Observable {
 
     typealias Config = (url: URL, token: String?, password: String?)
 
+    enum OpenClawIDTransport: Sendable {
+        case native(WebSocketSessionBox)
+        case browser(OpenClawIDNodeTunnel)
+    }
+
+    struct BrowserOnly: LocalizedError {
+        fileprivate let tunnel: OpenClawIDNodeTunnel
+        let revision: UInt64?
+
+        var isConnected: Bool {
+            self.tunnel.isConnected
+        }
+
+        func probe(on connection: GatewayConnection) async throws {
+            if self.isConnected {
+                try await self.tunnel.checkLiveness()
+            } else {
+                try await self.tunnel.authenticate()
+            }
+            guard self.revision == connection.selectedEndpointRevision else {
+                throw OpenClawIDNodeTransportError.closed
+            }
+        }
+
+        var errorDescription: String? {
+            "Open the dashboard to use this OpenClaw ID connection."
+        }
+    }
+
     struct EndpointSnapshot {
         let config: Config
         let tls: GatewayTLSRoute?
@@ -61,7 +90,7 @@ actor GatewayConnection: Observable {
         let revision: UInt64?
         let browserSession: GatewayBrowserSession?
         /// The OpenClaw ID operator tunnel serving this route; its generation is `routeAuthority`.
-        let openClawIDSession: WebSocketSessionBox?
+        let openClawIDTransport: OpenClawIDTransport?
 
         init(
             config: Config,
@@ -70,7 +99,7 @@ actor GatewayConnection: Observable {
             deviceAuthGatewayID: String? = nil,
             revision: UInt64? = nil,
             browserSession: GatewayBrowserSession? = nil,
-            openClawIDSession: WebSocketSessionBox? = nil)
+            openClawIDTransport: OpenClawIDTransport? = nil)
         {
             self.config = config
             self.tls = tls
@@ -78,7 +107,7 @@ actor GatewayConnection: Observable {
             self.deviceAuthGatewayID = deviceAuthGatewayID
             self.revision = revision
             self.browserSession = browserSession
-            self.openClawIDSession = openClawIDSession
+            self.openClawIDTransport = openClawIDTransport
         }
     }
 
@@ -111,7 +140,7 @@ actor GatewayConnection: Observable {
             self.tls = endpoint.tls
             self.deviceAuthGatewayID = endpoint.deviceAuthGatewayID
             self.browserSession = endpoint.browserSession
-            self.isOpenClawIDTunnel = endpoint.openClawIDSession != nil
+            self.isOpenClawIDTunnel = endpoint.openClawIDTransport != nil
             self.activationOwnershipFingerprint = GatewayConnection.activationOwnershipFingerprint(
                 config: endpoint.config,
                 browserSession: endpoint.browserSession,
@@ -1069,6 +1098,13 @@ extension GatewayConnection {
         shutdownGeneration: UInt64) async throws -> GatewayChannelActor
     {
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        let operatorSession: WebSocketSessionBox?
+        switch endpoint.openClawIDTransport {
+        case let .browser(tunnel):
+            throw BrowserOnly(tunnel: tunnel, revision: endpoint.revision)
+        case let .native(session): operatorSession = session
+        case nil: operatorSession = nil
+        }
         let config = endpoint.config
         let browserSession = endpoint.browserSession
         try browserSession?.validate(for: config.url)
@@ -1094,7 +1130,7 @@ extension GatewayConnection {
             throw CancellationError()
         }
         let activationBindingKey = self.activationBindingKeyProvider()
-        let sessionBox = endpoint.openClawIDSession ??
+        let sessionBox = operatorSession ??
             self.sessionProvider(browserSession == nil ? endpoint.tls : nil) ?? browserSession.map { _ in
                 WebSocketSessionBox(session: GatewayTLSPinningSession(
                     params: GatewayTLSParams(

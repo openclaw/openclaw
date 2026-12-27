@@ -4,19 +4,16 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { activeHistory, createState } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 
 function completedHistory(runId: string, receipt: "id" | "sequence" = "id"): ChatHistoryResult {
   return {
     messages: [
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "The repair is complete." }],
-        __openclaw: {
-          ...(receipt === "id" ? { id: "assistant-final" } : { seq: 2 }),
-          runId,
-          runTerminal: true,
-        },
-      },
+      untimedMessage("assistant", [{ type: "text", text: "The repair is complete." }], {
+        ...(receipt === "id" ? { id: "assistant-final" } : { seq: 2 }),
+        runId,
+        runTerminal: true,
+      }),
     ],
     sessionInfo: {
       key: "main",

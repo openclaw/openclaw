@@ -31,7 +31,7 @@ import {
   UnrecognizedSchema,
 } from "./storage-schema.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
-import { canonicalJson, grantsRevision, type ConversationGrants } from "./stores-config.js";
+import { canonicalJson, grantsRevision, type ConversationGrants } from "./store-revisions.js";
 import type { GrantAccess, StoreState } from "./stores-contract.js";
 
 const BUSY_TIMEOUT_MS = 5000;

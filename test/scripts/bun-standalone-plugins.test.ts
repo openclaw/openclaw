@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { build } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { planStandalonePackageManager } from "../../scripts/lib/bun-standalone-package-manager.mjs";
 import {
@@ -58,6 +59,24 @@ function fixture() {
 }
 
 describe("standalone plugin selection", () => {
+  it.each([
+    ["extensions/lobster/src/lobster-runner.ts", "@clawdbot/lobster/core"],
+    ["extensions/msteams/src/sdk.ts", "@azure/identity"],
+    ["packages/ai/src/providers/openai-chatgpt-responses.ts", "proxy-from-env"],
+  ])("lets the compiler embed the package %s loads on demand", async (entry, specifier) => {
+    const { metafile } = await build({
+      entryPoints: [entry],
+      bundle: true,
+      format: "esm",
+      metafile: true,
+      packages: "external",
+      platform: "node",
+      write: false,
+    });
+    const imports = Object.values(metafile.outputs).flatMap((output) => output.imports);
+    expect(imports).toContainEqual({ path: specifier, kind: "dynamic-import", external: true });
+  });
+
   it("defaults to the complete built inventory, and rejects unknown or un-installable omissions", () => {
     const { root, plugin } = fixture();
     plugin("qa-channel");

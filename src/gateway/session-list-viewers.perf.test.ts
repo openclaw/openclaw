@@ -28,6 +28,7 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { setDisplayName } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { profileActor, writeListEntry } from "./session-list-entry.test-support.js";
@@ -324,14 +325,11 @@ test("reuses invited pages until committed membership changes their visible rost
     const scopes = ["operator.read", "operator.write"] as const;
     const cfg = initialize({
       agents: { entries: { main: {}, work: {} } },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: { agents: "*", scopes: [...scopes], sessions: { others: "invited" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        agents: "*",
+        scopes: [...scopes],
+        sessions: { others: "invited" },
+      }),
     });
     const guest = viewer("guest");
     const other = viewer("other");

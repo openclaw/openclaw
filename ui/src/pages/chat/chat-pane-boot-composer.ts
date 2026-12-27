@@ -18,7 +18,7 @@ export function adoptBootComposer(
   }
   const composer = getChatComposerState(pane.presentationId);
   const saved = state.chatMessage.trim() ? state.chatMessage : "";
-  const draft = saved ? `${saved}\n${boot.text}` : boot.text;
+  const draft = saved && boot.text !== saved ? `${saved}\n${boot.text}` : boot.text;
   if (boot.text) {
     state.handleChatDraftChange(draft, saved ? (state.chatMentions ?? []) : []);
     if (boot.submit && !saved) {

@@ -1,7 +1,10 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
+import { isNetworkOffline } from "../../../infra/net/network-offline.js";
+import type { Model } from "../../../llm/types.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
 import {
   type AuthProfileFailureReason,
@@ -25,15 +28,19 @@ import {
 } from "../../failover/user-copy.js";
 import { OAUTH_ACCESS_HASH } from "../../model-auth-runtime-shared.js";
 import { isConfigBackedInlineProviderApiKey } from "../../model-auth.js";
+import { hasDefaultModelRoute } from "../../provider-transport-fetch.js";
 import { log } from "../logger.js";
 import type { TraceAttempt } from "../types.js";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
+import { outsideExecutionCapacity } from "./execution-capacity.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import { createProviderRetryState, type ProviderRetryState } from "./retry-budget.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const MAX_TRANSIENT_RETRIES = 8;
+const MAX_SILENT_MODEL_RETRIES = 2;
+const MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK = 1;
 const CONNECTION_FALLBACK_MAX_RETRIES = 2;
 const CONNECTION_FAILURE_CODES = new Set([
   "ECONNREFUSED",
@@ -46,6 +53,7 @@ const MAX_TRANSIENT_RETRY_TIME_MS = 90_000;
 const TRANSIENT_RETRY_BASE_DELAY_MS = 1_000;
 const TRANSIENT_RETRY_MAX_DELAY_MS = 30_000;
 const RATE_LIMIT_RETRY_MAX_DELAY_MS = 60_000;
+const NETWORK_CHECK_INTERVAL_MS = 3_000;
 const SHARED_TPM_FALLBACK_MAX_RETRIES = 2;
 const SHARED_TPM_FALLBACK_RETRY_TIME_MS = 15_000;
 
@@ -122,6 +130,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       pluginHarnessOwnsTransport: boolean;
       agentHarness: { id: string };
       transportConfig?: PreparedEmbeddedRunInput["runParams"]["config"];
+      effectiveModel?: Model;
     };
   };
   getSessionId: () => string;
@@ -145,6 +154,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
   let providerRequestTimeoutExplicit = false;
   let rateLimitRetriesExhausted: number | undefined;
   let connectionFailureFallback = false;
+  let offlineCheck: Promise<boolean> | undefined;
+  let failedAt: number | undefined;
 
   const resolveProfileFailureReason = (
     failoverReason: FailoverReason | null,
@@ -159,13 +170,28 @@ export function createEmbeddedRunFailoverRetryController(input: {
           policy: params.authProfileFailurePolicy,
         });
 
-  const maybeMarkAuthProfileFailure = async (failure: {
+  type ProfileFailure = {
     profileId?: string;
     reason?: AuthProfileFailureReason | null;
     modelId?: string;
     message?: string;
     retryAfterMs?: number;
-  }) => {
+  };
+  const maybeMarkAuthProfileFailure = async (failure: ProfileFailure): Promise<void> => {
+    const observedAt = failure.reason === "timeout" ? failedAt : undefined;
+    if (offlineCheck && failure.reason === "timeout") {
+      void offlineCheck
+        .then((offline) =>
+          offline || params.abortSignal?.aborted
+            ? undefined
+            : markProfileFailure(failure, observedAt),
+        )
+        .catch((error: unknown) => log.warn(`profile failure mark failed: ${String(error)}`));
+      return;
+    }
+    await markProfileFailure(failure, observedAt);
+  };
+  const markProfileFailure = async (failure: ProfileFailure, observedAt?: number) => {
     const { profileId, reason, message } = failure;
     if (
       preparedRuntime.snapshot().pluginHarnessOwnsTransport &&
@@ -197,6 +223,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         ...failureParams,
         profileId,
         message,
+        observedAt,
         rejectedOAuthAccessHash:
           reason === "auth" && attemptedAuth?.profileId === profileId
             ? attemptedAuth[OAUTH_ACCESS_HASH]
@@ -254,6 +281,55 @@ export function createEmbeddedRunFailoverRetryController(input: {
     return rotated;
   };
 
+  const waitableProviderUrl = () => {
+    const { effectiveModel, pluginHarnessOwnsTransport } = preparedRuntime.snapshot();
+    return params.retryConnectionErrors !== false &&
+      transientRetryBudget !== 0 &&
+      !pluginHarnessOwnsTransport &&
+      effectiveModel?.baseUrl &&
+      hasDefaultModelRoute(effectiveModel)
+      ? effectiveModel.baseUrl
+      : undefined;
+  };
+  const isOffline = async () => {
+    const baseUrl = waitableProviderUrl();
+    return (
+      baseUrl !== undefined &&
+      (await racePromiseWithAbortSignal(
+        isNetworkOffline(baseUrl, params.abortSignal),
+        params.abortSignal,
+        (stopped) => stopped.reason,
+      ))
+    );
+  };
+
+  const waitForNetwork = async (onWait?: () => void | Promise<void>): Promise<void> => {
+    log.info(`network offline; waiting to continue runId=${JSON.stringify(params.runId)}`);
+    try {
+      await onWait?.();
+    } catch {
+      log.warn("network wait status callback failed; continuing to wait");
+    }
+    const ownedWait = params.replyOperation?.watchdog.beginWait({
+      kind: "runtime_owned",
+      releaseStartsSemanticWindow: true,
+      isCurrent: () => params.abortSignal?.aborted !== true,
+    });
+    try {
+      await outsideExecutionCapacity(async () => {
+        do {
+          await sleepWithAbort(NETWORK_CHECK_INTERVAL_MS, params.abortSignal);
+        } while (await isOffline());
+      });
+    } catch (error) {
+      params.abortSignal?.throwIfAborted();
+      throw error;
+    } finally {
+      ownedWait?.close();
+    }
+    log.info(`network back; continuing runId=${JSON.stringify(params.runId)}`);
+  };
+
   return {
     overloadProfileRotationLimit: MAX_OVERLOAD_PROFILE_ROTATIONS,
     get transientRetryCount() {
@@ -289,6 +365,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
       providerRequestTimeoutExplicit = attempt.providerRequestTimeoutExplicit === true;
       rateLimitRetriesExhausted = undefined;
       connectionFailureFallback = false;
+      offlineCheck = undefined;
+      failedAt = Date.now();
       modelWorkState.hasModelWork ||= Boolean(
         attempt.hasSuccessfulModelResponse ||
         attempt.assistantTexts?.length ||
@@ -298,6 +376,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       );
       if (attempt.hasSuccessfulModelResponse) {
         retries.transientRetryCount = 0;
+        retries.idleRetryCount = 0;
         retries.rateLimitSeen = false;
         retries.sharedTpmFallback = false;
         retries.transientRetryWindowStartMs = null;
@@ -361,7 +440,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
       code?: string;
       retryAfterMs?: number;
       maxRetryDelayMs?: number;
+      idleTimedOut?: boolean;
+      providerAnswered?: boolean;
       failoverEligible?: boolean;
+      fallbackAfterRetry?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
         attempt: number;
@@ -369,6 +451,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         delayMs: number;
         reason: TransientRetryReason;
       }) => void | Promise<void>;
+      onNetworkWait?: () => void | Promise<void>;
     }): Promise<boolean> => {
       params.abortSignal?.throwIfAborted();
       rateLimitRetriesExhausted = undefined;
@@ -385,7 +468,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
           | "retry_delay_unavailable"
           | "retry_delay_exceeds_cap"
           | "wait_interrupted"
-          | "backoff_completed",
+          | "backoff_completed"
+          | "network_returned",
       ) =>
         emitDiagnosticsTimelineEvent(
           {
@@ -404,6 +488,28 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "connection_retry_disabled");
         return false;
       }
+      const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
+      const connectionFailed = !retry.providerAnswered && retry.reason === "timeout";
+      if (
+        (!hasFallback ||
+          (retry.failoverEligible === false && !retry.fallbackAfterRetry) ||
+          modelWorkState.waitsForNetwork) &&
+        connectionFailed &&
+        (await isOffline())
+      ) {
+        await waitForNetwork(retry.onNetworkWait);
+        recordDecision("accepted", "network_returned");
+        return true;
+      }
+      const checkNetworkDuringFallback = () => {
+        if (noFallbackAvailable || !connectionFailed || !waitableProviderUrl()) {
+          return;
+        }
+        offlineCheck = isOffline().catch(() => false);
+        modelWorkState.offline = Promise.all([modelWorkState.offline, offlineCheck]).then(
+          (checks) => checks.includes(true),
+        );
+      };
       if (
         retry.reason !== "rate_limit" &&
         retry.reason !== "overloaded" &&
@@ -411,6 +517,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.reason !== "timeout" &&
         retry.reason !== "output_limit"
       ) {
+        checkNetworkDuringFallback();
         recordDecision("rejected", "non_transient");
         return false;
       }
@@ -471,14 +578,22 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retries.sharedTpmFallback ? SHARED_TPM_FALLBACK_MAX_RETRIES : Infinity,
         retry.retryDelaysMs?.length ?? Infinity,
       );
+      const idleRetryLimit =
+        !retry.idleTimedOut || transientRetryBudget !== undefined
+          ? undefined
+          : hasFallback
+            ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
+            : MAX_SILENT_MODEL_RETRIES;
       if (
         retryCount >= retryBudget ||
+        (idleRetryLimit !== undefined && retries.idleRetryCount >= idleRetryLimit) ||
         (retry.reason === "output_limit" &&
           retries.outputLimitRetryCount >= MAX_OUTPUT_LIMIT_RETRIES)
       ) {
         if (rateLimit) {
           rateLimitRetriesExhausted = retryBudget === 0 ? 0 : retryCount;
         }
+        checkNetworkDuringFallback();
         connectionFailureFallback = connectionFallback;
         recordDecision(
           "rejected",
@@ -494,7 +609,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const nowMs = monotonicNow();
-      const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
       if (
         noFallbackAvailable &&
         retries.transientRetryWindowStartMs !== null &&
@@ -535,6 +649,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         ? params.timeoutMs / 2 - (nowMs - fallbackRunStartMonotonicMs)
         : Infinity;
       if (delayMs === undefined || delayMs >= remainingRetryMs) {
+        checkNetworkDuringFallback();
         connectionFailureFallback = connectionFallback;
         recordDecision(
           "rejected",
@@ -583,10 +698,17 @@ export function createEmbeddedRunFailoverRetryController(input: {
       }
       params.abortSignal?.throwIfAborted();
       const outputLimit = retry.reason === "output_limit";
-      const attempt = (outputLimit ? retries.outputLimitRetryCount : retryCount) + 1;
+      const attempt =
+        (outputLimit
+          ? retries.outputLimitRetryCount
+          : idleRetryLimit !== undefined
+            ? retries.idleRetryCount
+            : retryCount) + 1;
       const maxRetries = outputLimit
         ? Math.min(retryBudget, MAX_OUTPUT_LIMIT_RETRIES)
-        : retryBudget;
+        : idleRetryLimit !== undefined
+          ? Math.min(idleRetryLimit, retries.idleRetryCount + retryBudget - retryCount)
+          : retryBudget;
       if (outputLimit || log.isEnabled("debug")) {
         log[outputLimit ? "warn" : "debug"](
           `${outputLimit ? "output-limit continuation" : "transient same-model retry"} ${attempt}/${maxRetries} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} reason=${retry.reason}: delayMs=${delayMs} runId=${JSON.stringify(params.runId)} sessionId=${JSON.stringify(input.getSessionId())}`,
@@ -639,6 +761,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
       retries.transientRetryCount += 1;
       if (retry.reason === "output_limit") {
         retries.outputLimitRetryCount += 1;
+      }
+      if (retry.idleTimedOut) {
+        retries.idleRetryCount += 1;
       }
       return true;
     },

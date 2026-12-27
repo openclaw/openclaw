@@ -156,7 +156,8 @@ vi.mock("../infra/command-analysis/inline-eval.js", () => ({
   detectInterpreterInlineEvalArgv: inlineEvalMock,
 }));
 
-vi.mock("../infra/node-shell.js", () => ({
+vi.mock("../infra/node-shell.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/node-shell.js")>()),
   buildNodeShellCommand: vi.fn(() => ["/bin/sh", "-lc", "bun ./script.ts"]),
 }));
 
@@ -1707,7 +1708,11 @@ describe("executeNodeHostCommand", () => {
       strictInlineEval: true,
     });
 
-    await expect(result).rejects.toThrow("exec denied: approval-timeout");
+    await expect(result).rejects.toMatchObject({
+      message: expect.stringContaining("exec denied: approval-timeout"),
+      code: "SYSTEM_RUN_DENIED",
+      timedOut: true,
+    });
     expect(followupMock).not.toHaveBeenCalled();
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });

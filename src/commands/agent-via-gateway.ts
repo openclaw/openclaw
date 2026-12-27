@@ -47,7 +47,7 @@ import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
   normalizeAgentId,
-  normalizeAgentIdStrict,
+  normalizeAgentIdSelectorStrict,
   resolveAgentIdFromSessionKey,
   scopeLegacySessionKeyToAgent,
 } from "../routing/session-key.js";
@@ -58,6 +58,7 @@ import { resolveAgentGatewayIdentity } from "./agent-gateway-identity.js";
 import {
   createYieldFollower,
   formatGatewayAgentJsonEnvelope,
+  printAgentReplyPayloads,
   printGatewayAgentReply,
   readAcceptedRunContext,
   type GatewayAgentResponse,
@@ -707,7 +708,10 @@ async function agentViaGatewayCommand(
   }
   markAgentRunExitCode(response.status);
   if (follower.following) {
-    follower.finish(runContext.accepted?.sessionKey);
+    const payloads = follower.finish(runContext.accepted?.sessionKey);
+    if (payloads?.length) {
+      await printAgentReplyPayloads(payloads, runtime);
+    }
   } else {
     await printGatewayAgentReply(response, { json: opts.json }, runtime);
   }
@@ -775,7 +779,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       throwExpectedCliError(`${flag} must not be blank`);
     }
   }
-  if (opts.agent !== undefined && !normalizeAgentIdStrict(opts.agent).ok) {
+  if (opts.agent !== undefined && !normalizeAgentIdSelectorStrict(opts.agent).ok) {
     throwExpectedCliError(
       `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
     );

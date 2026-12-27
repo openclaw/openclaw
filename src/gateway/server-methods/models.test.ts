@@ -29,6 +29,7 @@ import {
   thinkingLevels,
   withStatedRuntime,
 } from "./models-runtime.fixtures.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 const FILE_SECRETS: NonNullable<OpenClawConfig["secrets"]> = {
   providers: {
@@ -258,14 +259,10 @@ describe("models.list", () => {
       loadGatewayModelCatalog: catalogLoader([]),
     });
     await missing.request;
-    expect(missing.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("agent"),
-      }),
-    );
+    expectRpcError(missing.respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("agent"),
+    });
 
     const selected = requestModelsList({
       view: "configured",
@@ -614,6 +611,22 @@ describe("models.list", () => {
       });
     },
   );
+
+  it.each([
+    { clientCaps: ["model-catalog-refresh-wait"], expected: "wait" },
+    { clientCaps: [], expected: true },
+  ])("refreshes with completion mode $expected for caps $clientCaps", async (testCase) => {
+    const loadGatewayModelCatalog = catalogLoader([EXPECTED_DEMO_IDENTITY]);
+    await listModels({
+      view: "all",
+      refresh: true,
+      clientCaps: testCase.clientCaps,
+      loadGatewayModelCatalog,
+    });
+    expect(loadGatewayModelCatalog).toHaveBeenCalledWith(
+      expect.objectContaining({ refreshFullCatalog: testCase.expected }),
+    );
+  });
 
   it("does not advertise a subscription route after deferred auth observes logout", async () => {
     await withoutOpenAIEnvAuth(async () => {

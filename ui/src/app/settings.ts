@@ -46,7 +46,6 @@ import {
 import { normalizeTerminalFontFamily } from "./terminal-font.ts";
 import { parseThemeSelection } from "./theme.ts";
 import { normalizeTypefaceOverride } from "./typography.ts";
-import { normalizeLocalUserIdentity, type LocalUserIdentity } from "./user-identity.ts";
 
 export {
   normalizeCatalogOpenTarget,
@@ -111,7 +110,6 @@ export const NAV_WIDTH_MIN = 240;
 export const NAV_WIDTH_MAX = 400;
 const NAV_WIDTH_DEFAULT = 258;
 const CURRENT_GATEWAY_SELECTION_KEY_PREFIX = "openclaw.control.currentGateway.v1:";
-const LOCAL_USER_IDENTITY_KEY = "openclaw.control.user.v1";
 const LEGACY_TOKEN_SESSION_KEY = "openclaw.control.token.v1";
 const MAX_SCOPED_SESSION_ENTRIES = 10;
 
@@ -476,6 +474,9 @@ export function loadUiPreferences(
       ...(parsed.chatModelChangeConfirm === false ? { chatModelChangeConfirm: false } : {}),
       dismissedReadOnlyConfigNotice: normalizeOptionalString(parsed.dismissedReadOnlyConfigNotice),
       ...(parsed.openLinksInControlUiBrowser === true ? { openLinksInControlUiBrowser: true } : {}),
+      ...(typeof parsed.openGitHubLinksExternally === "boolean"
+        ? { openGitHubLinksExternally: parsed.openGitHubLinksExternally }
+        : {}),
       ...(parsed.openLinksExternally === true ? { openLinksExternally: true } : {}),
     };
     return settings;
@@ -503,19 +504,6 @@ export function patchSettings(
   });
   settingsChangeListener?.(previous, next);
   return next;
-}
-
-export function loadLocalUserIdentity(): LocalUserIdentity {
-  const storage = getSafeLocalStorage();
-  try {
-    const raw = storage?.getItem(LOCAL_USER_IDENTITY_KEY);
-    if (!raw) {
-      return normalizeLocalUserIdentity();
-    }
-    return normalizeLocalUserIdentity(asOptionalRecord(safeParseJson(raw)));
-  } catch {
-    return normalizeLocalUserIdentity();
-  }
 }
 
 export function saveSettings(
@@ -651,6 +639,7 @@ export function saveSettings(
     chatModelChangeConfirm: next.chatModelChangeConfirm === false ? false : undefined,
     dismissedReadOnlyConfigNotice: normalizeOptionalString(next.dismissedReadOnlyConfigNotice),
     openLinksInControlUiBrowser: next.openLinksInControlUiBrowser === true ? true : undefined,
+    openGitHubLinksExternally: next.openGitHubLinksExternally,
     openLinksExternally: next.openLinksExternally === true ? true : undefined,
   };
   saveBackgroundPreference(next.gatewayUrl, next.background);

@@ -1,5 +1,8 @@
 import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
-import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunsForRequesterSession,
+  listSubagentRequesterSessionKeys,
+} from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -57,6 +60,21 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
   context: Pick<GatewayRequestContext, "restartResumeWindows">;
 };
 
+function hasPendingRequesterChild(sessionKey: string): boolean {
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    if (
+      child.requesterSettleWake ||
+      (child.lateExecCompletion?.pendingMessage !== undefined &&
+        !child.lateExecCompletion.settled) ||
+      child.delivery?.status === "pending" ||
+      child.delivery?.status === "in_progress"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function discoverRestartSessionStores(
   params: RestartResumeParams,
   env?: NodeJS.ProcessEnv,
@@ -113,6 +131,10 @@ async function prepareRestartStore(
           ...target,
           restartRecovery: {
             signal,
+            sessionKeys: [
+              ...orphanedKeys,
+              ...[...listSubagentRequesterSessionKeys()].filter(hasPendingRequesterChild),
+            ],
             select: ({ sessionKey, entry }) => {
               if (orphanedKeys.has(sessionKey)) {
                 if (isRestartResumeEntryOutOfScope(entry)) {
@@ -121,25 +143,12 @@ async function prepareRestartStore(
                   outOfScope.delete(sessionKey);
                 }
               }
-              if (
+              return Boolean(
                 entry.resumeAfterRestart ||
                 entry.mainRestartRecovery ||
-                (entry.lifecycleRunId && entry.status === undefined)
-              ) {
-                return true;
-              }
-              for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-                if (
-                  child.requesterSettleWake ||
-                  (child.lateExecCompletion?.pendingMessage !== undefined &&
-                    !child.lateExecCompletion.settled) ||
-                  child.delivery?.status === "pending" ||
-                  child.delivery?.status === "in_progress"
-                ) {
-                  return true;
-                }
-              }
-              return false;
+                (entry.lifecycleRunId && entry.status === undefined) ||
+                hasPendingRequesterChild(sessionKey),
+              );
             },
           },
         });

@@ -142,6 +142,35 @@ describe("provider channel login runtime", () => {
     expect(loginParams.sendMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Ollama", "/login ollama/ollama", { appGuidedDiscovery: true as const }, "Find local models"],
+    ["vLLM", "/login vllm/vllm", { appSetupWizardOnly: true as const }, "Find local models"],
+    ["Acme", "/login acme/acme", {}, "select Connect on the provider’s card"],
+  ])(
+    "points a %s setup handoff at the Models control that lists it",
+    async (label, commandText, extra, target) => {
+      resolveChoice.mockReturnValue({
+        status: "resolved",
+        choice: { ...choice, mode: "setup", label, ...extra },
+      });
+      const prepared = await prepareProviderChannelLogin({
+        commandText,
+        commandAuthorized: true,
+        senderIsOwner: true,
+        isPrivateChat: true,
+        config: { commands: { ownerAllowFrom: ["owner"] } },
+        agentId: "main",
+        refreshAuth: async () => {},
+      });
+      const text = (prepared?.status === "reply" ? prepared.reply : expect.unreachable()).text;
+      expect(text).toContain(target);
+      expect(text).not.toContain(
+        target === "Find local models" ? "select Connect" : "Find local models",
+      );
+      expect(text).not.toContain("Configure Models");
+    },
+  );
+
   it("keeps every provider button and its text fallback bound to the same command", async () => {
     const providers = Array.from({ length: 12 }, (_, index) => ({
       pluginId: `plugin-${index}`,
