@@ -210,8 +210,9 @@ function isFailureFragment(
 
 // Dots separate path components. A trailing period ends the sentence
 // before a separate service diagnostic, even for an unquoted field.
+// Only a colon connects the label to a value on the following line.
 const REJECTED_LABEL =
-  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+(?<fieldQuote>["'`]?)[\w[\]-]+(?:\.[\w[\]-]+)*\k<fieldQuote>)?(?:\s*:)?\s*/iu;
+  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+(?<fieldQuote>["'`]?)[\w[\]-]+(?:\.[\w[\]-]+)*\k<fieldQuote>)?(?:\s*:\s*|[ \t]*)/iu;
 const REQUEST_LABEL = /\b(?:invalid request|param(?:eter)? incorrect)(?:\s*:)?\s*/iu;
 const REJECTED_VALUE = new RegExp(`${REJECTED_LABEL.source}$`, "iu");
 const REJECTED_REQUEST = new RegExp(`${REQUEST_LABEL.source}$`, "iu");

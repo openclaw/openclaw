@@ -306,9 +306,9 @@ export function readHttpRetryBody(text: string, status?: number, truncated?: boo
     return undefined;
   }
   const body = diagnosticBody(prefix?.rest ?? input, prefix?.code ?? status);
-  if (!/^[{[]/.test(body)) {
-    // A plain quota label like [requests] can precede the actual wait.
-    // Still keep JSON payloads embedded in diagnostic prose out of timing.
+  // A leading [requests] label can introduce retry prose. Quoted
+  // elements and structured diagnostics still require the JSON reader.
+  if (!/^[{[]/.test(body) || /^\[[\p{L}\p{N}_.:/ -]+\](?=[:\s])/u.test(body)) {
     return ERROR_EVENT_PREFIX.test(body) || /[{[]\s*["{[]/u.test(body) ? undefined : body;
   }
   const parsed = safeParseJson(body);

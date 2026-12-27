@@ -734,6 +734,7 @@ describe("formatAssistantErrorText", () => {
     'Invalid value: [{"status":429,"type":"rate_limit_error","message":"Too many requests"}]',
     'Invalid value: {"status":429,"type":"rate_limit_error","message":"Too many requests"}',
     '400 Invalid request: "too many requests".',
+    '400 Invalid value for mode\n\n{"error":{"message":"Too many concurrent requests"}}',
     'Invalid value: "too many requests',
     'Invalid choice {"broken":"too many requests"',
     '{"error":"Upstream response","received":"too many requests"}',
@@ -750,6 +751,12 @@ describe("formatAssistantErrorText", () => {
     '{"attempts":[{"status":429,"details":"too many requests"}]}',
   ])("separates a named JSON value from a real service failure: %s", (input) => {
     const prefix = "Invalid value for mode: " + input;
+    const separated = "400 Invalid value for mode:\n\n" + input;
+    expect(
+      isRateLimitAssistantError(
+        makeAssistantMessageFixture({ stopReason: "error", errorMessage: separated }),
+      ),
+    ).toBe(false);
     for (const [suffix, reason] of [
       ["", "format"],
       [". HTTP 429 Too many concurrent requests.", "rate_limit"],

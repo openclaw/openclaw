@@ -364,6 +364,16 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
       "Quota exhausted [requests]. Retry in 75 seconds.",
       75,
     ],
+    ["leading quota label", { "retry-after": "1" }, "[requests] Retry in 75 seconds.", 75],
+    ["explicit delay before reset", exhausted.headers, retryInfo("6s"), 6],
+    ["explicit prose before reset", exhausted.headers, "Retry in 6s.", 6],
+    ["reset alone", exhausted.headers, "Quota exhausted.", 300],
+    [
+      "both instructions before reset",
+      { ...exhausted.headers, "retry-after": "12" },
+      retryInfo("6s"),
+      12,
+    ],
     ["largest source wins", { "retry-after": "1" }, retryInfo("32s"), 32],
   ])("reads %s", (_label, headers, bodyText, expected) => {
     expect(responseFloor({ headers: new Headers(headers), status: 429, bodyText })).toBe(expected);

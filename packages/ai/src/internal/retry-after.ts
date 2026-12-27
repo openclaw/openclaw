@@ -451,9 +451,11 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
         : message,
       nowMs,
     );
-  let floor = headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds;
+  // A reset is only the fallback when the response has no explicit
+  // instruction. Once forwarded, this value cannot be shortened by the host.
+  let floor = headerTiming?.explicitSeconds;
   if (typeof body === "string") {
-    return maxDefined(floor, proseFloor(body));
+    return maxDefined(floor, proseFloor(body)) ?? headerTiming?.resetSeconds;
   }
   const responses = Array.isArray(body) ? body.slice(0, MAX_GOOGLE_ERROR_DETAILS) : [body];
   for (const response of responses) {
@@ -461,7 +463,7 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
       ownDataValue(ownDataValue(response, "error"), "message") ?? ownDataValue(response, "message");
     floor = maxDefined(floor, parseGoogleRetryDelaySeconds(response), proseFloor(message));
   }
-  return floor;
+  return floor ?? headerTiming?.resetSeconds;
 }
 
 export function parseRetryAfterHttpDateMs(value: string, nowMs = Date.now()): number | undefined {
