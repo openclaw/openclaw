@@ -19,10 +19,7 @@ import {
   stripRetryTiming,
 } from "../../shared/assistant-error-format.js";
 import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
-import {
-  resolveFailoverEvidence,
-  withoutRejectedInput,
-} from "../embedded-agent-helpers/thinking-rejection.js";
+import { resolveFailoverEvidence } from "../embedded-agent-helpers/thinking-rejection.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
   extractAuthWrappedTransientHttpStatus,
@@ -31,7 +28,7 @@ import {
   isTooManyConcurrentRequestsErrorMessage,
   MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
-import { extractFailoverSignalDetails, projectedAttemptBody } from "./signal-details.js";
+import { projectedAttemptBody, selectedRetryText } from "./signal-details.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
 type RateLimitWindow =
@@ -219,12 +216,9 @@ export function resolveRetryMessage(message: string | undefined, source?: unknow
   if (!attempt) {
     return signal.message;
   }
-  const current = extractFailoverSignalDetails(attempt)
-    ?.map((text) => withoutRejectedInput(text, "selected"))
-    .join("\n");
   // A projected transport header is appended outside the JSON envelope.
   const timing = message?.slice(stripRetryTiming(message).length) ?? "";
-  return (current ?? "") + timing;
+  return selectedRetryText(attempt) + timing;
 }
 
 export function hasLongWindowRateLimitEvidence(raw: string | undefined): boolean {

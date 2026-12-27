@@ -15,12 +15,19 @@ function collectFailoverDetailCandidates(
   value: unknown,
   candidates: string[],
   seen: Set<object>,
+  purpose: "classification" | "selected" = "classification",
 ): void {
-  if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
+  if (purpose === "classification" && candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
     return;
   }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     const trimmed = String(value).trim();
+    // This diagnostic came from the selected attempt in an already retained
+    // message. Read its hints once, before the classifier clips or deduplicates.
+    if (purpose === "selected") {
+      candidates.push(withoutRejectedInput(trimmed, "selected"));
+      return;
+    }
     // Clipping can remove the closing quote and make a confirmed rejected
     // value look like a separate service failure in the detail copy.
     const normalized = truncateUtf16Safe(
@@ -45,11 +52,50 @@ function collectFailoverDetailCandidates(
   }
   seen.add(record);
   for (const key of FAILOVER_DETAIL_KEYS) {
-    collectFailoverDetailCandidates(record[key], candidates, seen);
-    if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
+    collectFailoverDetailCandidates(record[key], candidates, seen, purpose);
+    if (purpose === "classification" && candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
       return;
     }
   }
+}
+
+export function selectedRetryText(attempt: Record<string, unknown>): string {
+  const parts: string[] = [];
+  collectFailoverDetailCandidates(attempt, parts, new Set(), "selected");
+  return parts.join("\n");
+}
+
+function ownValue(record: object, key: PropertyKey): unknown {
+  return Object.getOwnPropertyDescriptor(record, key)?.value;
+}
+
+// Walk only diagnostic fields in the bounded preview. A key budget can
+// shorten any nested list while leaving valid JSON and a plausible last item.
+function completeAttempts(source: object, preview: unknown): boolean {
+  const record = asOptionalRecord(preview);
+  if (!record) {
+    return false;
+  }
+  const attempts = ownValue(source, "attempts");
+  if (Array.isArray(attempts)) {
+    const entries = record.attempts;
+    const last = asOptionalRecord(ownValue(attempts, attempts.length - 1));
+    if (
+      !last ||
+      !Array.isArray(entries) ||
+      entries.length !== attempts.length ||
+      !completeAttempts(last, entries.at(-1))
+    ) {
+      return false;
+    }
+  }
+  for (const key of ["details", ...FAILOVER_DETAIL_KEYS]) {
+    const child = asOptionalRecord(ownValue(source, key));
+    if (child && !completeAttempts(child, record[key])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Thrown errors can keep the attempts in the response body and expose only
@@ -59,19 +105,10 @@ export function projectedAttemptBody(source: unknown): string | undefined {
   if (!record) {
     return undefined;
   }
-  const nested = asOptionalRecord(Object.getOwnPropertyDescriptor(record, "error")?.value);
-  for (const body of [nested, record]) {
-    const attempts: unknown = body && Object.getOwnPropertyDescriptor(body, "attempts")?.value;
-    if (Array.isArray(attempts)) {
-      // A bounded preview can lose the last attempt to the character or
-      // key limit. Earlier diagnostics must never stand in for that failure.
+  for (const body of [asOptionalRecord(ownValue(record, "error")), record]) {
+    if (body && Array.isArray(ownValue(body, "attempts"))) {
       const preview = projectProviderError({ error: body }).errorBody;
-      const projected = preview && safeParseJsonRecord(preview)?.attempts;
-      return Array.isArray(projected) &&
-        projected.length === attempts.length &&
-        asOptionalRecord(projected.at(-1))
-        ? preview
-        : undefined;
+      return preview && completeAttempts(body, safeParseJsonRecord(preview)) ? preview : undefined;
     }
   }
   return undefined;

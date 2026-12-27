@@ -1606,6 +1606,31 @@ describe("formatAssistantErrorText", () => {
     expect(hasLongWindowRateLimitEvidence(wrapper("Busy", "Daily limit reached."))).toBe(true);
   });
 
+  it("reads a late timing field without reopening trace or rejected waits", () => {
+    const last = (hint: string) =>
+      "503 " +
+      JSON.stringify({
+        attempts: [
+          {
+            status: 429,
+            details: {
+              message: "busy",
+              code: "first",
+              type: "quota",
+              param: "mode",
+              error: { message: "second", code: "third", type: "fourth", param: "fifth" },
+              detail: { message: "sixth", code: "seventh", type: "eighth", param: "ninth" },
+              body: { message: hint },
+              trace: "Retry in 90 seconds.",
+            },
+          },
+        ],
+      }) +
+      "; Retry-After: 2 seconds";
+    expect(resolveRetryAfterMs(last("Retry in 75 seconds."))).toBe(75_000);
+    expect(resolveRetryAfterMs(last('Invalid value for mode: "Retry in 75 seconds."'))).toBe(2_000);
+  });
+
   it("keeps quota window and scope labels out of rejected inputs", () => {
     const scope = "Rate limit reached in organization example on tokens per minute";
     const field = (value: string) => `Invalid value for 'mode': ${JSON.stringify(value)}`;

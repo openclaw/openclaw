@@ -845,19 +845,23 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
-  it.each(["preview", "keys", "missing"] as const)(
+  it.each(["preview", "keys", "missing", "nested"] as const)(
     "ignores an earlier outage when the SDK lost the final attempt (%s)",
     async (loss) => {
-      const busy = { status: 503, details: "Too many concurrent requests" };
+      const busy = {
+        status: loss === "nested" ? 429 : 503,
+        details: "Too many concurrent requests",
+      };
       const rejection = {
         status: 422,
         details: { param: "mode", message: "Unknown parameter: mode" },
       };
-      const attempts = [
-        ...(loss === "keys" ? Array.from({ length: 63 }, () => null) : []),
+      const list = [
+        ...(loss === "keys" || loss === "nested" ? Array.from({ length: 63 }, () => null) : []),
         loss === "preview" ? { ...busy, padding: "x".repeat(620) } : busy,
         loss === "missing" ? null : rejection,
       ];
+      const attempts = loss === "nested" ? [{ details: { attempts: list } }] : list;
       const error = new APIError(
         400,
         { message: "Invalid request", attempts },
@@ -877,6 +881,33 @@ describe("recoverEmbeddedRunAttempt", () => {
           diagnostics: [],
         }),
       ).rejects.toBe(error);
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["Daily limit reached.", "Retry in 75 seconds."])(
+    "respects a final 429 even when %s falls outside the classification preview",
+    async (hint) => {
+      const details = "status ".repeat(160) + hint;
+      const error = new APIError(
+        503,
+        { attempts: [{ status: 429, details }] },
+        undefined,
+        new Headers({ "retry-after": "2" }),
+      );
+      const projected = projectProviderError(error);
+      expect(projected.errorMessage).toContain(hint);
+      expect(projected.errorBody).not.toContain(hint);
+      const fixture = await recoverAfterTransportDrop({
+        ...projected,
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxDelayMs:
+          SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+        content: [],
+        diagnostics: [],
+      });
+      expectNoContinuation(fixture);
       expect(sleepWithAbort).not.toHaveBeenCalled();
     },
   );
