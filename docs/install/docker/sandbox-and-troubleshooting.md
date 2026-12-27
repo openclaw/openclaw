@@ -83,4 +83,8 @@ For npm installs without a source checkout, see [Sandboxing § Images and setup]
     ```
 
   </Accordion>
+
+  <Accordion title="Agent exec isolation unavailable warning at startup">
+    Expected in stock Docker Compose containers. The container sees a private, read-only cgroup mount (`0::/`) without a delegated systemd `.service/gateway` subtree, so the Gateway continues with shared sampled memory protection instead of a separate `agent-exec` cgroup. See [Agent exec resource isolation](/platforms/linux#agent-exec-resource-isolation).
+  </Accordion>
 </AccordionGroup>
