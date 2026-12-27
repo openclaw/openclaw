@@ -67,10 +67,12 @@ export class CliSessionHistoryIndex {
   private readonly importedTextChecksums = new Set<number>();
   private readonly pendingImports: HistoryRow[] = [];
   private pendingImportBytes = 0;
-  private readonly nativeTurns = new ChatTurnVisibility();
-  private readonly localRuns = new ChatTurnVisibility();
+  private nativeTurns = new ChatTurnVisibility();
+  private marked = { imports: 0, nativeTurns: new ChatTurnVisibility() };
+  private localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
+  private merging = false;
   private expanded = false;
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
@@ -86,7 +88,7 @@ export class CliSessionHistoryIndex {
       ordinal INTEGER`;
     // sqlite-allow-raw -- Reconstructible temporary schema; no canonical writes or durability.
     this.database
-      .exec(`PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -2048;
+      .exec(`PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = OFF; PRAGMA cache_size = -2048;
       CREATE TABLE messages (${columns}); CREATE TABLE imports (${columns});
       CREATE TABLE floors (role TEXT NOT NULL, text TEXT NOT NULL, minimum_order INTEGER NOT NULL, PRIMARY KEY(role,text));
       CREATE INDEX match_external ON messages(external_key, id);
@@ -210,6 +212,7 @@ export class CliSessionHistoryIndex {
   }
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
+    this.startMerge();
     for (let offset = 0; offset < messages.length; offset += INDEX_INSERT_BATCH_ROWS) {
       let aggregateIds: number[] | undefined;
       const rows = messages
@@ -302,9 +305,41 @@ export class CliSessionHistoryIndex {
     this.pendingImportBytes = 0;
   }
 
-  finish(covered?: ReadonlyMap<number, number>): void {
+  private startMerge(): void {
     this.flushImports();
-    this.importedTextChecksums.clear();
+    if (!this.merging) {
+      this.merging = true;
+      // sqlite-allow-raw -- Reconstructible temporary index; no canonical writes or durability.
+      this.database.exec("SAVEPOINT merge");
+    }
+  }
+
+  mark(): void {
+    this.marked = {
+      imports: this.nextImport,
+      nativeTurns: new ChatTurnVisibility(this.nativeTurns),
+    };
+  }
+
+  rewind(): void {
+    // sqlite-allow-raw -- Undoes this private index's own merge; no canonical writes.
+    this.database.exec("ROLLBACK TO merge; RELEASE merge");
+    executeSqliteQuerySync(
+      this.database,
+      this.db.deleteFrom("imports").where("id", ">=", this.marked.imports),
+    );
+    this.nextImport = this.marked.imports;
+    this.nativeToolResultImports.length = this.marked.imports;
+    this.nativeTurns = new ChatTurnVisibility(this.marked.nativeTurns);
+    this.localRuns = new ChatTurnVisibility();
+    this.nextLocal = 0;
+    this.merging = false;
+    this.expanded = false;
+    this.hasAggregates = false;
+  }
+
+  finish(covered?: ReadonlyMap<number, number>): void {
+    this.startMerge();
     executeSqliteQuerySync(
       this.database,
       this.db

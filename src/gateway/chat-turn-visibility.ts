@@ -137,7 +137,11 @@ export function chatTurnRunId(message: unknown): string | undefined {
 }
 
 export class ChatTurnVisibility {
-  private readonly outcomes = new Map<string, "silent" | "visible">();
+  private readonly outcomes: Map<string, "silent" | "visible">;
+
+  constructor(previous?: ChatTurnVisibility) {
+    this.outcomes = new Map(previous?.outcomes);
+  }
 
   observe(key: string | undefined, message: unknown): void {
     if (!key || this.outcomes.get(key) === "visible") {

@@ -27,6 +27,7 @@ import { bufferClaudeStopHookDraft } from "./cli-session-history.claude-stop-hoo
 import type {
   ClaudeCliProjectEntry,
   ClaudeHistoryEntryVisitor,
+  ClaudeHistoryPosition,
 } from "./cli-session-history.claude.types.js";
 import { attachOpenClawTranscriptMeta } from "./session-transcript-entry-message.js";
 
@@ -493,14 +494,16 @@ export async function visitClaudeCliProjectEntries(
   throughCheckpointId: string | undefined,
   visit: ClaudeHistoryEntryVisitor,
   byteLength?: number,
+  position: ClaudeHistoryPosition = { offset: 0, lines: 0 },
 ): Promise<boolean> {
   if (byteLength === 0) {
     return throughCheckpointId === undefined;
   }
+  const start = position.offset;
   const file = await fs.promises.open(filePath, "r");
   const openCursor = () => {
     const input = file.createReadStream({
-      start: 0,
+      start,
       autoClose: false,
       encoding: "utf8",
       ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
@@ -517,8 +520,9 @@ export async function visitClaudeCliProjectEntries(
   const primary = openCursor();
   let replayCursor: ReturnType<typeof openCursor> | undefined;
   let rewind: AsyncIterator<string> | undefined;
-  let rewindLine = 0;
-  let lineNumber = 0;
+  let rewindLine = position.lines;
+  let lineNumber = position.lines;
+  let nextOffset = start;
   let bytesSinceYield = 0;
   const draft = bufferClaudeStopHookDraft(visit, async (from, through) => {
     replayCursor ??= openCursor();
@@ -546,6 +550,9 @@ export async function visitClaudeCliProjectEntries(
     for await (const line of primary.lines) {
       lineNumber++;
       const lineBytes = Buffer.byteLength(line, "utf8");
+      position.offset = nextOffset;
+      position.lines = lineNumber - 1;
+      nextOffset += lineBytes + 1;
       bytesSinceYield += lineBytes + 1;
       if (bytesSinceYield >= 256 * 1024) {
         bytesSinceYield = 0;
