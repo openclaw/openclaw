@@ -607,6 +607,7 @@ export function createLiveMembership(owner: {
           check(subject);
           if (op.action === "removeMember") {
             removedProfile = (await owner.profiles.read([op.accountId]))[op.accountId]?.id;
+            removedDevices = subject.devices.map((device) => device.peerKey);
             subjects = subjects.filter((s) => s !== subject);
             invites = invites.filter((invite) => {
               const target = invite.pending?.request.target;

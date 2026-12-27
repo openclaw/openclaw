@@ -4,7 +4,7 @@ import { addSession, listRunningSessions, markExited } from "../agents/bash-proc
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
-import { withExecRequestTurn } from "../infra/exec-request-context.js";
+import { createExecRequestOwner, withExecRequestTurn } from "../infra/exec-request-context.js";
 import { stateTest } from "../plugin-state/plugin-state-fixtures.test-support.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
@@ -98,4 +98,47 @@ it("stops commands that outlived their reply only for the removed devices", asyn
   expect(restored.map((cancel) => cancel.mock.calls.length)).toEqual([1, 0]);
   // Cloud workers can't tell a person's devices apart, so they aren't asked.
   expect(listAsync).not.toHaveBeenCalled();
+});
+
+it("asks restored services to stop even while another command won't", async ({ state }) => {
+  state.applyEnv();
+  const service = (id: string, extra: object) => {
+    const session = createProcessSessionFixture({ id, backgrounded: true });
+    const cancel = vi.fn(async () => {});
+    // SAFETY: stopping reads only the requester and the durable cancel function.
+    Object.assign(session, { durable: { cancel }, ...extra });
+    addSession(session);
+    return { cancel, session };
+  };
+  const live = service("live-stuck", {
+    accessLossOwners: [
+      createExecRequestOwner({
+        initiatingPersonalOperator: createTestOperatorAuthority({
+          profileId: "same-person",
+          scopes: [],
+          openclawIdPrincipal: { kind: "owner", peerKey: "removed-peer" },
+        }),
+      }),
+    ],
+  });
+  const restored = service("restored", {
+    operatorSource: {
+      kind: "gateway",
+      snapshot: { openclawIdPrincipal: { kind: "owner", peerKey: "removed-peer" } },
+    },
+  });
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const stopping = stopWorkStartedBy(context, {
+    openclawIdPeerKeys: new Set(["removed-peer"]),
+    stopReason: "access-removed",
+  });
+  await vi.waitFor(() => expect(restored.cancel).toHaveBeenCalledOnce());
+  for (const { session } of [live, restored]) {
+    markExited(session, null, "SIGTERM", "killed");
+  }
+  await stopping;
 });

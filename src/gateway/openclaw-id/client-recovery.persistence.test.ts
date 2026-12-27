@@ -3599,10 +3599,7 @@ async function checkMemberAndNodeGrants(
       expect(session.isCurrent()).toBe(false);
       await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
       expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
-      // Removing a member stops everything under their profile instead.
-      await vi.waitFor(() =>
-        expect(stopDeviceWork.mock.calls).toEqual(action === "endMember" ? [] : [[[peer(20)]]]),
-      );
+      await vi.waitFor(() => expect(stopDeviceWork.mock.calls).toEqual([[[peer(20)]]]));
       const after = await membership.list(owner, guard);
       await membership.mutate(
         owner,

@@ -185,6 +185,20 @@ async function stopOperatorWork(
   context.sessionActivitySummaries?.stopMatching(startedBy);
   commands.cancel(undefined, createChatAbortSignalReason(params.stopReason, "authority-revoked"));
   const settlementFailures: unknown[] = [];
+  // Started before waiting for anything else, so one stuck command can't keep the others running.
+  const restoredStop =
+    "openclawIdPeerKeys" in params
+      ? stopRestoredExecServices(
+          (source) =>
+            source.kind === "gateway" &&
+            params.openclawIdPeerKeys.has(source.snapshot.openclawIdPrincipal?.peerKey ?? ""),
+        ).catch((error: unknown) => {
+          settlementFailures.push(error);
+          context.logGateway.warn(
+            `Commands stopped after access loss: ${formatErrorMessage(error)}`,
+          );
+        })
+      : undefined;
   const stopped = await Promise.all(
     [
       ...runs.map(([runId, active]) => ({ runId, active, rpc: true })),
@@ -203,16 +217,7 @@ async function stopOperatorWork(
     settlementFailures.push(error);
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  if ("openclawIdPeerKeys" in params) {
-    await stopRestoredExecServices(
-      (source) =>
-        source.kind === "gateway" &&
-        params.openclawIdPeerKeys.has(source.snapshot.openclawIdPrincipal?.peerKey ?? ""),
-    ).catch((error: unknown) => {
-      settlementFailures.push(error);
-      context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
-    });
-  }
+  await restoredStop;
   // Cloud workers record who started a command, not which device, so a device's commands stay there.
   const workerResult: Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> =
     "openclawIdPeerKeys" in params
