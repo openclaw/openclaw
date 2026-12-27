@@ -82,12 +82,10 @@ export function applyPluginTextReplacements(
       const prefix = dataRanges?.[0]?.retainPrefix ? dataRanges[0] : undefined;
       const retained = prefix ? rewrittenPrefixLength(next, prefix.end, from, to) : 0;
       const rewritten = next.replace(from, to);
-      if (dataRanges?.length && rewritten !== next) {
-        if (prefix && retained) {
-          prefix.end = retained;
-        } else {
-          dataRanges.length = 0;
-        }
+      if (prefix && retained) {
+        prefix.end = retained;
+      } else if (dataRanges?.length && (prefix || rewritten !== next)) {
+        dataRanges.length = 0;
       }
       next = rewritten;
       continue;
