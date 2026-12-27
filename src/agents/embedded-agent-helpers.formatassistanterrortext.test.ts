@@ -32,6 +32,7 @@ import {
   hasLongWindowRateLimitEvidence,
   hasOrganizationTpmRateLimitEvidence,
   hasSharedRateLimitEvidence,
+  resolveRetryAfterMs,
   shouldRetryFailoverSignal,
 } from "./failover/retry-evidence.js";
 import {
@@ -1323,7 +1324,13 @@ describe("formatAssistantErrorText", () => {
     };
     const outage = { status: 503 };
     const text = { details: "503 upstream returned an empty response" };
+    const unquoted = {
+      status: 422,
+      details: { code: "unknown_parameter", message: "Unknown parameter: mode" },
+    };
     for (const [first, last, expected] of [
+      [unquoted, outage, "server_error"],
+      [outage, unquoted, "format"],
       [invalid, outage, "server_error"],
       [outage, invalid, "format"],
       [invalid, text, "server_error"],
@@ -1505,6 +1512,47 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it("keeps validation conflicts scoped to identifiable rejections", () => {
+    const quoted = `Invalid value: ${JSON.stringify(JSON.stringify({ response: { statusCode: 429 } }))}.`;
+    const field = { param: "mode", message: quoted };
+    for (const status of [400, 422]) {
+      const last = { status: 503, details: { param: "mode" } };
+      for (const [previous, reason] of [
+        [{ trace: "Unknown parameter: mode" }, "format"],
+        [{ details: { code: "unknown_parameter", param: "mode" } }, "server_error"],
+        [{ message: "Unknown parameter: mode" }, "server_error"],
+      ] as const) {
+        const body = {
+          trace: "Unknown parameter: mode",
+          attempts: [{ status: 422, ...previous }, last],
+        };
+        const signal = { status, message: status + " " + JSON.stringify(body) };
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(
+          reason === "server_error",
+        );
+      }
+      for (const details of [
+        field,
+        JSON.stringify(field),
+        { param: "mode", message: "Upstream unavailable" },
+      ]) {
+        const body = { attempts: [{ status: 422 }, { status: 503, details }] };
+        const projected = projectProviderError(
+          new APIError(status, body, undefined, new Headers()),
+        );
+        if (details === field || typeof details === "string") {
+          expect(projected.errorMessage).toContain("[Malformed diagnostic JSON redacted]");
+        }
+        const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      }
+    }
+  });
+
   it("does not promote a direct status diagnostic to an effort offer", () => {
     const offer = {
       param: "reasoning.effort",
@@ -1527,6 +1575,31 @@ describe("formatAssistantErrorText", () => {
         expected,
       );
     }
+  });
+
+  it("keeps the last attempt's wait and quota independent of wrapper prose", () => {
+    const echo = `Invalid value for 'mode': "retry in 75 seconds"`;
+    const scope = "Rate limit reached in organization example on tokens per minute";
+    const wrapper = (message: string, details: string) =>
+      "503 " +
+      JSON.stringify({
+        message,
+        attempts: [
+          { status: 429, details: "retry in 75 seconds" },
+          { status: 429, details },
+        ],
+      }) +
+      "; Retry-After: 2 seconds";
+    const selected = wrapper(scope, echo);
+    expect(resolveRetryAfterMs(selected)).toBe(2_000);
+    expect(resolveRetryAfterMs(echo)).toBeUndefined();
+    expect(resolveRetryAfterMs(wrapper("Busy", echo + ". Retry in 75 seconds."))).toBe(75_000);
+    expect(hasSharedRateLimitEvidence(selected)).toBe(false);
+    expect(hasOrganizationTpmRateLimitEvidence(selected)).toBe(false);
+    expect(hasOrganizationTpmRateLimitEvidence(wrapper("Busy", scope))).toBe(true);
+    expect(classifyRateLimitWindow(selected)).toEqual({ kind: "short", retryAfterSeconds: 2 });
+    expect(hasLongWindowRateLimitEvidence(wrapper("Daily limit reached.", echo))).toBe(false);
+    expect(hasLongWindowRateLimitEvidence(wrapper("Busy", "Daily limit reached."))).toBe(true);
   });
 
   it("keeps quota window and scope labels out of rejected inputs", () => {

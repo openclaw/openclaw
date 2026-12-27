@@ -16,9 +16,13 @@ import {
   extractLeadingHttpStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
+  stripRetryTiming,
 } from "../../shared/assistant-error-format.js";
 import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
-import { resolveFailoverEvidence } from "../embedded-agent-helpers/thinking-rejection.js";
+import {
+  resolveFailoverEvidence,
+  withoutRejectedInput,
+} from "../embedded-agent-helpers/thinking-rejection.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
   extractAuthWrappedTransientHttpStatus,
@@ -27,6 +31,7 @@ import {
   isTooManyConcurrentRequestsErrorMessage,
   MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
+import { extractFailoverSignalDetails, projectedAttemptBody } from "./signal-details.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
 type RateLimitWindow =
@@ -193,7 +198,7 @@ export function resolveRetryAfterMs(
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
-      retryTextSeconds(message, nowMs),
+      retryTextSeconds(resolveRetryMessage(message, errorBody), nowMs),
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
@@ -203,14 +208,27 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
   return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
 }
 
-// The scheduler and profile checks also receive raw diagnostics. A quoted
-// request value cannot establish a quota window or an organization-wide limit.
-function rateLimitText(message: string | undefined) {
-  return message && resolveFailoverEvidence({ message }).signal.message;
+// Use the same attempt for the retry floor and the quota window. SDKs may
+// keep its details separate from the headline, including on a thrown error.
+export function resolveRetryMessage(message: string | undefined, source?: unknown) {
+  const body = typeof source === "string" ? source : projectedAttemptBody(source);
+  const { signal, attempt } = resolveFailoverEvidence({
+    message,
+    details: body?.includes("attempts") ? [body] : undefined,
+  });
+  if (!attempt) {
+    return signal.message;
+  }
+  const current = extractFailoverSignalDetails(attempt)
+    ?.map((text) => withoutRejectedInput(text, "selected"))
+    .join("\n");
+  // A projected transport header is appended outside the JSON envelope.
+  const timing = message?.slice(stripRetryTiming(message).length) ?? "";
+  return (current ?? "") + timing;
 }
 
 export function hasLongWindowRateLimitEvidence(raw: string | undefined): boolean {
-  return isLongWindow(rateLimitText(raw));
+  return isLongWindow(resolveRetryMessage(raw));
 }
 
 function isLongWindow(message: string | undefined): boolean {
@@ -225,11 +243,13 @@ const ORGANIZATION_MINUTE_LIMIT =
   /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i;
 
 export function hasOrganizationTpmRateLimitEvidence(message: string | undefined): boolean {
-  return rateLimitText(message)?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
+  return (
+    resolveRetryMessage(message)?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens"
+  );
 }
 
 export function hasSharedRateLimitEvidence(raw: string | undefined): boolean {
-  const message = rateLimitText(raw);
+  const message = resolveRetryMessage(raw);
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
@@ -246,7 +266,7 @@ export function classifyRateLimitWindow(
   if (typeof message === "object" && message.errorType === "usage_limit_reached") {
     return { kind: "long" };
   }
-  const raw = rateLimitText(typeof message === "object" ? message.message : message)?.trim();
+  const raw = resolveRetryMessage(typeof message === "object" ? message.message : message)?.trim();
   if (!raw) {
     return { kind: "unknown" };
   }

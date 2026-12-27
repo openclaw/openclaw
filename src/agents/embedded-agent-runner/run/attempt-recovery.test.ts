@@ -796,6 +796,19 @@ describe("recoverEmbeddedRunAttempt", () => {
       422,
       {
         ...finalOutage,
+        attempts: [
+          {
+            status: 422,
+            details: { type: "unknown_parameter", message: "Unknown parameter: mode" },
+          },
+          { status: 503 },
+        ],
+      },
+    ],
+    [
+      422,
+      {
+        ...finalOutage,
         attempts: [finalOutage.attempts[0], { details: "503 upstream returned an empty response" }],
       },
     ],
@@ -832,39 +845,62 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
-  it.each(["assistant", "prompt", "daily quota"] as const)(
-    "schedules a selected 429 using only the real quota evidence (%s)",
-    async (source) => {
-      const message = `Invalid value for 'mode': "daily"`;
-      const details = source === "daily quota" ? message + ". Daily limit reached." : message;
-      const error = new APIError(
-        503,
-        { attempts: [{ status: 429, details }] },
-        undefined,
-        new Headers({ "retry-after": "2" }),
-      );
-      const original = error.message;
-      const fixture = await recoverAfterTransportDrop({
-        ...(source === "prompt" ? promptError(error) : projectProviderError(error)),
-        noTools: true,
-        replaySafe: true,
-        content: [],
-        diagnostics: [],
-      });
-      expect(error.message).toBe(original);
-      if (source === "daily quota") {
-        expectNoContinuation(fixture);
-        expect(sleepWithAbort).not.toHaveBeenCalled();
-        return;
-      }
-      expect(fixture.recovery).toMatchObject({
-        action: "retry",
-        lastRetryFailoverReason: "rate_limit",
-      });
-      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
-      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
-    },
-  );
+  const daily = "Daily limit reached.";
+  const mode = `Invalid value for 'mode': "ultra"`;
+  const quotedWait = `Invalid value for 'mode': "retry in 75 seconds"`;
+  for (const source of ["assistant", "prompt"]) {
+    it.each([
+      [undefined, `Invalid value for 'mode': "daily"`, true],
+      [undefined, `Invalid value for 'mode': "daily". Daily limit reached.`, false],
+      [daily, mode, true],
+      ["Busy", mode + ". " + daily, false],
+      [undefined, quotedWait, true],
+      [undefined, JSON.stringify({ message: quotedWait }), true],
+      [undefined, mode + ". Please retry in 75 seconds.", false],
+      ["Please retry in 75 seconds.", mode, true],
+      ["Busy", mode + ". Please retry in 75 seconds.", false],
+    ] as const)(
+      `schedules a selected 429 from the ${source} using only its own quota and timing (%s, %s)`,
+      async (message, details, retry) => {
+        const error = new APIError(
+          503,
+          { ...(message ? { message } : {}), attempts: [{ status: 429, details }] },
+          undefined,
+          new Headers({ "retry-after": "2" }),
+        );
+        const original = error.message;
+        const recovery = recoverAfterTransportDrop({
+          ...(source === "prompt" ? promptError(error) : projectProviderError(error)),
+          noTools: true,
+          replaySafe: true,
+          providerRetryMaxDelayMs:
+            SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+          content: [],
+          diagnostics: [],
+        });
+        if (!retry && source === "prompt") {
+          // With no fallback, a terminal prompt failure rethrows the original SDK error.
+          await expect(recovery).rejects.toBe(error);
+          expect(error.message).toBe(original);
+          expect(sleepWithAbort).not.toHaveBeenCalled();
+          return;
+        }
+        const fixture = await recovery;
+        expect(error.message).toBe(original);
+        if (!retry) {
+          expectNoContinuation(fixture);
+          expect(sleepWithAbort).not.toHaveBeenCalled();
+          return;
+        }
+        expect(fixture.recovery).toMatchObject({
+          action: "retry",
+          lastRetryFailoverReason: "rate_limit",
+        });
+        expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+        expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+      },
+    );
+  }
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   it.each<[number, TransportDropScenario, boolean?]>([

@@ -1,4 +1,8 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectProviderError } from "@openclaw/ai/internal/shared";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
 import { FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
@@ -47,10 +51,30 @@ function collectFailoverDetailCandidates(
   }
 }
 
+// Thrown errors can keep the attempts in the response body and expose only
+// a headline as the message. Reuse the SDK's bounded, redacted projection.
+export function projectedAttemptBody(source: unknown): string | undefined {
+  const record = asOptionalObjectRecord(source);
+  if (!record) {
+    return undefined;
+  }
+  const nested = asOptionalRecord(Object.getOwnPropertyDescriptor(record, "error")?.value);
+  for (const body of [nested, record]) {
+    if (body && Array.isArray(Object.getOwnPropertyDescriptor(body, "attempts")?.value)) {
+      return projectProviderError({ error: body }).errorBody;
+    }
+  }
+  return undefined;
+}
+
 export function extractFailoverSignalDetails(...values: unknown[]): string[] | undefined {
   const candidates: string[] = [];
   const seen = new Set<object>();
   for (const value of values) {
+    const body = projectedAttemptBody(value);
+    if (body) {
+      collectFailoverDetailCandidates(body, candidates, seen);
+    }
     collectFailoverDetailCandidates(value, candidates, seen);
     if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
       break;

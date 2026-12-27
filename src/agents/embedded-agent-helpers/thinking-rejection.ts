@@ -359,7 +359,8 @@ function scanRejectedInput(
   if (
     depth > MAX_PROVIDER_ERROR_DEPTH ||
     !raw.includes('"') ||
-    !/\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(raw)
+    (purpose !== "selected" &&
+      !/\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(raw))
   ) {
     return result;
   }
@@ -394,17 +395,51 @@ function canUseUpstreamStatus(outer: number | undefined, upstream: number | unde
   );
 }
 
+// An unquoted parameter rejection can survive in an older attempt. Read
+// its own diagnostic only. A trace or wrapper can quote the same words.
+function supersedesParameterError(attempts: readonly unknown[]) {
+  return attempts.some((entry, index) => {
+    if (index === attempts.length - 1 || !isRecord(entry)) {
+      return false;
+    }
+    const value = entry.details ?? entry;
+    const detail = parseApiErrorInfo(
+      typeof value === "string" ? value : asOptionalRecord(value),
+      "rejection",
+    );
+    return (
+      classifyFailoverReasonFromCode(detail?.code ?? detail?.type) === "format" ||
+      REJECTED_PARAMETER.test(
+        detail?.message ?? (!detail && typeof value === "string" ? value : ""),
+      )
+    );
+  });
+}
+
 function rejectedInputKind(raw: string, { text, field: proseField }: RejectedText) {
   const prose: string[] = [];
   let innerStatus: number | undefined;
   let selectedDepth = 0;
+  let attempt: Record<string, unknown> | undefined;
+  let superseded = false;
 
   function rejectsField(
     diagnostic: Record<string, unknown>,
     namesField: boolean,
     clientStatus: number | undefined,
+    attempts: readonly unknown[] | undefined,
     depth = 0,
   ): boolean {
+    // An attempt owns its diagnostic even when it has no quoted value or
+    // its status alone decides classification. Use that same source for pacing.
+    if (attempts) {
+      superseded ||=
+        text === raw && clientStatus === undefined && supersedesParameterError(attempts);
+      attempt = diagnostic;
+      selectedDepth = depth;
+      prose.length = 0;
+      innerStatus = undefined;
+    }
     // A non-validation client response owns this failure. A field or status
     // further inside cannot turn it into a validation error or a rate limit.
     if (clientStatus !== undefined) {
@@ -432,17 +467,11 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
         // A serialized diagnostic can carry its own HTTP status before the JSON.
         const prefixStatus = isNonValidationClientStatus(prefix?.code) ? prefix.code : undefined;
         const inner = parseApiErrorInfo(content, "rejection", (record, field, selection) => {
-          // Ordinary details share their parent's field. A selected attempt
-          // owns all the rejection evidence, including the diagnostic text.
-          if (selection.attempt) {
-            selectedDepth = depth + 1;
-            prose.length = 0;
-            innerStatus = undefined;
-          }
           return rejectsField(
             record,
-            field || (!selection.attempt && namesField),
+            field || (!selection.attempts && namesField),
             prefixStatus ?? selection.clientStatus,
+            selection.attempts,
             depth + 1,
           );
         });
@@ -468,7 +497,7 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
   }
 
   const selected = parseApiErrorInfo(raw, "rejection", (record, field, selection) =>
-    rejectsField(record, field, selection.clientStatus),
+    rejectsField(record, field, selection.clientStatus, selection.attempts),
   );
   if (!selected) {
     prose.push(text);
@@ -480,14 +509,14 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
     ? innerStatus
     : (wrapper ?? innerStatus ?? selected?.upstreamStatus);
   if (selected?.hasRejectionField || (!selected && (proseField || REJECTED_PARAMETER.test(text)))) {
-    return { kind: "field", status } as const;
+    return { kind: "field", status, attempt, superseded } as const;
   }
   const specific =
     classifyFailoverReasonFromCode(selected?.code) === "format" ||
     prose.some((s) => REJECTED_LABEL.test(s));
   const generic =
     prose.some((s) => REQUEST_LABEL.test(s)) || (status !== undefined && status >= 500);
-  return { kind: !specific && generic ? "request" : "value", status } as const;
+  return { kind: !specific && generic ? "request" : "value", status, attempt, superseded } as const;
 }
 
 // A matching diagnostic may be clipped mid-string. Check a complete
@@ -544,16 +573,30 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   function clean(text: string) {
     const result = scanRejectedInput(text);
     const filtered = result.text;
-    if (filtered !== text && rejection?.status === undefined) {
+    const proxy = text.includes("attempts");
+    const removed = filtered !== text;
+    if (!removed && !proxy) {
+      return text;
+    }
+    if (rejection?.status === undefined) {
       const candidate = rejectedInputKind(text, result);
+      // Only displace a validation verdict when there is a rejection to
+      // separate or an explicit client response. A conflicting 5xx and a
+      // field name alone can survive SDK redaction of the real diagnostic.
+      if (
+        !removed &&
+        (!candidate.attempt ||
+          (candidate.kind !== "field" &&
+            !isNonValidationClientStatus(candidate.status) &&
+            !candidate.superseded))
+      ) {
+        return text;
+      }
       if (candidate.status !== undefined || !rejection || rejection.kind === "request") {
         rejection = candidate;
       }
     }
-    // Removing an old attempt alone does not prove that a value was rejected.
-    return filtered !== text && (text.includes("attempts") || text.includes("trace"))
-      ? withoutRejectedInput(text, "selected")
-      : filtered;
+    return proxy || text.includes("trace") ? withoutRejectedInput(text, "selected") : filtered;
   }
   const raw = input.message;
   const message = raw && clean(raw);
@@ -578,7 +621,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
       signal.message = outer?.rest ?? message;
     }
   }
-  return { signal, rejectedInput: rejection.kind };
+  return { signal, rejectedInput: rejection.kind, attempt: rejection.attempt };
 }
 
 export function readValidationContent(

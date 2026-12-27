@@ -108,7 +108,7 @@ type ErrorDetailPurpose = "display" | "rejection";
 type RejectedAttempt = (
   diagnostic: ErrorPayload,
   namesField: boolean,
-  selection: { attempt: boolean; clientStatus: number | undefined },
+  selection: { attempts: readonly unknown[] | undefined; clientStatus: number | undefined },
 ) => boolean;
 
 export function parseApiErrorInfo(
@@ -143,7 +143,7 @@ export function apiErrorInfo(
   rejectedAttempt?: RejectedAttempt,
 ) {
   let payload = initialPayload;
-  let selectedAttempt: ErrorPayload | undefined;
+  let selectedAttempts: readonly unknown[] | undefined;
   const statuses: unknown[] = [];
   const httpCode = status === undefined ? undefined : String(status);
   const maxDepth = 4;
@@ -156,7 +156,8 @@ export function apiErrorInfo(
     }
     const attempts: unknown =
       error?.attempts ?? (purpose === "rejection" ? payload.attempts : undefined);
-    const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
+    const records = Array.isArray(attempts) ? attempts : undefined;
+    const finalAttempt = asOptionalRecord(records?.at(-1));
     if (!finalAttempt || depth === maxDepth) {
       // Display can use a wrapper. A retry cannot borrow its offer when
       // a depth or redaction limit hid the list or its last attempt.
@@ -169,7 +170,7 @@ export function apiErrorInfo(
     if (purpose === "display" && !isErrorPayloadObject(details)) {
       break;
     }
-    selectedAttempt = finalAttempt;
+    selectedAttempts = records;
     payload =
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
     if (purpose === "rejection") {
@@ -187,6 +188,7 @@ export function apiErrorInfo(
     }
   }
 
+  const selectedAttempt = asOptionalRecord(selectedAttempts?.at(-1));
   const attemptStatus = selectFailureStatus(statuses);
   const error = asOptionalRecord(payload.error);
   const errorCode = readStringField(error, "code");
@@ -240,7 +242,7 @@ export function apiErrorInfo(
       // The predicate walks the selected diagnostic once, including its nested error.
       hasRejectionField: rejectedAttempt
         ? rejectedAttempt(diagnostic, namesField(diagnostic), {
-            attempt: selectedAttempt !== undefined,
+            attempts: selectedAttempts,
             // Keep the first explicit client failure on this path. A proxy 5xx
             // can wrap a 429, but a later 429 cannot supersede an earlier 403.
             clientStatus: [status, ...statuses].find(isNonValidationClientStatus),
