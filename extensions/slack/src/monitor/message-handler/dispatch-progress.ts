@@ -657,27 +657,20 @@ export function createSlackProgressRuntime(runtimeParams: {
         delivery.nativeProgressStreamStartPromise = null;
       }
       if (!landed) {
+        retained.release();
         return false;
       }
     }
-    const adopted = adopt(
-      createSlackRetainedProgress({
-        entry: account.config,
-        seed: progressSeed,
-        compact: compactProgress && !native,
-        card: progressCard,
-        message: retained,
-        initialSnapshot: withCommentaryNotes(progressDraft.getSnapshot()),
-      }),
-    );
-    if (!adopted) {
-      if (!native) {
-        try {
-          await retained.remove();
-        } finally {
-          retained.release();
-        }
-      }
+    const retainedDraft = createSlackRetainedProgress({
+      entry: account.config,
+      seed: progressSeed,
+      compact: compactProgress && !native,
+      card: progressCard,
+      message: retained,
+      initialSnapshot: withCommentaryNotes(progressDraft.getSnapshot()),
+    });
+    if (!adopt(retainedDraft)) {
+      retainedDraft.retire();
       return false;
     }
     progressDraft.cancel();

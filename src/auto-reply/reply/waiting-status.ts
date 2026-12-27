@@ -68,17 +68,17 @@ function shareProgressDraft(
 ): boolean {
   let holders = owners.length;
   let adopted = false;
-  let outcome: "failed" | undefined;
+  let failure: string | undefined;
   const release = () => {
     holders--;
     if (holders === 0 && adopted) {
-      draft.retire(outcome);
+      draft.retire(failure);
     }
   };
   const shared: ProgressContinuationDraft = {
     push: draft.push,
-    retire: (ownerOutcome) => {
-      outcome ??= ownerOutcome;
+    retire: (failureText) => {
+      failure ??= failureText;
       release();
     },
   };

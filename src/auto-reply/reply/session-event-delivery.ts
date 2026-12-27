@@ -75,6 +75,7 @@ export function createSessionEventReplyDelivery(params: {
     delivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
+    answer?: "delivered" | "withheld";
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
@@ -179,6 +180,9 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
+      if (terminalAnswer && state.answer !== "delivered") {
+        state.answer = result.delivered || result.ambiguous ? "delivered" : "withheld";
+      }
       if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
         params.onDelivered?.();
       }

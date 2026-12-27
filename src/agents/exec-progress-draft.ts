@@ -19,6 +19,9 @@ export type ExecWakeProgress = {
   leave: (outcome?: "failed") => void;
 };
 
+const UNDELIVERED_RESULT_TEXT =
+  "The result could not be delivered. Send a message to ask for it again.";
+
 const liveDrafts = new Set<LiveDraft>();
 
 function projectCommand(session: ProcessSession): Parameters<ProgressContinuationDraft["push"]>[0] {
@@ -49,16 +52,7 @@ function settle(live: LiveDraft): void {
   if (live.members.size > 0 || live.wakes > 0 || !liveDrafts.delete(live)) {
     return;
   }
-  if (live.unanswered) {
-    live.draft.push({
-      itemId: "exec-wait:result",
-      kind: "subagent",
-      title: "The result could not be delivered",
-      phase: "end",
-      status: "failed",
-    });
-  }
-  live.draft.retire(live.unanswered ? "failed" : undefined);
+  live.draft.retire(live.unanswered ? UNDELIVERED_RESULT_TEXT : undefined);
 }
 
 function track(live: LiveDraft, runId: string): boolean {

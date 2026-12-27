@@ -1517,6 +1517,7 @@ test.for([
   wait.finalRoute.mockResolvedValue(route);
   model.mockImplementation(async (params) => {
     await admitModelTurn(params);
+    await params.onToolResult?.({ text: "Read the log." });
     return {
       payloads: [{ text: "Finished." }],
       meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
@@ -1524,8 +1525,14 @@ test.for([
   });
   await wait.exit("only");
   await wait.settled();
-  await vi.waitFor(() => expect(wait.draft.retire.mock.calls).toEqual([["failed"]]), WAKE_WAIT);
-  expect(wait.rows().at(-1)).toBe("The result could not be delivered: failed");
+  await vi.waitFor(
+    () =>
+      expect(wait.draft.retire.mock.calls).toEqual([
+        [expect.stringContaining("could not be delivered")],
+      ]),
+    WAKE_WAIT,
+  );
+  expect(wait.sent).toContainEqual(expect.stringContaining("Read the log."));
 });
 
 test.for([

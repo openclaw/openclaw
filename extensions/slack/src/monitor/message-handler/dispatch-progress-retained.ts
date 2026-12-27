@@ -39,25 +39,25 @@ export function createSlackRetainedProgress(params: {
   const editCard = (
     { snapshot }: RetainedRender,
     state: Parameters<typeof card.resolvePresentation>[1],
+    headline?: string,
   ) => {
     const presentation = card.resolvePresentation(snapshot, state);
-    const blocks =
-      state === "working"
-        ? [
-            {
-              type: "section" as const,
-              text: { type: "plain_text" as const, text: "Waiting for results", emoji: false },
-            },
-            ...presentation,
-          ].slice(0, SLACK_MAX_BLOCKS)
-        : presentation;
+    const blocks = headline
+      ? [
+          {
+            type: "section" as const,
+            text: { type: "plain_text" as const, text: headline, emoji: false },
+          },
+          ...presentation,
+        ].slice(0, SLACK_MAX_BLOCKS)
+      : presentation;
     return blocks.length > 0
       ? message.edit({ text: card.resolveCardText(blocks), blocks })
       : message.remove();
   };
   const render = async (next: RetainedRender) => {
     if (!params.compact) {
-      await editCard(next, "working");
+      await editCard(next, "working", "Waiting for results");
       return;
     }
     if (next.text.trim()) {
@@ -106,7 +106,7 @@ export function createSlackRetainedProgress(params: {
   };
   return {
     push: (item) => enqueue(() => compositor.pushItemEvent(item)),
-    retire: (outcome) =>
+    retire: (failureText) =>
       enqueue(async () => {
         compositor.cancel();
         retired = true;
@@ -114,9 +114,9 @@ export function createSlackRetainedProgress(params: {
         try {
           await loop.waitForInFlight();
           if (!params.compact) {
-            await editCard(latest, outcome === "failed" ? "error" : "success");
-          } else if (outcome === "failed") {
-            await render(latest);
+            await editCard(latest, failureText ? "error" : "success", failureText);
+          } else if (failureText) {
+            await message.edit({ text: failureText });
           } else {
             await message.remove();
           }

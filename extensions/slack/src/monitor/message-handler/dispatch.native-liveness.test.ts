@@ -1,7 +1,11 @@
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import type { ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, it, vi } from "vitest";
-import { createDraftStreamStub, toolStart } from "./dispatch.compact-progress.test-support.js";
+import {
+  createDraftStreamStub,
+  toolStart,
+  type RetainedSlackMessage,
+} from "./dispatch.compact-progress.test-support.js";
 import {
   appendSlackStreamMock,
   carriesText,
@@ -443,9 +447,9 @@ async function dispatchWait(params: {
 }) {
   const stream = createDraftStreamStub();
   const message = {
-    edit: vi.fn(async (_update: { text: string; blocks?: unknown }) => {}),
-    remove: vi.fn(async () => {}),
-    release: vi.fn(),
+    edit: vi.fn<RetainedSlackMessage["edit"]>(async () => {}),
+    remove: vi.fn<RetainedSlackMessage["remove"]>(async () => {}),
+    release: vi.fn<RetainedSlackMessage["release"]>(),
   };
   stream.retainMessage.mockReturnValue(message);
   harness.nativeStreaming = params.native;
@@ -521,8 +525,7 @@ it.each([
 ])("leaves a failed wait visible (native: $native)", async (params) => {
   vi.useFakeTimers();
   const { draft, message } = await dispatchWait(params);
-  draft?.push(waitRow("failed", "The result could not be delivered"));
-  draft?.retire("failed");
+  draft?.retire("The result could not be delivered");
   await vi.advanceTimersByTimeAsync(3_000);
   expect(message.remove).not.toHaveBeenCalled();
   expect(JSON.stringify(message.edit.mock.calls.at(-1))).toContain(
@@ -544,6 +547,7 @@ it.each([
     stopSlackStreamMock.mockResolvedValueOnce({ rejected: "message_not_in_streaming_state" });
   }
   const { draft, message } = await dispatchWait({ ...params, accept: false });
+  await vi.waitFor(() => expect(message.release).toHaveBeenCalledOnce());
   expect(draft === undefined).toBe(closeRejected === true);
   const answers = [
     ...deliverRepliesMock.mock.calls.flatMap(([input]) => input.replies.map(({ text }) => text)),
@@ -552,5 +556,8 @@ it.each([
     ),
   ];
   expect(answers.filter((text) => text?.includes("Waiting for the test run."))).toHaveLength(1);
-  expect(message.edit).not.toHaveBeenCalled();
+  const finishesCard = params.native && !closeRejected;
+  expect(message.edit).toHaveBeenCalledTimes(finishesCard ? 1 : 0);
+  expect(JSON.stringify(message.edit.mock.calls)).not.toContain("Waiting for results");
+  expect(message.remove).toHaveBeenCalledTimes(params.native ? 0 : 1);
 });

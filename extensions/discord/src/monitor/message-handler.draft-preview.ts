@@ -338,12 +338,16 @@ export function createDiscordDraftPreviewController(params: {
               }
               await retainedCompositor.pushItemEvent(item);
             }),
-          retire: (outcome) => {
+          retire: (failureText) => {
             if (retired) {
               return;
             }
-            if (outcome === "failed") {
+            if (failureText !== undefined) {
               enqueue(async () => {
+                stream.update(failureText, {
+                  complete: true,
+                  assertCurrent: assertRetainedCurrent,
+                });
                 await stream.flush();
                 await stream.stop();
                 retired = true;
