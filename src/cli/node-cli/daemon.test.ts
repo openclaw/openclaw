@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
@@ -28,7 +28,12 @@ import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
-import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
+import {
+  findNodeServiceConfigMismatch,
+  runNodeDaemonInstall,
+  runNodeDaemonLifecycle,
+  runNodeDaemonStatus,
+} from "./daemon.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
 const runtimePath = (runtime: "node" | "bun") =>
@@ -399,6 +404,16 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
+  it("leaves a state directory mismatch to node install before connect pairs", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: directLaunch,
+      environment: { OPENCLAW_STATE_DIR: path.resolve("/srv/oc") },
+    });
+    await expect(findNodeServiceConfigMismatch()).resolves.toBeUndefined();
+  });
+
   it("gives PowerShell and Command Prompt forms in the Windows refusal", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const config = path.resolve("Node Data", "openclaw.json");
@@ -415,11 +430,23 @@ describe("runNodeDaemonInstall", () => {
     expect(output).toContain(`set "OPENCLAW_CONFIG_PATH=${config}"`);
   });
 
-  it.each<[string, () => { shell: string; command: Partial<GatewayServiceCommandConfig> }]>([
+  it.each<[string, () => { shell?: string; command: Partial<GatewayServiceCommandConfig> }]>([
+    [
+      "the service reaches the shell's state directory through a symlink",
+      () => {
+        const stateDir = launcherDirs.make("openclaw-node-state-");
+        const link = path.join(launcherDirs.make("openclaw-node-link-"), "state");
+        symlinkSync(stateDir, link);
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        return {
+          shell: "",
+          command: { programArguments: directLaunch, environment: { OPENCLAW_STATE_DIR: link } },
+        };
+      },
+    ],
     [
       "a saved wrapper may replace the unit's config path",
       () => ({
-        shell: "/srv/node/live.json",
         command: {
           programArguments: ["/opt/wrap/openclaw-node", "node", "run"],
           environment: {
@@ -429,28 +456,20 @@ describe("runNodeDaemonInstall", () => {
         },
       }),
     ],
-    [
-      "the launch line names a wrapper",
-      () => ({ shell: "/srv/node/live.json", command: { programArguments: wrapperLaunch() } }),
-    ],
+    ["the launch line names a wrapper", () => ({ command: { programArguments: wrapperLaunch() } })],
     [
       "a drop-in launches a wrapper",
       () => ({
-        shell: "/srv/node/live.json",
         command: {
           programArguments: wrapperLaunch(),
           managedDefinition: { programArguments: directLaunch },
         },
       }),
     ],
-    [
-      "a relative config path has no working directory",
-      () => ({ shell: "/srv/node/live.json", command: relativeConfig() }),
-    ],
+    ["a relative config path has no working directory", () => ({ command: relativeConfig() })],
     [
       "a drop-in clears the working directory of a relative config path",
       () => ({
-        shell: "/srv/node/live.json",
         command: {
           ...relativeConfig(),
           managedDefinition: { ...relativeConfig(), workingDirectory: path.resolve("/srv/base") },
@@ -460,7 +479,6 @@ describe("runNodeDaemonInstall", () => {
     [
       "a drop-in moves the working directory of a relative config path",
       () => ({
-        shell: "/srv/node/live.json",
         command: {
           ...relativeConfig(),
           workingDirectory: path.resolve("/srv/live"),
@@ -473,7 +491,6 @@ describe("runNodeDaemonInstall", () => {
       () => {
         const definition = { ...relativeConfig(), workingDirectory: path.resolve("/srv/base") };
         return {
-          shell: "/srv/node/live.json",
           command: {
             ...definition,
             managedDefinition: definition,
@@ -522,14 +539,13 @@ describe("runNodeDaemonInstall", () => {
         vi.stubEnv("OPENCLAW_HOME", undefined);
         vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
         return {
-          shell: "/srv/node/live.json",
           command: { programArguments: directLaunch, environment: { HOME: home } },
         };
       },
     ],
   ])("reinstalls with the shell's config path when %s", async (_case, setup) => {
-    const { shell, command } = setup();
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", shell);
+    const { shell = "/srv/node/live.json", command } = setup();
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", shell || undefined);
     pinSnapshotMock.mockReturnValue(runtimePin(NODE_RUNTIME_PATH));
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
@@ -538,7 +554,7 @@ describe("runNodeDaemonInstall", () => {
       ...command,
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe(shell);
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
   });
 
   const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];

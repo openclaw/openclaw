@@ -196,7 +196,9 @@ function formatNodeServiceConfigMismatch(
       ? path.resolve(managed.workingDirectory, selector)
       : resolveConfigPath(startupEnv);
   const shellConfig = resolveConfigPath(process.env);
-  if (normalizePathForComparison(serviceConfig) === normalizePathForComparison(shellConfig)) {
+  const canonical = (file: string) =>
+    path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
+  if (canonical(serviceConfig) === canonical(shellConfig)) {
     return undefined;
   }
   return {
@@ -214,11 +216,14 @@ export async function findNodeServiceConfigMismatch(): Promise<string | undefine
   if (!managed) {
     return undefined;
   }
-  const mismatch = formatNodeServiceConfigMismatch(
-    mergeGatewayServiceEnv(process.env, command),
-    managed,
-    command,
-  );
+  const serviceEnv = mergeGatewayServiceEnv(process.env, command);
+  if (
+    normalizePathForComparison(resolveStateDir(serviceEnv)) !==
+    normalizePathForComparison(resolveStateDir(process.env))
+  ) {
+    return undefined;
+  }
+  const mismatch = formatNodeServiceConfigMismatch(serviceEnv, managed, command);
   return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
 }
 
