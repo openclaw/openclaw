@@ -107,7 +107,11 @@ internal data class WearVoiceState(
 @Composable
 internal fun WearVoiceState.liveErrorLabel(): String {
   if (hasStartFailure && realtimeTalk.statusText.isNotBlank()) return realtimeTalk.statusText
-  return stringResource(if (realtimePlaybackFailure == WearTalkAudioFailure.INTERRUPTED) R.string.live_interrupted else R.string.real_time_audio_failed)
+  return when (realtimePlaybackFailure) {
+    WearTalkAudioFailure.INTERRUPTED -> stringResource(R.string.live_interrupted)
+    WearTalkAudioFailure.AUDIO -> stringResource(R.string.real_time_audio_failed)
+    null -> stringResource(if (hasStartFailure) R.string.live_start_failed else R.string.real_time_audio_failed)
+  }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

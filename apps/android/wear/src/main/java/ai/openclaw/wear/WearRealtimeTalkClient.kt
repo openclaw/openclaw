@@ -13,8 +13,10 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.SystemClock
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableStatusCodes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -208,7 +210,12 @@ internal class WearRealtimeTalkClient(
         if (attempt + 1 < CHANNEL_OPEN_ATTEMPTS) delay(CHANNEL_RETRY_DELAY_MILLIS)
       }
     }
-    throw WearProxyException("phone_unavailable", lastError?.message ?: "Unable to open Watch audio channel")
+    val code =
+      when ((lastError as? ApiException)?.statusCode) {
+        WearableStatusCodes.TARGET_NODE_NOT_CONNECTED, WearableStatusCodes.INVALID_TARGET_NODE -> "phone_unavailable"
+        else -> "channel_open_failed"
+      }
+    throw WearProxyException(code, "Unable to open Watch audio channel")
   }
 
   private fun startReader(attempt: ActiveAttempt) {

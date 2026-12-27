@@ -4319,6 +4319,8 @@
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.9277b4791de89b54","source":"Light"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.f16b1c682024792a","source":"Listening"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.3f32d8683b4f2e4e","source":"Live"},
+    {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.d2438f1e7cdfc088","source":"Live didn’t connect. Try again."},
+    {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.14a6b453d5e69cd4","source":"Live failed. Try again."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.0c58d164df94d65d","source":"Live preview. Read the full reply when it finishes."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.b99d74f38be5a40d","source":"Live timed out. Try again."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.387fc9194ff7aa9b","source":"Load more"},

@@ -522,6 +522,32 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun legacyLiveTimeoutReturnsOnlyTheNoticeToTheSamePhone() =
+    withFlow { flow ->
+      flow.gatewayRoute = null
+      flow.vm.refresh()
+      flow.idle()
+      val earlier = WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply")
+      val state = ReflectionHelpers.getField<MutableStateFlow<WearUiState>>(flow.vm, "mutableState")
+      state.value =
+        flow.state.copy(
+          talkStartFailed = true,
+          realtimeTalk = WearRealtimeTalkSnapshot(attemptId = "start-a", status = WearRealtimeTalkStatus.ERROR, conversation = listOf(earlier)),
+        )
+      flow.setPhoneAgent("other")
+      flow.vm.callTalkTestMethod("reloadForPreferredPhone", null, "start-a")
+      flow.idle()
+      assertEquals("agent:other:phone", flow.state.selectedSession?.key)
+      assertTrue(flow.state.talkStartFailed)
+      assertEquals(RuntimeEnvironment.getApplication().getString(R.string.live_start_timeout), flow.state.realtimeTalk.statusText)
+      assertEquals(emptyList<WearRealtimeTalkEntry>(), flow.state.realtimeTalk.conversation)
+      assertNull(flow.state.realtimeTalk.attemptId)
+      assertFalse(flow.state.realtimeCapturing)
+      flow.changeReachablePhone("phone-b")
+      assertFalse(flow.state.talkStartFailed)
+    }
+
+  @Test
   fun phoneAgentSwitchRevokesPendingLiveRetryBeforeLateFailure() = assertPendingLiveRevoked(failedRefresh = false)
 
   @Test

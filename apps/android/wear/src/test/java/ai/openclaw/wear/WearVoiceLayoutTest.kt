@@ -95,6 +95,8 @@ class WearVoiceLayoutTest {
     val conversation: List<WearRealtimeTalkEntry> = emptyList(),
   )
 
+  private fun Scenario.expectedLabel(app: Application): String? = label?.let { app.getString(it) } ?: remoteError?.ifBlank { "Live failed. Try again." }
+
   private fun startFailures() =
     listOf(
       Scenario("phone-talk-active", status = WearRealtimeTalkStatus.ERROR, remoteError = "Stop Talk on your phone."),
@@ -106,7 +108,8 @@ class WearVoiceLayoutTest {
       ),
       Scenario("phone-unavailable", status = WearRealtimeTalkStatus.ERROR, remoteError = RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable)),
       Scenario("start-timeout", status = WearRealtimeTalkStatus.ERROR, remoteError = "Live timed out. Try again."),
-      Scenario("start-error", status = WearRealtimeTalkStatus.ERROR, remoteError = "", label = R.string.real_time_audio_failed),
+      Scenario("start-error", status = WearRealtimeTalkStatus.ERROR, remoteError = ""),
+      Scenario("recorder-error", status = WearRealtimeTalkStatus.ERROR, remoteError = "", audioFailure = WearTalkAudioFailure.AUDIO, label = R.string.real_time_audio_failed),
     )
 
   @Test
@@ -125,7 +128,7 @@ class WearVoiceLayoutTest {
         }
         val key = "en-192-1.0-thread-${failure.name}"
         capture(key)
-        val label = failure.label?.let { app.getString(it) } ?: checkNotNull(failure.remoteError)
+        val label = checkNotNull(failure.expectedLabel(app))
         val errors = textErrors(key, label)
         assertTrue(errors.joinToString("; "), errors.isEmpty())
         val feedback = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
@@ -459,7 +462,7 @@ class WearVoiceLayoutTest {
           assertEquals(resources.configuration.screenWidthDp, root.size.width)
           assertEquals(root.size.width, root.size.height)
           assertTrue(resources.configuration.isScreenRound)
-          val label = next.label?.let { resources.getString(it) } ?: next.remoteError
+          val label = next.expectedLabel(app)
           val status = label?.let { if (next.active) "$it · 0:00" else it }
           val texts =
             if (next.permissionRequired) {

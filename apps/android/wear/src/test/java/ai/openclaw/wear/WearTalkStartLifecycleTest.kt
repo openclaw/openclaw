@@ -13,9 +13,12 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Status
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.ChannelClient
+import com.google.android.gms.wearable.WearableStatusCodes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -141,10 +144,10 @@ class WearTalkStartLifecycleTest {
   fun slowGatewayUsesTheWatchLocale() = assertRefusedStart("talk_start_timeout", "Phone fallback", RuntimeEnvironment.getApplication().getString(R.string.live_start_timeout))
 
   @Test
-  fun unexplainedStartFailureShowsTheGenericAudioErrorWithoutStartingCapture() = assertRefusedStart("rejected", "Real-Time Talk is unavailable", "")
+  fun unexplainedStartFailureKeepsDiagnosticsOutOfTheSnapshotWithoutStartingCapture() = assertRefusedStart("rejected", "Real-Time Talk is unavailable", "")
 
   @Test
-  fun legacyPhoneRefusalShowsTheGenericAudioError() = assertLegacyRefusal(ErrorOrder.AfterReply)
+  fun legacyPhoneRefusalKeepsDiagnosticsOutOfTheSnapshot() = assertLegacyRefusal(ErrorOrder.AfterReply)
 
   @Test
   fun legacyErrorBeforeStartReplyDoesNotExposeDiagnostics() = assertLegacyRefusal(ErrorOrder.BeforeReply)
@@ -294,35 +297,45 @@ class WearTalkStartLifecycleTest {
 
   @Test
   @Config(qualifiers = "de-rDE")
-  fun unreachablePhoneShowsLocalizedRecoveryAndOnlyRetryStartsCapture() = assertChannelOpenRecovery(Tasks.forException(IllegalStateException("Audio channel transport failed")))
+  fun unreachablePhoneShowsLocalizedRecoveryAndOnlyRetryStartsCapture() =
+    assertChannelOpenRecovery(
+      Tasks.forException(ApiException(Status(WearableStatusCodes.TARGET_NODE_NOT_CONNECTED))),
+      RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable),
+    )
 
   @Test
-  fun canceledChannelTaskReleasesLiveForRetry() = assertChannelOpenRecovery(Tasks.forCanceled())
+  fun failedChannelOpenDoesNotAssumePhoneLoss() = assertChannelOpenRecovery(Tasks.forException(IllegalStateException("Transport failed")), "Live didn’t connect. Try again.")
 
-  private fun assertChannelOpenRecovery(failedOpen: Task<ChannelClient.Channel>) =
-    withActivity { controller, vm ->
-      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
-      val fixture = WearTalkTestFixture(controller.get(), client) { id -> WearRealtimeTalkSnapshot(attemptId = id, active = true) }
-      fixture.rpcReply.complete(Unit)
-      try {
-        fixture.channelOpenResult = failedOpen
-        vm.startRealtimeTalk()
-        idle()
-        assertFalse("A canceled transport task must not leave Live busy", vm.state.value.talkBusy)
-        assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
-        assertEquals(controller.get().getString(R.string.phone_unavailable), vm.state.value.realtimeTalk.statusText)
-        assertEquals(0, CountingTalkStartAudioRecord.starts)
+  @Test
+  fun canceledChannelTaskReleasesLiveForRetry() = assertChannelOpenRecovery(Tasks.forCanceled(), "Live didn’t connect. Try again.")
 
-        fixture.channelOpenResult = null
-        vm.startRealtimeTalk()
-        idle()
-        assertTrue(vm.state.value.realtimeTalk.active)
-        assertTrue(client.isCapturing.value)
-        assertEquals(1, CountingTalkStartAudioRecord.starts)
-      } finally {
-        client.shutdown()
-      }
+  private fun assertChannelOpenRecovery(
+    failedOpen: Task<ChannelClient.Channel>,
+    expected: String,
+  ) = withActivity { controller, vm ->
+    val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+    val fixture = WearTalkTestFixture(controller.get(), client) { id -> WearRealtimeTalkSnapshot(attemptId = id, active = true) }
+    fixture.rpcReply.complete(Unit)
+    try {
+      fixture.channelOpenResult = failedOpen
+      vm.startRealtimeTalk()
+      idle()
+      assertFalse("A canceled transport task must not leave Live busy", vm.state.value.talkBusy)
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals(expected, vm.state.value.realtimeTalk.statusText)
+      assertFalse(fixture.rpcEntered.isCompleted)
+      assertEquals(0, CountingTalkStartAudioRecord.starts)
+
+      fixture.channelOpenResult = null
+      vm.startRealtimeTalk()
+      idle()
+      assertTrue(vm.state.value.realtimeTalk.active)
+      assertTrue(client.isCapturing.value)
+      assertEquals(1, CountingTalkStartAudioRecord.starts)
+    } finally {
+      client.shutdown()
     }
+  }
 
   private enum class ErrorOrder { BeforeReply, DuringStop, AfterReply }
 

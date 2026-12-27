@@ -816,6 +816,7 @@ internal class WearViewModel(
         "talk_phone_active" -> app.getString(R.string.live_phone_active)
         "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
         "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
+        "channel_open_failed" -> app.getString(R.string.live_connection_failed)
         "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.live_start_timeout)
         "gateway_changed" -> app.getString(R.string.live_gateway_changed)
         "phone_ambiguous" -> app.getString(R.string.try_again)
@@ -1351,6 +1352,7 @@ internal class WearViewModel(
   private fun loadSessions(
     expectedNodeId: String? = null,
     retryChangedGateway: Boolean = true,
+    timedOutLegacyPhone: String? = null,
   ) {
     val requestedSession = pendingNotificationSession
     sessionSearchJob?.cancel()
@@ -1515,7 +1517,12 @@ internal class WearViewModel(
             )
           loadJob = null
           mutableState.update {
-            val scoped = it.retainTalkStartFor(selectedSession, sessionList.phoneNodeId, status.connected)
+            val scoped =
+              if (timedOutLegacyPhone == sessionList.phoneNodeId && status.connected && selectedSession != null && selectedSession.gatewayRoute == null) {
+                it.copy(talkStartFailed = true, realtimeTalk = WearRealtimeTalkSnapshot().startFailure(null, app.getString(R.string.live_start_timeout)))
+              } else {
+                it.retainTalkStartFor(selectedSession, sessionList.phoneNodeId, status.connected)
+              }
             (if (selectionChanged || !status.connected) scoped.clearReplyState() else scoped).clearSessionSearch().copy(
               loading = false,
               connected = status.connected,
@@ -1910,7 +1917,12 @@ internal class WearViewModel(
 
   private fun reloadForPreferredPhone(change: WearPhoneChange) {
     val (nodeId, unansweredTalkStart, cause) = change
+    val current = mutableState.value
     val starting = talkAttemptId.takeIf { talkStartJob?.isActive == true }
+    val timedOutLegacyPhone =
+      current.selectedSession
+        ?.takeIf { it.gatewayRoute == null && unansweredTalkStart != null && unansweredTalkStart == (starting ?: current.displayedTalkStartFailure()?.attemptId) }
+        ?.phoneNodeId
     val recovery =
       if (nodeId == null && starting != null && (unansweredTalkStart == null || unansweredTalkStart == starting)) {
         val message =
@@ -1919,7 +1931,7 @@ internal class WearViewModel(
             WearPhoneChange.Cause.Uncertain -> R.string.try_again
             WearPhoneChange.Cause.Timeout -> if (unansweredTalkStart == starting) R.string.live_start_timeout else R.string.try_again
           }
-        mutableState.value.realtimeTalk.startFailure(starting, app.getString(message))
+        current.realtimeTalk.startFailure(starting, app.getString(message))
       } else {
         null
       }
@@ -1929,7 +1941,7 @@ internal class WearViewModel(
     resyncEventBuffer.begin()
     eventSourceTracker.adopt(nodeId)
     resetForPhoneRouteChange(nodeId, recovery)
-    loadSessions(nodeId)
+    loadSessions(nodeId, timedOutLegacyPhone = timedOutLegacyPhone)
   }
 
   private fun markDisconnectedContext(nodeId: String?) {
