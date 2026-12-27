@@ -10,11 +10,11 @@ import {
   normalizeFsSafeNativeEnv,
 } from "../infra/fs-safe-env.js";
 import { captureEnvironmentKey, resolveEnvironmentKey } from "../shared/environment-key.js";
+import { appliedConfigEnvOwnership, findCaseInsensitiveEnvKey } from "./config-env-ownership.js";
 import {
   collectConfigRuntimeEnvVars,
   envSnapshotEntriesEqual,
   envSnapshotKey,
-  findCaseInsensitiveEnvKey,
   indexConfigRuntimeEnvValues,
   replaceEnvSnapshotEntry,
   snapshotEnvByPlatformKey,
@@ -25,31 +25,10 @@ import type { OpenClawConfig } from "./types.js";
 
 export { collectConfigRuntimeEnvVars, isConfigRuntimeEnvVarAllowed } from "./config-env-values.js";
 
-const appliedConfigEnvOwnership = new WeakMap<object, Record<string, string>>();
-
 function resolveAppliedConfigEnvOwnership(env: NodeJS.ProcessEnv): Record<string, string> {
   return {
     ...appliedConfigEnvOwnership.get(resolveEnvironmentKey(env)),
     ...(env === process.env ? publishedConfigRuntimeEnvState.ownedEnv : {}),
-  };
-}
-
-export function resolveConfigRecoveryEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  config?: OpenClawConfig,
-): NodeJS.ProcessEnv {
-  const owned = resolveAppliedConfigEnvOwnership(env);
-  const selected = (key: string) => {
-    const actual = process.platform === "win32" ? findCaseInsensitiveEnvKey(owned, key) : key;
-    return actual && owned[actual] === env[key] ? undefined : env[key];
-  };
-  const profile = selected("OPENCLAW_PROFILE")?.trim();
-  const fileProfile =
-    !profile &&
-    (env.OPENCLAW_PROFILE?.trim() || collectConfigRuntimeEnvVars(config).OPENCLAW_PROFILE);
-  return {
-    OPENCLAW_PROFILE: profile || (fileProfile ? "default" : undefined),
-    OPENCLAW_CONTAINER_HINT: selected("OPENCLAW_CONTAINER_HINT"),
   };
 }
 

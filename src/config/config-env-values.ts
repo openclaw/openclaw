@@ -5,6 +5,7 @@ import {
   isDangerousHostEnvVarName,
   normalizeEnvVarKey,
 } from "../infra/host-env-security.js";
+import { findCaseInsensitiveEnvKey } from "./config-env-ownership.js";
 import { containsEnvVarReference } from "./env-substitution.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "./future-version-guard.js";
 import type { OpenClawConfig } from "./types.js";
@@ -50,14 +51,6 @@ export function collectConfigRuntimeEnvVars(cfg?: OpenClawConfig): Record<string
   }
 
   return entries;
-}
-
-export function findCaseInsensitiveEnvKey(env: NodeJS.ProcessEnv, key: string): string | undefined {
-  if (Object.hasOwn(env, key)) {
-    return key;
-  }
-  const upperKey = key.toUpperCase();
-  return Object.keys(env).find((candidate) => candidate.toUpperCase() === upperKey);
 }
 
 export function pickConfigEnvValues(source: NodeJS.ProcessEnv, keys: readonly string[]) {

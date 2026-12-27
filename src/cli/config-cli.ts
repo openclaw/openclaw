@@ -529,7 +529,8 @@ export function registerConfigCli(program: Command) {
           await import("../commands/config-preflight-snapshot.js");
         const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
         const { finishConfigValidationForCli } = await import("./config-cli-validation.js");
-        const { formatInvalidConfigRepairHint } = await import("./config-recovery-hints.js");
+        const { formatInvalidConfigRepairHint, formatSnapshotRecoveryCommand } =
+          await import("./config-recovery-hints.js");
         const snapshot = await withLiveStateReads(async () => {
           const selected = await readConfigSnapshotForEngineSelection();
           return isConfigReadFailure(selected) ||
@@ -602,7 +603,7 @@ export function registerConfigCli(program: Command) {
               formatInvalidConfigRepairHint(snapshot, "to repair, or fix the keys above manually."),
             );
             runtime.error(
-              `Run ${formatConfigRecoveryCommand("openclaw config schema", process.env, snapshot.sourceConfig)} to inspect supported settings and values, then rerun ${formatConfigRecoveryCommand("openclaw config validate", process.env, snapshot.sourceConfig)}.`,
+              `Run ${formatSnapshotRecoveryCommand(snapshot, "openclaw config schema")} to inspect supported settings and values, then rerun ${formatSnapshotRecoveryCommand(snapshot, "openclaw config validate")}.`,
             );
           }
           exitCliAfterOutput(runtime, 1);

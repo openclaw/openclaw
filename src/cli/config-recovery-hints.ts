@@ -1,9 +1,18 @@
+import { collectConfigRuntimeEnvVars } from "../config/config-env-values.js";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { findJsonRootSuffix } from "../config/io.recovery.js";
 import { formatConfigRecoveryCommand } from "../config/recovery-command.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { formatCliCommand } from "./command-format.js";
+
+export function formatSnapshotRecoveryCommand(
+  snapshot: ConfigFileSnapshot,
+  command: string,
+): string {
+  const fileProfile = collectConfigRuntimeEnvVars(snapshot.sourceConfig).OPENCLAW_PROFILE;
+  return formatConfigRecoveryCommand(command, process.env, fileProfile);
+}
 
 export function formatConfigSourceRepairHint(
   snapshot: ConfigFileSnapshot,
@@ -17,7 +26,7 @@ export function formatConfigSourceRepairHint(
     return "Fix the include error shown above.";
   }
   if (!recoveryFailed && snapshot.raw && findJsonRootSuffix(snapshot.raw)) {
-    return `Try ${formatConfigRecoveryCommand("openclaw doctor --fix", process.env, snapshot.sourceConfig)} to remove the extra text before the config.`;
+    return `Try ${formatSnapshotRecoveryCommand(snapshot, "openclaw doctor --fix")} to remove the extra text before the config.`;
   }
   return formatUnparseableConfigNextSteps(snapshot.path, recoveryFailed);
 }
@@ -45,7 +54,7 @@ export function formatInvalidConfigRepairHint(
   }
   return isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
     ? formatPluginPackagingRuntimeOutputRecoveryHint()
-    : `Run \`${formatConfigRecoveryCommand("openclaw doctor --fix", process.env, snapshot.sourceConfig)}\` ${doctorMessage}`;
+    : `Run \`${formatSnapshotRecoveryCommand(snapshot, "openclaw doctor --fix")}\` ${doctorMessage}`;
 }
 
 export function formatInvalidConfigRecoveryHint(): string {

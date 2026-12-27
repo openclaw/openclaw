@@ -703,6 +703,7 @@ src/config/channel-configured.ts
 src/config/channel-schema-selection.ts
 src/config/cloud-worker-project-profiles.ts
 src/config/codex-plugin-diagnostics.ts
+src/config/config-env-ownership.ts
 src/config/config-env-values.ts
 src/config/config-env-vars.ts
 src/config/config-journal-snapshot.kernel.ts
@@ -803,6 +804,7 @@ src/config/plugin-install-record-map.ts
 src/config/plugins-allowlist.ts
 src/config/provider-policy.ts
 src/config/provider-settings.ts
+src/config/recovery-command.ts
 src/config/recovery-policy.ts
 src/config/redact-argv.ts
 src/config/redact-sentinel.ts
