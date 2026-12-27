@@ -104,28 +104,32 @@ export function createSlackRetainedProgress(params: {
   const enqueue = (work: () => Promise<unknown>) => {
     queue = (queue ?? Promise.resolve()).then(work).catch(report);
   };
+  const end = (settleMessage: () => Promise<unknown>) =>
+    enqueue(async () => {
+      compositor.cancel();
+      retired = true;
+      loop.stop();
+      try {
+        await loop.waitForInFlight();
+        await settleMessage();
+      } finally {
+        message.release();
+      }
+    });
   return {
     push: (item) => {
       queue ??= compositor.start();
       enqueue(() => compositor.pushItemEvent(item));
     },
-    retire: (failureText) =>
-      enqueue(async () => {
-        compositor.cancel();
-        retired = true;
-        loop.stop();
-        try {
-          await loop.waitForInFlight();
-          if (!params.compact) {
-            await editCard(latest, failureText ? "error" : "success", failureText);
-          } else if (failureText) {
-            await message.edit({ text: failureText });
-          } else {
-            await message.remove();
-          }
-        } finally {
-          message.release();
+    retire: () =>
+      end(async () => {
+        if (!params.compact) {
+          await editCard(latest, "success");
+        } else if (!(await message.remove())) {
+          await message.edit({ text: "Finished." });
         }
       }),
+    fail: (text) =>
+      end(() => (params.compact ? message.edit({ text }) : editCard(latest, "error", text))),
   };
 }

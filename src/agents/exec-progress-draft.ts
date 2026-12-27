@@ -1,5 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
+import {
+  endProgressDraft,
+  type ProgressContinuationDraft,
+} from "../channels/progress-continuation.js";
 import {
   listOwnedYieldWaits,
   onYieldWaitReleased,
@@ -19,22 +22,25 @@ export type ExecWakeProgress = {
   leave: (outcome?: "failed") => void;
 };
 
-const UNDELIVERED_RESULT_TEXT =
-  "The result could not be delivered. Send a message to ask for it again.";
+const UNCONFIRMED_RESULT_TEXT =
+  "The result may not have reached you. Send a message to ask for it again.";
 
 const liveDrafts = new Set<LiveDraft>();
 
 function projectCommand(session: ProcessSession): Parameters<ProgressContinuationDraft["push"]>[0] {
+  const title = truncateUtf16Safe(session.title?.trim() || "Background command", 120);
+  const status = !session.exited
+    ? "running"
+    : session.terminalStatus === "completed"
+      ? "completed"
+      : "failed";
   return {
     itemId: `exec-wait:${session.id}`,
     kind: "subagent",
-    title: truncateUtf16Safe(session.title?.trim() || "Background command", 120),
+    title,
+    summary: `${title}: ${status}`,
     phase: session.exited ? "end" : "update",
-    status: !session.exited
-      ? "running"
-      : session.terminalStatus === "completed"
-        ? "completed"
-        : "failed",
+    status,
   };
 }
 
@@ -52,7 +58,7 @@ function settle(live: LiveDraft): void {
   if (live.members.size > 0 || live.wakes > 0 || !liveDrafts.delete(live)) {
     return;
   }
-  live.draft.retire(live.unanswered ? UNDELIVERED_RESULT_TEXT : undefined);
+  endProgressDraft(live.draft, live.unanswered ? UNCONFIRMED_RESULT_TEXT : undefined);
 }
 
 function track(live: LiveDraft, runId: string): boolean {

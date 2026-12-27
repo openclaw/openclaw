@@ -448,7 +448,7 @@ async function dispatchWait(params: {
   const stream = createDraftStreamStub();
   const message = {
     edit: vi.fn<RetainedSlackMessage["edit"]>(async () => {}),
-    remove: vi.fn<RetainedSlackMessage["remove"]>(async () => {}),
+    remove: vi.fn<RetainedSlackMessage["remove"]>(async () => true),
     release: vi.fn<RetainedSlackMessage["release"]>(),
   };
   stream.retainMessage.mockReturnValue(message);
@@ -525,12 +525,23 @@ it.each([
 ])("leaves a failed wait visible (native: $native)", async (params) => {
   vi.useFakeTimers();
   const { draft, message } = await dispatchWait(params);
-  draft?.retire("The result could not be delivered");
+  draft?.fail?.("The result could not be delivered");
   await vi.advanceTimersByTimeAsync(3_000);
   expect(message.remove).not.toHaveBeenCalled();
   expect(JSON.stringify(message.edit.mock.calls.at(-1))).toContain(
     "The result could not be delivered",
   );
+});
+
+it("finishes a compact card that a reply turned into a thread", async () => {
+  const { draft, message } = await dispatchWait({
+    native: false,
+    progress: { style: "compact" },
+  });
+  message.remove.mockResolvedValueOnce(false);
+  draft?.retire();
+  await vi.waitFor(() => expect(message.release).toHaveBeenCalledOnce());
+  expect(message.edit.mock.calls).toEqual([[{ text: "Finished." }]]);
 });
 
 it.each([

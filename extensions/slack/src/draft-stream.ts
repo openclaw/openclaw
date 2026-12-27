@@ -273,9 +273,11 @@ export function createSlackDraftStream(params: {
         await editPreview(message, resolveVisibleUpdate(update, text));
       },
       remove: async () => {
-        if (!message.retained) {
-          await removeMessage(message);
+        if (message.retained) {
+          return false;
         }
+        await removeMessage(message);
+        return true;
       },
       release: () => message.stopTracking?.(),
     };

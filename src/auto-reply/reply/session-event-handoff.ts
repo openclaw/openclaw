@@ -48,6 +48,7 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import {
@@ -555,8 +556,8 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
-      const answerWithheld = status === "completed" && delivery.answer === "withheld";
-      waitProgress?.leave(status === "failed" || answerWithheld ? "failed" : undefined);
+      const answerUnconfirmed = status === "completed" && delivery.answerConfirmed === false;
+      waitProgress?.leave(status === "failed" || answerUnconfirmed ? "failed" : undefined);
       if (
         options.scheduledAutomation &&
         status === "failed" &&
@@ -639,7 +640,11 @@ export function enqueueSessionEventForHost(
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver: typeof delivery.deliver = async (payload, kind) => {
-    if (getReplyPayloadMetadata(payload)?.continuationStatus && waitProgress?.carry()) {
+    if (
+      getReplyPayloadMetadata(payload)?.continuationStatus &&
+      waitProgress?.carry() &&
+      !hasUnansweredSteeredUserInput(operation)
+    ) {
       return;
     }
     await delivery.deliver(payload, kind);

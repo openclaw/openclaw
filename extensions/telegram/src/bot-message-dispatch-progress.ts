@@ -254,19 +254,20 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
   return {
     push: (item: Parameters<Turn["progressCompositor"]["pushItemEvent"]>[0]) =>
       enqueue(() => compositor.pushItemEvent(item)),
-    retire: (failureText?: string) => {
-      retired = failureText === undefined;
+    retire: () => {
+      retired = true;
       enqueue(async () => {
         compositor.cancel();
-        if (failureText !== undefined) {
-          stream.updatePreview({ text: failureText }, assertNotRetired);
-          await stream.stop();
-          retired = true;
-          return;
-        }
         await stream.clear();
       });
     },
+    fail: (text: string) =>
+      enqueue(async () => {
+        compositor.cancel();
+        stream.updatePreview({ text }, assertNotRetired);
+        await stream.stop();
+        retired = true;
+      }),
   };
 }
 

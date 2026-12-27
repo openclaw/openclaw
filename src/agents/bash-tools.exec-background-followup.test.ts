@@ -57,6 +57,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
+import { noteReplyOperationSteeredUserInput } from "../sessions/reply-operation-steered-input.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -1419,7 +1420,7 @@ async function startYieldedWait(name: string, commands: string[], signal: AbortS
       requesterTurnRunId,
     })?.();
   expect(await yieldAs(runId)).toEqual({ execWakeArmed: true });
-  const draft = { push: vi.fn(), retire: vi.fn() };
+  const draft = { push: vi.fn(), retire: vi.fn(), fail: vi.fn() };
   const sent: Array<string | undefined> = [];
   const send = async ({ payload, plan }: { payload?: { text?: string }; plan?: unknown }) => {
     sent.push(payload?.text ?? JSON.stringify(plan));
@@ -1482,7 +1483,7 @@ test("one card spans a yielded wait, its siblings and a repeated wait", async ({
   answer.resolve();
   await completion(signal);
   await wait.settled();
-  await vi.waitFor(() => expect(wait.draft.retire.mock.calls).toEqual([[undefined]]), WAKE_WAIT);
+  await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
   expect(wait.sent).toEqual([expect.stringContaining("Both finished.")]);
 });
 
@@ -1512,6 +1513,7 @@ test("a yielded wait without a live card still sends its acknowledgment", async 
 test.for([
   { reason: "rejected", route: { ok: false, delivered: false, error: "chat unavailable" } },
   { reason: "withheld", route: { ok: true, delivered: false } },
+  { reason: "unconfirmed", route: { ok: true, delivered: false, ambiguous: true } },
 ] as const)("a live card reports a $reason answer", async ({ reason, route }, { signal }) => {
   const wait = await startYieldedWait(reason, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
@@ -1528,11 +1530,12 @@ test.for([
   await wait.settled();
   await vi.waitFor(
     () =>
-      expect(wait.draft.retire.mock.calls).toEqual([
-        [expect.stringContaining("could not be delivered")],
+      expect(wait.draft.fail.mock.calls).toEqual([
+        [expect.stringContaining("may not have reached you")],
       ]),
     WAKE_WAIT,
   );
+  expect(wait.draft.retire).not.toHaveBeenCalled();
   expect(wait.sent).toContainEqual(expect.stringContaining("Read the log."));
 });
 
@@ -1568,11 +1571,44 @@ test.for([
   expect(wait.draft.retire).toHaveBeenCalledOnce();
 });
 
+test("a message steered into a waiting turn keeps its own acknowledgment", async ({ signal }) => {
+  const wait = await startYieldedWait("steered", ["first", "second"], signal);
+  const operation = createReplyOperation({
+    sessionKey: wait.key,
+    sessionId: "session-steered",
+    resetTriggered: false,
+  });
+  noteReplyOperationSteeredUserInput(operation);
+  const payload = { text: "Got your message." };
+  await attachWaitingStatusProgressContinuation({ payload, runId: wait.runId, operation });
+  expect(getReplyPayloadMetadata(payload)?.progressContinuation).toBeUndefined();
+  operation.complete();
+
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    noteReplyOperationSteeredUserInput(expectDefined(params.replyOperation, "wake operation"));
+    await wait.yieldAs(params.runId);
+    return {
+      payloads: [],
+      meta: { durationMs: 1, yielded: true, yieldAcknowledgment: "Got your message." },
+    };
+  });
+  await wait.exit("first");
+  await completion(signal);
+  expect(wait.sent).toEqual([expect.stringContaining("Got your message.")]);
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  await wait.exit("second");
+  await wait.settled();
+});
+
 test("stopping a yielded wait clears its card without reporting a failure", async ({ signal }) => {
   const wait = await startYieldedWait("stopped", ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
-  expect(wait.draft.retire.mock.calls).toEqual([[undefined]]);
+  expect(wait.draft.retire).toHaveBeenCalledOnce();
+  expect(wait.draft.fail).not.toHaveBeenCalled();
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(false);
   await wait.exit("only");
   await wait.settled();

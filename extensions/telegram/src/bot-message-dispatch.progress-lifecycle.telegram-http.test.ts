@@ -378,7 +378,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
 
   it("leaves a failed wait readable without a Stop button", async () => {
     const { draft, progressMessageId } = await retainProgress();
-    draft.retire("The result could not be delivered");
+    draft.fail?.("The result could not be delivered");
     await eventually(() => texts()[0]).toContain("The result could not be delivered");
     await vi.advanceTimersByTimeAsync(4_100);
     expect([...visibleMessages.keys()]).toEqual([progressMessageId]);

@@ -7,10 +7,12 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "../../agents/subagents/registry/subagent-registry-persistence.js";
-import type {
-  ProgressContinuationCapability,
-  ProgressContinuationDraft,
+import {
+  endProgressDraft,
+  type ProgressContinuationCapability,
+  type ProgressContinuationDraft,
 } from "../../channels/progress-continuation.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -72,13 +74,14 @@ function shareProgressDraft(
   const release = () => {
     holders--;
     if (holders === 0 && adopted) {
-      draft.retire(failure);
+      endProgressDraft(draft, failure);
     }
   };
   const shared: ProgressContinuationDraft = {
     push: draft.push,
-    retire: (failureText) => {
-      failure ??= failureText;
+    retire: release,
+    fail: (text) => {
+      failure ??= text;
       release();
     },
   };
@@ -111,7 +114,7 @@ export async function attachWaitingStatusProgressContinuation(params: {
         await import("../../agents/subagents/registry/subagent-progress-draft.js");
       owners.push((draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft));
     }
-    if (listOwnedYieldWaits(params.runId).length > 0) {
+    if (listOwnedYieldWaits(params.runId).length > 0 && !hasUnansweredSteeredUserInput(operation)) {
       owners.push((draft) => adoptExecProgressDraft(params.runId, draft));
     }
   }

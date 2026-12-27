@@ -269,7 +269,7 @@ export function createDraftStreamStub() {
     retainMessage: vi.fn(
       (_external?: { channelId: string; messageId: string }): RetainedSlackMessage => ({
         edit: vi.fn(noopAsync),
-        remove: vi.fn(noopAsync),
+        remove: vi.fn(async () => true),
         release: vi.fn(noop),
       }),
     ),

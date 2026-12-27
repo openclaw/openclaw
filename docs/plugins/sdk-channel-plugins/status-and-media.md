@@ -110,8 +110,8 @@ When a turn waits for subagents or media generation, the reply context can inclu
 1. Flush the current draft, recheck `assertPlatformSendAuthorized`, and confirm the platform accepted the
    card.
 2. Pass a draft with two synchronous methods: `push(item)` updates the card, and `retire()` deletes it.
-   When the reply never reached the user, OpenClaw calls `retire(failureText)`: replace the card's text
-   with `failureText` and leave it visible.
+   Add an optional `fail(text)` for replies that may not have reached the user: replace the card's text
+   with `text` and leave the card visible. Without `fail`, the card stays as last updated.
 3. If the result is `true`, detach your stream without deleting the message. Otherwise deliver the reply
    normally.
 

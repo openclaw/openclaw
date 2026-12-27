@@ -112,8 +112,13 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
     phase: "end",
     status,
   });
-  if (live.runs.size === 0) {
-    live.draft.retire(live.undelivered ? live.results.join("\n") : undefined);
+  if (live.runs.size > 0) {
+    return;
+  }
+  if (live.undelivered) {
+    live.draft.fail?.(live.results.join("\n"));
+  } else {
+    live.draft.retire();
   }
 }
 
