@@ -44,7 +44,11 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
-import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
+import {
+  hasEnvironmentFileSource,
+  omitProcessLocalServiceEnv,
+  readManagedServiceEnvKeysFromEnvironment,
+} from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
@@ -92,6 +96,7 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   commands?: string[];
   allCommands?: boolean;
   authFromEnv?: boolean;
+  shellProxyUrl?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -467,8 +472,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const shellConfig = resolveConfigPath(process.env);
-  const freshShellEnv = { ...process.env, OPENCLAW_CONFIG_PATH: undefined };
-  const freshShellConfig = resolveConfigPath(resolveStartupEnv(freshShellEnv));
+  const freshShellEnv = resolveStartupEnv({
+    ...process.env,
+    OPENCLAW_CONFIG_PATH: undefined,
+    OPENCLAW_PROXY_URL: undefined,
+  });
+  const freshShellConfig = resolveConfigPath(freshShellEnv);
 
   const recordedRuntime =
     opts.runtime === undefined &&
@@ -526,20 +535,44 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     title: "Node daemon runtime",
   });
   const shellCaEnv = omitProcessLocalServiceEnv(process.env);
-  const installedCaEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const proxyFromFile = hasEnvironmentFileSource(
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
+  );
+  const systemd = process.platform === "linux";
+  const savedProxy = systemd ? installedEnv.OPENCLAW_PROXY_URL : undefined;
+  const explicitProxy =
+    systemd &&
+    (opts.shellProxyUrl !== undefined ||
+      (savedProxy !== undefined &&
+        readManagedServiceEnvKeysFromEnvironment(installedEnv).has("OPENCLAW_PROXY_URL")));
+  const currentProxyUrl = explicitProxy
+    ? opts.shellProxyUrl
+    : resolveEnvironmentValue(installEnv, "OPENCLAW_PROXY_URL");
+  const proxyFromDotEnv =
+    systemd &&
+    !explicitProxy &&
+    currentProxyUrl !== undefined &&
+    currentProxyUrl === freshShellEnv.OPENCLAW_PROXY_URL;
+  const keepProxyFile = systemd && proxyFromFile && currentProxyUrl === undefined;
+  const proxyUrl = currentProxyUrl ?? savedProxy;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedCaEnv),
+      OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA:
         resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
-        resolveEnvironmentValue(installedCaEnv, "NODE_USE_SYSTEM_CA"),
+        resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"),
       ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
     runtime,
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
+  if (explicitProxy && proxyUrl?.trim()) {
+    environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS = "OPENCLAW_PROXY_URL";
+  }
   if (gatewayTarget?.kind === "openclaw-id") {
     delete environment.OPENCLAW_GATEWAY_TOKEN;
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
@@ -653,6 +686,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             environment,
             environmentValueSources: {
               ...Object.fromEntries(installedCaSources),
+              ...((explicitProxy || proxyFromDotEnv) && !keepProxyFile
+                ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }
+                : {}),
               ...(installedConfigSource !== "inline" && environment.OPENCLAW_CONFIG_PATH
                 ? { OPENCLAW_CONFIG_PATH: installedConfigSource }
                 : {}),

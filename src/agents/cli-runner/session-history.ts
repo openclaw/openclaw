@@ -17,10 +17,7 @@ import {
   sanitizeContextJsonString,
 } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
-import {
-  matchCliTranscriptRun,
-  resolveInheritedCliForkReplay,
-} from "../../config/sessions/cli-session-binding.js";
+import { resolveInheritedCliForkReplay } from "../../config/sessions/cli-session-binding.js";
 import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
@@ -30,6 +27,7 @@ import { withSessionTranscriptHydrationCaller } from "../../config/sessions/sess
 import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
+import { matchTranscriptRun } from "../../config/sessions/transcript-message-identity.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
@@ -658,7 +656,7 @@ function renderCliPreservedTurns(
     const row = modelRow(entry);
     if (
       row === "omit" ||
-      (cursor && matchCliTranscriptRun(entry.message, cursor.runId) !== undefined)
+      (cursor && matchTranscriptRun(entry.message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }
@@ -697,7 +695,7 @@ function renderCliPreservedTurns(
   const isCurrentRequesterInput = (entry: SessionMessageEntry) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
-      matchCliTranscriptRun(entry.message, requester?.runId) === "steer");
+      matchTranscriptRun(entry.message, requester?.runId) === "steer");
   const isRequesterTextInput = (entry: SessionMessageEntry) =>
     isCurrentRequesterInput(entry) ||
     (entry.message.role === "user" && inherited?.userEntryIds.has(entry.id) === true);
