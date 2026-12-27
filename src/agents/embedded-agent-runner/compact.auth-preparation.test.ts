@@ -357,73 +357,79 @@ it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async 
   );
 });
 
-it.each([
-  { name: "the operator may use the backup", deny: [], compacted: true },
-  { name: "the operator's role excludes the backup", deny: ["backup/model"], compacted: false },
-])("explicit auth order with no usable primary profile: $name", async ({ deny, compacted }) => {
-  const baseParams = await prepareCompactionParams();
-  const agentDir = join(baseParams.workspaceDir, "agent");
-  const authStore: AuthProfileStore = {
-    version: 1,
-    profiles: { "backup:default": createApiKeyCredential("backup", "test-backup-key") },
-  };
-  prepareSharedAuthStoreOwnershipForNative();
-  setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
-  onTestFinished(() => {
-    clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
-  });
-  vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
-  resolveContextEngineMock.mockResolvedValue({
-    info: { ownsCompaction: false },
-    compact: vi.fn(delegateCompactionToRuntime),
-  });
-
-  const config = {
-    auth: {
-      profiles: { "primary:revoked": { provider: "primary", mode: "api_key" as const } },
-      order: { primary: ["primary:revoked"] },
+it.each(
+  (["manual", "budget", "overflow"] as const).flatMap((trigger) => [
+    { trigger, name: "the operator may use the backup", deny: [], compacted: true },
+    {
+      trigger,
+      name: "the operator's role excludes the backup",
+      deny: ["backup/model"],
+      compacted: false,
     },
-    agents: {
-      defaults: { model: { primary: "primary/model", fallbacks: ["backup/model"] } },
-    },
-  };
-  const pluginExecutionAuthority = createTestOperatorAuthority({
-    profileId: "compaction-operator",
-    scopes: ["operator.write"],
-    modelPolicy: prepareOperatorModelPolicy({
-      cfg: config,
-      policy: { sourceAgent: "main", deny },
-      manifestPlugins: [],
-    }),
-  });
+  ]),
+)(
+  "explicit auth order with no usable primary profile ($trigger): $name",
+  async ({ trigger, deny, compacted }) => {
+    const baseParams = await prepareCompactionParams();
+    const agentDir = join(baseParams.workspaceDir, "agent");
+    const authStore: AuthProfileStore = {
+      version: 1,
+      profiles: { "backup:default": createApiKeyCredential("backup", "test-backup-key") },
+    };
+    prepareSharedAuthStoreOwnershipForNative();
+    setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
+    onTestFinished(() => {
+      clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+    });
+    vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
 
-  const result = await runOwnedCompaction(() =>
-    compactEmbeddedAgentSessionDirect({
-      ...baseParams,
-      agentDir,
-      provider: "primary",
-      model: "model",
-      trigger: "budget",
-      pluginExecutionAuthority,
-      config,
-    }),
-  ).catch((error: unknown) => ({ ok: false, error }));
+    const config = {
+      auth: {
+        profiles: { "primary:revoked": { provider: "primary", mode: "api_key" as const } },
+        order: { primary: ["primary:revoked"] },
+      },
+      agents: {
+        defaults: { model: { primary: "primary/model", fallbacks: ["backup/model"] } },
+      },
+    };
+    const pluginExecutionAuthority = createTestOperatorAuthority({
+      profileId: "compaction-operator",
+      scopes: ["operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: config,
+        policy: { sourceAgent: "main", deny },
+        manifestPlugins: [],
+      }),
+    });
 
-  if (compacted) {
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
-    expect(sessionCompactImpl).toHaveBeenCalledOnce();
-    expect(getApiKeyForModelMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ profileId: "backup:default" }),
+    const result = await runOwnedCompaction(() =>
+      compactEmbeddedAgentSessionDirect({
+        ...baseParams,
+        agentDir,
+        provider: "primary",
+        model: "model",
+        trigger,
+        pluginExecutionAuthority,
+        config,
+      }),
     );
-  } else {
-    expect(result).toMatchObject({ ok: false });
-    const failure = result as { reason?: unknown; error?: unknown };
-    expect(String(failure.reason ?? failure.error)).toContain(
-      "Explicit auth order for primary has no usable profiles.",
-    );
-    expect(sessionCompactImpl).not.toHaveBeenCalled();
-    expect(getApiKeyForModelMock).not.toHaveBeenCalledWith(
-      expect.objectContaining({ profileId: "backup:default" }),
-    );
-  }
-});
+
+    if (compacted) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
+      expect(sessionCompactImpl).toHaveBeenCalledOnce();
+      expect(getApiKeyForModelMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ profileId: "backup:default" }),
+      );
+    } else {
+      expect(result).toMatchObject({
+        ok: false,
+        compacted: false,
+        reason: expect.stringContaining("Explicit auth order for primary has no usable profiles."),
+      });
+      expect(sessionCompactImpl).not.toHaveBeenCalled();
+      expect(getApiKeyForModelMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ profileId: "backup:default" }),
+      );
+    }
+  },
+);

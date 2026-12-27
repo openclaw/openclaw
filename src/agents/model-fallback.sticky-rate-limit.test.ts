@@ -461,34 +461,7 @@ describe("shared model saturation guards", () => {
     await expect(createProviderRateLimitRequest(model, { apiKey }).wait()).resolves.toBeUndefined();
   });
 
-  it("leaves a primary refused by its explicit auth order to the runner (#194689)", () => {
-    const backupProvider = `${provider}-backup`;
-    const { auth: _requiredAuth, ...inferredAuth } = cfg.models.providers[provider];
-    const authConfig: OpenClawConfig = {
-      ...cfg,
-      auth: {
-        profiles: { [`${provider}:revoked`]: { provider, mode: "api_key" } },
-        order: { [provider]: [`${provider}:revoked`] },
-      },
-      agents: {
-        defaults: {
-          model: { primary: `${provider}/primary`, fallbacks: [`${backupProvider}/backup`] },
-        },
-      },
-      models: { providers: { [provider]: inferredAuth, [backupProvider]: inferredAuth } },
-    };
-    const chain = resolveModelCandidateChain({
-      cfg: authConfig,
-      provider,
-      model: "primary",
-      manifestPlugins: [],
-    });
-    const routed = prepareModelFallbackRateLimit(chain, { cfg: authConfig, authStore: null });
-    expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup"]);
-    expect(routed.attempts).toEqual([]);
-  });
-
-  it("gives the working backup the final wait when only refused logins follow it (#194689)", () => {
+  const routeWithRevokedPrimary = (fallbacks: string[]) => {
     const backupProvider = `${provider}-backup`;
     const { auth: _requiredAuth, ...inferredAuth } = cfg.models.providers[provider];
     const authConfig: OpenClawConfig = {
@@ -501,7 +474,7 @@ describe("shared model saturation guards", () => {
         defaults: {
           model: {
             primary: `${provider}/primary`,
-            fallbacks: [`${backupProvider}/backup`, `${provider}/last`],
+            fallbacks: fallbacks.map((ref) => ref.replace("BACKUP", backupProvider)),
           },
         },
       },
@@ -513,7 +486,17 @@ describe("shared model saturation guards", () => {
       model: "primary",
       manifestPlugins: [],
     });
-    const routed = prepareModelFallbackRateLimit(chain, { cfg: authConfig, authStore: null });
+    return prepareModelFallbackRateLimit(chain, { cfg: authConfig, authStore: null });
+  };
+
+  it("leaves a primary refused by its explicit auth order to the runner (#194689)", () => {
+    const routed = routeWithRevokedPrimary(["BACKUP/backup"]);
+    expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup"]);
+    expect(routed.attempts).toEqual([]);
+  });
+
+  it("gives the working backup the final wait when only refused logins follow it (#194689)", () => {
+    const routed = routeWithRevokedPrimary(["BACKUP/backup", `${provider}/last`]);
     expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup", "last"]);
     expect(routed.isFinalAttempt(routed.candidates, 0, new Set())).toBe(false);
     expect(routed.isFinalAttempt(routed.candidates, 1, new Set())).toBe(true);
