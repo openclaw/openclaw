@@ -4,6 +4,7 @@ import { registerChannelsCli } from "./channels-cli.js";
 
 const addCommand = vi.hoisted(() => vi.fn(async () => undefined));
 const channelsResolveCommandMock = vi.hoisted(() => vi.fn(async () => undefined));
+const channelsCapabilitiesCommandMock = vi.hoisted(() => vi.fn(async () => undefined));
 
 // mock-isolation: Exercise registration without reading installed plugins or user state.
 vi.mock("../plugins/channel-catalog-registry.js", async (importOriginal) => ({
@@ -37,6 +38,10 @@ vi.mock("../commands/channels/add.js", () => ({ channelsAddCommand: addCommand }
 // mock-isolation: Observe resolve option parsing without reading channel plugins or contacting resolvers.
 vi.mock("../commands/channels/resolve.js", () => ({
   channelsResolveCommand: channelsResolveCommandMock,
+}));
+// mock-isolation: Observe capabilities option parsing without loading channel plugins or config.
+vi.mock("../commands/channels/capabilities.js", () => ({
+  channelsCapabilitiesCommand: channelsCapabilitiesCommandMock,
 }));
 
 // mock-isolation: Login and logout are unrelated to add-command argument parsing.
@@ -92,5 +97,19 @@ it.each(["", "   "])(
       message: "--channel must not be blank",
     });
     expect(channelsResolveCommandMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["", "   "])(
+  "rejects blank capabilities --channel %j during option parsing before action runs",
+  async (channel) => {
+    const args = ["channels", "capabilities", "--channel", channel, "--json"];
+    const program = new Command().name("openclaw").exitOverride();
+    program.configureOutput({ writeErr: () => undefined });
+    await registerChannelsCli(program, ["node", "openclaw", ...args]);
+    await expect(program.parseAsync(args, { from: "user" })).rejects.toMatchObject({
+      message: "--channel must not be blank",
+    });
+    expect(channelsCapabilitiesCommandMock).not.toHaveBeenCalled();
   },
 );
