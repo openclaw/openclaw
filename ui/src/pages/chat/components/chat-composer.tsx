@@ -160,7 +160,11 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       presented:
         currentProps.composerPresented !== false &&
         currentProps.canSend &&
-        !(currentProps.queue.length || currentProps.runActive || currentProps.startupStatus),
+        !currentProps.queue.some(
+          (entry) => entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget,
+        ) &&
+        !currentProps.runActive &&
+        !currentProps.startupStatus,
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),

@@ -431,42 +431,56 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it.each(["event", "reconnect"])("refreshes idle Talk on %s", async (via) => {
-  const { props, request, change, focus, listen, update } = scopedVoice();
-  const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
-  request.mockReturnValueOnce(pending.promise);
-  const v = await mountPicker(props);
-  for (let i = 0; i < 17; i++) {
-    change("main");
-  }
-  pending.resolve(await catalogClient(false, false).request("talk.catalog"));
-  const waveform = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
-  const check = (wave: number, calls: number) =>
-    expectEventually(() => [waveform(), request.mock.calls.length], [wave, calls]);
-  await check(1, 4);
-  expect(listen).toHaveBeenCalledOnce();
-  change("other");
-  await Promise.all([focus(), focus()]);
-  await check(1, 4);
-  const split = via === "reconnect" ? true : undefined;
-  for (const ready of [false, true]) {
-    request.mockImplementation(catalogClient(ready, ready, split).request);
-    await (via === "event" ? change("main") : reconnect(v, update));
+it.each(["event", "reconnect", "media", "media-cli", "failed"])(
+  "refreshes idle Talk on %s",
+  async (via) => {
+    const { props, request, change, focus, listen, update } = scopedVoice();
+    const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
+    request.mockReturnValueOnce(pending.promise);
+    const v = await mountPicker(props);
+    for (let i = 0; i < 17; i++) {
+      change("main");
+    }
+    pending.resolve(await catalogClient(false, false).request("talk.catalog"));
+    const waveform = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
+    const check = (wave: number, calls: number) =>
+      expectEventually(() => [waveform(), request.mock.calls.length], [wave, calls]);
+    await check(1, 4);
+    expect(listen).toHaveBeenCalledOnce();
+    change("other");
     await Promise.all([focus(), focus()]);
-    await check(Number(ready), ready ? 8 : 6);
-  }
-  const ready = catalogClient(true, true, split).request;
-  request.mockImplementationOnce(ready).mockRejectedValueOnce(new Error("Offline"));
-  await v.open();
-  await v.escape();
-  expect(waveform()).toBe(1);
-  expect(await composer(v.props.paneId).microphonePicker?.readDictationReady()).toBe(true);
-  expect(request).toHaveBeenCalledTimes(10);
-  const cold = { ready: false, activeProvider: "voice", providers: [] };
-  const mode = split ? "transcription" : "realtime";
-  request.mockResolvedValueOnce(Object.assign(await ready("talk.catalog"), { [mode]: cold }));
-  for (const available of [false, true]) {
-    await focus();
-    await check(Number(available), available ? 14 : 12);
-  }
-});
+    await check(1, 4);
+    const split = via === "event" || via === "failed" ? undefined : true;
+    if (via === "failed") {
+      v.props.queue = [
+        { id: "failed", text: "Retained message", createdAt: 1, sendState: "failed" },
+      ];
+    }
+    for (const ready of [false, true]) {
+      request.mockImplementation(catalogClient(ready, ready, split).request);
+      await (via === "event" ? change("main") : reconnect(v, update));
+      await Promise.all([focus(), focus()]);
+      await check(Number(ready), ready ? 8 : 6);
+    }
+    const ready = catalogClient(true, true, split).request;
+    request.mockImplementationOnce(ready).mockRejectedValueOnce(new Error("Offline"));
+    await v.open();
+    await v.escape();
+    expect(waveform()).toBe(1);
+    expect(await composer(v.props.paneId).microphonePicker?.readDictationReady()).toBe(true);
+    expect(request).toHaveBeenCalledTimes(10);
+    const cold = via.startsWith("media")
+      ? {
+          ready: false,
+          source: "media-understanding",
+          providers: via === "media" ? [{ id: "voice", configured: false }] : [],
+        }
+      : { ready: false, activeProvider: "voice", providers: [] };
+    const mode = split ? "transcription" : "realtime";
+    request.mockResolvedValueOnce(Object.assign(await ready("talk.catalog"), { [mode]: cold }));
+    for (const available of [false, true]) {
+      await focus();
+      await check(Number(available), available ? 14 : 12);
+    }
+  },
+);

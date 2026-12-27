@@ -339,7 +339,10 @@ export class ComposerMicrophoneOwner extends EventTarget {
           this.apiKeyProviders.speech = keyed(catalog.speech, speechReady, speechProvider);
         }
         const transcriptionReady = this.dictationStatus === "ready";
-        const coldMic = !transcriptionReady && catalog.transcription?.activeProvider;
+        const coldMic =
+          !transcriptionReady &&
+          (catalog.transcription?.activeProvider ||
+            catalog.transcription?.source === "media-understanding");
         this.#retry = coldMic || (!speechReady && speechProvider) ? "cold" : null;
         this.splitTalkMissing = transcriptionReady
           ? speechReady
