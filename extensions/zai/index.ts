@@ -150,6 +150,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       override,
       clearsEffort,
       configuredThinking,
+      keepsThinking,
       configuredSwitch,
       acceptsEdit,
       applySwitch,
@@ -185,10 +186,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       context,
       options,
       (payload) => {
-        // The managed payload policy installs the operator's exact object in
-        // place. Rechecking the scalar must not undo that explicit override.
-        const keepThinking =
-          configuredThinking !== undefined && payload.thinking === configuredThinking;
+        const keepThinking = keepsThinking(payload, options);
         const applied = override && payload.reasoning_effort === override ? override : undefined;
         if (turnOff) {
           // An off alias can reach the encoder as an enabled request. Keep
@@ -221,7 +219,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           // Dropping an unsupported scalar must not add an enabled effort
           // alongside the operator's explicit disabled switch.
           const keepDisabled =
-            keepThinking && isRecord(configuredThinking) && configuredThinking.type === "disabled";
+            keepThinking && isRecord(payload.thinking) && payload.thinking.type === "disabled";
           const selected =
             applied ?? (keepDisabled || configuredSwitch === false ? undefined : effort);
           if (selected) {

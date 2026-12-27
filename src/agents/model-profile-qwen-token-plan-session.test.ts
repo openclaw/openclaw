@@ -147,35 +147,99 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
   return { host, send, checkCopiedClear };
 }
 
-function captureDeepSeekCopy(providerId: "deepseek" | "openrouter") {
+function captureConfiguredClear(
+  providerId: string,
+  id: string,
+  level: "off" | "high" = "high",
+  thinking: Record<string, unknown> = { type: "enabled" },
+  compat?: typeof highOnly,
+) {
   const routed = providerId === "openrouter";
   const model = makeProviderModelFixture<"openai-completions">({
-    id: routed ? "deepseek/deepseek-v4-pro" : "deepseek-v4-pro",
+    id,
     provider: providerId,
     api: "openai-completions",
     reasoning: true,
+    compat,
     baseUrl: routed ? "https://openrouter.ai/api/v1" : "https://example.invalid/v1",
   });
-  const extraParams = { extra_body: { reasoning_effort: null, thinking: { type: "enabled" } } };
+  const extraParams = { extra_body: { reasoning_effort: null, thinking } };
   const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
     provider: model.provider,
     modelId: model.id,
     model,
-    thinkingLevel: "high",
+    thinkingLevel: level,
     extraParams,
     streamFn: createOpenAICompletionsTransportStreamFn(),
   });
   assert(wrapped);
   const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
-  const completion = captureCompletion(model, "high");
+  const completion = captureCompletion(model, level);
   return {
-    send: (hook: Parameters<typeof completion.send>[1]) => completion.send(stream, hook),
+    send: (hook?: Parameters<typeof completion.send>[1]) => completion.send(stream, hook),
     configured: extraParams.extra_body,
   };
 }
 
+it.each([
+  ["zai", "glm-5.2", "disabled"],
+  ["xiaomi", "mimo-v2.5", "enabled"],
+] as const)(
+  "keeps in-place thinking edits local to one off request on %s/%s",
+  async (providerId, id, generated) => {
+    const configured = { type: "enabled", clear_thinking: true };
+    const { send } = captureConfiguredClear(providerId, id, "off", configured);
+    const edited = await send((body) => {
+      assert(body && typeof body === "object" && "thinking" in body);
+      const { thinking } = body;
+      assert(thinking && typeof thinking === "object" && "clear_thinking" in thinking);
+      thinking.clear_thinking = false;
+    });
+    expect(edited).toMatchObject({
+      reasoning_effort: null,
+      thinking: { type: "enabled", clear_thinking: false },
+    });
+    expect(configured.clear_thinking).toBe(true);
+
+    // A fresh object is an independent edit, even when its fields are identical.
+    const replaced = await send(async (body) => {
+      assert(body && typeof body === "object" && "thinking" in body);
+      body.thinking = { ...configured };
+      return body;
+    });
+    expect(replaced).toMatchObject({ reasoning_effort: null, thinking: { type: generated } });
+    expect(replaced).not.toHaveProperty("thinking.clear_thinking");
+    expect(await send()).toMatchObject({ reasoning_effort: null, thinking: configured });
+  },
+);
+
+it.each([
+  ["enabled", "disabled", undefined],
+  ["disabled", "enabled", "high"],
+] as const)(
+  "rechecks an excluded scalar after editing GLM thinking from %s to %s",
+  async (from, to, effort) => {
+    const thinking = { type: from, clear_thinking: true };
+    const { send } = captureConfiguredClear("zai", "glm-5.2", "high", thinking, highOnly);
+    const result = await send((body) => {
+      assert(body && typeof body === "object" && "thinking" in body);
+      const control = body.thinking;
+      assert(control && typeof control === "object" && "type" in control);
+      control.type = to;
+      Object.assign(body, { reasoning_effort: "max" });
+    });
+    expect(result).toMatchObject({ thinking: { type: to, clear_thinking: true } });
+    if (effort) {
+      expect(result).toHaveProperty("reasoning_effort", effort);
+    } else {
+      expect(result).not.toHaveProperty("reasoning_effort");
+    }
+    expect(thinking.type).toBe(from);
+  },
+);
+
 it("leaves OpenRouter in control of its nested reasoning format on copies", async () => {
-  const { send } = captureDeepSeekCopy("openrouter");
+  const { send } = captureConfiguredClear("openrouter", "deepseek/deepseek-v4-pro");
   const sent = await send((body) => structuredClone(body));
   expect(sent).toMatchObject({ reasoning: { effort: "high" } });
   expect(sent).not.toHaveProperty("thinking");
@@ -183,7 +247,7 @@ it("leaves OpenRouter in control of its nested reasoning format on copies", asyn
 });
 
 it("validates edits to a shared thinking object like edits to a deep copy", async () => {
-  const { send, configured } = captureDeepSeekCopy("deepseek");
+  const { send, configured } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const separate = await send((body) => {
     assert(body && typeof body === "object");
     return { ...body, thinking: { type: "disabled" } };
@@ -201,7 +265,7 @@ it("validates edits to a shared thinking object like edits to a deep copy", asyn
 });
 
 it("does not write to unrelated read-only fields when validating a copied clear", async () => {
-  const { send } = captureDeepSeekCopy("deepseek");
+  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const sent = await send((body) => {
     assert(body && typeof body === "object");
     return {

@@ -142,6 +142,7 @@ function wrapMiMoStream({
       override,
       clearsEffort,
       configuredThinking,
+      keepsThinking,
       configuredSwitch,
       acceptsEdit,
       applySwitch,
@@ -173,7 +174,7 @@ function wrapMiMoStream({
       context,
       options,
       (payload) => {
-        if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
+        if (!keepsThinking(payload, options)) {
           payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
         }
         normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });

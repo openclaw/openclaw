@@ -24,11 +24,34 @@ export function wrapProviderPayloadHook(
 export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverrides");
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  [copiedPayloadOverrides]?: WeakMap<
-    object,
-    (original: Record<string, unknown>, validated: Record<string, unknown>) => void
-  >;
+  [copiedPayloadOverrides]?: {
+    thinking?: WeakMap<object, { source: object; local: object }>;
+    copies: WeakMap<
+      object,
+      (original: Record<string, unknown>, validated: Record<string, unknown>) => void
+    >;
+  };
 };
+
+// Providers re-check the same configured object after an in-place callback.
+// Only the clone issued for this payload inherits that identity.
+export function keepsConfiguredThinking(
+  payload: Record<string, unknown>,
+  configured: unknown,
+  options: Parameters<StreamFn>[2],
+): boolean {
+  if (configured === undefined) {
+    return false;
+  }
+  if (payload.thinking === configured) {
+    return true;
+  }
+  const patchOptions: PatchOptions | undefined = options;
+  const thinking = patchOptions?.[copiedPayloadOverrides]?.thinking?.get(payload);
+  return (
+    thinking !== undefined && thinking.source === configured && payload.thinking === thinking.local
+  );
+}
 
 // Commit validation without moving restored fields to the end of a cached
 // prompt or changing the identity of the object returned by the hook.
@@ -75,6 +98,7 @@ export function streamWithPayloadPolicy(
   // Only a provider that accepts or reconciles edits can preserve a clear.
   // A plain patch may deliberately remove the field for its wire format.
   const patchOptions: PatchOptions | undefined = editPolicy ? options : undefined;
+  const overrides = patchOptions?.[copiedPayloadOverrides];
   const reconcileEdit = typeof editPolicy === "function" ? editPolicy : undefined;
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
@@ -86,10 +110,9 @@ export function streamWithPayloadPolicy(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            const overrides = patchOptions?.[copiedPayloadOverrides];
-            const restore = overrides?.get(replacement);
+            const restore = overrides?.copies.get(replacement);
             if (restore && edited) {
-              overrides?.delete(replacement);
+              overrides?.copies.delete(replacement);
               const before = { ...replacement };
               const validated = { ...before };
               patchPayload(validated);

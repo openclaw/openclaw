@@ -118,11 +118,14 @@ function withCopiedClearPolicy(
     return options;
   }
   const copies = new WeakMap<object, ReturnType<typeof restoreCopiedClear>>();
+  const thinking = asOptionalRecord(body.thinking)
+    ? new WeakMap<object, { source: object; local: object }>()
+    : undefined;
   const switches =
     template || body.chat_template_kwargs ? new WeakMap<object, unknown>() : undefined;
   return {
     ...options,
-    [copiedPayloadOverrides]: copies,
+    [copiedPayloadOverrides]: { copies, thinking },
     onPayload: wrapProviderPayloadHook(
       options.onPayload,
       (input, result) => {
@@ -133,16 +136,6 @@ function withCopiedClearPolicy(
             copies.set(copy, restoreCopiedClear(copy, body, template, switches));
           } else {
             copies.delete(copy);
-          }
-        } else {
-          // Provider reconcilers can identify unchanged thinking options by reference.
-          const current = asOptionalRecord(input);
-          if (
-            current &&
-            asOptionalRecord(body.thinking) &&
-            isDeepStrictEqual(current.thinking, body.thinking)
-          ) {
-            current.thinking = body.thinking;
           }
         }
         return result;
@@ -157,7 +150,11 @@ function withCopiedClearPolicy(
         for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
           const control = asOptionalRecord(current[key]);
           if (control && (control === body[key] || control === template)) {
-            current[key] = { ...control };
+            const local = { ...control };
+            current[key] = local;
+            if (key === "thinking") {
+              thinking?.set(current, { source: control, local });
+            }
           }
         }
       },

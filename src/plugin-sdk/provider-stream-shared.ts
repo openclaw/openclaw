@@ -35,6 +35,7 @@ import {
 } from "../llm/providers/stream-wrappers/google-thinking-payload.js";
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
 import {
+  keepsConfiguredThinking,
   streamWithPayloadPatch,
   streamWithPayloadPolicy,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -558,6 +559,8 @@ export function resolveOpenAICompatibleEffortTiers<
     override,
     clearsEffort,
     configuredThinking: body?.thinking,
+    keepsThinking: (payload: Record<string, unknown>, options: Parameters<StreamFn>[2]) =>
+      keepsConfiguredThinking(payload, body?.thinking, options),
     configuredSwitch,
     declared: efforts !== undefined,
     // A proxy may advertise its own identifiers. A native tier still has
