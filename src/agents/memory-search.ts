@@ -87,17 +87,17 @@ const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
 
 export function resolveMemorySearchProviderId(provider?: string): string {
   const configured = provider?.trim();
-  if (configured?.toLowerCase() === "none") {
+  if (!configured || configured.toLowerCase() === "none") {
     return "none";
   }
-  return configured && configured.toLowerCase() !== "auto"
-    ? configured
-    : DEFAULT_MEMORY_EMBEDDING_PROVIDER;
+  return configured.toLowerCase() === "auto" ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : configured;
 }
 
 export function isSameMemorySearchProvider(left?: string, right?: string): boolean {
   const canonical = (id?: string) => {
-    const normalized = resolveMemorySearchProviderId(normalizeProviderId(id ?? ""));
+    const normalized = resolveMemorySearchProviderId(
+      normalizeProviderId(id?.trim() ? id : DEFAULT_MEMORY_EMBEDDING_PROVIDER),
+    );
     return normalized === "google" ? "gemini" : normalized;
   };
   return canonical(left) === canonical(right);
@@ -197,7 +197,10 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
-  const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
+  const sameProvider = isSameMemorySearchProvider(
+    overrides?.provider ?? defaults?.provider,
+    defaults?.provider,
+  );
   const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;

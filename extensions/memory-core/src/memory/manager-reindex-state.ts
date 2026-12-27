@@ -254,6 +254,19 @@ function resolveConfigurationIndexIdentityState(
         lexicalCompatible: true,
       };
     }
+    if (
+      (meta.model === "fts-only" || !params.provider) &&
+      resolveContentScopeIdentityState(params, meta).status === "valid"
+    ) {
+      return {
+        ...openClawIndexMismatch(
+          "embedding_weights",
+          params.provider ? "embedding provider configured" : "embedding provider removed",
+          "older",
+        ),
+        lexicalCompatible: true,
+      };
+    }
     return configuredIndexMismatch(
       "model",
       `index was built for model ${meta.model}, expected ${expectedModel}`,

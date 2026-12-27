@@ -33,9 +33,10 @@ modeling across sessions.
 
 ## Getting started
 
-By default, the builtin engine uses OpenAI embeddings. If `OPENAI_API_KEY` or
-`models.providers.openai.apiKey` is already configured, vector search works
-with no extra memory config.
+With no embedding provider set, memory search is keyword-only and sends nothing
+to an embedding provider. Set a provider to add search by meaning. Installs
+updated from 2026.12.21 or earlier that used OpenAI embeddings without a
+provider set keep them: the update saves `provider: "openai"`.
 
 To set a provider explicitly:
 
@@ -188,8 +189,8 @@ works.
 
 ## Troubleshooting
 
-**Memory search disabled?** Check `openclaw memory status`. If no provider is
-detected, set one explicitly or add an API key.
+**Memory search disabled?** Check `openclaw memory status`. Without a provider,
+search is keyword-only; set one with `openclaw configure --section memory`.
 
 **Local provider not detected?** Run the interactive
 [llama.cpp](/plugins/llama-cpp) setup once with `openclaw onboard`, confirm the

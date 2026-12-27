@@ -55,7 +55,7 @@ The built-in memory provider supports this setting; others may not. `openclaw do
 | Key        | Type      | Default          | Description                                                                                                                                                                                                                                                     |
 | ---------- | --------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`  | `boolean` | `true`           | Enable or disable memory search                                                                                                                                                                                                                                 |
-| `provider` | `string`  | `"openai"`       | Embedding adapter ID from [Supported embedding providers](/concepts/memory-builtin#supported-embedding-providers), `openai-compatible`, or a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
+| `provider` | `string`  | unset            | Embedding adapter ID from [Supported embedding providers](/concepts/memory-builtin#supported-embedding-providers), `openai-compatible`, or a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
 | `model`    | `string`  | provider default | Embedding model name                                                                                                                                                                                                                                            |
 | `fallback` | `string`  | `"none"`         | Fallback adapter ID when the primary fails                                                                                                                                                                                                                      |
 
@@ -82,7 +82,8 @@ Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
 
 | `provider`                                                  | Behavior                                                                                                                                  |
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Unset, `"auto"`, `"none"`, or `"local"`                     | Recall can use keyword (FTS) ranking                                                                                                      |
+| Unset or `"none"`                                           | Keyword (FTS) ranking only; nothing is sent to an embedding provider                                                                      |
+| `"auto"` or `"local"`                                       | Recall can use keyword (FTS) ranking                                                                                                      |
 | Any other explicit provider, including Ollama and LM Studio | `memory_search` returns an unavailable result. Fix the provider or credentials, switch provider, or set `"none"` for keyword-only recall. |
 
 If a `fallback` provider takes over but cannot read the index, OpenClaw keeps trying the primary and resumes when it responds.

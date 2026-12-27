@@ -163,6 +163,7 @@ describe("memory search config", () => {
       { rememberAcrossConversations: true, sources: ["sessions"] },
       { sources: ["sessions"], searchSources: ["sessions"] },
     ],
+    ["no provider set", {}, undefined, { provider: "none" }],
     [
       "mixed-case auto provider",
       { provider: "Auto" },

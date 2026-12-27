@@ -568,6 +568,28 @@ describe("memory reindex state", () => {
     ).toBe(false);
   });
 
+  it.each([
+    [
+      "a provider is set for a keyword-only index",
+      { id: "openai", model: "mock-embed-v1" },
+      "fts-only",
+      "embedding provider configured",
+    ],
+    ["the provider is removed", null, "mock-embed-v1", "embedding provider removed"],
+  ] as const)(
+    "rebuilds without pausing search when %s",
+    (_name, provider, indexedModel, reason) => {
+      expect(identity({ provider, meta: createMeta({ model: indexedModel }) })).toEqual({
+        status: "mismatched",
+        reason,
+        code: "embedding_weights",
+        owner: "openclaw",
+        versionOrder: "older",
+        lexicalCompatible: true,
+      });
+    },
+  );
+
   it("falls back to fts-only for a whitespace-only model", () => {
     expect(
       identity({

@@ -76,7 +76,7 @@ function implicitConfig(baseUrl: string, model = "text-embedding-3-small"): Open
         openai: { baseUrl, apiKey: "fixture-token", api: "openai-completions", models: [] },
       },
     },
-    memory: { search: { model, query: { minScore: 0 } } },
+    memory: { search: { provider: "auto", model, query: { minScore: 0 } } },
     agents: { defaults: { workspace }, entries: { main: {} } },
   } as OpenClawConfig);
 }
