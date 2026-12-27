@@ -284,7 +284,6 @@ export function forceKillAdmittedSession(params: {
   );
 
   const log = isIncognitoDiagnosticSession({ sessionId, sessionKey }) ? undefined : forceKillLog;
-  log?.warn(`force-kill: ending session ${sessionKey} without waiting for it`);
   const failures: string[] = [];
   const mark = markSubagentsStopping(tree.roots, { includeInteractive: "root" });
   const coversCapturedTree = mark.covers.bind(mark);
@@ -321,6 +320,7 @@ export function forceKillAdmittedSession(params: {
   const commandOwners = new Set(plan.commands.owners);
   const signalled = new Set<(typeof tree.live)[number]>();
   if (tree.live.length) {
+    const pending = new Map<(typeof tree.live)[number], AbortSignal>();
     try {
       const commands = captureExecRequestCancellation({});
       const selected = new Set<Readonly<ExecRequestIdentity>>();
@@ -338,13 +338,18 @@ export function forceKillAdmittedSession(params: {
           selected.add(owner.identity);
           commandOwners.add(owner);
           if (!owner.signal.aborted) {
-            signalled.add(entry);
+            pending.set(entry, owner.signal);
           }
         }
       }
       commands.cancel((identity) => selected.has(identity));
     } catch (error) {
       failures.push(formatErrorMessage(error));
+    }
+    for (const [entry, signal] of pending) {
+      if (signal.aborted) {
+        signalled.add(entry);
+      }
     }
   }
   for (const entry of tree.live) {
@@ -410,6 +415,8 @@ export function forceKillAdmittedSession(params: {
     mark.lift();
     return { receipt: { found: false, sessionKey }, cleanup: Promise.resolve() };
   }
+
+  log?.warn(`force-kill: ending session ${sessionKey} without waiting for it`);
 
   async function settle() {
     let retiredWake = false;
