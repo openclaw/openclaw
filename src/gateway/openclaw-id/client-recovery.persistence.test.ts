@@ -3504,7 +3504,12 @@ async function checkConnections(
       },
       guard,
     );
-    return { inviteId: created.inviteId!, code: await joinCode(request) };
+    const waiting = { inviteId: created.inviteId!, code: await joinCode(request) };
+    const { invites } = await api.membership.list({ kind: "owner" }, guard);
+    expect(invites.find((invite) => invite.inviteId === waiting.inviteId)?.pending?.code).toBe(
+      waiting.code,
+    );
+    return waiting;
   };
   try {
     const everyone = ["owner", "alice", "bob", "carol", "dave"];
@@ -3655,6 +3660,24 @@ async function checkMemberAndNodeGrants(
       return { signer, result, request };
     };
     const member = await join({ role: "member", accountId: "alice", label: "Laptop" }, 20);
+    if (action === "connections") {
+      const bob = await join({ role: "member", accountId: "bob", label: "Tablet" }, 22);
+      const carol = await join({ role: "member", accountId: "carol", label: "Desktop" }, 23);
+      const dave = await join({ role: "member", accountId: "dave", label: "Phone" }, 24);
+      f.acknowledgeUpdates();
+      await checkConnections(f, service, api, plan, {
+        owner: {
+          signer: first,
+          request: { peerKey: peer(19), target: { role: "owner" } },
+          result: { grantId: ownerRequest.grantId, scopeDigest: await ownerScopeDigest() },
+        },
+        alice: member,
+        bob,
+        carol,
+        dave,
+      });
+      return;
+    }
     const node = await join(
       {
         role: "node",
@@ -3668,28 +3691,7 @@ async function checkMemberAndNodeGrants(
       21,
     );
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20), peer(21)]);
-    const others =
-      action === "connections"
-        ? {
-            bob: await join({ role: "member", accountId: "bob", label: "Tablet" }, 22),
-            carol: await join({ role: "member", accountId: "carol", label: "Desktop" }, 23),
-            dave: await join({ role: "member", accountId: "dave", label: "Phone" }, 24),
-          }
-        : undefined;
     const alice = { kind: "member" as const, accountId: "alice", peerKey: peer(20) };
-    if (others) {
-      f.acknowledgeUpdates();
-      await checkConnections(f, service, api, plan, {
-        owner: {
-          signer: first,
-          request: { peerKey: peer(19), target: { role: "owner" } },
-          result: { grantId: ownerRequest.grantId, scopeDigest: await ownerScopeDigest() },
-        },
-        alice: member,
-        ...others,
-      });
-      return;
-    }
     const runs = [{ runId: "member-run", sessionKey: "agent:main:member-chat" }];
     const describe = vi.fn(() => ({ [peer(20)]: { connections: 1, lastSeenAt: null, runs } }));
     const inventory = await api.membership.list(owner, guard, describe);
