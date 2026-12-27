@@ -731,13 +731,54 @@ describe("recoverEmbeddedRunAttempt", () => {
     expectNoProfileFailure(fixture);
   });
 
-  it("honors a final 503 and retry floor alongside a quoted validation failure", async () => {
-    const error = new APIError(
+  it.each([
+    [400, { detail: `Invalid value for 'mode': "too many requests"` }],
+    [
       503,
       {
-        type: "invalid_request_error",
-        message: 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.',
+        error: {
+          type: "invalid_request_error",
+          message: "Invalid request",
+          param: "mode",
+          received: "ultra",
+        },
       },
+    ],
+  ] as const)("does not replay a structured rejection on HTTP %i", async (status, body) => {
+    const errorBody = JSON.stringify(body);
+    const fixture = await recoverAfterTransportDrop({
+      errorMessage: status + " " + errorBody,
+      errorType: status === 503 ? "invalid_request_error" : undefined,
+      errorBody,
+      noTools: true,
+      replaySafe: true,
+      diagnostics: [],
+      content: [],
+    });
+    expectNoContinuation(fixture);
+    await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+      reason: "format",
+    });
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expectNoProfileFailure(fixture);
+  });
+
+  it.each([
+    { message: 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.' },
+    {
+      message: "Invalid request",
+      attempts: [
+        {
+          status: 422,
+          details: { param: "mode", message: `Invalid value for 'mode': "HTTP 503"` },
+        },
+        { status: 503 },
+      ],
+    },
+  ])("honors a final 503 and retry floor after $message", async (response) => {
+    const error = new APIError(
+      503,
+      { type: "invalid_request_error", ...response },
       undefined,
       new Headers({ "retry-after": "2" }),
     );

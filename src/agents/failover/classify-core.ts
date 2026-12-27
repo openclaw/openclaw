@@ -271,8 +271,6 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
-  // A proxy can retain an earlier invalid_request_error on its final 5xx.
-  // A specific rejection code or a provider verdict still takes precedence.
   const requireSpecificFormat =
     (signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus)) ||
     (rejectedInput === "request" &&
@@ -428,7 +426,6 @@ export function classifyFailoverSignalCore(
       return { ...classification, sameModelRetry: false };
     }
   }
-  // Returning null here permits the runner to replay a silent failure.
   return classification ?? (rejectedInput ? toReasonClassification("format") : null);
 }
 export function isCloudCodeAssistFormatError(raw: string): boolean {

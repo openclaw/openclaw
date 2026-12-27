@@ -1,6 +1,16 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
+export const FAILOVER_DETAIL_KEYS: readonly string[] = [
+  "message",
+  "param",
+  "code",
+  "type",
+  "error",
+  "detail",
+  "body",
+];
+
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
 const MAX_FAILOVER_DETAIL_CHARS = 1_000;
 
@@ -32,7 +42,7 @@ function collectFailoverDetailCandidates(
     return;
   }
   seen.add(record);
-  for (const key of ["message", "param", "code", "type", "error", "detail", "body"]) {
+  for (const key of FAILOVER_DETAIL_KEYS) {
     collectFailoverDetailCandidates(record[key], candidates, seen);
     if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
       return;

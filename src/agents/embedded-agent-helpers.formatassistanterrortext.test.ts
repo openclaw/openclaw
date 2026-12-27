@@ -688,8 +688,6 @@ describe("formatAssistantErrorText", () => {
 
               const error = new APIError(400, detail, undefined, new Headers());
               const projected = makeAssistantMessageFixture(projectProviderError(error));
-              // A brace inside a quoted scalar can trigger whole-message redaction.
-              // In that case the classifier only receives the 400 validation failure.
               const redacted =
                 typeof value === "string" &&
                 projected.errorMessage === "400: [Malformed diagnostic JSON redacted]";
@@ -711,7 +709,6 @@ describe("formatAssistantErrorText", () => {
     const providerPlugin = requireRegisteredProvider(providers, "cloudflare-ai-gateway");
     const quota = "workers_ai quota limit exceeded";
     const message = "Invalid value for 'mode': " + JSON.stringify(quota);
-    // The provider matches workers_ai and a quota word on the same line.
     const fields = { provider: "workers_ai", param: "limit", message: 'Invalid value: "medium"' };
     const classify = (raw: string) =>
       classifyFailoverSignal({ status: 400, message: raw }, { providerPlugin });
@@ -735,6 +732,87 @@ describe("formatAssistantErrorText", () => {
       expect(
         classifyFailoverSignal({ status, message: "workers_ai quota" }, { providerPlugin }),
       ).toMatchObject({ reason: "rate_limit" });
+    }
+  });
+
+  const quotaEcho = `Invalid value for 'mode': "too many requests"`;
+  it.each([
+    ["detail", { detail: quotaEcho }],
+    ["body", { body: quotaEcho }],
+    ["nested", { error: { body: { detail: quotaEcho } } }],
+    ["serialized", { body: JSON.stringify({ detail: quotaEcho }) }],
+  ] as const)("filters the same rejected input from %s and its extracted details", (_, shape) => {
+    const errorBody = JSON.stringify(shape);
+    const assistant = makeAssistantMessageFixture({
+      errorMessage: "400 " + errorBody,
+      errorBody,
+      stopReason: "error",
+    });
+    const signal = buildAssistantFailoverSignal(assistant);
+    const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+    expect(classification).toMatchObject({ reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    expect(isRateLimitAssistantError(assistant)).toBe(false);
+    expect(assistant.errorMessage).toContain("too many requests");
+  });
+
+  it("keeps independent provider failures beside a JSON validation detail", () => {
+    const body = { detail: `Invalid value for 'mode': "HTTP 503"`, code: "rate_limit_exceeded" };
+    const signal = { message: JSON.stringify(body), status: 429 };
+    const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+    expect(classification).toMatchObject({ reason: "rate_limit" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it.each(["ultra", "HTTP 503", "too many requests"])(
+    "keeps an SDK field rejection with a generic headline and received value %s terminal",
+    (received) => {
+      const error = new APIError(
+        503,
+        {
+          type: "invalid_request_error",
+          message: "Invalid request",
+          param: "mode",
+          received,
+        },
+        undefined,
+        new Headers(),
+      );
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(error)),
+      );
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    },
+  );
+
+  it("uses only the final proxy attempt to decide whether a typed 503 is a rejection", () => {
+    const errorType = "invalid_request_error";
+    const invalid = {
+      status: 422,
+      details: {
+        error: { type: errorType, param: "mode", message: `Invalid value for 'mode': "HTTP 503"` },
+      },
+    };
+    const outage = { status: 503 };
+    for (const [first, last, expected] of [
+      [invalid, outage, "server_error"],
+      [outage, invalid, "format"],
+    ] as const) {
+      const error = { type: errorType, message: "Invalid request", attempts: [first, last] };
+      const body = JSON.stringify({ error });
+      const sdk = new APIError(503, error, undefined, new Headers());
+      for (const signal of [
+        { message: "503 " + body, status: 503, errorType },
+        buildAssistantFailoverSignal(makeAssistantMessageFixture(projectProviderError(sdk))),
+      ]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: expected });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(
+          expected === "server_error",
+        );
+      }
     }
   });
 

@@ -28,6 +28,7 @@ import {
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
+import { FAILOVER_DETAIL_KEYS } from "../failover/signal-details.js";
 import type { FailoverSignal } from "../failover/signal.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 
@@ -174,8 +175,6 @@ function isFailureLabel(value: unknown): boolean {
   );
 }
 
-// A status in rejected input can veto changing the request, but cannot
-// establish an outage by itself. Error identities are evidence in both paths.
 function isFailureFragment(
   data: Record<string, unknown>,
   purpose: "offer" | "retry" = "offer",
@@ -214,8 +213,6 @@ const REJECTED_STRING = new RegExp(
   "giu",
 );
 
-// A generic request label may introduce an upstream error. Require the
-// provider's supported-values list before treating that value as caller input.
 function isRejectedValue(prefix: string, suffix: string): boolean {
   return (
     REJECTED_VALUE.test(prefix) ||
@@ -225,7 +222,6 @@ function isRejectedValue(prefix: string, suffix: string): boolean {
 
 function omitRejectedValue(source: string, asJson = false) {
   const marker = asJson ? '"(omitted)"' : "(omitted)";
-  // Do not join words on either side of a multiline value into one diagnostic.
   return /[\r\n\u2028\u2029]/u.test(source) ? marker + "\n" : marker;
 }
 
@@ -254,8 +250,6 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
   if (envelope === undefined) {
     return json;
   }
-  // Preserve the upstream record but still inspect its diagnostic. A proxy
-  // can report a real status and quote a rejected value in the same attempt.
   if (
     echoed &&
     !(Array.isArray(envelope) ? envelope : [envelope]).some(
@@ -264,8 +258,6 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
   ) {
     return omitRejectedValue(json);
   }
-  // JSON has already been validated. Walk its values in source order so
-  // filtering a diagnostic cannot join fields for a line-sensitive matcher.
   const fields = /(?:("(?:[^"\\]|\\.)*")\s*:\s*)?("(?:[^"\\]|\\.)*"|[{}[\]]|[^\s{}[\]",:]+)/gu;
   const stack: { value: unknown; next: number }[] = [];
   let kept = "";
@@ -302,7 +294,7 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
       stack.push({ value, next: 0 });
     } else if (
       typeof value === "string" &&
-      (key === "message" || key === "details" || key === "error")
+      (key === "details" || (typeof key === "string" && FAILOVER_DETAIL_KEYS.includes(key)))
     ) {
       const cleaned = withoutRejectedInput(value, depth + 1);
       if (cleaned !== value) {
@@ -338,23 +330,36 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   return text + cleanProse(raw.slice(offset));
 }
 
-// Classifiers, provider hooks and retry checks must see the same evidence.
-// Keep the original signal intact for diagnostics and effort negotiation.
+function rejectedInputKind(text: string) {
+  const selected = parseApiErrorInfo(text, "rejection");
+  const status = selected?.upstreamStatus;
+  const message = selected ? (selected.message ?? "") : text;
+  const specific =
+    selected?.param ||
+    classifyFailoverReasonFromCode(selected?.code) === "format" ||
+    REJECTED_LABEL.test(message);
+  const generic = REQUEST_LABEL.test(message) || (status !== undefined && status >= 500);
+  return { kind: !specific && generic ? "request" : "value", status } as const;
+}
+
 export function resolveFailoverEvidence(input: FailoverSignal) {
-  let rejectedInput: "request" | "value" | undefined;
+  let rejection: ReturnType<typeof rejectedInputKind> | undefined;
   function clean(text: string) {
     const filtered = withoutRejectedInput(text);
-    // Only a generic request label can be stale after a proxy retry. A
-    // specific rejection in either the message or its details still counts.
-    if (filtered !== text && rejectedInput !== "value") {
-      rejectedInput =
-        REQUEST_LABEL.test(filtered) && !REJECTED_LABEL.test(filtered) ? "request" : "value";
+    if (filtered !== text && rejection?.status === undefined) {
+      const candidate = rejectedInputKind(filtered);
+      if (candidate.status !== undefined || rejection?.kind !== "value") {
+        rejection = candidate;
+      }
     }
     return filtered;
   }
   const message = input.message && clean(input.message);
   const details = input.details?.map(clean);
-  return { signal: rejectedInput ? { ...input, message, details } : input, rejectedInput };
+  return {
+    signal: rejection ? { ...input, message, details } : input,
+    rejectedInput: rejection?.kind,
+  };
 }
 
 export function readValidationContent(
