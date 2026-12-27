@@ -111,7 +111,12 @@ function joinSpans(text: string, spans: TextRange[], maxGap: number) {
   return joined;
 }
 
-export function cropExcerpt(text: string, query: string, recovered = false) {
+export function cropExcerpt(
+  text: string,
+  query: string,
+  recovered = false,
+  contextChars = EXCERPT_CONTEXT_CHARS,
+) {
   const { missing, matches } = findExcerptMatches(text, query, recovered);
   if (!matches.length) {
     return null;
@@ -130,7 +135,7 @@ export function cropExcerpt(text: string, query: string, recovered = false) {
       spans.push({ ...part });
     }
   }
-  const context = Math.floor(EXCERPT_CONTEXT_CHARS / spans.length);
+  const context = Math.floor(contextChars / spans.length);
   let matched = joinSpans(text, spans, context);
   if (matched.length >= EXCERPT_MAX_CHARS) {
     matched = joinSpans(text, spans, GAP_MARKER.length);
@@ -149,7 +154,9 @@ export function cropExcerpt(text: string, query: string, recovered = false) {
     start = Math.max(start, matchStart - EXCERPT_CONTEXT_CHARS / 2);
   }
   const before = sliceUtf16Safe(text, start, matchStart);
-  const marker = (text[start - 1] === " " ? "… " : "…").slice(0, Math.max(0, room));
+  const marker = contextChars
+    ? (text[start - 1] === " " ? "… " : "…").slice(0, Math.max(0, room))
+    : "";
   const excerpt = (start > 0 ? marker : "") + before + matched;
   return {
     missing,

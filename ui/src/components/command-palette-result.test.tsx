@@ -127,6 +127,16 @@ it.each([
     "Use [docker](https://docs.docker.com) compose with [the guide](https://example.com/restic).",
     "Use docker compose with the guide (https://example.com/restic).",
   ],
+  [
+    "docker-compose restic",
+    '[docker](https://example.com/restic "docker compose") compose [guide](https://example.org/restic)',
+    "docker compose guide (https://example.org/restic)",
+  ],
+  [
+    "photos backup",
+    "[album](https://example.com/a)[photos](https://example.com/b)backup",
+    "album (https://example.com/a)photos (https://example.com/b)backup",
+  ],
 ])("shows only the addresses %s needs in %s", (query, snippet, expected) => {
   const messageHit = {
     sessionKey: "agent:main:fixture",

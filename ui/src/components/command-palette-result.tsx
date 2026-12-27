@@ -41,16 +41,17 @@ function closeCutLink(text: string) {
 function renderSnippet(
   text: string,
   query: string,
-  showsAddress = (address: string, labelMatched: boolean) =>
-    !labelMatched && matchQuery(address, query) !== null,
+  showsAddress: (address: string, labelMatched: boolean, offset: number) => boolean = (
+    address,
+    labelMatched,
+  ) => !labelMatched && matchQuery(address, query) !== null,
 ) {
+  let plain = "";
   function renderTokens(tokens: IterableIterator<Token>): {
     parts: JSX.Element[];
-    plain: string;
     matched: boolean;
   } {
     const parts: JSX.Element[] = [];
-    let plain = "";
     let matched = false;
     for (const token of tokens) {
       if (token.nesting === -1) {
@@ -60,7 +61,6 @@ function renderSnippet(
         const content = renderTokens(
           token.type === "image" ? (token.children ?? []).values() : tokens,
         );
-        plain += content.plain;
         matched ||= content.matched;
         switch (token.type) {
           case "strong_open":
@@ -78,7 +78,9 @@ function renderSnippet(
               token.attrGet(token.type === "image" ? "src" : "href") ?? "",
             );
             const suffix =
-              destination && showsAddress(destination, content.matched) ? ` (${destination})` : "";
+              destination && showsAddress(destination, content.matched, plain.length)
+                ? ` (${destination})`
+                : "";
             parts.push(...content.parts, highlightMatch(suffix, query));
             plain += suffix;
             matched ||= suffix.length > 0;
@@ -100,37 +102,58 @@ function renderSnippet(
         matched ||= matchQuery(token.content, query) !== null;
       }
     }
-    return { parts, plain, matched };
+    return { parts, matched };
   }
-  return renderTokens((snippetParser.parseInline(text, {})[0]?.children ?? []).values());
+  const { parts } = renderTokens((snippetParser.parseInline(text, {})[0]?.children ?? []).values());
+  return { parts, plain };
 }
 
 function renderMessage(text: string, query: string, recovered?: boolean) {
-  let addresses = 0;
-  const render = (shows: (address: number) => boolean) => {
-    addresses = 0;
-    return renderSnippet(text, query, () => shows(addresses++));
+  const addresses: { offset: number; suffix: string }[] = [];
+  const labels = renderSnippet(text, query, (address, _labelMatched, offset) => {
+    addresses.push({ offset, suffix: ` (${address})` });
+    return false;
+  });
+  const countMissing = (shown: ReadonlySet<number>) => {
+    let plain = "";
+    let end = 0;
+    for (const [index, { offset, suffix }] of addresses.entries()) {
+      plain += labels.plain.slice(end, offset) + (shown.has(index) ? suffix : "");
+      end = offset;
+    }
+    return findExcerptMatches(plain + labels.plain.slice(end), query, recovered).missing;
   };
-  const countMissing = ({ plain }: { plain: string }) =>
-    findExcerptMatches(plain, query, recovered).missing;
-  const labels = render(() => false);
-  const missing = countMissing(labels);
-  if (!addresses || !missing) {
+  const needed = new Set<number>();
+  let missing = countMissing(needed);
+  if (!addresses.length || !missing) {
     return labels;
   }
-  let shown = render(() => true);
-  let fewest = countMissing(shown);
-  const hidden = new Set<number>();
-  for (let address = addresses - 1; address >= 0; address--) {
-    const without = render((index) => index !== address && !hidden.has(index));
-    const left = countMissing(without);
-    if (left <= fewest) {
-      fewest = left;
-      hidden.add(address);
-      shown = without;
+  for (const address of addresses.keys()) {
+    const left = countMissing(new Set(needed).add(address));
+    if (left < missing) {
+      missing = left;
+      needed.add(address);
     }
   }
-  return fewest < missing ? shown : labels;
+  const [shown] = (missing ? [needed, new Set(addresses.keys())] : [needed])
+    .map((candidate) => {
+      let fewest = countMissing(candidate);
+      for (const address of [...candidate].toReversed()) {
+        const rest = new Set(candidate);
+        rest.delete(address);
+        const left = countMissing(rest);
+        if (left <= fewest) {
+          fewest = left;
+          candidate.delete(address);
+        }
+      }
+      return { addresses: candidate, missing: fewest };
+    })
+    .toSorted((left, right) => left.missing - right.missing);
+  let index = 0;
+  return shown!.addresses.size
+    ? renderSnippet(text, query, () => shown!.addresses.has(index++))
+    : labels;
 }
 
 function showsMatch(element: HTMLElement, query: string, recovered = false, missing = 0) {
@@ -169,6 +192,51 @@ function showsMatch(element: HTMLElement, query: string, recovered = false, miss
   });
 }
 
+type ResultExcerpt = { content: JSX.Element; missing: number };
+
+function FittingExcerpt(props: {
+  excerpts: readonly ResultExcerpt[];
+  query: string;
+  recovered?: boolean;
+}) {
+  let element: HTMLElement | undefined;
+  const [hidesMatch, setHidesMatch] = createSignal(false);
+  const next = () => (hidesMatch() ? props.excerpts.slice(1) : []);
+  createLayoutMeasurement(
+    () => props.excerpts,
+    () => {
+      const [excerpt, ...rest] = props.excerpts;
+      const hides = Boolean(
+        rest.length &&
+        element?.clientWidth &&
+        !showsMatch(element, props.query, props.recovered, excerpt!.missing),
+      );
+      return () => setHidesMatch(hides);
+    },
+    {
+      targets: () => (element && props.excerpts.length > 1 ? [element] : []),
+      fonts: true,
+      changeTiming: "sync",
+    },
+  );
+  return (
+    <>
+      <span
+        ref={(node) => (element = node)}
+        class={[
+          "cmd-palette__item-desc",
+          { "cmd-palette__item-desc--measured": next().length > 0 },
+        ]}
+      >
+        {props.excerpts[0]!.content}
+      </span>
+      <Show when={next().length > 0}>
+        <FittingExcerpt excerpts={next()} query={props.query} recovered={props.recovered} />
+      </Show>
+    </>
+  );
+}
+
 export function CommandPaletteResult(props: {
   item: CommandPaletteItem;
   query: string;
@@ -193,40 +261,27 @@ export function CommandPaletteResult(props: {
         : highlightMatch(props.item.description, props.query)
       : undefined,
   );
-  const excerpt = createMemo(() => {
-    const hit = props.item.messageHit;
-    return hit
-      ? cropExcerpt(
-          renderMessage(
-            closeCutLink(hit.snippet.replace(/\s+/gu, " ").trim()),
-            props.query,
-            props.item.messageRecovered,
-          ).plain,
-          props.query,
-          props.item.messageRecovered,
-        )
-      : null;
+  const excerpts = createMemo((): ResultExcerpt[] => {
+    const { messageHit: hit, messageRecovered: recovered } = props.item;
+    if (!hit) {
+      return [{ content: description(), missing: 0 }];
+    }
+    const text = renderMessage(
+      closeCutLink(hit.snippet.replace(/\s+/gu, " ").trim()),
+      props.query,
+      recovered,
+    ).plain;
+    const crop = cropExcerpt(text, props.query, recovered);
+    const tight = cropExcerpt(text, props.query, recovered, 0);
+    return [
+      { content: description(), missing: crop?.missing ?? 0 },
+      ...[crop, tight?.text === crop?.text ? null : tight].flatMap((shorter) =>
+        shorter
+          ? [{ content: highlightMatch(shorter.text, props.query), missing: shorter.missing }]
+          : [],
+      ),
+    ];
   });
-  let openingElement: HTMLElement | undefined;
-  const [openingHidesMatch, setOpeningHidesMatch] = createSignal(false);
-  const cropped = () => (openingHidesMatch() ? excerpt() : null);
-  createLayoutMeasurement(
-    () => [description(), excerpt()],
-    () => {
-      const crop = excerpt();
-      const hidesMatch = Boolean(
-        crop &&
-        openingElement?.clientWidth &&
-        !showsMatch(openingElement, props.query, props.item.messageRecovered, crop.missing),
-      );
-      return () => setOpeningHidesMatch(hidesMatch);
-    },
-    {
-      targets: () => (openingElement && excerpt() ? [openingElement] : []),
-      fonts: true,
-      changeTiming: "sync",
-    },
-  );
   return (
     <>
       <Switch
@@ -303,20 +358,11 @@ export function CommandPaletteResult(props: {
           </span>
         </Show>{" "}
         <Show when={props.item.description}>
-          <span
-            ref={(element) => (openingElement = element)}
-            class={[
-              "cmd-palette__item-desc",
-              { "cmd-palette__item-desc--measured": cropped() !== null },
-            ]}
-          >
-            {description()}
-          </span>
-        </Show>
-        <Show when={cropped()}>
-          {(crop) => (
-            <span class="cmd-palette__item-desc">{highlightMatch(crop().text, props.query)}</span>
-          )}
+          <FittingExcerpt
+            excerpts={excerpts()}
+            query={props.query}
+            recovered={props.item.messageRecovered}
+          />
         </Show>
       </span>
     </>

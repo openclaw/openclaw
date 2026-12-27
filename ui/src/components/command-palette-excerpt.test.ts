@@ -122,6 +122,11 @@ it("keeps an address short before the match", () => {
   expect(cropExcerpt(text, "restic")?.text).toBe("…example.com/restic.png)");
 });
 
+it("drops the text before the match when no context is asked for", () => {
+  const text = `${filler}restic backup checklist photos`;
+  expect(cropExcerpt(text, "restic photos", false, 0)?.text).toBe("restic … photos");
+});
+
 it("shows every found word when another one is missing", () => {
   const text = `Notes about restic first. ${filler}Then photos are pruned.`;
   expect(cropExcerpt(text, "restic photos grafana")?.text).toBe(

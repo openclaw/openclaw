@@ -126,6 +126,11 @@ const excerptFixtures = [
     text: `falcon ${"checklist ".repeat(30)}glacier ${"timetable ".repeat(80)}lantern`,
   },
   {
+    key: "agent:fifth:excerpt-r",
+    label: "Wide word before the match",
+    text: `${"checklist ".repeat(20)}${"W".repeat(23)} ${"W".repeat(30)}`,
+  },
+  {
     key: "agent:fifth:excerpt-h",
     label: "Archived backup note",
     text: `${"checklist ".repeat(25)}archivelate backup note`,
@@ -1033,6 +1038,15 @@ suite.define(() => {
           }
           await capture(name);
         }
+
+        await searchFor("W".repeat(30));
+        for (const width of [1280, 320]) {
+          await page.setViewportSize({ width, height: 844 });
+          const shown = () => matchVisible("Wide word before the match", "W".repeat(30));
+          await expect.poll(shown).toMatch(width === 320 ? /^W{30}$/u : /^… W{23} W{30}$/u);
+          await capture(`wide-word-${width}`);
+        }
+        await page.setViewportSize({ width: 1280, height: 844 });
 
         await searchFor("kestrel meadow");
         expect(await matchVisible("Opening already fits", "kestrel", "meadow")).toMatch(
