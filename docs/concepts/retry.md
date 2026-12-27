@@ -112,6 +112,9 @@ request whether the provider, `docs.openclaw.ai` or `github.com` answers. It sen
 no data from your chat. If any of them answers, the limits above apply. On a network that
 allows only the provider, a provider outage also looks like being offline.
 
+This wait covers model requests. A finished reply that cannot be sent follows
+[Durable outbound delivery](#durable-outbound-delivery) instead.
+
 These keep the limits above and do not wait:
 
 - Models on this computer or your local network.
