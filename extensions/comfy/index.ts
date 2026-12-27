@@ -175,7 +175,6 @@ export default definePluginEntry({
           enabled: true,
           maxVideos: 1,
           maxInputImages: 1,
-          supportedImageRoles: ["reference_image"],
           supportsSize: false,
           supportsAspectRatio: false,
           supportsResolution: false,

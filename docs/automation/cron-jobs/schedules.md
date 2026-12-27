@@ -27,7 +27,9 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 - Timestamps without a timezone are UTC. Cron expressions without `--tz` use the Gateway host timezone.
 - `--tz America/New_York` applies to an offset-less `--at` datetime or a cron expression. It is not valid with `--every` or `--on-exit`.
+- A daily cron job skips the day if the clocks jump past its scheduled time and runs only at the first occurrence if that time repeats. To run every day, choose a time outside the gap or use `--tz UTC`.
 - The `automations` tool accepts a local time with an IANA zone, for example `{kind:"at", at:"2026-12-06T13:00", tz:"Pacific/Kiritimati"}`. If daylight saving skips that time, choose another; if it occurs twice, say which occurrence.
+- For one-time Gateway reminders, set `schedule.tz` on `cron.add` or `patch.schedule.tz` on `cron.update` to interpret `at` in that zone. The Gateway rejects a skipped time and uses the first occurrence of a repeated time. Include an explicit offset in `at` to choose the other occurrence. An offset or `Z` takes precedence over `tz`.
 - The Control UI's **Run at** field uses your browser's timezone and the first occurrence of a repeated time.
 
 **Staggering:** Recurring top-of-hour expressions (minute `0` with a wildcard hour field) are staggered by up to 5 minutes. For cron schedules, use `--exact` (**Exact timing** in the Control UI) for precise timing, or `--stagger 30s` for an explicit window.

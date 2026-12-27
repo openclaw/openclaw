@@ -111,6 +111,22 @@ export function registerAbortDetectionCases(
     ).toBe(false);
   });
 
+  it.each([
+    { name: "newer than an oversized saved ID", sid: "201", at: 2001, stale: false },
+    { name: "older than the stop", sid: "199", at: 1999, stale: true },
+    { name: "higher ID in the same second", cutoff: "200", sid: "201", at: 2000, stale: false },
+    { name: "lower ID in the same second", cutoff: "200", sid: "199", at: 2000, stale: true },
+  ])("compares numeric message IDs and times: $name", ({ cutoff, sid, at, stale }) => {
+    expect(
+      shouldSkipMessageByAbortCutoff({
+        cutoffMessageSid: cutoff ?? "9456712345678901234",
+        cutoffTimestamp: 2000,
+        messageSid: sid,
+        timestamp: at,
+      }),
+    ).toBe(stale);
+  });
+
   it("falls back to timestamp cutoff when message IDs are unavailable", () => {
     expect(
       shouldSkipMessageByAbortCutoff({

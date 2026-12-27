@@ -5,6 +5,7 @@ import type { ExtraGatewayService } from "../../daemon/inspect.js";
 import { createServiceRuntimeInspectionFailure } from "../../daemon/service-runtime.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
 import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
+import { classifyPortListener } from "../../infra/ports-format.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
@@ -402,6 +403,36 @@ describe("printDaemonStatus", () => {
     },
   );
 
+  it("masks secret arguments in JSON without changing the raw listeners", () => {
+    const listener = {
+      pid: 4242,
+      command: "node",
+      commandLine: "openclaw gateway run --token fixture-value",
+    };
+    const plain = { pid: 4243, command: "node", commandLine: "node server.js --port 18789" };
+    const port = { ...emptyPort("busy"), listeners: [listener, plain] };
+    const status = {
+      port,
+      portCli: { ...port, port: 18790 },
+      connections: { port: 18789, established: [{ ...listener, direction: "client" as const }] },
+    };
+    const original = structuredClone(status);
+
+    printDaemonStatus(status, { json: true, deep: true });
+
+    const payload = runtime.writeJson.mock.calls[0]?.[0];
+    const commandLine = expect.stringMatching(/^openclaw gateway run --token \*\*\*/u);
+    const masked = { ...listener, commandLine };
+    expect(payload).toMatchObject({
+      port: { listeners: [masked, plain] },
+      portCli: { port: 18790, listeners: [masked, plain] },
+      connections: { established: [{ ...masked, direction: "client" }] },
+    });
+    expect(JSON.stringify(payload)).not.toContain("fixture-value");
+    expect(status).toEqual(original);
+    expect(classifyPortListener(listener)).toBe("gateway");
+  });
+
   it("preserves Gateway metadata and input while redacting private definitions in JSON", () => {
     const server = { version: "2026.5.6", buildId: "build-2026.5.6", connId: "conn-1" };
     const extraService: ExtraGatewayService = {
@@ -747,6 +778,35 @@ describe("printDaemonStatus", () => {
       runtime.log.mock.calls.map(([line]) => line).filter((line) => line.startsWith("Capability:")),
     ).toEqual(["Capability: write-capable"]);
     expect(output(runtime.error)).not.toContain("doctor --fix");
+  });
+
+  it("reports clipped config diagnostics without implying a full list", () => {
+    const issues = Array.from({ length: 6 }, (_, i) => ({ path: "field", message: `issue ${i}` }));
+    const warnings = Array.from({ length: 7 }, (_, i) => ({
+      path: "field",
+      message: `warning ${i}`,
+    }));
+    printDaemonStatus({
+      config: {
+        cli: { path: "cli.json", exists: true, valid: false, issues },
+        daemon: { path: "service.json", exists: true, valid: true, warnings },
+      },
+    });
+    const text = output(runtime.error);
+    expect(text).toContain("issue 4");
+    expect(text).not.toContain("issue 5");
+    expect(text).toContain("Showing 5 of 6 config issues");
+    expect(text).toContain("warning 4");
+    expect(text).not.toContain("warning 5");
+    expect(text).toContain("Showing 5 of 7 config warnings");
+  });
+
+  it("does not mark a complete list at the display limit as clipped", () => {
+    const warnings = Array.from({ length: 5 }, () => ({ path: "field", message: "check value" }));
+    printDaemonStatus({
+      config: { cli: { path: "cli.json", exists: true, valid: true, warnings } },
+    });
+    expect(output(runtime.error)).not.toContain("Showing 5");
   });
 
   it("passes daemon TLS state to dashboard link rendering", () => {

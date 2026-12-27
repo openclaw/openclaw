@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { registerChatDetailsEnglish } from "../../i18n/locales/en-chat-details.ts";
 import "../../styles.css";
@@ -13,12 +13,17 @@ import {
   disposeComposer,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { ChatComposerContextPanel } from "./components/chat-composer-context.tsx";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 
 let container: HTMLDivElement;
 let releaseDismissal: () => void;
 let viewport: { width: number; height: number };
+
+beforeAll(async () => {
+  await ChatComposerContextPanel.preload();
+});
 
 beforeEach(() => {
   viewport = { width: window.innerWidth, height: window.innerHeight };

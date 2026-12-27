@@ -263,11 +263,7 @@ describe("transcript replay cohorts", () => {
               const result = await submit().catch((error: unknown) => error);
               expect(requests).toHaveLength(replays ? 1 : 0);
               if (!replays) {
-                expect(result).toBeInstanceOf(
-                  change === "branch"
-                    ? SessionTranscriptProjectionUnavailableError
-                    : SessionReplayAdmissionConflictError,
-                );
+                expect(result).toBeInstanceOf(SessionReplayAdmissionConflictError);
                 if (change === "same-run-trailing-space") {
                   expect(loadTranscriptEventsSync(fixture.target)).toContainEqual(
                     expect.objectContaining({

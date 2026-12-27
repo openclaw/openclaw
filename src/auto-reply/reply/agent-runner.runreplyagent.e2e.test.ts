@@ -57,6 +57,7 @@ import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/sessio
 import { clearReplyRunForResetBySessionId } from "../../sessions/session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { TemplateContext } from "../templating.js";
 import { successfulPolicyRetryCases } from "./agent-runner.policy-retry.test-fixtures.js";
 import { registerReasoningFallbackTests } from "./agent-runner.reasoning-fallback.test-support.js";
@@ -2810,6 +2811,7 @@ describe("runReplyAgent typing", () => {
       ).toHaveLength(1);
       expect(phases, testCase.name).toContain("fallback_step");
     }
+    await cleanupSessionStateForTest({ stateDir: storeRoot });
     await rm(storeRoot, { recursive: true, force: true });
   });
 
@@ -2885,6 +2887,7 @@ describe("runReplyAgent typing", () => {
       expect(text).toContain("Summary: fallback=yes attempts=1");
       expect(consumeReplyUsageState(runId)?.resolvedRef).toBeUndefined();
     } finally {
+      await cleanupSessionStateForTest({ stateDir: root });
       await rm(root, { recursive: true, force: true });
     }
   });

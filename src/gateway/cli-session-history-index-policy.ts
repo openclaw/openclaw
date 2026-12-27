@@ -207,7 +207,8 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
       : { hasCliImageMentions: false };
   const localMedia =
     record?.role === "user" &&
-    (readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact) || comparable.hasPromptImageRefs);
+    ((readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact) ?? true) ||
+      comparable.hasPromptImageRefs);
   const entryId = normalizeOptionalString(meta?.id);
   let payload = message;
   if (comparable.hasCliImageMentions && record && meta?.importedFrom === "claude-cli") {

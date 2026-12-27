@@ -39,6 +39,7 @@ export async function searchSessionTranscripts(
   params: SessionTranscriptSearchParams,
   preparedDatabase?: { agentId: string; path: string },
   filterCandidates?: SessionTranscriptSearchFilter,
+  onDispatch?: () => void,
 ): Promise<SessionTranscriptSearchResult> {
   validateSessionTranscriptSearchQuery(params.query);
   const memory = captureSessionActorStorageOwner(
@@ -163,9 +164,12 @@ export async function searchSessionTranscripts(
           request,
           (signal) => readIndexStatus(owner.assertCurrent, signal, searchToken),
           filterCandidates,
-          timing
+          timing || onDispatch
             ? () => {
-                dispatchedAt ??= performance.now();
+                if (dispatchedAt === undefined) {
+                  dispatchedAt = performance.now();
+                  onDispatch?.();
+                }
               }
             : undefined,
         );

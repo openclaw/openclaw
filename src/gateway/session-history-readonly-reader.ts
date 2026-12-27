@@ -186,9 +186,12 @@ export function createReadonlySessionHistoryReader(
         indexedSeq: projection.state.indexedSeq,
         leafEventId: projection.state.leafEventId,
       })),
-    readTranscriptAccounting: (options: SessionTranscriptAccountingOptions) =>
+    readTranscriptAccounting: (
+      options: SessionTranscriptAccountingOptions,
+      onStats?: Parameters<typeof readSessionTranscriptAccountingFromProjection>[2],
+    ) =>
       readSnapshot((projection) =>
-        readSessionTranscriptAccountingFromProjection(projection, options),
+        readSessionTranscriptAccountingFromProjection(projection, options, onStats),
       ),
     readBoundedMessageTail: (options: SessionTranscriptBoundedMessageTailOptions) =>
       readSnapshot((projection) =>

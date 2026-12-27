@@ -8,7 +8,10 @@ import {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { NATIVE_DESKTOP_PERMISSION_EVENT } from "../../shared/node-desktop-stream.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
 import { getRemoteControlUiIngressContext } from "../ingress-attribution.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 import { connectRfbAttachment, type DesktopRfbAttachment } from "./attachment.js";
@@ -193,6 +196,7 @@ export function handleDesktopObserveUpgrade(
     return true;
   }
   desktopObserverWss.handleUpgrade(req, socket, head, (ws) => {
+    markWebSocketUpgradeAccepted(socket);
     const claimedStream =
       entry.attachment.kind === "stream"
         ? deps.registry.claimStream(entry.sourceKey, entry.attachment)

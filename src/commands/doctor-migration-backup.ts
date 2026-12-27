@@ -46,7 +46,10 @@ import {
   getDoctorMigrationFullBackup,
   recordDoctorMigrationFullBackup,
 } from "../infra/update-doctor-migration-attribution.js";
-import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
+import {
+  hasUpdateDoctorMigrationCapture,
+  updateDoctorMigrationContext,
+} from "../infra/update-doctor-migration-context.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
@@ -170,6 +173,7 @@ export async function backupDoctorMigrationDatabases(params: {
   check?: "quick" | "full";
   repair?: { key: string; validate?: (database: DatabaseSync) => void };
   sqliteAuthority?: DoctorSqliteMaintenanceAuthority;
+  onPostgresCleanupWarning?: (warning: string) => void;
 }): Promise<
   MigrationMessages & {
     versionMigrations?: NonNullable<OpenClawDatabaseSchemaPreflight["pendingMigrations"]>;
@@ -201,7 +205,15 @@ export async function backupDoctorMigrationDatabases(params: {
   if (await needsSharedStateMigrationBackup(sharedPath)) {
     pending.add(sharedPath);
   }
-  if (pending.size === 0) {
+  const resumeOnly = pending.size === 0;
+  if (
+    resumeOnly &&
+    (!params.versionMigrationsOnly ||
+      !postgresPaths.size ||
+      !updateDoctorMigrationContext.getStore()?.postgresRetention?.limits ||
+      hasUpdateDoctorMigrationCapture() ||
+      isUpdateDoctorLintPass(params.env))
+  ) {
     return { changes: [], warnings: [] };
   }
   const maintenance = getOpenClawDatabaseMaintenanceScope();
@@ -219,7 +231,9 @@ export async function backupDoctorMigrationDatabases(params: {
     ? params.verifiedSnapshots?.filter((snapshot) => snapshot.role !== "global")
     : params.verifiedSnapshots;
   const integrityChecks = new Map<string, SqliteIntegrityCheckOptions>();
-  for (const pathname of new Set([...pending, ...params.databasePaths, sharedPath])) {
+  for (const pathname of resumeOnly
+    ? []
+    : new Set([...pending, ...params.databasePaths, sharedPath])) {
     const engine = pathname === sharedPath ? stateEngineInput() : agentEngineInput();
     if (engine || !existsSync(pathname)) {
       continue;
@@ -252,15 +266,36 @@ export async function backupDoctorMigrationDatabases(params: {
     }
   }
   if (postgresPaths.size > 0) {
-    const { backupDoctorPostgresMigration } = await import("./doctor-postgres-migration.js");
+    const { backupDoctorPostgresMigration, createDoctorPostgresLiveSchemaReader } =
+      await import("./doctor-postgres-migration.js");
+    const readLiveSchemas = createDoctorPostgresLiveSchemaReader(params.env);
     const changes: string[] = [];
+    const warnings: string[] = [];
     const postgresGenerations: Record<string, string> = {};
     for (const [pathname, input] of postgresPaths) {
-      const backup = await backupDoctorPostgresMigration(pathname, input, maintenance);
+      if (resumeOnly && (!input.serverRecoveryCaptures || !existsSync(pathname))) {
+        continue;
+      }
+      const backup = await backupDoctorPostgresMigration(
+        pathname,
+        input,
+        maintenance,
+        params.env,
+        resumeOnly ? "resume" : "capture",
+        readLiveSchemas,
+      );
       changes.push(...backup.changes);
+      if (params.onPostgresCleanupWarning) {
+        backup.cleanupWarnings.forEach(params.onPostgresCleanupWarning);
+      } else {
+        warnings.push(...backup.cleanupWarnings);
+      }
       if (backup.generation !== undefined) {
         postgresGenerations[pathname] = backup.generation;
       }
+    }
+    if (resumeOnly) {
+      return { changes, warnings };
     }
     const nativePaths = [...pending].filter((pathname) => !postgresPaths.has(pathname));
     if (!postgresPaths.has(sharedPath) && existsSync(sharedPath)) {
@@ -279,6 +314,7 @@ export async function backupDoctorMigrationDatabases(params: {
     return {
       ...native,
       changes: [...changes, ...native.changes],
+      warnings: [...warnings, ...native.warnings],
       versionMigrations: params.pendingMigrations,
       ...(Object.keys(postgresGenerations).length > 0 ? { postgresGenerations } : {}),
     };
