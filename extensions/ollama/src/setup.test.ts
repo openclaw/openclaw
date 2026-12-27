@@ -1290,6 +1290,12 @@ describe("Ollama non-interactive onboarding", () => {
       primary: "ollama/large-tools",
     },
     {
+      name: "eligible tools beyond the initial scan",
+      cappedModels: ["small-tools"],
+      nonChatModels: 198,
+      primary: "ollama/large-tools",
+    },
+    {
       name: "all tools models capped",
       cappedModels: ["small-tools", "large-tools", "thinking-tools"],
       primary: "ollama/plain-chat",
@@ -1299,6 +1305,7 @@ describe("Ollama non-interactive onboarding", () => {
       cappedModels: [],
       agentCappedModels: ["OLLAMA/SMALL-TOOLS"],
       primary: "ollama/large-tools",
+      rejectionNotice: /small-tools.*2048 available; 4000 required.*large-tools/,
     },
     {
       name: "provider row overrides the agent model cap",
@@ -1309,24 +1316,38 @@ describe("Ollama non-interactive onboarding", () => {
     },
   ])(
     "ranks eligible automatic models ($name)",
-    async ({ cappedModels, agentCappedModels = [], modelNumCtx = 2_048, primary }) => {
-      const { fetchMock, configure } = startNonInteractive(
+    async ({
+      cappedModels,
+      agentCappedModels = [],
+      modelNumCtx = 2_048,
+      nonChatModels = 0,
+      primary,
+      rejectionNotice,
+    }) => {
+      const nonChatNames = Array.from(
+        { length: nonChatModels },
+        (_, index) => `embedding-${index}`,
+      );
+      const { fetchMock, configure, runtime } = startNonInteractive(
         {
           fallbackCapabilities: true,
           tags: [],
           tagModels: [
             { name: "plain-chat", size: 100 },
             { name: "small-tools", size: 200 },
+            ...nonChatNames.map((name) => ({ name, size: 100 })),
             { name: "large-tools", size: 400 },
             { name: "thinking-tools", size: 100 },
           ],
           show: {
+            ...Object.fromEntries(nonChatNames.map((name) => [name, 32_768])),
             "plain-chat": 8_192,
             "small-tools": 32_768,
             "large-tools": 32_768,
             "thinking-tools": 32_768,
           },
           capabilities: {
+            ...Object.fromEntries(nonChatNames.map((name) => [name, ["embedding"]])),
             "plain-chat": ["completion"],
             "small-tools": ["completion", "tools"],
             "large-tools": ["completion", "tools"],
@@ -1360,6 +1381,12 @@ describe("Ollama non-interactive onboarding", () => {
         "http://127.0.0.1:11434/api/pull",
       );
       expect(result.agents?.defaults?.model).toEqual({ primary });
+      expect(
+        fetchMock.mock.calls.filter(([input]) => requestUrl(input).endsWith("/api/show")),
+      ).toHaveLength(4 + nonChatModels);
+      if (rejectionNotice) {
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringMatching(rejectionNotice));
+      }
     },
   );
 

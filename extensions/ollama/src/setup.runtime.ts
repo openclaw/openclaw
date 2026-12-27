@@ -397,13 +397,13 @@ function requireOllamaChatModel(model: OllamaTagModel): void {
   }
 }
 
-function isUsableOllamaFallback(
+function resolveOllamaFallbackRejection(
   cfg: OpenClawConfig,
   baseUrl: string,
   model: OllamaModelWithContext,
-): boolean {
+): string | undefined {
   if (isOllamaNonChatModel(model)) {
-    return false;
+    return "does not support chat";
   }
   const configured = applyOllamaProviderConfig(
     cfg,
@@ -411,21 +411,24 @@ function isUsableOllamaFallback(
     [model.name],
     new Map([[model.name, model]]),
   ).models?.providers?.ollama?.models[0];
-  return (
-    typeof configured?.contextWindow === "number" &&
-    Math.min(
-      configured.contextWindow,
-      configured.contextTokens ?? configured.contextWindow,
-      ((configured.api ?? "ollama") === "ollama"
-        ? resolveOllamaConfiguredNumCtx({
-            params: {
-              ...resolveAgentDefaultModelParams(cfg, "ollama", model.name),
-              ...configured.params,
-            },
-          })
-        : undefined) ?? configured.contextWindow,
-    ) >= CONTEXT_WINDOW_HARD_MIN_TOKENS
+  if (typeof configured?.contextWindow !== "number") {
+    return "does not report a usable chat limit";
+  }
+  const contextTokens = Math.min(
+    configured.contextWindow,
+    configured.contextTokens ?? configured.contextWindow,
+    ((configured.api ?? "ollama") === "ollama"
+      ? resolveOllamaConfiguredNumCtx({
+          params: {
+            ...resolveAgentDefaultModelParams(cfg, "ollama", model.name),
+            ...configured.params,
+          },
+        })
+      : undefined) ?? configured.contextWindow,
   );
+  return contextTokens >= CONTEXT_WINDOW_HARD_MIN_TOKENS
+    ? undefined
+    : `has too little room for a chat (${contextTokens} available; ${CONTEXT_WINDOW_HARD_MIN_TOKENS} required)`;
 }
 
 export async function validateOllamaNonInteractive(
@@ -503,7 +506,7 @@ export async function validateOllamaNonInteractive(
   } else {
     for (const model of models) {
       const [inspected] = await enrichOllamaModelsWithContext(baseUrl, [model]);
-      if (inspected && isUsableOllamaFallback(ctx.config, baseUrl, inspected)) {
+      if (inspected && !resolveOllamaFallbackRejection(ctx.config, baseUrl, inspected)) {
         return true;
       }
     }
@@ -614,26 +617,40 @@ export async function configureOllamaNonInteractive(params: {
     return model;
   };
 
-  if (
-    !findAvailableOllamaModelName(defaultModelId, availableModelNames) ||
-    (!explicitModel &&
-      !isUsableOllamaFallback(
-        params.nextConfig,
-        baseUrl,
-        await inspectAvailableModel(defaultModelId),
-      ))
-  ) {
+  const defaultModelAvailable = findAvailableOllamaModelName(defaultModelId, availableModelNames);
+  const defaultModelRejection =
+    !explicitModel && defaultModelAvailable
+      ? resolveOllamaFallbackRejection(
+          params.nextConfig,
+          baseUrl,
+          await inspectAvailableModel(defaultModelId),
+        )
+      : undefined;
+  if (!defaultModelAvailable || defaultModelRejection) {
     const fallbackModels = explicitModel
       ? await filterSignedOutOllamaCloudModels(baseUrl, models)
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
-    const preferredFallbackModelId = explicitModel
-      ? undefined
-      : selectAppGuidedOllamaModelFromDiscovery(
-          [...discoveredModelsByName.values()].filter((model) =>
-            isUsableOllamaFallback(params.nextConfig, baseUrl, model),
-          ),
+    let preferredFallbackModelId: string | undefined;
+    if (!explicitModel) {
+      const eligibleModels = [...discoveredModelsByName.values()].filter(
+        (model) => !resolveOllamaFallbackRejection(params.nextConfig, baseUrl, model),
+      );
+      preferredFallbackModelId = selectAppGuidedOllamaModelFromDiscovery(eligibleModels);
+      if (!preferredFallbackModelId) {
+        const remainingModels = await enrichOllamaModelsWithContext(
+          baseUrl,
+          fallbackModels.filter((model) => !discoveredModelsByName.has(model.name)),
         );
+        for (const model of remainingModels) {
+          discoveredModelsByName.set(model.name, model);
+          if (!resolveOllamaFallbackRejection(params.nextConfig, baseUrl, model)) {
+            eligibleModels.push(model);
+          }
+        }
+        preferredFallbackModelId = selectAppGuidedOllamaModelFromDiscovery(eligibleModels);
+      }
+    }
     let fallbackModelId: string | undefined;
     for (const name of preferredFallbackModelId
       ? [preferredFallbackModelId, ...allModelNames]
@@ -641,7 +658,7 @@ export async function configureOllamaNonInteractive(params: {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
       if (
         availableName &&
-        isUsableOllamaFallback(
+        !resolveOllamaFallbackRejection(
           params.nextConfig,
           baseUrl,
           await inspectAvailableModel(availableName),
@@ -662,7 +679,9 @@ export async function configureOllamaNonInteractive(params: {
 
     defaultModelId = fallbackModelId;
     params.runtime.log(
-      `Ollama model ${requestedDefaultModelId} could not be used; using ${defaultModelId} instead.`,
+      `Ollama model ${requestedDefaultModelId} ${defaultModelRejection ?? "was not available"}; using ${defaultModelId} instead.${
+        defaultModelRejection ? "\nLearn more: https://docs.openclaw.ai/providers/ollama/setup" : ""
+      }`,
     );
   }
 
