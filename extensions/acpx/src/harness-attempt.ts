@@ -158,12 +158,12 @@ type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branc
 function parseAgyBackendError(body: string) {
   const wrapped = AGY_WRAPPED_ERROR.exec(body);
   if (wrapped) {
-    const [, status, outer = "", code, detail = ""] = wrapped;
+    const [, status, outer, code, detail] = wrapped;
     return {
       code,
       status: Number(status),
       wrapped: true,
-      complete: outer === detail || !outer.startsWith(detail),
+      complete: outer === detail,
     };
   }
   const bare = AGY_BACKEND_ERROR.exec(body);
@@ -684,17 +684,15 @@ export async function runAcpHarnessAttempt(params: {
       }
       terminalNotice = antigravity ? trailingNotice(text) : null;
       const body = terminalNotice?.[1] ?? "";
-      if (
-        terminalNotice &&
-        (isAgyExhausted(terminalNotice) || parseAgyBackendError(body)?.complete)
-      ) {
+      const backend = terminalNotice && parseAgyBackendError(body);
+      const exhausted = terminalNotice && isAgyExhausted(terminalNotice);
+      if (terminalNotice && (exhausted || backend?.wrapped)) {
         text = text.slice(0, terminalNotice.index).trimEnd();
-        heldNotice = null;
-      } else {
-        heldNotice = terminalNotice
+      }
+      heldNotice =
+        terminalNotice && !exhausted && !backend?.complete
           ? { match: terminalNotice, messageId: segmentMessageId ?? heldNotice?.messageId }
           : null;
-      }
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -2080,6 +2078,7 @@ export async function runAcpHarnessAttempt(params: {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
+    const missingContinuation = executorFailure && !text.slice(requestTextStart).trim();
     if (!text && preToolFallbackText) {
       text = preToolFallbackText;
       pendingNewAssistantStream = false;
@@ -2096,6 +2095,21 @@ export async function runAcpHarnessAttempt(params: {
     toolFacts = await closeLoopback();
     assertActive();
     await toolCalls.settle();
+    if (
+      missingContinuation &&
+      !cancelled &&
+      !delivered?.aborted &&
+      !toolUpdates.size &&
+      !toolFacts?.toolCallCount &&
+      !toolFacts?.didDeliverSourceReplyViaMessageTool &&
+      !toolFacts?.didSendViaMessagingTool
+    ) {
+      backendFailed = true;
+      if (text === SILENT_REPLY_TOKEN) {
+        text = "";
+      }
+      throw executorFailure;
+    }
     const emptyReply = !text.trim();
     if (emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;

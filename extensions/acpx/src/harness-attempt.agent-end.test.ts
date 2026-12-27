@@ -3813,7 +3813,20 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
-  it("blocks replay after a wrapped failure continues with progress and a bare error", async () => {
+  it("holds a quoted diagnostic across a usage update after the colon", async () => {
+    const { result, onPartialReply } = await streamNotice([
+      invalid.replace(/Request contains an invalid argument\.$/, "Example: "),
+      "RESOURCE_EXHAUSTED (code 429): quota",
+    ]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "INVALID_ARGUMENT", status: 400 },
+    });
+    expect(result.assistantTexts).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
+  function startUnavailableTurn() {
     streamMock.consume.mockImplementationOnce(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
@@ -3827,6 +3840,30 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
+  }
+
+  it.each(["NO_REPLY", ""])("preserves a wrapped 503 when continue returns %j", async (reply) => {
+    startUnavailableTurn();
+    const { result } = await streamNotice(reply);
+    expect(streamMock.consume).toHaveBeenCalledTimes(2);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "UNAVAILABLE", status: 503 },
+    });
+    expect(result.replayMetadata?.replaySafe).toBe(true);
+    expect(result.assistantTexts).toEqual([]);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it("accepts a visible answer when a wrapped 503 recovers", async () => {
+    startUnavailableTurn();
+    const { result } = await streamNotice("Recovered.");
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["Recovered."]);
+  });
+
+  it("blocks replay after a wrapped failure continues with progress and a bare error", async () => {
+    startUnavailableTurn();
     const { result, onPartialReply } = await streamNotice(
       "Checking.\n⚠ PERMISSION_DENIED (code 403): Denied.",
     );
