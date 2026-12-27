@@ -132,9 +132,13 @@ also ask the agent to connect in a direct chat and use its **Sign in** button.
 
 If a server is turned off for everyone but on in one chat, connect from that chat and
 keep the server on there until the page says you're connected. Turning it off first
-makes the sign-in link expire. You cannot do this from an Incognito chat, because
-OpenClaw does not save which Incognito chat started a sign-in. Sign in from an ordinary
-chat first, then use the server in the Incognito chat.
+makes the sign-in link expire; turn the server back on there and ask for a new link.
+While the Gateway runs, `openclaw mcp login` refuses a server that is turned off in
+**Settings → MCP**.
+
+You cannot connect such a server from an Incognito chat, because OpenClaw does not save
+which Incognito chat started a sign-in. Sign in from an ordinary chat first, then use the
+server in the Incognito chat.
 
 To sign out, run `openclaw mcp logout docs`. If sign-in gets stuck, sign out and try
 again.
@@ -158,7 +162,7 @@ openclaw mcp login docs --code abc123 --issuer https://accounts.example.com
 ```
 
 If you started from a chat where you had turned the server on, only the Gateway can
-finish the sign-in. Start it and open the address again, or run
+finish the sign-in. Start it and open the address again. Or leave it stopped and run
 `openclaw mcp login docs` for a new sign-in.
 
 With `gateway.publicOrigin` set, the browser returns to
