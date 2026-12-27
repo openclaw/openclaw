@@ -9,8 +9,6 @@ export type MemoryCheckpointContext = {
   authProfileId?: string;
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
-  /** Saves notes again when this compaction only has notes from ahead of the limit. */
-  refreshNotes?: true;
   signal?: AbortSignal;
 };
 
@@ -35,13 +33,13 @@ export function buildAttemptMemoryCheckpoint(
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
-): ((refreshNotes?: boolean) => Promise<string>) | undefined {
+): (() => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async (refreshNotes) =>
+  return async () =>
     await checkpoint({
       sessionId: attempt.sessionId,
       provider: attempt.provider,
@@ -49,7 +47,6 @@ export function buildAttemptMemoryCheckpoint(
       ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
       authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
       contextTokenBudget,
-      ...(refreshNotes ? { refreshNotes } : {}),
       ...((attemptSignal ?? attempt.abortSignal)
         ? { signal: attemptSignal ?? attempt.abortSignal }
         : {}),
@@ -57,13 +54,17 @@ export function buildAttemptMemoryCheckpoint(
 }
 
 export async function runCompactionMemoryCheckpoint(params: {
-  checkpoint: () => Promise<string>;
+  checkpoint?: () => Promise<string>;
   assertActive: () => void;
-}): Promise<string> {
+}): Promise<void> {
+  const checkpoint = params.checkpoint;
+  if (!checkpoint) {
+    return;
+  }
   let outcome: string;
   try {
     params.assertActive();
-    outcome = await outsideExecutionCapacity(params.checkpoint);
+    outcome = await outsideExecutionCapacity(() => checkpoint());
   } catch {
     params.assertActive();
     log.warn("Threshold memory checkpoint failed; continuing compaction");
@@ -71,5 +72,4 @@ export async function runCompactionMemoryCheckpoint(params: {
   }
   params.assertActive();
   log.info(`[memory-flush] threshold checkpoint ${outcome}`);
-  return outcome;
 }

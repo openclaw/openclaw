@@ -1023,7 +1023,6 @@ async function scheduleIdleMemoryFlush(
     requester: SessionForkRequester;
     personalProfile?: string;
     contextWindow: number;
-    replacesEarlyNotes: boolean;
   },
 ): Promise<void> {
   const { agentId, sessionKey } = candidate;
@@ -1068,9 +1067,7 @@ async function scheduleIdleMemoryFlush(
     lifecycleRevision: entry.lifecycleRevision,
     lifecycleGeneration: getAgentRunLifecycleGeneration(),
     startedAt: Date.now(),
-    ...(turn.replacesEarlyNotes
-      ? { earlySummaryReady: entry.compactionCount ?? 0 }
-      : { compactionPending: true as const }),
+    compactionPending: true,
   });
   if (request) {
     runOutsideAsyncWorkScope(() => scheduleSessionMaintenance(request));
@@ -1374,10 +1371,6 @@ async function processCandidate(
       }
     };
     if (current === candidate) {
-      const replacesEarlyNotes = state.earlyNotes.get(key) === (entry.compactionCount ?? 0);
-      if (replacesEarlyNotes) {
-        idle.notesDue = true;
-      }
       await hold();
       if (summarize) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
@@ -1385,7 +1378,6 @@ async function processCandidate(
           requester,
           personalProfile,
           contextWindow: summarize.contextWindow,
-          replacesEarlyNotes,
         });
       }
     } else {
@@ -1751,31 +1743,27 @@ export async function startEarlySummary(
   return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
 }
 
-/** Whether the held summary still waits for the notes of the history it replaces. */
-export async function areEarlySummaryNotesDue(
+/** Whether the notes of the history that the held summary replaces are saved. */
+export async function readHeldSummaryNotes(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
-): Promise<boolean> {
-  const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
-  return Boolean(session && state.held.get(session.key, session.target)?.notesDue);
+): Promise<"due" | "saved" | undefined> {
+  const source = { ...candidate, dueAtMs: 0 };
+  const session = await readCandidateSession(source, signal);
+  const held = session && restoreCandidateSummary(getRuntimeConfig(), source, session);
+  if (!held) {
+    return undefined;
+  }
+  return held.notesDue ? "due" : "saved";
 }
 
-/** Stores a held summary once no notes attempt remains for this compaction: saved, not needed or given up. */
+/** Stores a held summary once no notes attempt remains: saved, not needed or given up. */
 export async function settleSummaryNotes(
   candidate: Omit<Candidate, "dueAtMs">,
-  outcome: "skipped" | "completed" | "exhausted",
   signal: AbortSignal,
 ): Promise<void> {
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
-  if (!session) {
-    return;
-  }
-  if (outcome === "completed") {
-    state.earlyNotes.set(session.key, session.entry.compactionCount ?? 0);
-  } else if (outcome === "exhausted") {
-    state.earlyNotes.delete(session.key);
-  }
-  const idle = state.held.get(session.key, session.target);
+  const idle = session && state.held.get(session.key, session.target);
   if (idle?.notesDue) {
     delete idle.notesDue;
     await persistIdleSummary(idle);

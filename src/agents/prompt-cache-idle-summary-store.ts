@@ -82,9 +82,7 @@ function isStoredIdleSummary(value: unknown): value is SessionIdleSummary {
 export function restoreHeldIdleSummary(params: {
   key: string;
   target: SessionTranscriptTargetBinding | undefined;
-  entry:
-    | (Pick<SessionEntry, "memoryFlush" | "compactionCount"> & { idleSummary?: unknown })
-    | undefined;
+  entry: { idleSummary?: unknown } | undefined;
   row: SessionRow;
   config: OpenClawConfig | undefined;
 }): PromptCacheIdleCompaction | undefined {
@@ -92,16 +90,6 @@ export function restoreHeldIdleSummary(params: {
   const { key, target, entry, row } = params;
   const current = held.get(key, target);
   const stored = entry?.idleSummary;
-  const compactionCount = entry?.compactionCount ?? 0;
-  if (
-    !current &&
-    target &&
-    isStoredIdleSummary(stored) &&
-    entry?.memoryFlush?.kind === "succeeded" &&
-    entry.memoryFlush.compactionCount === compactionCount
-  ) {
-    promptCacheKeepWarmState.earlyNotes.set(key, compactionCount);
-  }
   // Settings that turn idle summaries off retire a held or stored one even when no request
   // boundary runs; a summary mid-append settles through its own recovery.
   if (isIdleSummaryDisabled(params.config) && !current?.pendingAppend) {

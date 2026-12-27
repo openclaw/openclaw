@@ -10,7 +10,6 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { getMemoryProviderRuntime } from "../../../plugins/memory-state.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
@@ -22,7 +21,6 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import type { FailoverError } from "../../failover/error.js";
 import {
-  IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   coversCompactionTrigger,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -149,7 +147,7 @@ export function createRequestBoundaryCompaction(params: {
   onCompacted: () => void;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
-  beforeBoundaryCompaction?: (refreshNotes?: boolean) => Promise<string>;
+  beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -270,9 +268,6 @@ export function createRequestBoundaryCompaction(params: {
       idle: PromptCacheIdleCompaction | undefined,
       active: boolean,
     ) => {
-      if (idleKey) {
-        promptCacheKeepWarmState.earlyNotes.delete(idleKey);
-      }
       if (idle) {
         if (idleKey) {
           promptCacheKeepWarmState.held.discard(idleKey, idle);
@@ -366,17 +361,13 @@ export function createRequestBoundaryCompaction(params: {
       await finishCompaction(compacted, idle, !idle || source.tokensBefore !== undefined);
       return undefined;
     };
-    let memoryCheckpoint: string | undefined;
-    // Notes saved ahead of the limit do not cover the messages sent since.
-    const runBoundaryMemoryCheckpoint = async (coversLaterMessages: boolean) => {
-      const refresh =
-        coversLaterMessages &&
-        idleKey !== undefined &&
-        promptCacheKeepWarmState.earlyNotes.has(idleKey);
+    let memoryCheckpointed = false;
+    const runBoundaryMemoryCheckpoint = async () => {
       const checkpoint = params.beforeBoundaryCompaction;
-      if (checkpoint && (!memoryCheckpoint || (refresh && memoryCheckpoint === "skipped"))) {
-        memoryCheckpoint = await runCompactionMemoryCheckpoint({
-          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(refresh)),
+      if (checkpoint && !memoryCheckpointed) {
+        memoryCheckpointed = true;
+        await runCompactionMemoryCheckpoint({
+          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint()),
           assertActive,
         });
       }
@@ -536,13 +527,8 @@ export function createRequestBoundaryCompaction(params: {
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
-          if (
-            active ||
-            idle.notesDue ||
-            getMemoryProviderRuntime() ||
-            idle.result.tokensBefore < IDLE_COMPACTION_MIN_PROMPT_TOKENS
-          ) {
-            await runBoundaryMemoryCheckpoint(idle.notesDue === true);
+          if (idle.notesDue) {
+            await runBoundaryMemoryCheckpoint();
           }
           heldSummaryTried = true;
           const unapplied = await compact(undefined, {
@@ -690,7 +676,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
-    await runBoundaryMemoryCheckpoint(true);
+    await runBoundaryMemoryCheckpoint();
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;

@@ -409,24 +409,33 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
-                              const { areEarlySummaryNotesDue, settleSummaryNotes } =
+                              const { readHeldSummaryNotes, settleSummaryNotes } =
                                 await import("../prompt-cache-keep-warm.js");
                               const candidate = {
                                 agentId: sourceTarget.agentId ?? followupRun.run.agentId,
                                 sessionKey,
                                 storePath: prepared.storePath,
                               };
-                              const earlySummaryReady =
-                                request.earlySummaryReady === (entry.compactionCount ?? 0) &&
-                                (await areEarlySummaryNotesDue(candidate, operationSignal));
+                              const notes = await readHeldSummaryNotes(candidate, operationSignal);
                               assertTurnCurrent();
+                              const compactionPending =
+                                request.compactionPending ??
+                                (notes === "due" &&
+                                request.earlySummaryReady === (entry.compactionCount ?? 0)
+                                  ? true
+                                  : undefined);
+                              if (
+                                !compactionPending &&
+                                notes === "saved" &&
+                                entry.memoryFlush?.kind !== "failed"
+                              ) {
+                                return;
+                              }
                               const { outcome } = await memory.runMemoryFlushIfNeeded({
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
-                                compactionPending: request.compactionPending,
-                                earlySummaryReady,
-                                ...(earlySummaryReady ? { refreshNotes: true as const } : {}),
+                                compactionPending,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,
@@ -440,11 +449,8 @@ export function scheduleSessionMaintenance(
                               });
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
-                              if (
-                                (earlySummaryReady || request.compactionPending) &&
-                                outcome !== "failed"
-                              ) {
-                                await settleSummaryNotes(candidate, outcome, operationSignal);
+                              if (compactionPending && !notesFailed) {
+                                await settleSummaryNotes(candidate, operationSignal);
                               }
                             });
                           } finally {

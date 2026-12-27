@@ -8,10 +8,6 @@ import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded
 import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
 import {
-  promptCacheKeepWarmCandidateKey,
-  promptCacheKeepWarmState,
-} from "../../agents/prompt-cache-keep-warm-candidates.js";
-import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
 } from "../../agents/session-runtime-compat.js";
@@ -129,14 +125,7 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  const agentId = params.followupRun.run.agentId ?? resolveDefaultAgentId(params.cfg);
-  const refreshesEarlyNotes =
-    params.refreshNotes === true &&
-    params.sessionKey !== undefined &&
-    promptCacheKeepWarmState.earlyNotes.get(
-      promptCacheKeepWarmCandidateKey(agentId, params.sessionKey),
-    ) === (entry?.compactionCount ?? 0);
-  if (!entry || (hasAlreadyFlushedForCurrentCompaction(entry) && !refreshesEarlyNotes)) {
+  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }
@@ -202,7 +191,6 @@ export async function runMemoryFlushIfNeeded(
   const shouldFlushMemory =
     params.recoveryContextTokenBudget !== undefined ||
     params.compactionPending === true ||
-    params.earlySummaryReady === true ||
     shouldRunPreflightCompaction({
       entry,
       tokenCount: tokenCountForFlush,

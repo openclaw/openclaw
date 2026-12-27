@@ -215,7 +215,6 @@ beforeEach(async () => {
   promptCacheKeepWarmState.providerBackoffUntil.clear();
   promptCacheKeepWarmState.earlyPausedUntil.clear();
   promptCacheKeepWarmState.held.clear();
-  promptCacheKeepWarmState.earlyNotes.clear();
   summaries = "hold";
   notes = "write";
   outputTokens = 20;
@@ -525,17 +524,6 @@ it("drops the summary when the chat starts over", async () => {
   expect(answers.at(-1)).not.toContain("First question");
 }, 180_000);
 
-it("forgets the early notes of a chat that starts over", async () => {
-  await start("memory");
-  const key = "agent:main:notes-reset";
-  summaries = "write";
-  await fill(key, ABOVE_EARLY_MARK);
-  await summaryReady(key);
-  expect(promptCacheKeepWarmState.earlyNotes.size).toBe(1);
-  await chat.client.request("sessions.reset", { key });
-  await until(() => expect(promptCacheKeepWarmState.earlyNotes.size).toBe(0));
-}, 180_000);
-
 it("saves notes after the reply so the request at the trigger waits for nothing", async () => {
   await start("memory");
   const key = "agent:main:notes";
@@ -543,7 +531,7 @@ it("saves notes after the reply so the request at the trigger waits for nothing"
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]));
   await settled();
-  await until(() => expect(stored(key)?.memoryFlush?.compactionCount).toBe(0));
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
@@ -565,7 +553,6 @@ it("keeps a summary over a restart only after its notes are saved", async () => 
   notes = "write";
   held.shift()?.();
   await waitForSessionMaintenance(key);
-  expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
   expect(stored(key)?.idleSummary).toBeDefined();
 }, 180_000);
 
@@ -586,11 +573,9 @@ it("saves notes that a restart stopped before it replaces the history", async ()
   await until(() =>
     expect({
       requests: requests.toSorted(),
-      memoryFlush: stored(key)?.memoryFlush,
       stored: Boolean(stored(key)?.idleSummary),
     }).toEqual({
       requests: ["answer", "notes", "summary"],
-      memoryFlush: { kind: "succeeded", compactionCount: 0 },
       stored: true,
     }),
   );
@@ -818,12 +803,10 @@ it("uses an idle summary that a new message arrived beside", async () => {
     expect({
       requests: requests.toSorted(),
       early: promptCacheKeepWarmState.early.size,
-      memoryFlush: stored(key)?.memoryFlush,
       stored: Boolean(stored(key)?.idleSummary),
     }).toEqual({
       requests: ["answer", "answer", "notes", "summary"],
       early: 0,
-      memoryFlush: { kind: "succeeded", compactionCount: 0 },
       stored: true,
     }),
   );
@@ -909,7 +892,6 @@ it.each(["is stale", "is stale after a restart", "is turned off"])(
         },
       }));
       promptCacheKeepWarmState.held.clear();
-      promptCacheKeepWarmState.earlyNotes.clear();
     } else {
       lastHeld(lookups).result.firstKeptEntryId = "not-in-this-history";
     }

@@ -217,8 +217,6 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     idleSummaries: new Map<string, RunningIdleSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
-    /** Chats whose notes were saved ahead of the limit, by the compaction they were saved for. */
-    earlyNotes: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
     recovered: false,
   }),
@@ -251,9 +249,9 @@ export function notePromptCacheKeepWarmChange(
     (facts && "lifecycleChanged" in facts && facts.lifecycleChanged)
   ) {
     const agentId = change.agentId ?? resolveAgentIdFromSessionKey(sessionKey);
-    const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
-    promptCacheKeepWarmState.earlyNotes.delete(key);
-    promptCacheKeepWarmState.early.get(key)?.cancelIfReplaced();
+    promptCacheKeepWarmState.early
+      .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
+      ?.cancelIfReplaced();
   }
   if (change.scope !== "transcript" || !storePath) {
     return undefined;
