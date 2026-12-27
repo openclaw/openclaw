@@ -33,7 +33,7 @@ pub(crate) const QUICKCHAT_TEXT_WINDOW_HEIGHT: f64 = 520.0;
 pub(crate) const QUICKCHAT_WIDGET_WINDOW_HEIGHT: f64 = 560.0;
 fn recovery_timeout() -> Duration {
     openclaw_gateway_client::configured_timeout("desktop.quickchat.recovery").unwrap_or_else(|| {
-        (crate::gateway_ws::terminal_receipt_wait() + Duration::from_secs(10))
+        crate::gateway_ws::terminal_receipt_budget(crate::gateway_ws::terminal_receipt_wait())
             .max(Duration::from_secs(15))
     })
 }

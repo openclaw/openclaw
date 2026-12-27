@@ -40,7 +40,7 @@ async function openMedia(
   }: {
     rejectSwitch?: boolean;
     initialFacing?: string;
-    pendingIce?: { timeoutMs: number; setTimeout(expire: () => void, delayMs: number): void };
+    pendingIce?: { timeoutMs: number; setTimeout: (expire: () => void, delayMs: number) => void };
   } = {},
   initialAudio: {
     muted: boolean;

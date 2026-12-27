@@ -239,7 +239,8 @@ class RealtimeAgentCoordinatorTest {
 
           val wait = calls.single { it.method == "agent.wait" }
           assertTrue(wait.params.contains("\"runId\":\"queued-run\""))
-          assertEquals(waitMs.toString(), Json.parseToJsonElement(wait.params).jsonObject.getValue("timeoutMs").jsonPrimitive.content)
+          val waitParams = Json.parseToJsonElement(wait.params).jsonObject
+          assertEquals(waitMs.toString(), waitParams.getValue("timeoutMs").jsonPrimitive.content)
           assertEquals(waitMs + graceMs, wait.timeoutMs)
           val result = calls.single { it.method == "talk.session.submitToolResult" }
           assertTrue(result.params, result.params.contains("\"text\":\"$spoken\""))

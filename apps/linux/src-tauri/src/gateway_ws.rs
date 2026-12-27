@@ -51,6 +51,13 @@ pub(crate) fn terminal_receipt_wait() -> Duration {
     openclaw_gateway_client::operation_timeout("desktop.quickchat.terminal-receipt", 5_000)
 }
 
+pub(crate) fn terminal_receipt_budget(wait: Duration) -> Duration {
+    wait + openclaw_gateway_client::operation_timeout(
+        "desktop.quickchat.terminal-receipt-grace",
+        10_000,
+    )
+}
+
 const DRIVER_TICK: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 const PAIRING_REQUIRED_DETAIL_CODE: &str = "PAIRING_REQUIRED";
@@ -1029,14 +1036,8 @@ impl GatewayClient {
         generation: GatewayGeneration,
         timeout_ms: u64,
     ) -> Result<Value, String> {
-        let budget = (timeout_ms != 0).then(|| {
-            openclaw_gateway_client::configured_timeout("desktop.gateway.request").unwrap_or_else(
-                || {
-                    (Duration::from_millis(timeout_ms) + Duration::from_secs(10))
-                        .max(request_timeout())
-                },
-            )
-        });
+        let budget = (timeout_ms != 0)
+            .then(|| terminal_receipt_budget(Duration::from_millis(timeout_ms)));
         let receipt: Value = self
             .request_with_budget(
                 GatewayRequest::AgentWait {

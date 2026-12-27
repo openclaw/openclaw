@@ -21,8 +21,9 @@ Values are whole milliseconds between 1 and 2,147,000,000. Invalid values use th
 | `desktop.gateway.start-ready` | 20 probes | Without an override, the app sleeps 750 ms between at most 20 status checks. With an override, an elapsed-time budget in milliseconds replaces the count and each status probe receives the remaining time. |
 | `desktop.gateway.activation-health` | 600000 | Health verification after runtime install or activation; an override also reaches the CLI status probe. |
 | `desktop.gateway.suspend-request` | 3000 | Each local prepare/resume attempt, including reconnect. Does not extend the OS sleep inhibitor or Gateway lease. |
-| `desktop.quickchat.recovery` | 15000 | Whole reply-history recovery, including receipt and pagination. Unless set, allows at least 15000 ms and 10000 ms beyond the terminal-receipt budget. |
+| `desktop.quickchat.recovery` | 15000 | Whole reply-history recovery, including receipt and pagination. Unless set, allows the terminal-receipt wait plus transport grace, with a minimum of 15000 ms. |
 | `desktop.quickchat.terminal-receipt` | 5000 | Server wait for the terminal receipt. The explicit zero used for a snapshot still means no server wait. |
+| `desktop.quickchat.terminal-receipt-grace` | 10000 | Extra transport time after a positive receipt wait. The ordinary RPC timeout does not replace this budget. |
 | `desktop.ssh.connect` | 5000 | OpenSSH connect/handshake. OpenSSH rounds this up to whole seconds. |
 | `desktop.ssh.ready` | 8000 | Tunnel-opening wait. If only readiness is set, SSH also uses that connect budget. If only connect is set, readiness adds 3000 ms. |
 | `desktop.ssh.probe` | 150 | Each local TCP readiness probe, never longer than the remaining opening wait. |

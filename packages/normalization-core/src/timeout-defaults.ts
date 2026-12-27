@@ -2,8 +2,8 @@ import { isRecord } from "./record-coerce.ts";
 
 export const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 
-declare const OPENCLAW_BROWSER_BUILD: boolean;
-const browserBuild = typeof OPENCLAW_BROWSER_BUILD === "boolean" && OPENCLAW_BROWSER_BUILD;
+declare const CONTROL_UI_BROWSER_BUILD: boolean;
+const browserBuild = typeof CONTROL_UI_BROWSER_BUILD === "boolean" && CONTROL_UI_BROWSER_BUILD;
 
 type TimeoutSettings = { timeouts?: Readonly<Record<string, number>> };
 const timeoutSettingsKey = "openclaw.timeoutDefaults";

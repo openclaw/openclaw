@@ -340,8 +340,9 @@ describe("Android app i18n resources", () => {
     const sites = [
       { id: "native.android.range", source: "Range: %1$d–%2$d" },
       { id: "native.android.label", source: "Timing" },
-    ].map((entry) => ({
-      ...entry,
+    ].map(({ id, source }) => ({
+      id,
+      source,
       kind: "resource-string",
       path: "apps/android/wear/src/main/res/values/strings.xml",
       surface: "android",

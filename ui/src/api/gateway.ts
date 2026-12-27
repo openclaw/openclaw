@@ -987,7 +987,9 @@ export class GatewayBrowserClient {
       method === "session.discussion.open" ? configuredUiTimeoutMs("session-title") : undefined;
     let watchBudgetMs = options?.defaultTimeout ? undefined : options?.timeoutMs;
     if (watchBudgetMs === undefined) {
-      if (presenceReport || (options?.detachedCommand && this.#supportsReceipts)) {
+      if (presenceReport) {
+        watchBudgetMs = Math.min(options?.timeoutMs ?? firstReplyMs, firstReplyMs);
+      } else if (options?.detachedCommand && this.#supportsReceipts) {
         watchBudgetMs = firstReplyMs;
       } else if (talkCatalog) {
         watchBudgetMs = configuredUiTimeoutMs("ui.talk.catalog");

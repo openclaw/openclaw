@@ -708,6 +708,19 @@ it("reads the default RPC budget per request and preserves per-call overrides", 
   }
 });
 
+it("does not retire a healthy socket when the silence preference is shorter than a tick", async () => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.tick-watch":1000}');
+  const { socket, onClose } = connect({});
+  socket.respond({ ...hello, policy: { tickIntervalMs: 30_000 } });
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(onClose).not.toHaveBeenCalled();
+  socket.receive({ type: "event", event: "tick", seq: 1, payload: {} });
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(onClose).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(onClose).toHaveBeenCalledWith(4000, "tick timeout", expect.anything());
+});
+
 it("only changes the silence deadline, not the negotiated tick cadence", async () => {
   vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.tick-watch":23}');
   const { socket, onClose } = connect({}, { tickWatchMinIntervalMs: 5 });

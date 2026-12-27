@@ -1268,7 +1268,6 @@ private fun ControlsPage(
         onClick = { onAutoSpeakChange(!autoSpeak) },
       )
     }
-    item { WatchTimeoutEditor() }
     item {
       PhoneBoundaryPanel()
     }
@@ -1279,6 +1278,7 @@ private fun ControlsPage(
         onClick = onRefresh,
       )
     }
+    item { WatchTimeoutEditor() }
   }
 }
 

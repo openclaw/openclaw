@@ -1,5 +1,6 @@
 /** @vitest-environment node */
 import { expect, it, vi } from "vitest";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
@@ -69,6 +70,25 @@ it.each(["chat.send", "chat.abort", "sessions.messages.subscribe", "session.visi
     expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
   },
 );
+
+it("keeps the viewer sync default shorter than the first-reply watchdog", async () => {
+  const { client, ws, advance } = await open();
+  const expired = vi.fn();
+  void client
+    .request(
+      "sessions.viewers.set",
+      { sessionKeys: ["main"] },
+      resolveUiRequestTimeoutMs("ui.gateway.sync-set", 30_000),
+    )
+    .catch(expired);
+  await advance(29_999);
+  expect(expired).not.toHaveBeenCalled();
+  await advance(1);
+  expect(expired).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: "CLIENT_TIMEOUT", requestSent: true }),
+  );
+  expect(ws.lastClose).toBeNull();
+});
 
 it.each([null, 70_000])("respects an explicit passive request timeout %s", async (timeoutMs) => {
   const { client, ws, advance } = await open();

@@ -1158,10 +1158,13 @@ export class GatewayClient {
         : 1000;
     const interval = resolveSafeTimeoutDelayMs(Math.max(this.tickIntervalMs, minInterval));
     const rawTimeoutMs = this.opts.tickWatchTimeoutMs;
-    const timeoutMs =
+    const minimumSilenceMs = this.tickIntervalMs * 2;
+    const timeoutMs = Math.max(
+      minimumSilenceMs,
       typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs)
-        ? Math.max(1, rawTimeoutMs)
-        : resolvePackageTimeoutMs("gateway-client.tick-watch", this.tickIntervalMs * 2);
+        ? rawTimeoutMs
+        : resolvePackageTimeoutMs("gateway-client.tick-watch", minimumSilenceMs),
+    );
     this.tickTimer = setInterval(() => {
       if (this.stopped) {
         return;

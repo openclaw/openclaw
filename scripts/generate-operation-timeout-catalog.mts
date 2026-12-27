@@ -255,6 +255,7 @@ const owners = new Map<string, Surface>([
   ...(
     [
       "node-runtime-env.mjs",
+      "packages/normalization-core/src/timeout-defaults",
       "scripts/lib/record-shared.mjs",
       "scripts/lib/plain-gh.mjs",
       "scripts/lib/tooling-dependencies.mjs",
