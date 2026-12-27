@@ -72,14 +72,13 @@ it.each([
 });
 
 it.each([
-  [
-    "See photos [guide](https://example.com/restic).",
-    "See photos guide (https://example.com/restic).",
-  ],
-  ["See [photos](https://example.com/restic).", "See photos (https://example.com/restic)."],
-  ["See photos, restic [guide](https://example.com/restic).", "See photos, restic guide."],
-  ["See [guide](https://example.com/restic).", "See guide."],
-])("shows a link address when it completes the message match in %s", (snippet, expected) => {
+  ["photos restic", "See photos [guide](https://example.com/restic).", true],
+  ["photos restic", "See [photos](https://example.com/restic).", true],
+  ["photos restic", "See [guide](https://example.com/restic).", true],
+  ["app", "See [webapp](https://app.example.com/login).", true],
+  ["photos restic", "See photos, restic [guide](https://example.com/restic).", false],
+  ["photos restic", "See photos of a [guide](https://example.com/login).", false],
+])("explains a match for %s in %s (address shown: %s)", (query, snippet, shown) => {
   const container = renderResult(
     {
       description: snippet,
@@ -93,10 +92,12 @@ it.each([
         score: 1,
       },
     },
-    "photos restic",
+    query,
   );
   const description = container.querySelector(".cmd-palette__item-desc")!;
-  expect(description.textContent).toBe(expected);
+  expect(description.textContent).toBe(
+    snippet.replace(/\[(.+)\](\(.+\))/u, shown ? "$1 $2" : "$1"),
+  );
   expect(description.querySelector("a, img")).toBeNull();
 });
 

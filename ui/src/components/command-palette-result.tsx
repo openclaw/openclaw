@@ -41,7 +41,8 @@ function closeCutLink(text: string) {
 function renderSnippet(
   text: string,
   query: string,
-  showsAddress = (address: string) => matchQuery(address, query) !== null,
+  showsAddress = (address: string, labelMatched: boolean) =>
+    !labelMatched && matchQuery(address, query) !== null,
 ) {
   function renderTokens(tokens: IterableIterator<Token>): {
     parts: JSX.Element[];
@@ -77,9 +78,7 @@ function renderSnippet(
               token.attrGet(token.type === "image" ? "src" : "href") ?? "",
             );
             const suffix =
-              destination && !content.matched && showsAddress(destination)
-                ? ` (${destination})`
-                : "";
+              destination && showsAddress(destination, content.matched) ? ` (${destination})` : "";
             parts.push(...content.parts, highlightMatch(suffix, query));
             plain += suffix;
             matched ||= suffix.length > 0;
@@ -109,11 +108,12 @@ function renderSnippet(
 function renderMessage(text: string, query: string, recovered?: boolean) {
   const find = (value: string) => findExcerptMatches(value, query, recovered);
   const message = renderSnippet(text, query);
-  if (find(message.plain).complete) {
+  const { complete, matches } = find(message.plain);
+  if (complete) {
     return message;
   }
   const withAddresses = renderSnippet(text, query, (address) => find(address).matches.length > 0);
-  return find(withAddresses.plain).complete ? withAddresses : message;
+  return !matches.length || find(withAddresses.plain).complete ? withAddresses : message;
 }
 
 function showsMatch(element: HTMLElement, query: string, recovered = false, complete = false) {

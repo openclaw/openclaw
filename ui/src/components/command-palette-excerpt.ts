@@ -46,6 +46,7 @@ function clauseRanges(text: string, query: string, recovered: boolean): TextRang
   }
   const phrases = new Map(
     transcriptSearchPhrases(query, "prefix")
+      .filter((phrase) => phrase.terms.length > 0)
       .toReversed()
       .map((phrase) => [phrase.text.toLowerCase(), phrase]),
   );

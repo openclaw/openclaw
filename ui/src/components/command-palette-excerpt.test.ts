@@ -12,6 +12,12 @@ it.each([
   ["Japanese words around a slash", `${filler}東京 / 大阪の旅`, "東京-大阪", "東京 / 大阪"],
   ["text inside a Japanese run", `${filler}前置き日本語テスト完了`, "テスト", "テスト完了"],
   [
+    "words joined by a symbol",
+    `${filler}research and development`,
+    "research & development 🚀",
+    "research and development",
+  ],
+  [
     "the words closest together",
     `Photos index. ${filler}restic protects photos`,
     "restic photos",
