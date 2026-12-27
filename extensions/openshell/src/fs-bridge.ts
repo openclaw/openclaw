@@ -593,11 +593,26 @@ function mirrorRefusalReason(error: unknown): string {
   return "error";
 }
 
+function safeFsSafeDiagnostic(error: unknown): string | undefined {
+  if (!(error instanceof FsSafeError)) {
+    return undefined;
+  }
+  if (error.code === "too-large") {
+    return error.message;
+  }
+  if (error.code === "invalid-path" && !/[\\/]/u.test(error.message)) {
+    return error.message;
+  }
+  return undefined;
+}
+
 function toSandboxMutationError(error: unknown, action: string, containerPath: string): Error {
   const reason = mirrorRefusalReason(error);
+  const diagnostic = safeFsSafeDiagnostic(error);
+  const detail = diagnostic ? `${reason}: ${diagnostic}` : reason;
   return Object.assign(
-    new Error(`Sandbox boundary checks failed; cannot ${action}: ${containerPath} (${reason})`, {
-      cause: toSanitizedCause(error, containerPath, reason),
+    new Error(`Sandbox boundary checks failed; cannot ${action}: ${containerPath} (${detail})`, {
+      cause: toSanitizedCause(error, containerPath, detail),
     }),
     { code: reason },
   );
@@ -606,10 +621,7 @@ function toSandboxMutationError(error: unknown, action: string, containerPath: s
 function toSanitizedCause(error: unknown, containerPath: string, reason: string): Error {
   const message = `Sandbox path refusal: ${containerPath} (${reason})`;
   if (error instanceof FsSafeError) {
-    if (error.code === "too-large") {
-      return new FsSafeError(error.code, error.message);
-    }
-    return new FsSafeError(error.code, message);
+    return new FsSafeError(error.code, safeFsSafeDiagnostic(error) ?? message);
   }
   const code = extractErrorCode(error);
   return code ? Object.assign(new Error(message), { code }) : new Error(message);

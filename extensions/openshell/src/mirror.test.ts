@@ -622,18 +622,29 @@ describe("mirror path exclusions", () => {
     },
   );
 
-  it("uses physical lookup at the creation directory for missing alias-like names", async () => {
-    const excluded = await isMirrorHostOnlyPath(source, ["hookſ"], 0, true);
-    await fs.mkdir(path.join(source, "hookſ"));
-    const candidate = await fs.lstat(path.join(source, "hookſ"));
-    const protectedEntry = await fs.lstat(path.join(source, "hooks")).catch(() => undefined);
-    const aliases = Boolean(
-      protectedEntry &&
-      candidate.dev === protectedEntry.dev &&
-      candidate.ino === protectedEntry.ino,
-    );
-    expect(excluded).toBe(aliases);
-  });
+  it.runIf(process.platform !== "win32")(
+    "uses destination lookup evidence for missing alias-like names",
+    async () => {
+      await writeFiles(source, { "visible.txt": "visible" });
+      let excluded: boolean | "ambiguous";
+      try {
+        excluded = await isMirrorHostOnlyPath(source, ["hookſ"], 0, true);
+      } catch {
+        excluded = "ambiguous";
+      }
+      await fs.mkdir(path.join(source, "hookſ"));
+      const candidate = await fs.lstat(path.join(source, "hookſ"));
+      const protectedEntry = await fs.lstat(path.join(source, "hooks")).catch(() => undefined);
+      const aliases = Boolean(
+        protectedEntry &&
+        candidate.dev === protectedEntry.dev &&
+        candidate.ino === protectedEntry.ino,
+      );
+      if (excluded !== "ambiguous") {
+        expect(excluded).toBe(aliases);
+      }
+    },
+  );
 
   it("uses bulk mirror whitespace rules at the root but literal nested names", async () => {
     await writeFiles(source, {

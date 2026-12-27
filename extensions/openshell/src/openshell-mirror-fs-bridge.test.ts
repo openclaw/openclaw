@@ -585,3 +585,12 @@ it("creates under missing ordinary parents without alias failures", async () => 
   await write("new-project/．git/notes.txt", "dot", true);
   expect(await readLocal("new-project/．git/notes.txt")).toBe("dot");
 });
+
+it.runIf(process.platform === "linux")(
+  "evaluates an alias-like create under a missing parent with ancestor evidence",
+  async () => {
+    await seedLocal("visible.txt", "visible");
+    await write("new-project/.g\u200cit/notes.txt", "dot", true);
+    expect(await readLocal("new-project/.g\u200cit/notes.txt")).toBe("dot");
+  },
+);

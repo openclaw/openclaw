@@ -41,19 +41,13 @@ function mirrorAliasFold(name: string): string {
 }
 
 function mirrorAliasCaseObservation(existingDirectory: string, name: string): boolean {
-  const onDirectory = probePathCaseInsensitiveSync(existingDirectory, {
+  const observed = probePathCaseInsensitiveSync(path.join(existingDirectory, name), {
     allowTemporaryProbe: false,
   });
-  if (onDirectory !== undefined) {
-    return onDirectory;
+  if (observed === undefined) {
+    throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
   }
-  const onCandidate = probePathCaseInsensitiveSync(path.join(existingDirectory, name), {
-    allowTemporaryProbe: false,
-  });
-  if (onCandidate !== undefined) {
-    return onCandidate;
-  }
-  throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+  return observed;
 }
 
 function hasKnownMirrorIdentity(
@@ -231,7 +225,7 @@ async function matchesMirrorExcludedComponent(
         continue;
       }
       if (mirrorAliasCaseObservation(existingDirectory, name)) {
-        return true;
+        throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
       }
     }
     return false;
