@@ -928,9 +928,11 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.onTranscriptContinuation).toHaveBeenCalledTimes(scenario.retry ? 1 : 0);
     });
 
+    const ordinaryTurn = { ...followUp, __openclaw: { runId } };
     const otherSteer = { ...followUp, __openclaw: { steerTargetRunId: "other" } };
     it.each<[string, TransportDropScenario]>([
       ["a different turn", { afterToolMessages: [followUp, steer] }],
+      ["an ordinary input tagged with the same run", { afterToolMessages: [ordinaryTurn] }],
       ["another run's steer", { afterToolMessages: [otherSteer] }],
       ["an incomplete tool batch", { afterToolMessages: [steer], missingToolResult: true }],
       ["an active tool", { afterToolMessages: [steer], activeCount: 1 }],
