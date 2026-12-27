@@ -105,6 +105,7 @@ import type { SessionAttention } from "./session-attention.ts";
 import { SessionDataOwner } from "./session-data.ts";
 import type { SessionOrganizer } from "./session-organizer.ts";
 import { SessionOwnerFilter } from "./session-owner-filter.ts";
+import type { createSidebarScroll } from "./sidebar-context-controller.ts";
 import { SidebarEmptyGroupsPreference } from "./sidebar-empty-groups.ts";
 import type { SidebarMenus } from "./sidebar-menus.tsx";
 import { SidebarProjectionMemo, SidebarSessionRowProjection } from "./sidebar-projection-cache.ts";
@@ -294,8 +295,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
   sessionOwnershipVisibility = { filters: false, avatars: false };
 
+  scroll?: ReturnType<typeof createSidebarScroll>;
   private readonly sessionSelection = createSidebarSessionSelection(
-    () => this.visibleSessionRowsInOrder(),
+    () => {
+      const rows = this.visibleSessionRowsInOrder();
+      return this.scroll?.pointerHold()?.display?.(rows) ?? rows;
+    },
     () => this.invalidate(),
     () => this.sidebarRouteSelection(),
   );

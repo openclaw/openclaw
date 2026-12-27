@@ -12,6 +12,7 @@ import ai.openclaw.app.GatewayTalkSetupIssue
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
 import ai.openclaw.app.GatewayTalkSetupTargetIssue
+import ai.openclaw.app.MainActivity
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -63,15 +64,23 @@ import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -82,6 +91,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
+import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
@@ -234,12 +244,14 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSpeechRecognizer
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.time.Duration
 import java.util.Base64
 import java.util.UUID
@@ -1813,6 +1825,75 @@ class ChatComposerLayoutTest {
     editor.performTextReplacement("")
     assertComposerControlsVisible(primaryAction = "Start Talk")
     composeRule.onNodeWithContentDescription(nativeString("Send")).assertDoesNotExist()
+  }
+
+  @Test
+  fun helperActivityStaysVisibleAfterTheParentFinishesAndClearsWhenItSettles() {
+    val viewModel = showChat(viewportHeight = { 640.dp })
+    val waiting = composeRule.onNodeWithText(nativeString("Waiting for subagents"))
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveRun":false,"activeRunIds":[],"hasActiveSubagentRun":false}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
+    composeRule.runOnIdle {
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+      assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(runtime, "completeOperatorConnection")
+      assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(viewModel.chatHealthOk.value)
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+      controllerFlow<Boolean>("_healthOk").value = true
+    }
+    waiting.assertIsDisplayed()
   }
 
   @Test
@@ -5539,7 +5620,7 @@ class ChatComposerLayoutTest {
         assertEquals(ChatComposerSendStartResult.Unavailable, model.chatComposerState.beginSend(owner).result)
       }
 
-      release.complete(listOf(attachment))
+      release.complete(attachment)
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatComposerState.attachments.value[owner] == listOf(attachment) }
       }
@@ -5572,6 +5653,260 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
       composerEditor().assertTextEquals(caption)
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
+    }
+  }
+
+  @Test
+  fun filesPickerExplainsRejectedTypeAndKeepsTheDraftForTheNextPick() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
+    val caption = "Keep this draft"
+    val directory = File(app.cacheDir, "chat-files").apply { mkdirs() }
+    val rejected = File.createTempFile("notes-", ".txt", directory)
+    val supported = File.createTempFile("sheet-", ".csv", directory)
+    val documentUri = registerComposerDocuments("ai.openclaw.test.picker-documents", listOf(rejected, supported))
+    val warning = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+
+    try {
+      supported.writeText("a,b")
+      composerEditor().performTextReplacement(caption)
+      composeRule.runOnIdle { model.chatComposerState.addAttachments(owner, listOf(existing)) }
+      pickComposerDocument(null)
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      pickComposerDocument(documentUri(rejected))
+      composeRule.waitUntil { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType) }
+      composeRule.onNodeWithText(warning).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
+      composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      pickComposerDocument(documentUri(supported))
+      composeRule.waitUntil {
+        model.chatComposerState.attachments.value[owner]
+          ?.size == 2
+      }
+      composeRule.onNodeWithText(supported.name).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      composeRule.runOnIdle {
+        val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
+        try {
+          assertEquals(caption, request.message)
+          assertEquals(listOf(existing.fileName, supported.name), request.attachments.map { it.fileName })
+          assertEquals("text/csv", request.attachments.last().mimeType)
+        } finally {
+          model.chatComposerState.completeSend(request, accepted = false)
+        }
+      }
+    } finally {
+      rejected.delete()
+      supported.delete()
+    }
+  }
+
+  @Test
+  fun pickerAndShareReportUnreadableFileNameWithoutMislabelingUnsupportedFiles() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val directory =
+      java.nio.file.Files
+        .createTempDirectory(app.cacheDir.toPath(), "metadata-failure-")
+        .toFile()
+    try {
+      val pdf = File(directory, "report.pdf").apply { writeBytes(syntheticPdf()) }
+      val text = File(directory, "note.txt").apply { writeText("not a supported document") }
+      val csv = File(directory, "readable.csv").apply { writeText("a,b") }
+      val unnamed = File(directory, "unnamed.pdf")
+      val blank = File(directory, "blank.pdf")
+      val oversized = File(directory, "oversized.pdf")
+      RandomAccessFile(oversized, "rw").use { it.setLength(chatComposerAttachmentDecodedByteLimit("application/pdf") + 1) }
+      val uri =
+        registerComposerDocuments(
+          "ai.openclaw.test.metadata-failure",
+          listOf(pdf, text, csv, unnamed, blank, oversized),
+          displayName = { file ->
+            when (file) {
+              pdf -> throw SecurityException("name not accessible")
+              unnamed -> null
+              blank -> "  "
+              else -> file.name
+            }
+          },
+          mimeType = { "application/octet-stream" },
+        )
+      val readWarning = nativeString("Could not read the file name to determine its type. Select the file again.")
+      val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+
+      val other = nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
+
+      fun expectWarning(
+        message: String,
+        dismiss: Boolean = true,
+      ) {
+        composeRule.waitUntil { composeRule.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText(message).assertIsDisplayed()
+        if (dismiss) {
+          composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+          composeRule.onNodeWithText(message).assertDoesNotExist()
+        }
+      }
+
+      fun share(vararg files: File) {
+        val intent =
+          Intent(Intent.ACTION_SEND_MULTIPLE)
+            .setType("application/octet-stream")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map(uri)))
+        composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(intent)) }
+      }
+
+      for (unreadable in listOf(pdf, unnamed, blank)) {
+        pickComposerDocument(uri(unreadable))
+        expectWarning(readWarning)
+      }
+      pickComposerDocument(uri(text))
+      expectWarning(unsupported)
+      share(pdf, csv)
+      expectWarning(readWarning)
+      val admitted = requireNotNull(model.chatComposerState.attachments.value[owner]).single()
+      assertEquals("readable.csv", admitted.fileName)
+      assertEquals("text/csv", admitted.mimeType)
+      assertEquals("YSxi", admitted.base64)
+      share(text)
+      expectWarning(unsupported)
+      share(pdf, text)
+      expectWarning("$unsupported $readWarning")
+      share(unnamed, blank)
+      expectWarning(readWarning)
+      share(unnamed, blank, text)
+      expectWarning("$unsupported $readWarning")
+      for (unreadable in listOf(blank, pdf)) {
+        share(oversized, unreadable)
+        expectWarning("$readWarning $other")
+      }
+      share(text, oversized, pdf)
+      expectWarning("$unsupported $readWarning $other")
+      share(text, oversized)
+      expectWarning("$unsupported $other", dismiss = false)
+      pickComposerDocument(uri(unnamed))
+      expectWarning("$unsupported $readWarning $other")
+      assertEquals(listOf(admitted), model.chatComposerState.attachments.value[owner])
+    } finally {
+      directory.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun galleryStopsAfterEightAttemptsAndReportsAnOverlongPickerResult() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val attempted = ConcurrentLinkedQueue<File>()
+    val files = (1..8).map { File(app.cacheDir, "unsupported-$it.txt") } + File(app.cacheDir, "overflow.mp4")
+    val uri =
+      registerComposerDocuments("ai.openclaw.test.overlong-gallery", files) { file ->
+        attempted.add(file)
+        if (file.extension == "txt") "text/plain" else "video/mp4"
+      }
+
+    composeRule.onNodeWithContentDescription(nativeString("Add attachment")).performClick()
+    composeRule.onNode(hasText(nativeString("Gallery")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+    val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
+    val data =
+      Intent().apply {
+        clipData =
+          ClipData.newRawUri("selection", uri(files.first())).apply {
+            files.drop(1).forEach { addItem(ClipData.Item(uri(it))) }
+          }
+      }
+    composeRule.runOnIdle {
+      assertTrue((chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, data))
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { owner in model.chatComposerState.attachmentNotices.value } }
+
+    assertEquals(files.take(8), attempted.toList())
+    assertTrue(
+      model.chatComposerState.attachments.value[owner]
+        .isNullOrEmpty(),
+    )
+    val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+    composeRule.onNodeWithText("$unsupported " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")).assertIsDisplayed()
+  }
+
+  @Test
+  fun multiDocumentSharesExplainMixedOmissionsAndRecoverWithTwoCsvFiles() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val directory =
+      java.nio.file.Files
+        .createTempDirectory(app.cacheDir.toPath(), "shared-documents-")
+        .toFile()
+    try {
+      val alias = "text/comma-separated-values"
+      val first = File(directory, "first.csv").apply { writeText("1,2") }
+      val second = File(directory, "second.csv").apply { writeText("3,4") }
+      val text = File(directory, "note.txt").apply { writeText("keep") }
+      val pdf = File(directory, "report.pdf")
+      RandomAccessFile(pdf, "rw").use { it.setLength(chatComposerAttachmentDecodedByteLimit("application/pdf") + 1) }
+      val documentUri =
+        registerComposerDocuments("ai.openclaw.test.shared-documents", listOf(first, second, text, pdf)) { file ->
+          if (file.extension == "csv") alias else MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension)
+        }
+
+      fun share(
+        type: String,
+        vararg files: File,
+      ): Intent =
+        Intent(Intent.ACTION_SEND_MULTIPLE)
+          .setType(type)
+          .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map(documentUri)))
+
+      fun offersOpenClaw(intent: Intent): Boolean =
+        app.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any {
+          it.activityInfo.packageName == app.packageName && it.activityInfo.name == MainActivity::class.java.name
+        }
+
+      val csvShare = share(alias, first, second)
+      assertTrue(offersOpenClaw(csvShare))
+      assertTrue(offersOpenClaw(share("text/x-csv")))
+      assertTrue(offersOpenClaw(share("text/x-markdown")))
+      assertFalse(offersOpenClaw(share("application/json")))
+      assertFalse(offersOpenClaw(share("text/plain")))
+
+      val caption = "Keep this draft"
+      val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
+      composerEditor().performTextReplacement(caption)
+      composeRule.runOnIdle {
+        model.chatComposerState.addAttachments(owner, listOf(existing))
+        assertTrue(model.handleShareLaunchIntent(share("*/*", text, pdf)))
+      }
+      val warning =
+        nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.") +
+          " " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
+      composeRule.waitUntil {
+        composeRule.runOnIdle { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment) }
+      }
+      composeRule.onNodeWithText(warning).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
+
+      composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(csvShare)) }
+      composeRule.waitUntil {
+        composeRule.runOnIdle {
+          model.chatComposerState.attachments.value[owner]
+            .orEmpty()
+            .size == 3
+        }
+      }
+      val staged = requireNotNull(model.chatComposerState.attachments.value[owner])
+      assertEquals(existing, staged.first())
+      assertEquals(listOf("first.csv", "second.csv"), staged.drop(1).map { it.fileName })
+      assertEquals(listOf("text/csv", "text/csv"), staged.drop(1).map { it.mimeType })
+      assertEquals(listOf("MSwy", "Myw0"), staged.drop(1).map { it.base64 })
+      composerEditor().assertTextEquals(caption)
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+    } finally {
+      directory.deleteRecursively()
     }
   }
 
@@ -6407,7 +6742,7 @@ class ChatComposerLayoutTest {
 
   private fun withDeferredPickerAttachment(
     caption: String,
-    assertions: (MainViewModel, PendingAttachment, CompletableDeferred<List<PendingAttachment>>) -> Unit,
+    assertions: (MainViewModel, PendingAttachment, CompletableDeferred<PendingAttachment>) -> Unit,
   ) {
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(
@@ -6427,13 +6762,13 @@ class ChatComposerLayoutTest {
         base64 = Base64.getEncoder().encodeToString("# Picked note".toByteArray()),
       )
     val entered = CompletableDeferred<Unit>()
-    val release = CompletableDeferred<List<PendingAttachment>>()
+    val release = CompletableDeferred<PendingAttachment>()
     composerEditor().performTextReplacement(caption)
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     try {
       composeRule.runOnIdle {
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
-        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, expectedCount = 1) {
+        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, listOf(Uri.EMPTY)) {
           entered.complete(Unit)
           release.await()
         }
@@ -6441,7 +6776,7 @@ class ChatComposerLayoutTest {
       composeRule.waitUntil { entered.isCompleted }
       assertions(model, attachment, release)
     } finally {
-      release.complete(emptyList())
+      release.cancel()
     }
   }
 
@@ -7117,6 +7452,97 @@ class ChatComposerLayoutTest {
         }""",
       ),
     )
+
+  private fun showChatForDocumentImport(): MainViewModel {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    return showChat(viewportHeight = { 720.dp })
+  }
+
+  private fun pickComposerDocument(uri: Uri?) {
+    composeRule.onNodeWithContentDescription(nativeString("Add attachment")).performClick()
+    composeRule.onNode(hasText(nativeString("Files")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+    val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
+    assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+    assertEquals(listOf("*/*"), request.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+    val data = uri?.let { Intent().setData(it) }
+    composeRule.runOnIdle {
+      assertTrue(
+        (chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(
+          request.requestCode,
+          if (data == null) Activity.RESULT_CANCELED else Activity.RESULT_OK,
+          data,
+        ),
+      )
+    }
+  }
+
+  private fun registerComposerDocuments(
+    pickerAuthority: String,
+    documents: List<File>,
+    displayName: (File) -> String? = { it.name },
+    mimeType: (File) -> String? = { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) },
+  ): (File) -> Uri {
+    val files = documents.associateBy { it.name }
+    val provider =
+      object : ContentProvider() {
+        private fun document(uri: Uri): File = files.getValue(requireNotNull(uri.lastPathSegment))
+
+        override fun onCreate(): Boolean = true
+
+        override fun getType(uri: Uri): String? = mimeType(document(uri))
+
+        override fun query(
+          uri: Uri,
+          projection: Array<out String>?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+          sortOrder: String?,
+        ): MatrixCursor {
+          val file = document(uri)
+          val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+          return MatrixCursor(columns).apply {
+            addRow(
+              columns.map { column ->
+                when (column) {
+                  OpenableColumns.DISPLAY_NAME -> displayName(file)
+                  OpenableColumns.SIZE -> file.length()
+                  else -> null
+                }
+              },
+            )
+          }
+        }
+
+        override fun openFile(
+          uri: Uri,
+          mode: String,
+        ): ParcelFileDescriptor = ParcelFileDescriptor.open(document(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+
+        override fun insert(
+          uri: Uri,
+          values: ContentValues?,
+        ): Uri = throw UnsupportedOperationException()
+
+        override fun delete(
+          uri: Uri,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+
+        override fun update(
+          uri: Uri,
+          values: ContentValues?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+      }
+    provider.attachInfo(app, ProviderInfo().apply { authority = pickerAuthority })
+    ShadowContentResolver.registerProviderInternal(pickerAuthority, provider)
+    return { Uri.parse("content://$pickerAuthority/${it.name}") }
+  }
 
   private fun showChat(
     viewportWidth: Dp = 360.dp,

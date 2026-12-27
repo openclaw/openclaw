@@ -25,7 +25,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import {
   hasForkRowsStoredBeforeParents,
-  iterateForkCodeModeStoreRows,
+  iterateForkCustomRows,
   iterateUnindexedForkRows,
   readLastCompletedForkCut,
 } from "./session-accessor.sqlite-parent-fork-read.js";
@@ -207,6 +207,7 @@ function readIndexedLogicalParents(
 
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
+  carryCustomEntries?: boolean;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
@@ -240,7 +241,11 @@ export function createSessionTranscriptActiveContextReader(
           database: projection.database,
           ...projection.resolved,
         });
-    const requiresFullFork = forkFrom !== undefined && hasForkRowsStoredBeforeParents(projection);
+    const requiresFullFork =
+      forkFrom !== undefined &&
+      ((options.carryCustomEntries &&
+        (projection.hasUnindexedPrefix || projection.state.leafEventId === null)) ||
+        hasForkRowsStoredBeforeParents(projection));
     const fence =
       (forkFrom === "last-completed" && !requiresFullFork
         ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)
@@ -555,7 +560,11 @@ export function createSessionTranscriptActiveContextReader(
     }
     const settings: Array<{ seq: number; serialized_bytes: number; active_position?: number }> = [];
     if (limits || forkFrom) {
-      for (const type of ["model_change", "thinking_level_change"]) {
+      for (const type of [
+        "model_change",
+        "thinking_level_change",
+        ...(options.carryCustomEntries ? ["session_info"] : []),
+      ]) {
         const rows =
           forkFrom && projection.hasUnindexedPrefix
             ? iterateUnindexedForkRows(projection, type, fence?.beforeRawSeq)
@@ -600,7 +609,11 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     if (forkFrom) {
-      for (const row of iterateForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
+      for (const row of iterateForkCustomRows(
+        projection,
+        fence?.beforeRawSeq,
+        options.carryCustomEntries,
+      )) {
         settings.push(row);
       }
     }

@@ -463,6 +463,19 @@ it.each(
   expect(await fs.readFile(configPath, "utf8")).toBe(before);
 });
 
+it.each(["--env", "--header"])("shows the expected format for a malformed %s", async (flag) => {
+  await expectFailure(
+    `${flag} entries must use NAME=VALUE.`,
+    "add",
+    "docs",
+    ...(flag === "--env" ? ["--command", "node"] : ["--url", "https://mcp.example.com/mcp"]),
+    "--no-probe",
+    flag,
+    "FOO",
+  );
+  await expect(fs.readFile(configPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("rejects hexadecimal MCP timeout options before writing configuration", async () => {
   await expect(
     mcp("add", "docs", "--url", "https://mcp.example.com/mcp", "--timeout", "0x10", "--no-probe"),
