@@ -33,7 +33,6 @@ import {
   ChatMetadataSnapshotUnavailableError,
   ChatMetadataStartingError,
   generationFactsMatch,
-  modelListAuthScope,
   type CapturedGenerationFacts,
 } from "./chat-metadata-facts.js";
 import {
@@ -412,9 +411,7 @@ export function createGatewayChatMetadataRuntime(params: {
     {
       result: ModelsListResult;
       source: Parameters<typeof retainPublishedModelsList>[1];
-      authScope: string;
-      inheritedAuth: boolean;
-      readAuthStore: () => AuthProfileStore | undefined;
+      readAuthStore: (config: OpenClawConfig) => AuthProfileStore | undefined;
     }
   >();
   const retainedModelsList = async (key: string, request: PreparedModelsListRequest) => {
@@ -431,8 +428,7 @@ export function createGatewayChatMetadataRuntime(params: {
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
     const config = params.getConfig();
-    const scope = modelListAuthScope(config, published.source.agentId, published.inheritedAuth);
-    const authStore = published.authScope === scope ? published.readAuthStore() : undefined;
+    const authStore = published.readAuthStore(config);
     if (!authStore) {
       throw new PreparedModelRuntimePublicationSupersededError(
         "Model catalog changed while preparing this result. Retry the request.",
@@ -496,11 +492,9 @@ export function createGatewayChatMetadataRuntime(params: {
     }
     const agent = generation?.facts.agents.find((candidate) => candidate.agentId === agentId);
     if (result && generation && agent) {
-      const { inheritedAuthDir, metadataSnapshot } = agent.owner;
+      const { metadataSnapshot } = agent.owner;
       publishedModelLists.set(key, {
         result,
-        authScope: agent.authScope,
-        inheritedAuth: Boolean(inheritedAuthDir),
         source: {
           config: generation.facts.config,
           agentId,

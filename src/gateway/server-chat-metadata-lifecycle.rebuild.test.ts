@@ -116,6 +116,11 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
     expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
     main.agentDir += "/.";
     expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    active = {
+      ...active,
+      agents: { ...active.agents, entries: { main: {}, pinned: { workspace: pinned.workspace } } },
+    };
+    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
   } finally {
     discovery.resolve({ entries: [model], routeVariants: [] });
     await rebuild;
@@ -177,6 +182,8 @@ it("retains unchanged providers during discovery and immediately applies auth an
         PreparedModelRuntimePublicationSupersededError,
       );
     const main = expectDefined(activeConfig.agents?.entries?.main, "main agent");
+    main.agentDir = state.agentDir("main");
+    expect.soft((await read()) ?? []).toContain("openai/gpt-5.4");
     main.agentDir = state.path("replacement-agent");
     await expectWithdrawal();
     delete main.agentDir;
@@ -227,7 +234,7 @@ it("retains unchanged providers during discovery and immediately applies auth an
   } finally {
     activeConfig = config;
     discovery.resolve({ entries: [model], routeVariants: [] });
-    await rebuild;
+    await Promise.all([rebuild, firstFiltered]);
   }
   const filtered = await firstFiltered;
   expect(filtered.mock.calls[0]?.slice(0, 2)).toMatchObject([

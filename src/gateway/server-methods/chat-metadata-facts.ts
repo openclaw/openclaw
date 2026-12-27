@@ -1,5 +1,6 @@
 import {
   readAgentConfigEntry,
+  resolveEffectiveAgentDir,
   tryResolveLegacyDataOwnerAgentId,
   withAgentRosterFactsBatch,
 } from "../../agents/agent-scope-config.js";
@@ -16,9 +17,10 @@ import {
 } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelFullCatalogAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace-default-path.js";
 import { normalizeWorkspaceIdentityPath } from "../../agents/workspace-state-identity.js";
 import { resolveRuntimeModelConfigCacheKey } from "../../config/runtime-snapshot.js";
-import { stateDirectoryEnvironmentKeys } from "../../config/state-dir.js";
+import { resolveStateDir, stateDirectoryEnvironmentKeys } from "../../config/state-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getActivePluginRegistryVersion } from "../../plugins/runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -42,7 +44,7 @@ export type PreparedGenerationFacts = {
 
 type CapturedAgentFacts = PreparedAgentFacts & {
   authScope: string;
-  readAuthStore: ReturnType<typeof prepareRuntimeAuthProfileStoreSnapshotReader>;
+  readAuthStore: (config: OpenClawConfig) => ChatMetadataProjectionFacts["authStore"] | undefined;
 };
 
 export type CapturedGenerationFacts = Omit<PreparedGenerationFacts, "agents"> & {
@@ -65,24 +67,36 @@ function directoryIdentity(raw: string | undefined) {
   return directory ? normalizeWorkspaceIdentityPath(`${directory}/.`) : undefined;
 }
 
-export function modelListAuthScope(config: OpenClawConfig, agentId: string, inherited: boolean) {
-  const agent = readAgentConfigEntry(config, agentId);
-  const inheritedId = inherited ? resolveLegacyInheritedAuthAgentId(config) : undefined;
-  const useDefault = tryResolveLegacyDataOwnerAgentId(config) === agentId;
-  const fallback = config.agents?.defaults?.workspace?.trim();
-  const workspace =
-    agent?.workspace?.trim() || (fallback && (useDefault ? fallback : `${fallback}/${agentId}`));
-  return JSON.stringify([
-    Boolean(agent),
-    directoryIdentity(agent?.agentDir),
-    directoryIdentity(workspace) ?? useDefault,
-    inheritedId,
-    inheritedId && directoryIdentity(readAgentConfigEntry(config, inheritedId)?.agentDir),
-    ...stateDirectoryEnvironmentKeys.map((key) => process.env[key]),
-    directoryIdentity(process.env.OPENCLAW_AGENT_DIR),
-    directoryIdentity(process.env.OPENCLAW_OAUTH_DIR),
-    process.env.OPENCLAW_SUPERVISOR_MODE,
-  ]);
+function prepareModelListScope(config: OpenClawConfig, agentId: string, inherited: boolean) {
+  const agentDir = resolveEffectiveAgentDir({}, agentId);
+  const inheritedDir = inherited
+    ? resolveEffectiveAgentDir({}, resolveLegacyInheritedAuthAgentId(config))
+    : undefined;
+  const defaultWorkspace = resolveDefaultAgentWorkspaceDir();
+  const ownWorkspace = `${resolveStateDir()}/workspace-${agentId}`;
+  return (current: OpenClawConfig) => {
+    const agent = readAgentConfigEntry(current, agentId);
+    const inheritedId = inherited ? resolveLegacyInheritedAuthAgentId(current) : undefined;
+    const useDefault = tryResolveLegacyDataOwnerAgentId(current) === agentId;
+    const fallback = current.agents?.defaults?.workspace?.trim();
+    const workspace =
+      agent?.workspace?.trim() || (fallback && (useDefault ? fallback : `${fallback}/${agentId}`));
+    return JSON.stringify([
+      Boolean(agent),
+      directoryIdentity(agent?.agentDir?.trim() || agentDir),
+      directoryIdentity(workspace || (useDefault ? defaultWorkspace : ownWorkspace)),
+      inheritedId,
+      inheritedId &&
+        directoryIdentity(
+          readAgentConfigEntry(current, inheritedId)?.agentDir?.trim() || inheritedDir,
+        ),
+      ...stateDirectoryEnvironmentKeys.map((key) => process.env[key]),
+      !workspace && useDefault ? directoryIdentity(process.env.OPENCLAW_WORKSPACE_DIR) : undefined,
+      directoryIdentity(process.env.OPENCLAW_AGENT_DIR),
+      directoryIdentity(process.env.OPENCLAW_OAUTH_DIR),
+      process.env.OPENCLAW_SUPERVISOR_MODE,
+    ]);
+  };
 }
 
 export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
@@ -118,6 +132,8 @@ export function captureGenerationFacts(config: OpenClawConfig): CapturedGenerati
             return [];
           }
           const workspaceDir = owner.workspaceDir ?? resolveAgentWorkspaceDir(config, agentId);
+          const scope = prepareModelListScope(config, agentId, Boolean(owner.inheritedAuthDir));
+          const authScope = scope(config);
           const readAuthStore = prepareRuntimeAuthProfileStoreSnapshotReader(
             owner.agentDir,
             () => owner.inheritedAuthDir,
@@ -135,8 +151,9 @@ export function captureGenerationFacts(config: OpenClawConfig): CapturedGenerati
             {
               agentId,
               owner,
-              readAuthStore,
-              authScope: modelListAuthScope(config, agentId, Boolean(owner.inheritedAuthDir)),
+              authScope,
+              readAuthStore: (current) =>
+                scope(current) === authScope ? readAuthStore() : undefined,
               authStore: fullCatalogAuth?.authStore ??
                 readAuthStore() ?? { version: 1, profiles: {} },
               authModes: fullCatalogAuth?.authModes ?? owner.authModes,
