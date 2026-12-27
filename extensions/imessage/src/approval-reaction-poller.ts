@@ -14,6 +14,7 @@ import {
 import type { IMessageRpcClient } from "./client.js";
 import { normalizeIMessageGuid } from "./message-guid.js";
 import type { IMessagePayload } from "./monitor/types.js";
+import { normalizeIMessageHandle } from "./targets.js";
 
 const RECENT_CHAT_LIMIT = 50;
 const PER_CHAT_HISTORY_LIMIT = 30;
@@ -173,6 +174,9 @@ export async function pollPendingIMessageApprovalReactions(params: {
             return null;
           }
           const reactionId = normalizeChatId(reaction.id);
+          const promptDestination = message.destination_caller_id;
+          const senderMatchesPromptDestination =
+            normalizeIMessageHandle(sender) === normalizeIMessageHandle(promptDestination ?? "");
           return {
             ...(reactionId !== null ? { id: reactionId } : {}),
             guid: `reaction:${reactionTargetGuid}:${sender}:${emoji}:${reaction.created_at ?? ""}`,
@@ -183,7 +187,7 @@ export async function pollPendingIMessageApprovalReactions(params: {
             participants: message.participants,
             is_group: message.is_group,
             sender,
-            destination_caller_id: message.destination_caller_id,
+            ...(senderMatchesPromptDestination ? { destination_caller_id: promptDestination } : {}),
             is_from_me: reaction.is_from_me,
             text: `${reaction.type ?? "reaction"} "${message.text ?? ""}"`,
             created_at: reaction.created_at,

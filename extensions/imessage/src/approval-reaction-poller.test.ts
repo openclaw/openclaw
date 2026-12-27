@@ -37,6 +37,8 @@ function createRpcRequest(messages: unknown[], chatIds?: number[]) {
 }
 
 const APPROVER = "+15551230000";
+const PROMPT_HANDLE = "+15551239999";
+const PEER = "+15555550123";
 const DEFAULT_CHAT_ID = 42;
 
 const cfg = { channels: { imessage: { allowFrom: [APPROVER] } } };
@@ -133,6 +135,7 @@ it("discovers a handle target, then polls its learned chat without discovery", a
     chat_id: DEFAULT_CHAT_ID,
     chat_guid: `SMS;-;${APPROVER}`,
     chat_identifier: APPROVER,
+    destination_caller_id: APPROVER,
     is_from_me: true,
     sender: APPROVER,
     reactions: [] as Reaction[],
@@ -147,6 +150,54 @@ it("discovers a handle target, then polls its learned chat without discovery", a
   message.reactions.push({ ...reaction, is_from_me: true });
   await poll(buildPollParams(request));
   expect(request).toHaveBeenCalledTimes(1);
+  expectResolution();
+});
+
+it.each([
+  {
+    name: "settles as the reactor's own handle",
+    sender: APPROVER,
+    allowFrom: APPROVER,
+    settles: true,
+  },
+  {
+    name: "never settles as the prompt's handle",
+    sender: APPROVER,
+    allowFrom: PROMPT_HANDLE,
+    settles: false,
+  },
+  {
+    name: "stays pending when only the peer is known",
+    sender: PEER,
+    allowFrom: PEER,
+    settles: false,
+  },
+])("own-device DM history tapback $name", async ({ sender, allowFrom, settles }) => {
+  await registerTarget({ conversation: { chatId: DEFAULT_CHAT_ID, handle: PEER } });
+  const request = createRpcRequest([
+    {
+      guid: "msg-1",
+      chat_id: DEFAULT_CHAT_ID,
+      chat_guid: `iMessage;-;${PEER}`,
+      chat_identifier: PEER,
+      is_group: false,
+      is_from_me: true,
+      sender: PROMPT_HANDLE,
+      destination_caller_id: PROMPT_HANDLE,
+      reactions: [{ ...reaction, sender, is_from_me: true }],
+    },
+  ]);
+
+  await poll(
+    buildPollParams(request, { cfg: { channels: { imessage: { allowFrom: [allowFrom] } } } }),
+  );
+
+  expect(request).toHaveBeenCalledOnce();
+  if (!settles) {
+    expect(resolverMocks.resolve).not.toHaveBeenCalled();
+    return;
+  }
+  expect(resolverMocks.resolve).toHaveBeenCalledOnce();
   expectResolution();
 });
 

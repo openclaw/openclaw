@@ -214,14 +214,14 @@ it.each([
         expiresAtMs: Date.now() + 60_000,
       });
     }
-    const act = async (approver: string) => {
+    const act = async (approver: string, controlRow: Partial<typeof row> = row) => {
       const cfg = { channels: { imessage: { allowFrom: [approver] } } };
       if (control === "tapback") {
         await handleReaction({
           cfg,
           accountId,
           message: {
-            ...row,
+            ...controlRow,
             is_reaction: true,
             is_reaction_add: true,
             reaction_emoji: "👍",
@@ -237,12 +237,13 @@ it.each([
         message: pollVote(
           messageId,
           [{ option_id: "allow", participant: sender, event_type: "selected" }],
-          row,
+          controlRow,
         ),
       });
     };
 
     await act(peer);
+    await act(peer, { ...row, sender: peer, destination_caller_id: undefined });
     expect(gatewayMocks.resolve).not.toHaveBeenCalled();
     await act(local);
     expect(gatewayMocks.resolve).toHaveBeenCalledExactlyOnceWith(
