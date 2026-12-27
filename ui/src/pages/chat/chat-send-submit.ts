@@ -644,7 +644,8 @@ async function submitChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
-    const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
+    const directRun = hasDirectSessionRun(host);
+    const applyRunPolicy = directRun || awaitingInitialHistory;
     const refreshTarget =
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
@@ -746,8 +747,31 @@ async function submitChat(
         host.composerDraftChanged?.();
       }
     };
+    const composerHasInput = (target: ChatHost) =>
+      fromComposer &&
+      target.chatGoalDraftMode === previousGoalDraftMode &&
+      composerMatchesSubmittedDraft(
+        target,
+        previousDraft,
+        attachmentsToSend,
+        previousMentions,
+        previousReplyTarget,
+      );
     if (reservation) {
       reservation.row = queued;
+      reservation.parkable ||= directRun;
+      if (attachments && !earlier) {
+        const original = host.captureComposerRecoveryOwner?.();
+        reservation.displaced = () => {
+          const target = original ? original.resolveOwner() : host;
+          return !(
+            target &&
+            accountIsCurrent() &&
+            visibleSessionMatches(target, submittedSessionKey, submittedAgentId) &&
+            composerHasInput(target)
+          );
+        };
+      }
       reservation.discard = () => {
         if (isParked()) {
           releaseAdmittedInput();
@@ -778,30 +802,21 @@ async function submitChat(
     let recovery =
       earlier && !reservation?.cancelled && payload?.status !== "failed" ? clear() : undefined;
     const failWaiting = (error: string) => {
-      if (reservation?.cancelled) {
+      const stopped = reservation?.interruptedWith;
+      if (reservation?.cancelled && (!stopped || !reservation.displaced?.())) {
         return false;
       }
-      const current = accountIsCurrent();
-      if (foreground()) {
+      if (!stopped && foreground()) {
         recordHistory();
         setChatError(host, error);
       }
       const composerWithInput =
-        current &&
+        !stopped &&
+        accountIsCurrent() &&
         !isParked() &&
         (composer
           ? restoreWaitingChatComposer(host, composer)
-          : foreground() &&
-            fromComposer &&
-            host.chatGoalDraftMode === previousGoalDraftMode &&
-            composerMatchesSubmittedDraft(
-              host,
-              previousDraft,
-              attachmentsToSend,
-              previousMentions,
-              previousReplyTarget,
-            ) &&
-            host);
+          : foreground() && composerHasInput(host) && host);
       if (composerWithInput) {
         guard.preserveComposerAttachments(composerWithInput);
         retireOutboxPayload(queued);
@@ -813,6 +828,7 @@ async function submitChat(
           { ...queued, sendState: "failed", sendError: error },
           true,
           {
+            interruptedWith: stopped,
             draftText: rawMessage,
             attachments: attachmentsToSend,
             mentions: draftMentions,
@@ -863,7 +879,7 @@ async function submitChat(
           retireOutboxPayload(payload.update);
         }
         if (reservation?.cancelled) {
-          return false;
+          return failWaiting(t("chat.composer.runInterrupted"));
         }
         if (reservation?.ordered) {
           return failWaiting((canAdmit && error) || t("chat.sendErrors.sendFailed"));

@@ -72,6 +72,7 @@ import {
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
 type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type SubmittedDraft = {
+  interruptedWith?: ReadonlySet<string>;
   draftText: string;
   attachments: readonly ChatAttachment[];
   mentions?: readonly HumanMention[];

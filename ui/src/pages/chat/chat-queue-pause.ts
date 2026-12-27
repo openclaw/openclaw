@@ -31,6 +31,7 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
       retained.has(id),
     ),
   );
+  const stoppedHere = new Set<string>();
   // One folded bucket can contain several live destinations. Pause/resume changes only this pane's rows.
   for (const item of candidates) {
     const destination = item.sessionKey
@@ -42,11 +43,12 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
     rows.delete(item.id);
     if (paused && !item.sendAttempts && !IN_FLIGHT.has(item.sendState)) {
       rows.add(item.id);
+      stoppedHere.add(item.id);
     }
   }
   replaceParkedChatQueueRows(owner.ownerGatewayKey, scope, rows);
   if (paused) {
-    owner.admissions.cancelRequests(host, { sessionKey: host.sessionKey }, undefined, rows);
+    owner.admissions.cancelRequests(host, { sessionKey: host.sessionKey }, undefined, stoppedHere);
   }
   owner.publish();
 }

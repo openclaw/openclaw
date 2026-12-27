@@ -21,6 +21,7 @@ import {
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
+import { clearsInterruptedInput } from "./chat-outbox-admissions.ts";
 import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
@@ -138,8 +139,9 @@ export function clearChatQueue(host: ChatHost): void {
     return;
   }
   const owner = chatOutboxOwner(host);
-  for (const item of owner.admissions.waitingRows()) {
-    if (!item.sessionKey || !item.sendRunId || !parked.has(item.id)) {
+  const clearing = new Set(parked);
+  for (const item of owner.admissions.waitingRows(clearing)) {
+    if (!item.sessionKey || !item.sendRunId) {
       continue;
     }
     const scope = { sessionKey: item.sessionKey, agentId: item.agentId };
@@ -153,8 +155,8 @@ export function clearChatQueue(host: ChatHost): void {
   }
   for (const item of host.chatQueue) {
     if (
-      parked.has(item.id) &&
-      !isQueuedSendInlineState(item) &&
+      ((clearing.has(item.id) && !isQueuedSendInlineState(item)) ||
+        clearsInterruptedInput(owner.failedDraft(item.id)?.interruptedWith, clearing)) &&
       !isQueuedMessageBeingEdited(host, item.id) &&
       removeQueuedMessage(host, item.id, { discard: true }) === "rejected"
     ) {
