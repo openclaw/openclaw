@@ -358,6 +358,12 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
     ["RetryInfo body", {}, retryInfo("1.2s"), 1.2],
     ["error.message prose", {}, JSON.stringify({ error: { message: "Retry after 3s" } }), 3],
     ["plain-text prose", {}, "please try again in 2 seconds", 2],
+    [
+      "bracketed quota",
+      { "retry-after": "1" },
+      "Quota exhausted [requests]. Retry in 75 seconds.",
+      75,
+    ],
     ["largest source wins", { "retry-after": "1" }, retryInfo("32s"), 32],
   ])("reads %s", (_label, headers, bodyText, expected) => {
     expect(responseFloor({ headers: new Headers(headers), status: 429, bodyText })).toBe(expected);

@@ -441,19 +441,25 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   const nowMs = params.nowMs ?? Date.now();
   const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
   const body = readHttpRetryBody(params.bodyText ?? "", params.status, params.bodyTruncated);
+  // A clipped error can retain a complete validation message. A quoted
+  // example in it must not become an irrevocable transport minimum.
+  const proseFloor = (message: unknown) =>
+    parseRetryTextFloorSeconds(
+      typeof message === "string" &&
+        /\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(message)
+        ? message.replace(/"(?:[^"\\]|\\.)*(?:"|$)/gu, '""')
+        : message,
+      nowMs,
+    );
   let floor = headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds;
   if (typeof body === "string") {
-    return maxDefined(floor, parseRetryTextFloorSeconds(body, nowMs));
+    return maxDefined(floor, proseFloor(body));
   }
   const responses = Array.isArray(body) ? body.slice(0, MAX_GOOGLE_ERROR_DETAILS) : [body];
   for (const response of responses) {
     const message =
       ownDataValue(ownDataValue(response, "error"), "message") ?? ownDataValue(response, "message");
-    floor = maxDefined(
-      floor,
-      parseGoogleRetryDelaySeconds(response),
-      parseRetryTextFloorSeconds(message, nowMs),
-    );
+    floor = maxDefined(floor, parseGoogleRetryDelaySeconds(response), proseFloor(message));
   }
   return floor;
 }

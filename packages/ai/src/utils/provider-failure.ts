@@ -307,7 +307,9 @@ export function readHttpRetryBody(text: string, status?: number, truncated?: boo
   }
   const body = diagnosticBody(prefix?.rest ?? input, prefix?.code ?? status);
   if (!/^[{[]/.test(body)) {
-    return ERROR_EVENT_PREFIX.test(body) || /[{[]/.test(body) ? undefined : body;
+    // A plain quota label like [requests] can precede the actual wait.
+    // Still keep JSON payloads embedded in diagnostic prose out of timing.
+    return ERROR_EVENT_PREFIX.test(body) || /[{[]\s*["{[]/u.test(body) ? undefined : body;
   }
   const parsed = safeParseJson(body);
   if (parsed !== undefined || !truncated || !isErrorStatus(status)) {

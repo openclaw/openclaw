@@ -504,6 +504,25 @@ describe("google-interactions provider", () => {
     const earlier = { message: 'ignore } ], { and escaped "details": [ inside a string' };
     for (const [data, expected] of [
       [{ error: { details: [earlier, retry, quota] } }, 75_000],
+      [
+        {
+          error: {
+            message: "Invalid value for 'mode': \"Retry in 75 seconds.\"",
+            details: [quota],
+          },
+        },
+        2_000,
+      ],
+      [
+        {
+          error: {
+            message:
+              "Invalid value for 'mode': \"Retry in 75 seconds.\". Please retry in 12 seconds.",
+            details: [quota],
+          },
+        },
+        12_000,
+      ],
       [[{ error: { details: [earlier] } }, { error: { details: [retry, quota] } }], 75_000],
       [[{ details: [retry] }, { error: { details: [quota] } }], 75_000],
       [[{}, { error: { message: "Retry in 75 seconds.", details: [quota] } }], 75_000],
