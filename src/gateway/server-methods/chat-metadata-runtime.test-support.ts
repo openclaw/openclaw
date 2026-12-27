@@ -178,6 +178,9 @@ export function createChatMetadataHarness(
     getPreparedAuthStore: vi
       .spyOn(auth, "getPreparedRuntimeAuthProfileStoreSnapshot")
       .mockImplementation(() => authStore),
+    prepareAuthStoreReader: vi
+      .spyOn(authRevisionRuntime, "prepareRuntimeAuthProfileStoreSnapshotReader")
+      .mockImplementation(() => () => authStore),
     getSkillsVersion: vi
       .spyOn(skills, "getSkillsSnapshotVersion")
       .mockImplementation(() => skillsVersion),
