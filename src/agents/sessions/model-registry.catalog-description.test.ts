@@ -381,12 +381,12 @@ it.each([
   },
   {
     label: "equal saved cap loses to hosted",
-    expectedSource: undefined,
+    expectedSource: "discovered",
     sameRoute: false,
     savedLimit: 65_536,
     hostedLimit: 65_536,
     configuredLimit: undefined,
-    expectedWire: [32_000, 48_384],
+    expectedWire: [65_536, 65_536],
   },
   {
     label: "authored config cap wins",

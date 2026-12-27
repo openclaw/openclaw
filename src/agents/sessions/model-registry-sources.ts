@@ -327,6 +327,7 @@ export function readGeneratedPluginModelCatalogProviders<
             input = [...input, "audio"];
           }
         }
+        const savedOutputLimit = modelOutputLimitSource(model);
         const described = {
           ...discovered,
           ...metadata,
@@ -348,11 +349,11 @@ export function readGeneratedPluginModelCatalogProviders<
         };
         return recordModelOutputLimit(
           described,
-          metadata.maxTokens !== undefined
+          metadata.maxTokens !== undefined && metadata.maxTokens !== savedOutputLimit.maxTokens
             ? sameRoute
               ? modelOutputLimitSource(catalogModel)
               : {}
-            : modelOutputLimitSource(model),
+            : savedOutputLimit,
         );
       });
       return [providerKey, { ...provider, models }];
