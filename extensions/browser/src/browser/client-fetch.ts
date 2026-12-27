@@ -103,6 +103,9 @@ const BROWSER_TOOL_TRANSIENT_MODEL_HINT =
   "This may be a transient browser error. Retry the browser tool once. " +
   "If the same error persists, use an alternative approach or inform the user that the browser is currently unavailable.";
 
+const BROWSER_TOOL_TIMEOUT_MODEL_HINT =
+  "The operation may still be running or may have finished. Check the page state before repeating it. If the action accepts timeoutMs, increase it to allow a longer wait.";
+
 const BROWSER_TRANSIENT_NETWORK_ERROR_RE =
   /\b(?:ECONNRESET|ECONNABORTED|ENETRESET|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))\b|fetch failed|network error|other side closed|socket (?:hang up|terminated)|connection (?:reset|aborted|timed out)/i;
 const BROWSER_CONNECTION_REFUSED_RE = /\bECONNREFUSED\b|connection refused/i;
@@ -147,6 +150,10 @@ function resolveBrowserFetchOperatorHint(url: string): string {
   return `Run \`${formatCliCommand("openclaw browser doctor")}\` and check the Gateway logs.`;
 }
 
+function resolveBrowserTimeoutHint(url: string): string {
+  return `${BROWSER_TOOL_TIMEOUT_MODEL_HINT} If every browser request times out: ${resolveBrowserFetchOperatorHint(url)}`;
+}
+
 function normalizeErrorMessage(err: unknown): string {
   const message = err instanceof Error ? normalizeOptionalString(err.message) : undefined;
   if (message) {
@@ -157,6 +164,7 @@ function normalizeErrorMessage(err: unknown): string {
 
 function appendBrowserToolModelHint(message: string, hint: string): string {
   const messageWithoutHints = message
+    .replaceAll(BROWSER_TOOL_TIMEOUT_MODEL_HINT, "")
     .replaceAll(BROWSER_TOOL_PERSISTENT_MODEL_HINT, "")
     .replaceAll(BROWSER_TOOL_TRANSIENT_MODEL_HINT, "")
     .trim();
@@ -206,6 +214,9 @@ function resolveBrowserServiceModelHint(
   message: string,
   status: number | undefined,
 ): string | undefined {
+  if (message.includes(BROWSER_TOOL_TIMEOUT_MODEL_HINT)) {
+    return undefined;
+  }
   if (message.includes(BROWSER_TOOL_PERSISTENT_MODEL_HINT)) {
     return BROWSER_TOOL_PERSISTENT_MODEL_HINT;
   }
@@ -220,7 +231,7 @@ function resolveBrowserServiceModelHint(
     return BROWSER_TOOL_PERSISTENT_MODEL_HINT;
   }
   if (status === 408 || status === 504) {
-    return BROWSER_TOOL_TRANSIENT_MODEL_HINT;
+    return BROWSER_TOOL_TIMEOUT_MODEL_HINT;
   }
   if (status === undefined || status < 500 || status > 599) {
     return undefined;
@@ -230,7 +241,10 @@ function resolveBrowserServiceModelHint(
 }
 
 function resolveBrowserToolModelHint(kind: BrowserFetchFailureKind): string | undefined {
-  if (kind === "timeout" || kind === "transient-network") {
+  if (kind === "timeout") {
+    return BROWSER_TOOL_TIMEOUT_MODEL_HINT;
+  }
+  if (kind === "transient-network") {
     return BROWSER_TOOL_TRANSIENT_MODEL_HINT;
   }
   return kind === "aborted" ? undefined : BROWSER_TOOL_PERSISTENT_MODEL_HINT;
@@ -245,7 +259,15 @@ function enhanceDispatcherPathError(url: string, err: unknown): Error {
   const kind = classifyBrowserFetchFailure(err);
   const operatorHint = resolveBrowserFetchOperatorHint(url);
   const modelHint = resolveBrowserToolModelHint(kind);
-  const suffix = modelHint ? `${operatorHint} ${modelHint}` : operatorHint;
+  if (msg.includes(BROWSER_TOOL_TIMEOUT_MODEL_HINT)) {
+    return new Error(msg, err instanceof Error ? { cause: err } : undefined);
+  }
+  const suffix =
+    kind === "timeout"
+      ? resolveBrowserTimeoutHint(url)
+      : modelHint
+        ? `${operatorHint} ${modelHint}`
+        : operatorHint;
   const normalized = msg.endsWith(".") ? msg : `${msg}.`;
   return new Error(`${normalized} ${suffix}`, err instanceof Error ? { cause: err } : undefined);
 }
@@ -261,7 +283,7 @@ function enhanceBrowserFetchError(
   const kind = unavailableKind ?? classifyBrowserFetchFailure(err);
   let message: string;
   if (kind === "timeout") {
-    message = `Can't reach the OpenClaw browser control service (timed out after ${timeoutMs}ms). ${operatorHint} ${BROWSER_TOOL_TRANSIENT_MODEL_HINT}`;
+    message = `Browser control request timed out after ${timeoutMs}ms. ${resolveBrowserTimeoutHint(url)}`;
   } else if (kind === "aborted") {
     message = `Browser control request was cancelled. ${operatorHint}`;
   } else if (kind === "transient-network") {

@@ -112,5 +112,5 @@ export async function completeComposerPrediction(params: {
   );
   params.assertCurrent();
   const text = result.text.trim();
-  return !text || text === "NO_SUGGESTION" || text.length > 500 ? null : text;
+  return result.truncated || !text || text === "NO_SUGGESTION" || text.length > 500 ? null : text;
 }
