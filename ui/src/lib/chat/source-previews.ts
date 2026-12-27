@@ -25,14 +25,15 @@ export type ChatSourcePreview = {
   url: string;
   title: string;
   domain: string;
-  pageText?: string;
-  searchText?: string;
+  excerpt?: string;
+  excerptKind?: "search" | "page";
 };
 
 type WebToolName = "web_search" | "web_fetch";
 const MAX_SOURCES = 8;
 const MAX_TEXT_CHARS = 30_000;
 const MAX_SOURCE_FIELD_CHARS = 100_000;
+const MAX_EXCERPT_CHARS = 280;
 let parser: ReturnType<typeof createMarkdownParser> | undefined;
 type SourceCandidate = {
   url: URL;
@@ -47,7 +48,7 @@ type SourceCandidates = {
 };
 type PreviewCache = {
   text: string;
-  links: string[];
+  links: string[] | undefined;
   inputs: unknown[];
   previews: ChatSourcePreview[];
 };
@@ -67,11 +68,11 @@ function sourceKey(url: URL): string {
   return key.href;
 }
 
-export function mathText(token: Token): string {
+function mathText(token: Token): string {
   return token.content.replace(/\s+/gu, " ").trim();
 }
 
-export function inlineText(tokens: readonly Token[]): string {
+function inlineText(tokens: readonly Token[]): string {
   return tokens
     .map((token) => {
       if (token.type === "text" || token.type === "code_inline" || token.type === "math_inline") {
@@ -84,7 +85,7 @@ export function inlineText(tokens: readonly Token[]): string {
     .trim();
 }
 
-export function markdownTokens(text: string): Token[] {
+function markdownTokens(text: string): Token[] {
   return (parser ??= createMarkdownParser()).parse(normalizeMarkdownLineBreaks(text), {});
 }
 
@@ -120,6 +121,31 @@ function sourceTitle(value: unknown, name: WebToolName): string | undefined {
     .join(" ")
     .trim();
   return text ? truncateUtf16Safe(text, 180) : undefined;
+}
+
+function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
+  const prose = sourceProse(value, name);
+  if (!prose) {
+    return undefined;
+  }
+  const tokens = markdownTokens(prose);
+  for (const [index, token] of tokens.entries()) {
+    const paragraph = token.type === "inline" && tokens[index - 1]?.type === "paragraph_open";
+    const block = paragraph ? tokens[index - 1] : token;
+    if (
+      (!paragraph && token.type !== "math_block") ||
+      (name === "web_fetch" && block?.level !== 0)
+    ) {
+      continue;
+    }
+    const text = paragraph ? inlineText(token.children ?? []) : mathText(token);
+    if (text.length >= (name === "web_fetch" ? 60 : 1)) {
+      return text.length > MAX_EXCERPT_CHARS
+        ? `${truncateUtf16Safe(text, MAX_EXCERPT_CHARS - 1).trimEnd()}…`
+        : text;
+    }
+  }
+  return undefined;
 }
 
 function readSourceCandidates(
@@ -197,7 +223,7 @@ function readSourceCandidates(
     : [];
 }
 
-export function collectChatSources(params: {
+export function extractChatSourcePreviews(params: {
   groups: readonly MessageGroup[];
   answer: unknown;
   runId: string;
@@ -213,8 +239,8 @@ export function collectChatSources(params: {
     return [];
   }
   const cached = previewsByAnswer.get(answer);
-  const links =
-    cached?.text === answerText
+  const readLinks = () =>
+    cached?.text === answerText && cached.links
       ? cached.links
       : markdownTokens(answerText).flatMap((token) =>
           (token.children ?? []).flatMap((child) => {
@@ -222,10 +248,7 @@ export function collectChatSources(params: {
             return url ? [sourceKey(url)] : [];
           }),
         );
-  if (cached?.text !== answerText) {
-    previewsByAnswer.set(answer, { text: answerText, links, inputs: [], previews: [] });
-  }
-  if (links.length === 0) {
+  if (cached?.text === answerText && cached.links?.length === 0) {
     return [];
   }
   const basePath = params.basePath ?? resolveControlUiPaths(globalThis.location.pathname)[0];
@@ -265,7 +288,8 @@ export function collectChatSources(params: {
   ) {
     return cached.previews;
   }
-  const cited = new Set(links);
+  let links: string[] | undefined;
+  let cited: Set<string> | undefined;
   const sources = new Map<string, SourceCandidates>();
   const redirects = new Map<string, string>();
   const callNames = new Map<string, string>();
@@ -314,6 +338,13 @@ export function collectChatSources(params: {
       if (!name || card.name !== name || (envelopeName && envelopeName !== name)) {
         continue;
       }
+      if (!cited) {
+        links ??= readLinks();
+        if (!links.length) {
+          break;
+        }
+        cited = new Set(links);
+      }
       for (const { candidate, keys } of readSourceCandidates(card, name, cited)) {
         const canonicalKey = sourceKey(candidate.url);
         const candidates: SourceCandidates = sources.get(canonicalKey) ?? { source: candidate };
@@ -345,7 +376,7 @@ export function collectChatSources(params: {
     parseGitHubLinkTarget(href) !== null ||
     parseLocalMarkdownSessionUrl(href, { basePath, publicOrigin: params.sessionPublicOrigin }) !==
       null;
-  for (const link of links) {
+  for (const link of links ?? []) {
     if (hasDedicatedCard(link)) {
       continue;
     }
@@ -356,12 +387,25 @@ export function collectChatSources(params: {
     const source = sources.get(canonicalKey);
     if (source && !previews.has(canonicalKey) && !hasDedicatedCard(canonicalKey)) {
       const previewSource = source.source;
+      let excerpt: Pick<ChatSourcePreview, "excerpt" | "excerptKind"> | undefined;
+      const describe = () => {
+        if (!excerpt) {
+          const page = sourceExcerpt(source.page?.excerpt, "web_fetch");
+          const text = page ?? sourceExcerpt(source.search?.excerpt, "web_search");
+          excerpt = text ? { excerpt: text, excerptKind: page ? "page" : "search" } : {};
+        }
+        return excerpt;
+      };
       previews.set(canonicalKey, {
         url: previewSource.url.href,
         title: sourceTitle(previewSource.title, previewSource.name) ?? previewSource.url.hostname,
         domain: previewSource.url.hostname,
-        pageText: source.page && sourceProse(source.page.excerpt, "web_fetch"),
-        searchText: source.search && sourceProse(source.search.excerpt, "web_search"),
+        get excerpt() {
+          return describe().excerpt;
+        },
+        get excerptKind() {
+          return describe().excerptKind;
+        },
       });
     }
     if (previews.size >= MAX_SOURCES) {

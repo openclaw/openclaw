@@ -31,9 +31,41 @@ openclaw-chat-sources {
   flex: 0 1 220px;
 }
 
-.chat-source-reservation {
-  visibility: hidden;
-  letter-spacing: normal;
+.chat-source-strip + .lazy-view-error {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  margin: 0;
+  overflow: auto;
+  align-content: start;
+  gap: 0;
+  grid-template-columns: 1fr auto;
+  & > div {
+    line-height: 1.25;
+  }
+  & .lazy-view-error__icon {
+    display: none;
+  }
+  & .lazy-view-error__actions {
+    grid-area: 1 / 2 / 3;
+  }
+  & details {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: start;
+    width: 100%;
+  }
+  & .lazy-view-error__well {
+    display: contents;
+  }
+  & summary {
+    flex: none;
+    margin: 0;
+  }
+  & code {
+    max-height: 2lh;
+    line-height: 1.4;
+  }
 }
 
 .chat-source-card,

@@ -9,10 +9,7 @@ import {
   twoFrames,
 } from "./chat-presentation.test-support.ts";
 import { sourcePreviewFixture, sourcePreviewHistory } from "./chat-source-previews.test-support.ts";
-import {
-  controlUiE2eBuiltModuleRequest,
-  failControlUiModuleForDocuments,
-} from "./control-ui-built-module.test-support.ts";
+import * as modules from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
   holdModuleResponse,
@@ -28,7 +25,8 @@ const modes = [
   { name: "mobile", width: 390, height: 844, colorScheme: "light" as const, favicons: false },
 ];
 
-const excerpts = () => controlUiE2eBuiltModuleRequest("ui/src/lib/chat/source-preview-excerpts.ts");
+const sourceRenderer = () =>
+  modules.controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-source-previews.tsx");
 const chatUrl = () => controlUiSessionUrl(suite.server.baseUrl, sourcePreviewFixture.sessionKey);
 const sourceSpace = (page: Page) =>
   page.locator('.chat-bubble[data-entry-id="source-preview-6"]').evaluate(async (answer) => {
@@ -70,7 +68,7 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
     automaticallyFetchFavicons: favicons,
     historyMessages: sourcePreviewHistory(sessionUrl),
   });
-  const renderer = await holdModuleResponse(page, excerpts());
+  const renderer = await holdModuleResponse(page, sourceRenderer());
   await page.goto(chatUrl(), { waitUntil: "commit" });
   await renderer.request;
   const reserved = await sourceSpace(page);
@@ -160,17 +158,47 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
 }
 
 suite.define(() => {
-  it("skips excerpt code for an unrelated link after a web search", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+  it("skips source cards for an unrelated link after a web search", async () => {
+    await suite.withPage({}, async ({ page }) => {
       const history = sourcePreviewHistory(chatUrl());
       history.at(-1)!.content[0]!.text = "See [another route](https://routes.example.org/).";
-      const blocked = await failControlUiModuleForDocuments(page, excerpts());
+      const blocked = await modules.failControlUiModuleForDocuments(page, sourceRenderer());
       await installMockGateway(page, { historyMessages: history });
       await page.goto(chatUrl());
       await page.getByRole("link", { name: "another route" }).waitFor();
       await twoFrames(page);
       expect(blocked.documentCount()).toBe(0);
       expect(await page.locator(".lazy-view-error, .chat-source-strip").count()).toBe(0);
+    });
+  });
+
+  it("keeps the same space on failure and after reloading one source", async () => {
+    await suite.withPage({ viewport: { width: 400, height: 900 } }, async ({ page }) => {
+      const history = sourcePreviewHistory(chatUrl());
+      history.at(-1)!.content[0]!.text = `[Checklist](${sourcePreviewFixture.checklistUrl})`;
+      await installMockGateway(page, { historyMessages: history });
+      await page.route(sourceRenderer(), (route) => route.abort(), { times: 1 });
+      await page.goto(chatUrl());
+      const reload = page.getByRole("button", { name: "Reload", exact: true });
+      await reload.waitFor();
+      const failed = await sourceSpace(page);
+      expect(failed).toBeGreaterThan(0);
+      const alert = page.locator(".lazy-view-error");
+      expect(await alert.evaluate((panel) => panel.scrollHeight <= panel.clientHeight)).toBe(true);
+      await alert.locator("summary").click();
+      const text = await alert.locator("code").boundingBox();
+      const bounds = await alert.boundingBox();
+      expect(text!.y + 18).toBeLessThanOrEqual(bounds!.y + bounds!.height);
+      expect(await alert.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      expect(await alert.evaluate((node) => node.scrollHeight <= node.clientHeight)).toBe(true);
+      expect(await sourceSpace(page)).toBe(failed);
+      await reload.click();
+      await polledCount(page.locator(".chat-source-card")).toBe(1);
+      expect(await sourceSpace(page)).toBe(failed);
+      const strip = page.locator(".chat-source-strip");
+      expect(await strip.evaluate((node) => node.clientWidth)).toBe(
+        await strip.evaluate((node) => node.closest(".chat-group-messages")?.clientWidth),
+      );
     });
   });
 

@@ -18,7 +18,7 @@ import {
 } from "solid-js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { collectChatSources, type ChatSourcePreview } from "../../../lib/chat/source-previews.ts";
+import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   agentRunFrameActiveStatusParts,
@@ -282,7 +282,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
   const sourcePreviews = actionOwner
-    ? collectChatSources({
+    ? extractChatSourcePreviews({
         groups: replyGroups,
         answer: actionOwner.message,
         runId: frame.runId,
@@ -342,12 +342,19 @@ export function AgentRunFrame(props: FrameProps) {
   );
 }
 
-function SourcePreviewSpace(props: { sources: readonly ChatSourcePreview[] }) {
-  return (
-    <openclaw-chat-sources class="chat-source-strip chat-source-reservation" aria-hidden="true">
+function RunFrame(props: FrameProps) {
+  const state = createMemo(() => prepareFrame(props.frame, props.options));
+  const shellOptions = createMemo(() => props.options.renderGroupOptions(state().shell));
+  const footerReactionMessageKey = createMemo(() =>
+    shellOptions().bubbleMode ? undefined : state().actionOwner?.key,
+  );
+  const firstBubbleKey = createMemo(() => state().firstBubbleKey);
+  const completedFragment = () => Boolean(props.frame.fragment && !props.frame.fragment.last);
+  const sourceSpace = () => (
+    <openclaw-chat-sources class="chat-source-strip" inert style={{ visibility: "hidden" }}>
       <div class="chat-source-strip__label" style={{ height: "1lh" }} />
-      <div class="chat-source-strip__cards">
-        <For each={props.sources} keyed={(source) => source.url}>
+      <div class="chat-source-strip__cards" style={{ "letter-spacing": "normal" }}>
+        <For each={state().sourcePreviews} keyed={(source) => source.url}>
           {(source) => (
             <div class="chat-source-strip__item">
               <div class="chat-source-reservation__card">
@@ -363,16 +370,6 @@ function SourcePreviewSpace(props: { sources: readonly ChatSourcePreview[] }) {
       </div>
     </openclaw-chat-sources>
   );
-}
-
-function RunFrame(props: FrameProps) {
-  const state = createMemo(() => prepareFrame(props.frame, props.options));
-  const shellOptions = createMemo(() => props.options.renderGroupOptions(state().shell));
-  const footerReactionMessageKey = createMemo(() =>
-    shellOptions().bubbleMode ? undefined : state().actionOwner?.key,
-  );
-  const firstBubbleKey = createMemo(() => state().firstBubbleKey);
-  const completedFragment = () => Boolean(props.frame.fragment && !props.frame.fragment.last);
   const frameContent = [
     <FrameBody
       parts={state().bodyParts}
@@ -502,12 +499,14 @@ function RunFrame(props: FrameProps) {
       <McpConnectCards groups={state().replyGroups} />
     </Show>,
     <Show when={state().sourcePreviews.length > 0}>
-      <ChatLazyBoundary fallback={<SourcePreviewSpace sources={state().sourcePreviews} />}>
-        <ChatSourcePreviews
-          sources={state().sourcePreviews}
-          fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-        />
-      </ChatLazyBoundary>
+      <div style={{ position: "relative", width: "100%", "min-width": "0" }}>
+        <ChatLazyBoundary fallback={sourceSpace()} errorContent={sourceSpace()}>
+          <ChatSourcePreviews
+            sources={state().sourcePreviews}
+            fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+          />
+        </ChatLazyBoundary>
+      </div>
     </Show>,
     <Show when={props.frame.outcome.kind === "interrupted"}>
       <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
