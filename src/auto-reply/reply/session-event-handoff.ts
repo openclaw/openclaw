@@ -220,7 +220,8 @@ export function enqueueSessionEventForHost(
     get changed() {
       return senderPolicyChanged || input.configPolicy.changed;
     },
-    canReadmit: (attempt: number) => !staysOwed && input.configPolicy.canReadmit(attempt),
+    canReadmit: (attempt: number) =>
+      !staysOwed && !resultRead && input.configPolicy.canReadmit(attempt),
   };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
@@ -233,6 +234,7 @@ export function enqueueSessionEventForHost(
       ?.reason;
     staysOwed ||=
       options.execResultStored === true &&
+      !resultRead &&
       !recorder?.isPendingInputConsumed?.() &&
       ((admissionPolicy.changed && !signal.aborted) || isQueueClearedWithoutStop(reason));
     if (staysOwed) {
@@ -533,7 +535,7 @@ export function enqueueSessionEventForHost(
           inputSettled,
           accepted,
           adopted,
-          started: startedAtMs !== undefined,
+          started: startedAtMs !== undefined || resultRead,
           conversationResultCommitted,
           previouslyCommitted,
           delivery,
@@ -588,6 +590,7 @@ export function enqueueSessionEventForHost(
       }
       paused ||=
         options.execResultStored === true &&
+        !resultRead &&
         failure instanceof SessionWorkStartError &&
         failure.reason === "provider_review";
       if (warning && status === "failed") {
@@ -613,6 +616,7 @@ export function enqueueSessionEventForHost(
         admissionDeferred:
           staysOwed ||
           (startedAtMs === undefined &&
+            !resultRead &&
             (automationAdmission.admissionDeferred ||
               (operation?.result?.kind === "aborted" &&
                 operation.result.code === "aborted_for_supersession"))),
@@ -624,7 +628,10 @@ export function enqueueSessionEventForHost(
         ...(failure instanceof SessionWorkStartError
           ? { retryable: failure.retryable || paused }
           : {}),
-        ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
+        ...(startedAtMs === undefined &&
+        !resultRead &&
+        !signal.aborted &&
+        isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
       });
@@ -990,9 +997,14 @@ export function enqueueSessionEventForHost(
           get suppressErrorNotice() {
             return warning?.noticeShown === true && resultUnread();
           },
-          onResultRead: () => {
-            resultRead = true;
-          },
+          ...(options.source === "exec" && options.execResultStored === true
+            ? {
+                onResultRead: () => {
+                  resultRead = true;
+                  input.configPolicy.start();
+                },
+              }
+            : {}),
           onResultFailure: (reason) => {
             if (reason === "auth" || reason === "auth_permanent") {
               warning = options.execWarnings?.signIn;

@@ -1,56 +1,42 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { assert, expect, it, vi } from "vitest";
-import { withinTest } from "../../../test/helpers/promise.js";
-import {
-  admitModelTurn,
-  completionConfig,
-} from "../../agents/bash-tools.lifecycle.test-support.js";
+import { assert, describe, expect, it as test, vi } from "vitest";
+import { resolveAdmittedRunActiveAssertion } from "../../agents/admitted-run-context.js";
+import { admitModelTurn } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { createCausedAbortError } from "../../agents/run-termination.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import {
-  listSessionPendingInputs,
-  loadTranscriptEvents,
-  replaceSessionEntry,
-} from "../../config/sessions/session-accessor.js";
-import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
-import { resolveSessionLifecycleTerminal } from "../../config/sessions/session-run-lifecycle-projection.js";
-import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
-import {
-  pairedOperator,
-  recoveryFixture,
-} from "../../gateway/operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "../../gateway/queued-chat-inputs.js";
-import { onAgentEvent } from "../../infra/agent-events.js";
-import { resetSystemEventsForTest } from "../../infra/system-events.js";
-import {
-  initializeGlobalHookRunner,
-  resetGlobalHookRunner,
-} from "../../plugins/hook-runner-global.js";
-import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/hook-types.js";
-import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
-import {
-  markGatewayRestartDraining,
-  resetGatewayWorkAdmission,
-} from "../../process/gateway-work-admission.js";
-import { chatRef } from "../../sessions/chat-ref.js";
-import { owe } from "../../sessions/owed.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { markGatewayRestartDraining } from "../../process/gateway-work-admission.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import {
   captureCurrentSessionRunInterruptTarget,
   interruptReplyRunTarget,
 } from "../../sessions/session-controller.stop-runtime.js";
 import * as wakeOwner from "../../sessions/wake.js";
-import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
-import * as routedReplies from "./route-reply.js";
 import {
-  captureSessionEventTargetForHost,
-  enqueueSessionEventForHost,
-} from "./session-event-handoff.js";
+  installHook,
+  lifecycleErrors,
+  payloads,
+  recovery,
+  restart,
+  result,
+  rewriteUser,
+  route,
+  routeReplies,
+  scope,
+  sessionId,
+  setStoredContent,
+  startExecution,
+  userContents,
+  withExecWakeState,
+  type ExecFixture,
+} from "./session-event-exec-wake.test-support.js";
+import { enqueueSessionEventForHost } from "./session-event-handoff.js";
 import { configureEventState } from "./session-event.test-support.js";
 
 vi.mock(import("../../agents/embedded-agent-runner/run.js"), async (original) => ({
@@ -65,366 +51,446 @@ await Promise.all([
   ),
 ]);
 
-const route = { channel: "telegram", to: "123" };
+const media = [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }];
+const blocks = (text: string) => [{ type: "text" as const, text }];
+const timeout = () => new Error("Sandbox container mount inspection timed out.");
 
-it.for([
-  { scenario: "retry", route },
-  { scenario: "timeout after model routing", routingHook: true },
-  { scenario: "sign-in fails twice after a timeout", route, signIn: true },
-  { scenario: "pre-upgrade block rewrite", rewrite: "blocks", restart: true, legacy: true },
-  { scenario: "no model is configured", route, noModel: true },
-  { scenario: "error after the result is read", route, failsAfterRead: true },
-  {
-    scenario: "interrupted before a post-read error",
-    route,
-    failsAfterRead: true,
-    interrupt: true,
-  },
-  { scenario: "an interrupted start leaves the first real error visible", interruptStart: true },
-  { scenario: "setup fails after start", started: true },
-  { scenario: "string rewrite", rewrite: "string" },
-  { scenario: "metadata-only retry", rewrite: "metadata" },
-  { scenario: "folded retry", rewrite: "blocks", fold: true },
-  { scenario: "restart after string rewrite", rewrite: "string", restart: true },
-  { scenario: "restart after block rewrite", rewrite: "blocks", restart: true },
-  { scenario: "restart after blank rewrite", rewrite: "blank", restart: true },
-  { scenario: "hook activated after restart", rewrite: "string", restart: true, lateHook: true },
-  { scenario: "restart after metadata rewrite", rewrite: "metadata", restart: true },
-])("saved exec result: $scenario", async (test, { signal, onTestFinished }) => {
-  const { rewrite } = test;
-  await withOpenClawTestState(
-    { label: "owed-start-failure", env: { OPENCLAW_TEST_FAST: "0" } },
-    async (state) => {
-      const config = completionConfig(state.workspaceDir);
-      const initial = test.noModel
-        ? {
-            ...config,
-            agents: {
-              ...config.agents,
-              defaults: { ...config.agents?.defaults, model: undefined },
-            },
-          }
-        : config;
-      await configureEventState(state, initial);
-      const scope = { agentId: "main", sessionKey: "agent:main:owed-start" };
-      const sessionId = "owed-start-session";
-      const restart = test.restart
-        ? await recoveryFixture(state.stateDir, ensureProfileForEmail("exec@example.test").id, {
-            ...scope,
-            sessionId,
-            config,
-            device: pairedOperator(),
-          })
-        : undefined;
-      await replaceSessionEntry(scope, {
-        ...restart?.entry,
-        sessionId,
-        lifecycleRevision: "original",
-        updatedAt: Date.now(),
-        sessionStartedAt: Date.now(),
-        permissionMode: "full",
-      });
-      const hookInputs: unknown[] = [];
-      const installHook = () => {
-        const registry = createEmptyPluginRegistry();
-        registry.typedHooks.push({
-          hookName: "before_message_write",
-          pluginId: "rewrite",
-          source: "test",
-          handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
-            if (message.role === "user") {
-              hookInputs.push(message.content);
-            }
-            if (message.role === "user" && typeof message.content === "string") {
-              if (rewrite === "metadata") {
-                return { message: { ...message, timestamp: message.timestamp + 1 } };
-              }
-              const text = rewrite === "blank" ? " " : `hook:${message.content}`;
-              return {
-                message: {
-                  ...message,
-                  content: rewrite === "blocks" ? [{ type: "text" as const, text }] : text,
-                },
-              };
-            }
-            return undefined;
-          },
-        });
-        initializeGlobalHookRunner(registry);
-        onTestFinished(resetGlobalHookRunner);
-      };
-      const resolveModel = vi.fn(async () => undefined);
-      if (test.routingHook) {
-        const registry = createEmptyPluginRegistry();
-        registry.typedHooks.push({
-          hookName: "before_model_resolve",
-          pluginId: "routing",
-          source: "test",
-          handler: resolveModel,
-        });
-        initializeGlobalHookRunner(registry);
-        onTestFinished(resetGlobalHookRunner);
-      } else if (rewrite && !test.lateHook) {
-        installHook();
-      }
-      model.mockReset();
-      const errors: { status: string | undefined; suppressed: boolean }[] = [];
-      if (test.interruptStart || test.signIn) {
-        onTestFinished(
-          onAgentEvent((event) => {
-            if (event.stream === "lifecycle" && event.data.phase === "error") {
-              errors.push({
-                status: resolveSessionLifecycleTerminal(event).status,
-                suppressed: event.data.suppressErrorNotice === true,
-              });
-            }
-          }),
-        );
-      }
-      const busy = test.interrupt ? createEnteredGate() : undefined;
-      if (busy) {
-        model.mockImplementationOnce(async (params) => {
-          await admitModelTurn(params);
-          await busy.hold();
-          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
-        });
-      } else if (!test.noModel) {
-        model.mockImplementationOnce(async (params) => {
-          if (test.started || test.interruptStart) {
-            await params.preparedRunAdmission?.admit("gateway", params.runId);
-            await params.onExecutionStarted?.();
-            await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-          }
-          if (test.interruptStart) {
-            const running = captureCurrentSessionRunInterruptTarget(scope.sessionKey);
-            assert.isDefined(running);
-            await interruptReplyRunTarget(running, null);
-            params.abortSignal?.throwIfAborted();
-          }
-          if (restart) {
-            markGatewayRestartDraining();
-          }
-          throw new Error("Sandbox container mount inspection timed out.");
-        });
-      }
-      using routed = test.route
-        ? vi
-            .spyOn(routedReplies, "routePreparedReply")
-            .mockResolvedValue({ ok: true, delivered: true })
-        : undefined;
-      if (test.signIn) {
-        const login = new FailoverError("Invalid API key", { reason: "auth", status: 401 });
-        model.mockRejectedValueOnce(login).mockRejectedValueOnce(login);
-      } else if (test.interruptStart || (test.route && !test.noModel && !busy)) {
-        model.mockRejectedValueOnce(new Error("Sandbox container mount inspection timed out."));
-        if (!test.failsAfterRead && !test.interruptStart) {
-          model.mockRejectedValueOnce(new Error("Sandbox container mount inspection timed out."));
-        }
-      }
-      model.mockImplementation(async (params) => {
-        await admitModelTurn(params);
-        if (test.failsAfterRead) {
-          throw new Error("The model stopped responding.");
-        }
-        return { payloads: [{ text: "Result received." }], meta: { durationMs: 1 } };
-      });
-      try {
-        const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
-        const to = chatRef({ ...scope, storePath: target.storePath! });
-        const results = test.fold ? ["RESULT_A", "RESULT_B"] : ["RESULT_A"];
-        const owed = results.map((text, index) => ({
-          id: `exec:${index}`,
-          to,
-          kind: "exec" as const,
-          text,
-          originFacts: restart && {
-            operatorSource: captureQueuedOperatorRecoverySource(restart.sourceAuthority),
-          },
-        }));
-        for (const item of owed) {
-          await owe(item);
-        }
-        const earlier =
-          busy &&
-          enqueueSessionEventForHost("Earlier work", {
-            ...scope,
-            source: "task",
-            expectedTarget: target,
-            abortSignal: signal,
-            deliver: false,
-          });
-        if (busy && earlier) {
-          await busy.waitForEntry(earlier.settled, "earlier work did not start", signal);
-        }
-        let attempts = 0;
-        const admit = async () => {
-          attempts++;
-          if (test.noModel && attempts === 4) {
-            await configureEventState(state, config);
-          }
-          return { target };
-        };
-        const wakes = owed.map((item) =>
-          wakeOwner.wakeForOwed({
-            owed: item,
-            requester: "owner",
-            admit,
-            sessionId,
-            options: { deliveryContext: test.route },
-          }),
-        );
-        if (busy && earlier) {
-          await vi.waitFor(
-            () => expect(getExistingFollowupQueue(scope.sessionKey)?.items).toHaveLength(1),
-            { timeout: 20_000 },
-          );
-          expect(clearFollowupQueue(scope.sessionKey, "interrupt")).toBe(1);
-          expect(routed).not.toHaveBeenCalled();
-          busy.release();
-          await withinTest(earlier.settled, signal);
-        }
-        await withinTest(Promise.all(wakes.map((wake) => wake.settled)), signal);
-        if (restart) {
-          expect(model).toHaveBeenCalledOnce();
-          resetGatewayWorkAdmission();
-          if (test.legacy) {
-            // Before execWritePrepared, an approved block rewrite was stored without the flag.
-            const { db } = openOpenClawAgentDatabase({ agentId: scope.agentId, env: state.env });
-            const updated = db
-              .prepare(
-                `UPDATE session_pending_inputs SET message_json = json_remove(message_json, '$.execWritePrepared')
-               WHERE state = 'queued' AND json_type(message_json, '$.content') = 'array'`,
-              )
-              .run();
-            expect(updated.changes).toBe(1);
-          }
-          if (test.lateHook) {
-            installHook();
-          }
-          using wake = vi.spyOn(wakeOwner, "wakeForOwed");
-          await continueSessionQueuedInputs(restart.context, restart.target, {
-            signal,
-            assertCurrent: restart.assertCurrent,
-          });
-          if (rewrite === "blank") {
-            expect(wake).not.toHaveBeenCalled();
-            const saved = { ...scope, sessionId, storePath: target.storePath };
-            expect((await listSessionPendingInputs(saved)).items).toMatchObject([
-              { state: "cancelled", endCause: "restart-unrecoverable" },
-            ]);
-            return;
-          }
-          await withinTest(
-            Promise.all(wake.mock.results.map((result) => result.value.settled)),
-            signal,
-          );
-        }
-
-        const { items } = await listSessionPendingInputs({
-          ...scope,
-          sessionId,
-          storePath: target.storePath,
-        });
-        const messages = (await loadTranscriptEvents({ ...scope, sessionId })).map(
-          readTranscriptEventMessage,
-        );
-        const text = test.fold ? "RESULT_A\nRESULT_B" : "RESULT_A";
-        if (rewrite) {
-          expect(hookInputs).toEqual(restart && rewrite === "metadata" ? [text, text] : [text]);
-        }
-        if (test.routingHook) {
-          expect(resolveModel).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ prompt: expect.stringContaining(text) }),
-            expect.anything(),
-          );
-          expect(model).toHaveBeenCalledOnce();
-          expect(items).toMatchObject([{ state: "cancelled", endCause: "failed" }]);
-          return;
-        }
-        expect(items).toEqual([]);
-        if (busy) {
-          expect(attempts).toBe(2);
-          expect(model).toHaveBeenCalledTimes(2);
-          expect(routed?.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject([
-            { isError: true, text: expect.any(String) },
-          ]);
-        } else if (test.interruptStart) {
-          expect(model).toHaveBeenCalledTimes(3);
-          expect(errors).toEqual([
-            { status: "killed", suppressed: false },
-            { status: "failed", suppressed: false },
-          ]);
-        } else if (test.signIn) {
-          expect(routed?.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject([
-            { isError: true },
-            { isError: true, text: expect.stringMatching(/sign in/i) },
-            { text: "Result received." },
-          ]);
-          expect(errors.map((error) => error.suppressed)).toEqual([false, false, true]);
-        } else if (routed) {
-          expect(model).toHaveBeenCalledTimes(test.noModel ? 1 : test.failsAfterRead ? 3 : 4);
-          expect(routed.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject([
-            test.noModel
-              ? { text: expect.stringContaining("No model is configured") }
-              : { isError: true, text: expect.any(String) },
-            test.failsAfterRead
-              ? { isError: true, text: expect.any(String) }
-              : { text: "Result received." },
-          ]);
-        } else {
-          expect(model).toHaveBeenCalledTimes(2);
-        }
-        expect(messages.filter((m) => m?.role === "user").map((m) => m?.content)).toEqual([
-          ...(busy ? ["Earlier work"] : []),
-          rewrite === "blocks"
-            ? [{ type: "text", text: `hook:${text}` }]
-            : rewrite === "string"
-              ? `hook:${text}`
-              : text,
-        ]);
-      } finally {
-        busy?.release();
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
-        resetGatewayWorkAdmission();
-      }
-    },
-  );
+const it = test.extend<{ exec: ExecFixture }>({
+  exec: ({ task, signal }, use) =>
+    withExecWakeState(`owed-start-${task.id}`, signal, async (exec) => {
+      model.mockReset().mockImplementation(exec.success);
+      await use(exec);
+    }),
 });
 
-it("a settings change puts a saved exec result off without using up a try", async () => {
-  await withOpenClawTestState(
-    { label: "owed-settings-change", env: { OPENCLAW_TEST_FAST: "0" } },
-    async (state) => {
-      const config = completionConfig(state.workspaceDir);
-      await configureEventState(state, config);
-      const scope = { agentId: "main", sessionKey: "agent:main:owed-settings" };
-      const sessionId = "owed-settings-session";
-      await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now() });
-      model.mockReset();
-      try {
-        const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
-        const storePath = target.storePath!;
-        const id = "exec:settings";
-        await owe({ id, to: chatRef({ ...scope, storePath }), kind: "exec", text: "RESULT" });
-        const receipt = enqueueSessionEventForHost("RESULT", {
-          ...scope,
-          source: "exec",
-          execResultStored: true,
-          contextKey: id,
-          sourceTurnId: id,
-          expectedTarget: target,
-        });
-        setRuntimeConfigSnapshot({ ...config, messages: { ackReaction: "eyes" } });
-        await expect(receipt.settled).resolves.toMatchObject({ status: "failed", paused: true });
-        expect(model).not.toHaveBeenCalled();
-        const { items } = await listSessionPendingInputs({ ...scope, sessionId, storePath });
-        expect(items).toMatchObject([{ state: "queued" }]);
-      } finally {
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
-        resetGatewayWorkAdmission();
+describe("before the saved result is read", () => {
+  it.for(["preflight", "sign-in"] as const)(
+    "warns once per kind of %s failure",
+    async (kind, { exec, onTestFinished }) => {
+      using routed = routeReplies();
+      const errors = lifecycleErrors(onTestFinished);
+      const login = new FailoverError("Invalid API key", { reason: "auth", status: 401 });
+      const failure = kind === "preflight" ? timeout() : login;
+      model
+        .mockRejectedValueOnce(timeout())
+        .mockRejectedValueOnce(failure)
+        .mockRejectedValueOnce(failure);
+      await exec.wake(await exec.save(), route);
+      const prompt = { isError: true, text: expect.stringMatching(/sign in/i) };
+      expect(payloads(routed)).toMatchObject([
+        { isError: true },
+        ...(kind === "sign-in" ? [prompt] : []),
+        { text: "Result received." },
+      ]);
+      if (kind === "sign-in") {
+        expect(errors.map(({ suppressed }) => suppressed)).toEqual([false, false, true]);
+      }
+      expect(model).toHaveBeenCalledTimes(4);
+      expect(await userContents(exec)).toEqual([result]);
+      expect(await exec.items()).toEqual([]);
+    },
+  );
+
+  it("waits for a model without repeating the no-model warning", async ({ exec }) => {
+    using routed = routeReplies();
+    const { config, state, target } = exec;
+    await configureEventState(state, {
+      ...config,
+      agents: { ...config.agents, defaults: { ...config.agents?.defaults, model: undefined } },
+    });
+    let attempts = 0;
+    await exec.wake(await exec.save(), route, async () => {
+      if (++attempts === 4) {
+        await configureEventState(state, config);
+      }
+      return { target };
+    });
+    expect(model).toHaveBeenCalledOnce();
+    expect(payloads(routed)).toMatchObject([
+      { text: expect.stringContaining("No model is configured") },
+      { text: "Result received." },
+    ]);
+  });
+
+  it("does not hide the first real error after an interrupted start", async ({
+    exec,
+    onTestFinished,
+  }) => {
+    const errors = lifecycleErrors(onTestFinished);
+    model
+      .mockImplementationOnce(async (params) => {
+        await startExecution(params);
+        const running = captureCurrentSessionRunInterruptTarget(scope.sessionKey);
+        assert.isDefined(running);
+        await interruptReplyRunTarget(running, null);
+        params.abortSignal?.throwIfAborted();
+        throw timeout();
+      })
+      .mockRejectedValueOnce(timeout());
+    await exec.wake(await exec.save());
+    expect(model).toHaveBeenCalledTimes(3);
+    expect(errors).toEqual([
+      { status: "killed", suppressed: false },
+      { status: "failed", suppressed: false },
+    ]);
+  });
+
+  it("puts a saved result off on a settings change without using up a try", async ({ exec }) => {
+    await exec.save();
+    const receipt = exec.send();
+    changeSettings(exec);
+    await expect(receipt.settled).resolves.toMatchObject({ status: "failed", paused: true });
+    expect(model).not.toHaveBeenCalled();
+    expect(await exec.items()).toMatchObject([{ state: "queued" }]);
+  });
+});
+
+const changeSettings = ({ config }: ExecFixture) =>
+  setRuntimeConfigSnapshot({ ...config, messages: { ackReaction: "eyes" } });
+
+describe("after the saved result is read", () => {
+  it.for(["preflight timeout", "provider review"] as const)(
+    "does not retry after model routing: %s",
+    async (failure, { exec }) => {
+      const handler = vi.fn(async () => undefined);
+      installHook({
+        hookName: "before_model_resolve",
+        pluginId: "routing",
+        source: "test",
+        handler,
+      });
+      model.mockImplementationOnce(async (params) => {
+        if (failure === "provider review") {
+          const operation = getSessionControllerOperation(scope.sessionKey);
+          assert.isDefined(operation);
+          operation.abort(createCausedAbortError("provider-review"));
+          params.abortSignal?.throwIfAborted();
+        }
+        throw timeout();
+      });
+      await exec.wake(await exec.save());
+      expect(handler).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ prompt: expect.stringContaining(result) }),
+        expect.anything(),
+      );
+      expect(model).toHaveBeenCalledOnce();
+      expect(await exec.items()).toMatchObject([{ state: "cancelled", endCause: "failed" }]);
+    },
+  );
+
+  it.for(["before", "during"] as const)(
+    "handles a settings change %s before_prompt_build across the read boundary",
+    async (when, { exec }) => {
+      const handler = vi.fn(() => {
+        if (when === "during") {
+          changeSettings(exec);
+        }
+      });
+      installHook({
+        hookName: "before_prompt_build",
+        pluginId: "prompt-hook",
+        source: "test",
+        handler,
+      });
+      let setupContinued = false;
+      model.mockImplementation(async (params) => {
+        const admission = await params.preparedRunAdmission!.admit("gateway", params.runId);
+        if (when === "before") {
+          changeSettings(exec);
+        }
+        await scheduledNoticePrompt(params.runId)?.();
+        await getGlobalHookRunner()!.runBeforePromptBuild(
+          { prompt: params.prompt, messages: [] },
+          { runId: params.runId },
+        );
+        resolveAdmittedRunActiveAssertion(admission, params.abortSignal)!();
+        setupContinued = true;
+        throw timeout();
+      });
+      await exec.save();
+      const outcome = await exec.wait(exec.send().settled);
+      expect(model).toHaveBeenCalledOnce();
+      if (when === "before") {
+        expect(outcome).toMatchObject({ status: "failed", paused: true });
+        expect(handler).not.toHaveBeenCalled();
+        expect(setupContinued).toBe(false);
+        expect(await exec.items()).toMatchObject([{ state: "queued" }]);
+      } else {
+        expect(handler).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ prompt: expect.stringContaining(result) }),
+          expect.anything(),
+        );
+        expect(setupContinued).toBe(true);
+        expect(await exec.items()).toMatchObject([{ state: "cancelled", endCause: "failed" }]);
       }
     },
   );
+
+  it("leaves non-exec session event config readmission unchanged", async ({ exec, signal }) => {
+    let promptCallbackSeen = false;
+    model
+      .mockImplementationOnce(async (params) => {
+        const admission = await params.preparedRunAdmission!.admit("gateway", params.runId);
+        const beforePrompt = scheduledNoticePrompt(params.runId);
+        promptCallbackSeen = beforePrompt !== undefined;
+        await beforePrompt?.();
+        changeSettings(exec);
+        resolveAdmittedRunActiveAssertion(admission, params.abortSignal)!();
+        throw timeout();
+      })
+      .mockImplementationOnce(exec.success);
+    const receipt = enqueueSessionEventForHost("Device state updated", {
+      ...scope,
+      source: "device",
+      expectedTarget: exec.target,
+      abortSignal: signal,
+      deliver: false,
+    });
+    await expect(exec.wait(receipt.settled)).resolves.toMatchObject({ status: "completed" });
+    expect(promptCallbackSeen).toBe(false);
+    expect(model).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps post-read errors visible after a startup warning", async ({ exec }) => {
+    using routed = routeReplies();
+    model
+      .mockRejectedValueOnce(timeout())
+      .mockRejectedValueOnce(timeout())
+      .mockImplementationOnce(async (params) => {
+        await admitModelTurn(params);
+        throw new Error("The model stopped responding.");
+      });
+    await exec.wake(await exec.save(), route);
+    expect(model).toHaveBeenCalledTimes(3);
+    expect(payloads(routed)).toMatchObject([{ isError: true }, { isError: true }]);
+    expect(await userContents(exec)).toEqual([result]);
+  });
+
+  it("still retries an unread preflight failure after the run signals start", async ({ exec }) => {
+    model.mockImplementationOnce(async (params) => {
+      await startExecution(params);
+      throw timeout();
+    });
+    await exec.wake(await exec.save());
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(await userContents(exec)).toEqual([result]);
+  });
+});
+
+it("does not claim an interrupted queued result before the retry reads it", async ({
+  exec,
+  signal,
+}) => {
+  using routed = routeReplies();
+  const busy = createEnteredGate();
+  model
+    .mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      await busy.hold();
+      return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+    })
+    .mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      throw new Error("The model stopped responding.");
+    });
+  const owed = await exec.save();
+  const earlier = enqueueSessionEventForHost("Earlier work", {
+    ...scope,
+    source: "task",
+    expectedTarget: exec.target,
+    abortSignal: signal,
+    deliver: false,
+  });
+  try {
+    await busy.waitForEntry(earlier.settled, "earlier work did not start", signal);
+    let attempts = 0;
+    const wake = exec.wake(owed, route, async () => {
+      attempts++;
+      return { target: exec.target };
+    });
+    await vi.waitFor(
+      () => expect(getExistingFollowupQueue(scope.sessionKey)?.items).toHaveLength(1),
+      { timeout: 20_000 },
+    );
+    expect(clearFollowupQueue(scope.sessionKey, "interrupt")).toBe(1);
+    expect(routed).not.toHaveBeenCalled();
+    busy.release();
+    await exec.wait(earlier.settled);
+    await wake;
+    expect(attempts).toBe(2);
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(payloads(routed)).toMatchObject([{ isError: true }]);
+    expect(await userContents(exec)).toEqual(["Earlier work", result]);
+  } finally {
+    busy.release();
+  }
+});
+
+it.for(["string", "folded blocks"] as const)(
+  "keeps a %s rewrite across an unread retry",
+  async (kind, { exec }) => {
+    const rewrite = rewriteUser((text) =>
+      kind === "string" ? `hook:${text}` : blocks(`hook:${text}`),
+    );
+    const items = [await exec.save()];
+    if (kind === "folded blocks") {
+      items.push(await exec.save("exec:1", "RESULT_B"));
+    }
+    model.mockRejectedValueOnce(timeout());
+    await Promise.all(items.map((item) => exec.wake(item)));
+    const text = kind === "string" ? result : `${result}\nRESULT_B`;
+    expect(rewrite.mock.calls).toEqual([[text]]);
+    expect(await userContents(exec)).toEqual([
+      kind === "string" ? `hook:${text}` : blocks(`hook:${text}`),
+    ]);
+    expect(await exec.items()).toEqual([]);
+  },
+);
+
+const failDuringRestart = () =>
+  model.mockImplementationOnce(async () => {
+    markGatewayRestartDraining();
+    throw timeout();
+  });
+
+describe("restart recovery", () => {
+  it.for([
+    { name: "approved string", content: `hook:${result}` },
+    { name: "approved text blocks", content: blocks(`hook:${result}`) },
+    { name: "approved media-only blocks", content: media },
+    { name: "blank blocks", content: blocks("   ") },
+    { name: "hook installed after restart", content: `hook:${result}` },
+  ])("recovers a saved result: $name", async ({ name, content }, { exec, signal }) => {
+    const fixture = await recovery(exec);
+    const lateHook = name === "hook installed after restart";
+    let rewrite = lateHook ? undefined : rewriteUser(() => content);
+    failDuringRestart();
+    await exec.wake(await exec.save("exec:0", result, fixture.source));
+    expect(model).toHaveBeenCalledOnce();
+    rewrite ??= rewriteUser(() => content);
+    const woke = await restart(fixture, signal);
+    expect(rewrite.mock.calls).toEqual([[result]]);
+    if (name === "blank blocks") {
+      expect(woke).toBe(0);
+      expect(await exec.items()).toMatchObject([
+        { state: "cancelled", endCause: "restart-unrecoverable" },
+      ]);
+    } else {
+      expect(woke).toBe(1);
+      expect(await userContents(exec)).toEqual([content]);
+      expect(await exec.items()).toEqual([]);
+    }
+  });
+
+  it("retires string, text-block, media-only and legacy-provenance exec results without a requester", async ({
+    exec,
+    signal,
+  }) => {
+    const fixture = await recovery(exec);
+    const legacyMedia = [{ type: "image" as const, data: "bGVnYWN5", mimeType: "image/png" }];
+    await exec.save("exec:string", "STRING_RESULT");
+    await exec.save("exec:blocks");
+    await exec.save("exec:media");
+    await exec.save("exec:legacy-blocks");
+    await exec.save("exec:legacy-media");
+    await exec.save("exec:legacy-blank");
+    setStoredContent(exec, "exec:blocks", blocks("TEXT_RESULT"), true);
+    setStoredContent(exec, "exec:media", media, true);
+    setStoredContent(exec, "exec:legacy-blocks", blocks("LEGACY_TEXT_RESULT"), false, true);
+    setStoredContent(exec, "exec:legacy-media", legacyMedia, false, true);
+    setStoredContent(exec, "exec:legacy-blank", blocks("   "), false, true);
+    using wakes = vi.spyOn(wakeOwner, "wakeForOwed");
+    await continueSessionQueuedInputs(fixture.context, fixture.target, {
+      signal,
+      assertCurrent: fixture.assertCurrent,
+    });
+    expect(wakes).not.toHaveBeenCalled();
+    const retired = { state: "cancelled", endCause: "restart-unrecoverable" };
+    expect(await exec.items()).toMatchObject([
+      retired,
+      retired,
+      retired,
+      retired,
+      retired,
+      retired,
+    ]);
+    expect(model).not.toHaveBeenCalled();
+    const report = (content: unknown) =>
+      expect.objectContaining({
+        type: "custom_message",
+        display: true,
+        excludeFromContext: true,
+        content,
+      });
+    const reports = (await exec.events()).filter(
+      (event) =>
+        typeof event === "object" &&
+        event !== null &&
+        "type" in event &&
+        event.type === "custom_message",
+    );
+    expect(reports).toHaveLength(5);
+    expect(reports).toEqual(
+      expect.arrayContaining([
+        report(expect.stringContaining("STRING_RESULT")),
+        report(expect.arrayContaining(blocks("TEXT_RESULT"))),
+        report(expect.arrayContaining(media)),
+        report(expect.arrayContaining(blocks("LEGACY_TEXT_RESULT"))),
+        report(expect.arrayContaining(legacyMedia)),
+      ]),
+    );
+  });
+
+  it("recovers v2026.12.21 raw, approved and failed exec rows across two consecutive restarts", async ({
+    exec,
+    signal,
+  }) => {
+    const fixture = await recovery(exec);
+    for (const [id, text] of [
+      ["raw", "RAW_RESULT"],
+      ["approved", "APPROVED_RESULT"],
+      ["failed", "FAILED_RESULT"],
+    ]) {
+      await exec.save(`exec:${id}`, text, fixture.source);
+    }
+    const approved = blocks("hook:APPROVED_RESULT");
+    setStoredContent(exec, "exec:approved", approved, false);
+    const db = exec.database();
+    db.prepare(
+      `UPDATE session_pending_inputs SET state = 'cancelled', end_cause = 'failed' WHERE idempotency_key = 'exec:failed'`,
+    ).run();
+    const read = () =>
+      db
+        .prepare(
+          `SELECT idempotency_key AS id, state, end_cause AS cause, json_extract(message_json, '$.content') AS content, json_extract(message_json, '$.execWritePrepared') AS prepared FROM session_pending_inputs WHERE session_id = ? ORDER BY idempotency_key`,
+        )
+        .all(sessionId);
+    const failed = {
+      id: "exec:failed",
+      state: "cancelled",
+      cause: "failed",
+      content: "FAILED_RESULT",
+      prepared: null,
+    };
+    const queued = { state: "queued", cause: null, prepared: null };
+    const approvedRow = { ...queued, id: "exec:approved", content: JSON.stringify(approved) };
+    const raw = { ...queued, id: "exec:raw", content: "RAW_RESULT" };
+    expect(read()).toEqual([approvedRow, failed, raw]);
+
+    const rewrite = rewriteUser((text) => blocks(`hook:${text}`));
+    const rewritten = blocks("hook:RAW_RESULT");
+    failDuringRestart();
+    await restart(fixture, signal);
+    expect(rewrite.mock.calls).toEqual([["RAW_RESULT"]]);
+    expect(read()).toEqual([
+      approvedRow,
+      failed,
+      { ...raw, content: JSON.stringify(rewritten), prepared: 1 },
+    ]);
+
+    await restart(fixture, signal);
+    expect(rewrite.mock.calls).toEqual([["RAW_RESULT"]]);
+    expect(read()).toEqual([failed]);
+    expect(await userContents(exec)).toEqual([rewritten, approved]);
+  });
 });

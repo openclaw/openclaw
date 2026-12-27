@@ -18,6 +18,8 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { SessionConfig } from "../config/types.base.js";
+import type { PluginHookBeforePromptBuildEvent } from "../plugins/hook-types.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { recordSessionProviderReview } from "../sessions/provider-review.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -367,6 +369,49 @@ it.skipIf(process.platform === "win32").each([false, true])(
       expect(history.filter((item) => item === "error card")).toHaveLength(restart ? 2 : 1);
       expect(history.filter((item) => isRecord(item) && item.role === "assistant")).toHaveLength(1);
       expect(await chat.failureDisplays()).toEqual(restart ? [true, true] : [true]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "asks a before_prompt_build hook once when setup fails before prompt submission",
+  { timeout: 90_000 },
+  () =>
+    withBackgroundCommands("exec-wake-prompt-build-hook", 1, async (chat) => {
+      const seenPrompts: string[] = [];
+      const registry = getActivePluginRegistry();
+      expect(registry).not.toBeNull();
+      const hook = {
+        hookName: "before_prompt_build" as const,
+        pluginId: "prompt-hook",
+        source: "test",
+        handler: ({ prompt }: PluginHookBeforePromptBuildEvent) => {
+          seenPrompts.push(prompt);
+          return undefined;
+        },
+      };
+      registry!.typedHooks.push(hook);
+      using gate = vi
+        .spyOn(beforeAgentRun, "runBeforeAgentRunGate")
+        .mockRejectedValueOnce(new Error("Setup check failed before prompt submission."));
+      try {
+        chat.finish(1);
+        await eventually(async () => {
+          expect(seenPrompts.length).toBeGreaterThanOrEqual(1);
+          const rows = await chat.results();
+          expect(rows.length === 0 || rows[0]?.state === "cancelled").toBe(true);
+        });
+        await quiet(2_000);
+        expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "failed" }]);
+        expect(seenPrompts).toHaveLength(1);
+        expect(chat.seen(seenPrompts[0])).toEqual([1]);
+        expect(gate).toHaveBeenCalledOnce();
+        expect(chat.wakes()).toEqual([]);
+      } finally {
+        const index = registry!.typedHooks.indexOf(hook);
+        if (index >= 0) {
+          registry!.typedHooks.splice(index, 1);
+        }
+      }
     }),
 );
 

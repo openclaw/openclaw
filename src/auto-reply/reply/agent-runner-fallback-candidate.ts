@@ -130,9 +130,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const beforePrompt =
+  const beforeNotice =
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
+  const onResultRead = eventExecution?.onResultRead;
+  const beforePrompt = onResultRead
+    ? async (source?: "transport") => {
+        await beforeNotice?.(source);
+        params.runAbortSignal?.throwIfAborted();
+        turn.replyOperation?.abortSignal.throwIfAborted();
+        eventExecution?.assertCurrent?.();
+        onResultRead();
+      }
+    : beforeNotice;
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   const { effectiveRun, runtimeConfig } = params;
   const trigger = resolveReplyRunTrigger(turn);
@@ -436,7 +446,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             notifyAgentRunStart: runStart.notifyAgentRunStart,
             notifyScheduledExecutionStarted: async (lifecycleBackstop, resolveSessionKey) => {
               try {
-                if (beforePrompt) {
+                if (beforeNotice) {
                   await eventExecution?.beforeStart?.();
                 } else {
                   await eventExecution?.beforeScheduledStart?.(params.runId);
