@@ -1,4 +1,5 @@
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import { listExecSessionsForCancellation } from "../agents/bash-process-registry.js";
 import { withAgentHarnessDescendantCancellation } from "../agents/harness/descendant-cancellation.js";
 import { matchesSubagentChildSessionOwner } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
@@ -14,7 +15,10 @@ import { markSubagentsStopping } from "../agents/subagents/registry/subagent-sto
 import { enqueueStoppedSubagentsNotice } from "../agents/subagents/registry/subagent-stop-notice.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { captureExecRequestCustodySelection } from "../infra/exec-request-context.js";
+import {
+  captureExecRequestCustodySelection,
+  readExecRequestOwners,
+} from "../infra/exec-request-context.js";
 import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
@@ -302,15 +306,20 @@ export function forceKillAdmittedSession(params: {
     (input) => input.abortSignal.aborted && !queuedBefore.has(input),
   ).length;
 
+  const commandOwners = new Set(plan.commands.owners);
   let subagentsSignalled = 0;
   for (const entry of tree.live) {
     try {
-      const commandCancelled = captureExecRequestCancellation({
+      const commands = captureExecRequestCancellation({
         runId: entry.runId,
         sessionKey: entry.childSessionKey,
         sessionId: entry.childSessionIdentity?.sessionId,
         agentId: entry.childAgentId,
-      }).cancel();
+      });
+      for (const owner of commands.owners) {
+        commandOwners.add(owner);
+      }
+      const commandCancelled = commands.cancel();
       if (commandCancelled) {
         subagentsSignalled += 1;
       }
@@ -347,7 +356,26 @@ export function forceKillAdmittedSession(params: {
     }
   }
 
+  let escalated = false;
+  for (const command of listExecSessionsForCancellation()) {
+    if (
+      !readExecRequestOwners(command)?.some(
+        (owner) => commandOwners.has(owner) && owner.signal.aborted,
+      )
+    ) {
+      continue;
+    }
+    try {
+      if (command.processActivity?.escalateCancellation?.()) {
+        escalated = true;
+      }
+    } catch (error) {
+      failures.push(formatErrorMessage(error));
+    }
+  }
+
   if (
+    !escalated &&
     rootOperations.length === 0 &&
     before.inputs.length === 0 &&
     plan.result.runIds.length === 0 &&

@@ -64,6 +64,7 @@ it("force-kill suppresses cancellation and cleanup diagnostics for Incognito", a
 
 it("ends a turn that never settles and its queued work without waiting", async () => {
   const session = stuckSession("force-kill-stuck");
+  const other = stuckSession("force-kill-stuck", "/stores/other/sessions.json");
   const queued = reserveSessionControllerSource(session.sessionKey, {
     target: session.target,
     policy: { mode: "followup" },
@@ -82,17 +83,6 @@ it("ends a turn that never settles and its queued work without waiting", async (
     failures: [],
   });
   await cleanup;
-});
-
-it("stops only the admitted store's turn when the key is active in two stores", async () => {
-  const admitted = stuckSession("force-kill-two-stores", "/stores/admitted/sessions.json");
-  const other = stuckSession("force-kill-two-stores", "/stores/other/sessions.json");
-
-  const { receipt, cleanup } = forceKill(admitted);
-  await cleanup;
-
-  expect(receipt).toMatchObject({ found: true, turnsSignalled: 1 });
-  expect(admitted.operation.abortSignal.aborted).toBe(true);
   expect(other.operation.abortSignal.aborted).toBe(false);
 });
 
@@ -110,16 +100,6 @@ it("spares commands from a replaced session and commands started during cleanup"
   expect(admitted.signal.aborted).toBe(true);
   expect(replaced.signal.aborted).toBe(false);
   expect(later.signal.aborted).toBe(false);
-});
-
-it("reports a failed session read instead of a session that isn't running", () => {
-  expect(() =>
-    forceKillAdmittedSession({
-      context: forceKillTestContext(),
-      sessionKey: "agent:main:force-kill-unreadable",
-      snapshot: { ok: false, error: new Error("worker busy") },
-    }),
-  ).toThrow(SessionForceKillReadError);
 });
 
 function stallSessionRead() {

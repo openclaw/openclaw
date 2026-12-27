@@ -448,6 +448,10 @@ their commands to stop, drops its queued messages, and keeps finished subagent r
 out of the chat. It answers without waiting for any of them, and cleanup continues in
 the background. History that was already saved stays readable.
 
+Force-kill immediately ends local commands that the Gateway supervises, even if
+they ignore Stop. Those commands can lose unsaved work. Commands managed by
+another service may take longer to stop.
+
 Unlike Stop, force-kill doesn't wait for saves that are still being written. They
 finish on their own. Force-kill blocks new subagents for up to 15 seconds while it
 cleans up. Subagents that you opened as their own chat keep running. If cleanup

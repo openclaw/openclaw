@@ -2443,20 +2443,36 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
   });
 
+  function forceKillParent(run: SubagentRunRecord, storePath?: string) {
+    const cfg = cfgWithSessionStore(storePath);
+    const sessionKey = run.requesterSessionKey;
+    return forceKillAdmittedSession({
+      context: forceKillTestContext(cfg),
+      sessionKey,
+      snapshot: admittedSessionSnapshot({
+        sessionKey,
+        sessionId: "force-kill-parent",
+        storePath:
+          run.controllerStorePath ??
+          run.requesterStorePath ??
+          storePath ??
+          "/synthetic/parent.json",
+        cfg,
+      }),
+    });
+  }
+
   it("force-kill spares results from another session ID or store", async () => {
     const owner = runOwner("agent:main:force-kill-requester");
-    const { run, storePath } = await storedRun("force-kill-current-store", {
-      ...owner,
-      ...pendingCompletion(Date.now() - 1_000),
-    });
+    const pending = { ...owner, ...pendingCompletion(Date.now() - 1_000) };
+    const { run, storePath } = await storedRun("force-kill-current-store", pending);
     publishSystemEventStoreResolver(
       () => run.controllerStorePath ?? run.requesterStorePath ?? storePath,
     );
     onTestFinished(() => publishSystemEventStoreResolver(undefined));
     const earlierStore = await addRun(
       runFixture("force-kill-earlier-store", {
-        ...owner,
-        ...pendingCompletion(Date.now() - 1_000),
+        ...pending,
         requesterStorePath: "/other/store.sqlite",
         controllerStorePath: "/other/store.sqlite",
       }),
@@ -2464,26 +2480,14 @@ describe("killSubagentRunAdmin", () => {
 
     const previousSession = await addRun(
       runFixture("force-kill-previous-session", {
-        ...owner,
-        ...pendingCompletion(Date.now() - 1_000),
+        ...pending,
         requesterStorePath: run.requesterStorePath,
         controllerStorePath: run.controllerStorePath,
         completionRequesterSessionId: "previous-session",
       }),
     );
 
-    const cfg = cfgWithSessionStore(storePath);
-    const { cleanup } = forceKillAdmittedSession({
-      context: forceKillTestContext(cfg),
-      sessionKey: owner.controllerSessionKey,
-      snapshot: admittedSessionSnapshot({
-        sessionKey: owner.controllerSessionKey,
-        sessionId: "force-kill-parent",
-        storePath: run.controllerStorePath ?? run.requesterStorePath ?? storePath,
-        cfg,
-      }),
-    });
-    await cleanup;
+    await forceKillParent(run, storePath).cleanup;
 
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
@@ -2504,19 +2508,7 @@ describe("killSubagentRunAdmin", () => {
       storePath,
     );
     const request = new AsyncWorkScope();
-    const cfg = cfgWithSessionStore(storePath);
-    const { cleanup } = request.run(() =>
-      forceKillAdmittedSession({
-        context: forceKillTestContext(cfg),
-        sessionKey: owner.controllerSessionKey,
-        snapshot: admittedSessionSnapshot({
-          sessionKey: owner.controllerSessionKey,
-          sessionId: "force-kill-request",
-          storePath: run.controllerStorePath ?? run.requesterStorePath ?? storePath,
-          cfg,
-        }),
-      }),
-    );
+    const { cleanup } = request.run(() => forceKillParent(run, storePath));
     await request.drain();
     await cleanup;
 
@@ -2551,17 +2543,7 @@ describe("killSubagentRunAdmin", () => {
     registerRpcSource(run.runId, { input: replacement, adapter: { kind: "agent" } });
     onTestFinished(() => retireSessionControllerInput(replacement));
 
-    const cfg = cfgWithSessionStore();
-    const { receipt, cleanup } = forceKillAdmittedSession({
-      context: forceKillTestContext(cfg),
-      sessionKey: owner.controllerSessionKey,
-      snapshot: admittedSessionSnapshot({
-        sessionKey: owner.controllerSessionKey,
-        sessionId: "force-kill-replaced-parent",
-        storePath: run.controllerStorePath ?? run.requesterStorePath ?? "/synthetic/parent.json",
-        cfg,
-      }),
-    });
+    const { receipt, cleanup } = forceKillParent(run);
     expect(command.signal.aborted).toBe(true);
     await cleanup;
 

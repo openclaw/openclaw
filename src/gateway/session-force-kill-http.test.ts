@@ -107,9 +107,13 @@ it.each([
   expect(sessionRead.prepareChatAbortSessionSnapshot).not.toHaveBeenCalled();
 });
 
-it("reports a session that is not running", async () => {
-  const response = await post(admin);
-  expect(response.status).toBe(404);
+it("distinguishes an idle session from a failed lookup", async () => {
+  expect((await post(admin)).status).toBe(404);
+  vi.mocked(sessionRead.prepareChatAbortSessionSnapshot).mockResolvedValueOnce({
+    ok: false,
+    error: new Error("worker busy"),
+  });
+  expect((await post(admin)).status).toBe(503);
 });
 
 it.each(["disconnect", "shutdown"])(
