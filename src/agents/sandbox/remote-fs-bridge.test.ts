@@ -513,6 +513,18 @@ describe("remote sandbox fs bridge", () => {
       await fs.mkdir(agentHost);
       const agentRoot = path.join(fixture.root, "agent-root");
       await fs.symlink(fixture.workspaceDir, agentRoot);
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'printf "stat: cannot statx %s: Permission denied\\n" "$4" >&2',
+          "exit 1",
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
       const originalRuntime = createLocalRemoteRuntime({
         remoteWorkspaceDir: fixture.workspaceDir,
         remoteAgentWorkspaceDir: agentRoot,
@@ -521,10 +533,13 @@ describe("remote sandbox fs bridge", () => {
       const runtime = {
         ...originalRuntime,
         async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
-          if (command.script.includes('for path in "$@"; do')) {
-            return shellResult("error\n".repeat(command.args?.length ?? 0));
-          }
-          const result = await originalRun(command);
+          const nextCommand = command.script.includes('for path in "$@"; do')
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          const result = await originalRun(nextCommand);
           if (
             command.script.includes('readlink -n -f -- "$cursor"') &&
             command.args?.includes(agentRoot)
@@ -547,9 +562,15 @@ describe("remote sandbox fs bridge", () => {
         }),
         runtime,
       });
-      await expect(
-        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
-      ).rejects.toThrow("remote mount identity lookup failed");
+      let error: Error | undefined;
+      try {
+        await bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" });
+      } catch (caught) {
+        error = caught instanceof Error ? caught : new Error(String(caught));
+      }
+      expect(error?.message).toContain("remote mount identity lookup failed for copy source ");
+      expect(error?.message).toContain("team/inbox");
+      expect(error?.message).not.toContain("Permission denied");
     },
   );
 

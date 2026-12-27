@@ -149,6 +149,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       return await this.resolveCanonicalPolicyPaths(
         canonical.canonicalPath,
         canonical.logicalPath,
+        target.containerPath,
         params.signal,
       );
     }
@@ -160,6 +161,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return await this.resolveCanonicalPolicyPaths(
       parentCanonical.canonicalPath,
       policyPath,
+      target.containerPath,
       params.signal,
       basename,
     );
@@ -168,6 +170,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   private async resolveCanonicalPolicyPaths(
     canonicalDirectoryPath: string,
     selectedPolicyPath: string,
+    copySourcePath: string,
     signal?: AbortSignal,
     leafBasename?: string,
   ): Promise<[string, ...string[]]> {
@@ -206,13 +209,16 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         }
         const results = await this.resolveRemotePathIdentities(
           [...prefixPaths, ...mounts.map((mount) => mount.containerRoot)],
+          copySourcePath,
           signal,
         );
         const prefixIdentities = new Map<string, string>();
         for (const [index, prefix] of prefixes.entries()) {
           const result = results[index]!;
           if (result.kind !== "identity") {
-            throw new Error("remote mount identity lookup failed");
+            throw new Error(
+              `remote mount identity lookup failed for copy source ${copySourcePath}`,
+            );
           }
           prefixIdentities.set(result.value, prefix);
         }
@@ -245,7 +251,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         const { prefixIdentities, mountIdentities } = await loadIdentityMetadata();
         const mountIdentity = mountIdentities.get(mount.containerRoot);
         if (mountIdentity?.kind === "error") {
-          throw new Error("remote mount identity lookup failed");
+          throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
         }
         const matchedPrefix =
           mountIdentity?.kind === "identity"
@@ -286,11 +292,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       ];
       const identityResults = await this.resolveRemotePathIdentities(
         [canonicalDirectoryPath, ...uniqueCandidatePaths],
+        copySourcePath,
         signal,
       );
       const sourceResult = identityResults[0]!;
       if (sourceResult.kind !== "identity") {
-        throw new Error("remote mount identity lookup failed");
+        throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
       }
       sourceIdentity = sourceResult.value;
       for (const [index, candidatePath] of uniqueCandidatePaths.entries()) {
@@ -301,7 +308,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       if (candidate.candidateCanonicalPath !== canonicalDirectoryPath) {
         const candidateIdentity = candidateIdentityByPath.get(candidate.basePolicyPath)!;
         if (candidateIdentity.kind === "error") {
-          throw new Error("remote mount identity lookup failed");
+          throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
         }
         if (candidateIdentity.kind !== "identity" || candidateIdentity.value !== sourceIdentity) {
           continue;
@@ -958,6 +965,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
 
   private async resolveRemotePathIdentities(
     containerPaths: readonly string[],
+    copySourcePath: string,
     signal?: AbortSignal,
   ): Promise<RemotePathIdentityResult[]> {
     if (containerPaths.length === 0) {
@@ -966,8 +974,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const result = await this.runtime.runRemoteShellScript({
       script: [
         'for path in "$@"; do',
-        '  if [ ! -e "$path" ] && [ ! -L "$path" ]; then printf "missing\\n"; continue; fi',
-        '  if identity=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>/dev/null); then printf "ok %s\\n" "$identity"; else printf "error\\n"; fi',
+        '  if identity=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1); then printf "ok %s\\n" "$identity";',
+        '  else case "$identity" in *": No such file or directory"|*": Not a directory") printf "missing\\n";; *) printf "error\\n";; esac; fi',
         "done",
       ].join("\n"),
       args: [...containerPaths],
@@ -978,7 +986,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       lines.pop();
     }
     if (lines.length !== containerPaths.length) {
-      throw new Error("remote mount identity lookup failed");
+      throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
     }
     return lines.map((line): RemotePathIdentityResult => {
       if (line === "missing") {
@@ -993,7 +1001,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           return { kind: "identity", value };
         }
       }
-      throw new Error("remote mount identity lookup failed");
+      throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
     });
   }
 

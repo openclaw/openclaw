@@ -62,7 +62,9 @@ export type SandboxFsBridge = {
   /**
    * Opt-in contract for canonical copy source admission. Implementers supply a
    * non-empty policy path list and must honor `expectedPolicyPath` in streaming
-   * `copyFile` and buffered `readFile` reads for admitted copies.
+   * `copyFile` and buffered `readFile` reads for admitted copies. Bridges that
+   * omit this capability retain the legacy behavior, so callers must not assume
+   * canonical copy-source enforcement unless the bridge opts in.
    */
   copySourceAdmission?: CopySourceAdmission;
   resolvePinnedMutationTarget?(params: {

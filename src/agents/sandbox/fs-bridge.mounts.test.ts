@@ -209,6 +209,49 @@ describe("sandbox effective filesystem mounts", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "resolves alternate mounted policy paths by backing identity",
+    async () => {
+      await withTempDir("openclaw-mounted-identity-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const bindAlias = path.join(root, "bind-alias");
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        await fs.writeFile(path.join(workspace, "reports/summary.txt"), "ok");
+        await fs.symlink(workspace, bindAlias);
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+            {
+              hostRoot: bindAlias,
+              canonicalHostRoot: path.join(root, "bind-canonical-view"),
+              containerRoot: "/data",
+              writable: true,
+              source: "bind",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        const summaryPath = path.join(workspace, "reports/summary.txt");
+        await expect(
+          guard.resolveReadPolicyPaths({
+            containerPath: "/workspace/reports/summary.txt",
+            hostPath: summaryPath,
+            relativePath: "reports/summary.txt",
+            writable: true,
+          }),
+        ).resolves.toEqual(["/workspace/reports/summary.txt", "/data/reports/summary.txt"]);
+      });
+    },
+  );
+
   it("refuses configured tmpfs and symlink aliases while allowing a deeper bind", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "cache"));

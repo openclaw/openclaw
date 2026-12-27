@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PathAliasPolicy } from "@openclaw/fs-safe/advanced";
 import { openRootFile, type RootFileOpenResult } from "../../infra/boundary-file-read.js";
+import { isMissingPathError } from "../../infra/errno.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
@@ -224,15 +225,58 @@ export class SandboxFsPathGuard {
     const first = this.policyPathForCanonicalHostIdentity(resolved.target, observedPath);
     const canonicalHostPath = normalizeSandboxHostPath(observedPath);
     const paths: [string, ...string[]] = [first];
+    const requestedMount = this.resolveMountByContainerPath(resolved.target.containerPath);
+    const selectedMount =
+      requestedMount && isPathInside(requestedMount.canonicalHostRoot, canonicalHostPath)
+        ? requestedMount
+        : this.mountsByContainer
+            .toSorted((a, b) => b.canonicalHostRoot.length - a.canonicalHostRoot.length)
+            .find((mount) => isPathInside(mount.canonicalHostRoot, canonicalHostPath));
+    if (!selectedMount) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+      );
+    }
+    const selectedRelative = path.relative(selectedMount.canonicalHostRoot, canonicalHostPath);
+    const segments = selectedRelative.split(path.sep).filter(Boolean);
+    const prefixIdentities = new Map<string, string>();
+    let sourceIdentity: string | undefined;
+    for (let index = 0; index <= segments.length; index += 1) {
+      const prefix = segments.slice(0, index).join(path.sep);
+      const hostPath = prefix
+        ? path.join(selectedMount.canonicalHostRoot, prefix)
+        : selectedMount.canonicalHostRoot;
+      const identity = await this.resolveHostPathIdentity(hostPath, target.containerPath);
+      if (!identity) {
+        throw new Error(
+          `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
+        );
+      }
+      prefixIdentities.set(identity, prefix);
+      if (index === segments.length) {
+        sourceIdentity = identity;
+      }
+    }
     for (const mount of this.mountsByContainer) {
-      if (!isPathInside(mount.canonicalHostRoot, canonicalHostPath)) {
+      const mountIdentity = await this.resolveHostPathIdentity(
+        mount.hostRoot,
+        target.containerPath,
+        true,
+      );
+      if (!mountIdentity) {
         continue;
       }
-      const relative = path.relative(mount.canonicalHostRoot, canonicalHostPath);
+      const matchedPrefix = prefixIdentities.get(mountIdentity);
+      if (matchedPrefix === undefined) {
+        continue;
+      }
+      const remainder = path.relative(matchedPrefix || ".", selectedRelative || ".");
       const policyPath = normalizeContainerPathCore(
-        relative
-          ? path.posix.join(mount.containerRoot, ...relative.split(path.sep))
-          : mount.containerRoot,
+        remainder === "."
+          ? mount.containerRoot
+          : remainder
+            ? path.posix.join(mount.containerRoot, ...remainder.split(path.sep))
+            : mount.containerRoot,
       );
       const effectiveMount = this.resolveMountByContainerPath(policyPath);
       if (!effectiveMount) {
@@ -253,13 +297,38 @@ export class SandboxFsPathGuard {
         getSandboxHostPathPolicyKey(effectiveCanonicalHostPath) !==
         getSandboxHostPathPolicyKey(canonicalHostPath)
       ) {
-        continue;
+        const effectiveIdentity = await this.resolveHostPathIdentity(
+          effectiveHostPath,
+          target.containerPath,
+          true,
+        );
+        if (!effectiveIdentity || effectiveIdentity !== sourceIdentity) {
+          continue;
+        }
       }
       if (!paths.includes(policyPath)) {
         paths.push(policyPath);
       }
     }
     return paths;
+  }
+
+  private async resolveHostPathIdentity(
+    hostPath: string,
+    containerPath: string,
+    allowMissing = false,
+  ): Promise<string | null> {
+    try {
+      const stat = await fs.promises.stat(hostPath, { bigint: true });
+      return `${stat.dev}:${stat.ino}`;
+    } catch (error) {
+      if (allowMissing && isMissingPathError(error)) {
+        return null;
+      }
+      throw new Error(`Sandbox host path identity lookup failed for copy source ${containerPath}`, {
+        cause: error,
+      });
+    }
   }
 
   private policyPathForCanonicalHostIdentity(
