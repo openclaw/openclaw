@@ -8,6 +8,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
+import * as mediaServices from "../media/media-services.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -235,6 +236,64 @@ accountsTest(
     expect(await invoke(0)).toBe("@Alice @Bob audio.wav");
     expect(await invoke(1)).toBe("@Alice @Bob audio.wav");
     expect(await calls()).toBe(3);
+  },
+);
+
+accountsTest(
+  "frees the shared Ogg copy when only the converted WAV fits",
+  async ({ contexts, command, invoke, calls }) => {
+    const dir = path.dirname(command);
+    await writeWhisperFixture(dir, path.join(dir, "calls.txt"), "@Alice @Bob", {
+      includeInputName: true,
+    });
+    const bytes = createSafeAudioFixtureBuffer();
+    for (const ctx of contexts) {
+      const input = path.join(dir, ctx.AccountId + ".ogg");
+      await fs.writeFile(input, bytes);
+      ctx.media = [{ path: input, contentType: "audio/ogg", workspaceDir: dir }];
+    }
+    const staged: string[] = [];
+    let scratchFull = true;
+    const convert = vi.spyOn(mediaServices, "runFfmpeg").mockImplementation(async (args) => {
+      const input = args[args.indexOf("-i") + 1]!;
+      const output = args.at(-1)!;
+      if (scratchFull && path.basename(input) === "audio.ogg") {
+        expect(await fs.readFile(input)).toEqual(bytes);
+        staged.push(input);
+        await fs.writeFile(output, "partial WAV");
+        throw Object.assign(new Error("FFmpeg failed"), {
+          exitCode: 1,
+          stderr: "Error writing trailer: No space left on device",
+        });
+      }
+      if (scratchFull) {
+        await expect(fs.stat(path.dirname(staged[0]!))).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      await fs.writeFile(output, await fs.readFile(input));
+      return "";
+    });
+    try {
+      expect(await Promise.all([invoke(0), invoke(1)])).toEqual([
+        "@Alice @Bob alice.wav",
+        "@Alice @Bob bob.wav",
+      ]);
+      expect(staged.length).toBeGreaterThan(0);
+      for (const file of staged) {
+        await expect(fs.stat(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      scratchFull = false;
+      convert.mockRejectedValueOnce(
+        Object.assign(new Error("Unsupported codec"), {
+          stderr: "Metadata:\n  title: No space left on device\nUnsupported codec",
+        }),
+      );
+      expect(await invoke(0)).toBeUndefined();
+      expect(await invoke(0)).toBe("@Alice @Bob audio.wav");
+      expect(await invoke(1)).toBe("@Alice @Bob audio.wav");
+      expect(await calls()).toBe(3);
+    } finally {
+      convert.mockRestore();
+    }
   },
 );
 

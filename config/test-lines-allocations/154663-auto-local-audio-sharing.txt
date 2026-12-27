@@ -1,2 +1,2 @@
-# Cache lifetime, concurrent read limits, CLI isolation, scratch fallback, backend ordering and Telegram admission.
-168
+# Cache lifetime, read limits, CLI isolation, scratch and conversion fallback, native paths and Telegram admission.
+282

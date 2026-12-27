@@ -5,9 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import * as globals from "../globals.js";
+import * as tmpRoot from "../infra/tmp-openclaw-dir.js";
 import { logWarn } from "../logger.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { CLI_OUTPUT_MAX_BUFFER } from "./defaults.constants.js";
 import { runCliEntry } from "./runner.entries.js";
 import { runCapability } from "./runner.js";
@@ -182,6 +184,59 @@ it.each([
     }
   });
 });
+
+it.each([false, true])(
+  "preserves Windows drive-relative commands (preflight: %s)",
+  async (preflight) => {
+    const command = path.join("C:tools", "whisper-cli.exe");
+    await withAudioFixture("openclaw-cli-drive", async ({ ctx, media, cache, mediaPath }) => {
+      const nativeTmp = tmpRoot.resolvePreferredOpenClawTmpDir();
+      using tmp = vi.spyOn(tmpRoot, "resolvePreferredOpenClawTmpDir");
+      tmp.mockReturnValue(nativeTmp);
+      const attachment = expectDefined(media[0], "audio attachment");
+      const executableStat = await fs.stat(mediaPath);
+      using stat = vi.spyOn(fs, "stat");
+      if (preflight) {
+        stat.mockResolvedValueOnce(executableStat);
+      }
+      runExecMock.mockImplementationOnce(async (executable: string, args: string[]) => {
+        if (
+          path.win32.resolve("C:/Gateway", executable) !==
+          String.raw`C:\Gateway\tools\whisper-cli.exe`
+        ) {
+          throw new Error("Wrong drive-relative executable: " + executable);
+        }
+        await fs.writeFile(args[2] + ".txt", "@Alice please respond");
+        return { stdout: "@Alice please respond" };
+      });
+      const result = await withMockedWindowsPlatform(() =>
+        runCliEntry({
+          capability: "audio",
+          automaticAudio: true,
+          sharePreflightAudio: preflight,
+          entry: { ...whisper, command },
+          cfg: {},
+          ctx: {
+            ...ctx,
+            ChatType: "group",
+            OriginatingChannel: "telegram",
+            OriginatingTo: "telegram:-1001",
+            MessageSid: "42",
+            AccountId: "alice",
+          },
+          attachment,
+          cache,
+        }),
+      );
+      expect(result?.text).toBe("@Alice please respond");
+      expect(runExecMock.mock.calls[0]?.[0]).toBe(command);
+      if (preflight) {
+        expect(stat.mock.calls[0]?.[0]).toBe(command);
+        expect(path.basename(runExecMock.mock.calls[0]?.[1].at(-1))).toBe("audio.wav");
+      }
+    });
+  },
+);
 
 it("preserves custom arguments relative to the attachment working directory", async () => {
   await withAudioFixture("openclaw-cli-custom-input", async (fixture) => {

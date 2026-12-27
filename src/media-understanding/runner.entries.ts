@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok, type Result } from "@openclaw/normalization-core/result";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { MediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
@@ -27,7 +26,6 @@ import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
 } from "../config/types.tools.js";
-import { writeExternalFileWithinRoot } from "../infra/fs-safe.js";
 import {
   captureGuardedFetchRequestAuthority,
   withGuardedFetchRequestAuthority,
@@ -36,7 +34,6 @@ import { resolveProxyFetchFromEnv } from "../infra/net/proxy-fetch.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { logWarn } from "../logger.js";
 import { ImageOptimizationLimitError } from "../media/image-optimization-error.js";
-import { runFfmpeg } from "../media/media-services.js";
 import {
   getOfficialExternalPluginCatalogManifest,
   listOfficialExternalProviderCatalogEntries,
@@ -52,7 +49,7 @@ import {
   audioTranscriptionFingerprint,
   shareAudioTranscription,
 } from "./audio-transcription-cache.js";
-import { cliTemplateContext } from "./cli-input.js";
+import { cliTemplateContext, prepareCliAudioInput } from "./cli-input.js";
 import { resolveCliOutput } from "./cli-output.js";
 import { CLI_OUTPUT_MAX_BUFFER, MIN_AUDIO_FILE_BYTES } from "./defaults.constants.js";
 import {
@@ -470,10 +467,14 @@ export async function runProviderEntry(params: {
 }
 
 async function resolveAutoAudioExecutable(command: string, cwd: string): Promise<string> {
+  // The Windows launcher resolves drive-relative paths such as C:tools against that drive.
+  if (process.platform === "win32") {
+    return command;
+  }
   // Interpreters may fold symlink/.. lexically. Resolve the directory as discovery
   // walked it, but keep the executable name for command-specific behavior.
   const discovered = path.isAbsolute(command) ? command : `${cwd}${path.sep}${command}`;
-  return process.platform !== "win32" && discovered.split("/").includes("..")
+  return discovered.split("/").includes("..")
     ? path.join(await fs.realpath(path.dirname(discovered)), path.basename(discovered))
     : discovered;
 }
@@ -516,45 +517,19 @@ async function runUnsharedCliEntry(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-media-cli-"),
   );
   try {
-    let mediaPath = attachmentPath;
-    if (pinnedAudio) {
-      mediaPath = path.join(outputDir, "audio" + path.extname(attachmentPath));
-      try {
-        await fs.writeFile(mediaPath, pinnedAudio.bytes, { flag: "wx", mode: 0o600 });
-      } catch (cause) {
-        throw new AudioSharingUnavailableError("Could not stage shared audio", { cause });
-      }
-    }
-    if (
-      capability === "audio" &&
-      path.parse(command).name === "whisper-cli" &&
-      normalizeLowercaseStringOrEmpty(path.extname(attachmentPath)) !== ".wav"
-    ) {
-      const wavPath = path.join(outputDir, `${path.parse(mediaPath).name}.wav`);
-      await writeExternalFileWithinRoot({
-        rootDir: outputDir,
-        path: path.basename(wavPath),
-        write: async (outputPath) => {
-          params.assertCurrent?.();
-          assertMediaExecutionCurrent(params.execution);
-          await runFfmpeg([
-            "-y",
-            "-i",
-            mediaPath,
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "wav",
-            outputPath,
-          ]);
-        },
-      });
-      mediaPath = wavPath;
-    }
+    const mediaPath =
+      capability === "audio"
+        ? await prepareCliAudioInput({
+            command,
+            attachmentPath,
+            outputDir,
+            pinnedAudio: pinnedAudio?.bytes,
+            assertCurrent: () => {
+              params.assertCurrent?.();
+              assertMediaExecutionCurrent(params.execution);
+            },
+          })
+        : attachmentPath;
     const outputBase = path.join(outputDir, path.parse(mediaPath).name);
 
     const templCtx = cliTemplateContext(params, {
