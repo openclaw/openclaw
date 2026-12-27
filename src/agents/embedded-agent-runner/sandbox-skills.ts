@@ -5,7 +5,7 @@ import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbo
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
-import { clearSkillFileHost } from "../../skills/skill-file-host.js";
+import { clearSkillFileHost, resolveSkillFileHost } from "../../skills/skill-file-host.js";
 import type {
   SkillEligibilityContext,
   ExplicitSkillSelection,
@@ -149,6 +149,14 @@ export function resolveSandboxSkillRuntimeInputs(params: {
             : undefined));
       return {
         ...entry,
+        fileHost: sourceSkill
+          ? resolveSkillFileHost(sourceSkill)
+          : (catalogSkill?.source?.fileHost ??
+            (catalogSkill
+              ? catalogSkill.gatewayFilePath === undefined
+                ? "workspace"
+                : "gateway"
+              : undefined)),
         readPath:
           skillsWorkspaceDir === skillsPromptWorkspaceDir
             ? entry.readPath
@@ -219,7 +227,7 @@ export function remapSkillReferencePaths(
   text: string,
   paths?: readonly Pick<
     SkillUsagePath,
-    "skillFile" | "readPath" | "sourceReadPath" | "resourceScope"
+    "skillFile" | "readPath" | "sourceReadPath" | "resourceScope" | "fileHost"
   >[],
 ): string {
   let result = text;
@@ -233,7 +241,7 @@ export function remapSkillReferencePaths(
   for (const item of indexFirstByKey(items, (entry) => entry.skillFile).values()) {
     const matches = items.filter((candidate) => candidate.skillFile === item.skillFile);
     const physicalTarget =
-      matches.find((candidate) => candidate.sourceReadPath === undefined) ??
+      matches.find((candidate) => candidate.fileHost !== "workspace") ??
       (matches.length === 1 ? matches[0] : undefined);
     if (physicalTarget) {
       mappings.push([item.skillFile, physicalTarget.readPath, physicalTarget.resourceScope]);
@@ -258,16 +266,16 @@ export function remapSkillReferencePaths(
 
 export function remapExplicitSkillSelectionPath(
   selection: ExplicitSkillSelection,
-  paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "sourceReadPath">[],
+  paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "fileHost">[],
 ): string {
   const fileHost = resolveExplicitSkillSelectionFileHost(selection);
   const match = paths?.find(
     (item) =>
       item.skillFile === selection.path &&
       (fileHost === "workspace"
-        ? item.sourceReadPath !== undefined
+        ? item.fileHost === "workspace"
         : fileHost === "gateway"
-          ? item.sourceReadPath === undefined
+          ? item.fileHost !== "workspace"
           : true),
   );
   return match?.readPath ?? selection.path;
