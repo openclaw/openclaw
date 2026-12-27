@@ -31,6 +31,12 @@ export type SandboxFsStat = {
   mtimeMs: number;
 };
 
+export type AdmittedDirectoryEntry = {
+  name: string;
+  isDirectory: boolean;
+  isFile: boolean;
+};
+
 export type SandboxFsBridge = {
   readonly pathMappings?: readonly { readonly hostRoot: string; readonly containerRoot: string }[];
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath;
@@ -57,6 +63,12 @@ export type SandboxFsBridge = {
     requireComplete?: boolean;
     signal?: AbortSignal;
   }): Promise<DirectoryEntry[]>;
+  readAdmittedDirectory?(params: {
+    filePath: string;
+    cwd?: string;
+    expectedPolicyPath: string;
+    signal?: AbortSignal;
+  }): Promise<AdmittedDirectoryEntry[]>;
   readFile(params: {
     filePath: string;
     cwd?: string;

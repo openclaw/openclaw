@@ -148,6 +148,9 @@ describe("sandbox fs bridge anchored ops", () => {
     await expect(
       bridge.readDirectory!({ filePath: "nested", expectedPolicyPath }),
     ).resolves.toEqual([{ name: "child.txt", isDirectory: false }]);
+    await expect(
+      bridge.readAdmittedDirectory!({ filePath: "nested", expectedPolicyPath }),
+    ).resolves.toEqual([{ name: "child.txt", isDirectory: false, isFile: true }]);
   });
 
   it("refuses incomplete listings when copy requires a complete directory", async () => {

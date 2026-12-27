@@ -23,7 +23,12 @@ import {
   type PinnedSandboxEntry,
 } from "./fs-bridge-path-safety.js";
 import { parseSandboxStatMtimeMs, parseSandboxStatSize } from "./fs-bridge-stat-parse.js";
-import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
+import type {
+  AdmittedDirectoryEntry,
+  SandboxFsBridge,
+  SandboxFsStat,
+  SandboxResolvedPath,
+} from "./fs-bridge.types.js";
 import {
   buildSandboxFsMounts,
   resolveSandboxFsMount,
@@ -33,7 +38,12 @@ import {
 import { normalizeContainerPathCore } from "./path-utils.js";
 import { resolveSandboxTmpfsMounts } from "./workspace-mounts.js";
 
-export type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
+export type {
+  AdmittedDirectoryEntry,
+  SandboxFsBridge,
+  SandboxFsStat,
+  SandboxResolvedPath,
+} from "./fs-bridge.types.js";
 
 const readFileAsync = promisify(fs.readFile);
 
@@ -191,6 +201,23 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       );
     }
     return visibleEntries;
+  }
+
+  async readAdmittedDirectory(
+    params: Parameters<NonNullable<SandboxFsBridge["readAdmittedDirectory"]>>[0],
+  ): Promise<AdmittedDirectoryEntry[]> {
+    const entries = await this.readDirectory({
+      filePath: params.filePath,
+      cwd: params.cwd,
+      expectedPolicyPath: params.expectedPolicyPath,
+      requireComplete: true,
+      signal: params.signal,
+    });
+    return entries.map((entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile ?? !entry.isDirectory,
+    }));
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {

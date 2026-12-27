@@ -277,13 +277,13 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   it("binds recursive copy listing to the admitted directory", async () => {
     const copyFile = vi.fn(async () => undefined);
     const mkdirp = vi.fn(async () => undefined);
-    const readDirectory = vi.fn(async () => [
+    const readAdmittedDirectory = vi.fn(async () => [
       { name: "child.txt", isDirectory: false, isFile: true },
     ]);
     const socket = await connect({
       copyFile,
       mkdirp,
-      readDirectory,
+      readAdmittedDirectory,
       resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
@@ -307,10 +307,9 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).resolves.toEqual({});
-    expect(readDirectory).toHaveBeenCalledWith({
+    expect(readAdmittedDirectory).toHaveBeenCalledWith({
       filePath: "/workspace/public/dir",
       expectedPolicyPath: "/workspace/public/dir",
-      requireComplete: true,
     });
     expect(mkdirp).toHaveBeenCalledWith({
       filePath: "/workspace/public/backup",
@@ -327,12 +326,12 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
 
   it("refuses recursive copy before creating the destination if the admitted directory changed", async () => {
     const mkdirp = vi.fn(async () => undefined);
-    const readDirectory = vi.fn(async () => {
+    const readAdmittedDirectory = vi.fn(async () => {
       throw new Error("Sandbox directory changed after authorization: /workspace/public/dir");
     });
     const socket = await connect({
       mkdirp,
-      readDirectory,
+      readAdmittedDirectory,
       resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
@@ -358,11 +357,11 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   it("creates the destination for an admitted recursive copy with an empty listing", async () => {
     const copyFile = vi.fn(async () => undefined);
     const mkdirp = vi.fn(async () => undefined);
-    const readDirectory = vi.fn(async () => []);
+    const readAdmittedDirectory = vi.fn(async () => []);
     const socket = await connect({
       copyFile,
       mkdirp,
-      readDirectory,
+      readAdmittedDirectory,
       resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
@@ -382,11 +381,46 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).resolves.toEqual({});
-    expect(readDirectory).toHaveBeenCalledWith({
+    expect(readAdmittedDirectory).toHaveBeenCalledWith({
       filePath: "/workspace/public/dir",
       expectedPolicyPath: "/workspace/public/dir",
-      requireComplete: true,
     });
+    expect(mkdirp).toHaveBeenCalledWith({
+      filePath: "/workspace/public/backup",
+      pinnedPath: "/workspace/public/backup",
+    });
+  });
+
+  it("falls back to legacy recursive listing when the bridge has no admitted listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const stat = vi.fn(async ({ filePath }: { filePath: string }) => ({
+      type: filePath.endsWith("/dir") ? ("directory" as const) : ("file" as const),
+      size: 1,
+      mtimeMs: 1,
+    }));
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat,
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
     expect(mkdirp).toHaveBeenCalledWith({
       filePath: "/workspace/public/backup",
       pinnedPath: "/workspace/public/backup",

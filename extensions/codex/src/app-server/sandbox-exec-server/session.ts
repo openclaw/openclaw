@@ -556,28 +556,6 @@ export class CodexSandboxExecSession {
       }));
   }
 
-  private async listAdmittedDirectoryEntries(
-    filePath: string,
-    expectedPolicyPath: string,
-  ): Promise<DirectoryEntry[]> {
-    const readDirectory = this.execServer.fsBridge.readDirectory?.bind(this.execServer.fsBridge);
-    if (!readDirectory) {
-      throw new Error(
-        `Cannot recursively copy directory without sandbox directory listing support: ${filePath}`,
-      );
-    }
-    const entries = await readDirectory({
-      filePath,
-      expectedPolicyPath,
-      requireComplete: true,
-    });
-    return entries.map((entry) => ({
-      fileName: entry.name,
-      isDirectory: entry.isDirectory,
-      isFile: entry.isFile === true,
-    }));
-  }
-
   private async removePath(params: JsonValue | undefined): Promise<void> {
     const record = requireObject(params, "fs/remove params");
     const filePath = resolveExecServerPath(requireString(record.path, "path"), "remove path");
@@ -675,13 +653,21 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
-      const entries =
-        readPolicy.expectedPolicyPath !== undefined
-          ? await this.listAdmittedDirectoryEntries(
-              params.sourcePath,
-              readPolicy.expectedPolicyPath,
-            )
-          : await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
+      const readAdmittedDirectory = fsBridge.readAdmittedDirectory?.bind(fsBridge);
+      let entries: DirectoryEntry[];
+      if (readPolicy.expectedPolicyPath !== undefined && readAdmittedDirectory) {
+        const listed = await readAdmittedDirectory({
+          filePath: params.sourcePath,
+          expectedPolicyPath: readPolicy.expectedPolicyPath,
+        });
+        entries = listed.map((entry) => ({
+          fileName: entry.name,
+          isDirectory: entry.isDirectory,
+          isFile: entry.isFile,
+        }));
+      } else {
+        entries = await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
+      }
       for (const entry of entries) {
         if (!entry.isDirectory && !entry.isFile) {
           throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);

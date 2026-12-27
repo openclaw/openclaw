@@ -25,7 +25,12 @@ import {
   parseSandboxStatMtimeMs,
   parseSandboxStatSize,
 } from "./fs-bridge-stat-parse.js";
-import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
+import type {
+  AdmittedDirectoryEntry,
+  SandboxFsBridge,
+  SandboxFsStat,
+  SandboxResolvedPath,
+} from "./fs-bridge.types.js";
 import { isPathInsideContainerRoot, relativePathEscapesContainerRoot } from "./path-utils.js";
 import {
   resolveRemoteCanonicalPath,
@@ -271,6 +276,23 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       );
     }
     return visibleEntries;
+  }
+
+  async readAdmittedDirectory(
+    params: Parameters<NonNullable<SandboxFsBridge["readAdmittedDirectory"]>>[0],
+  ): Promise<AdmittedDirectoryEntry[]> {
+    const entries = await this.readDirectory({
+      filePath: params.filePath,
+      cwd: params.cwd,
+      expectedPolicyPath: params.expectedPolicyPath,
+      requireComplete: true,
+      signal: params.signal,
+    });
+    return entries.map((entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile ?? !entry.isDirectory,
+    }));
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
