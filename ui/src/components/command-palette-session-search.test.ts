@@ -161,7 +161,7 @@ it("adds at most three archived sessions whose titles match, in their own group"
   ]);
 });
 
-function messageExcerpt(snippet: string, search: string, archived = false) {
+function messageItem(snippet: string, search: string, archived = false, recovered = false) {
   const row: GatewaySessionRow = {
     key: "agent:main:photos",
     kind: "direct",
@@ -181,6 +181,7 @@ function messageExcerpt(snippet: string, search: string, archived = false) {
       },
     ],
     sessions: archived ? [row] : [],
+    ...(recovered ? { recovered: true } : {}),
   };
   const [item] = buildCommandPaletteSessionItems({
     visibleRows: archived ? [] : [row],
@@ -189,7 +190,12 @@ function messageExcerpt(snippet: string, search: string, archived = false) {
     archivedMessages: archived ? page : null,
     search,
   });
-  return item?.description;
+  return item;
+}
+
+function messageExcerpt(snippet: string, search: string, archived = false, recovered = false) {
+  const item = messageItem(snippet, search, archived, recovered);
+  return item?.matchDescription ?? item?.description;
 }
 
 it("keeps the matched word in the shown part of a long excerpt", () => {
@@ -225,55 +231,121 @@ it("keeps the start for the first valid prefix match instead of jumping to a lat
 it("keeps the start when a multi-word prefix match starts within the early window", () => {
   const snippet =
     "The copperfinch observatory uses cross-agent message routing beside the violet lantern.";
-  expect(messageExcerpt(snippet, "cross agent message rout")).toBe(snippet);
+  expect(messageItem(snippet, "cross agent message rout")?.description).toBe(snippet);
+});
+
+it("keeps the opening description and provides a cropped fallback when a match fits within 160 chars", () => {
+  const snippet =
+    "Review the backup checklist and confirm each step runs cleanly every night before we rotate old snapshots with restic backup.";
+  const item = messageItem(snippet, "restic");
+  expect(item?.description).toBe(snippet);
+  expect(item?.matchDescription).toContain("restic");
+  expect(item?.matchDescription?.startsWith("… ")).toBe(true);
+  expect(item!.matchDescription!.indexOf("restic")).toBeLessThanOrEqual(22);
+});
+
+it("prefers the tightest window for nonadjacent direct terms and reserves recovery rules for recovered hits", () => {
+  const direct = messageExcerpt(
+    `Photos index. ${"checklist ".repeat(20)}restic protects photos.`,
+    "restic photos",
+  );
+  expect(direct).toContain("restic protects photos.");
+  expect(direct).toContain("restic");
+
+  const nonRecovery = messageItem(
+    `Court fees earlier. ${"filler ".repeat(30)}courtyard deposit due`,
+    "court dep",
+    false,
+    false,
+  );
+  expect(nonRecovery?.description).not.toContain("courtyard");
+
+  const recovered = messageItem(
+    `Court fees earlier. ${"filler ".repeat(30)}courtyard deposit due`,
+    "court dep",
+    false,
+    true,
+  );
+  expect(recovered?.description).toContain("courtyard deposit");
+  expect(recovered?.matchDescription).toBeUndefined();
+});
+
+it("keeps a complete 159-character terminal match within the 160-character budget", () => {
+  const identifier = `id_${"a".repeat(156)}`;
+  const description = messageExcerpt(`prefix text before ${identifier}`, identifier);
+  expect(description).toBe(`…${identifier}`);
+  expect(description).toHaveLength(160);
+});
+
+it("preserves inline Markdown links when shifting the excerpt", () => {
+  const link =
+    "[Read these short notes about safely restoring backups using restic](https://example.com/guide)";
+  const shortItem = messageItem(link, "restic");
+  expect(shortItem?.description).toBe(link);
+  expect(shortItem?.matchDescription).toBeUndefined();
+
+  const late = messageExcerpt(`${"filler ".repeat(30)}${link}`, "restic");
+  expect(late).toBe(`… ${link}`);
 });
 
 it.each([
-  ["prefix", `${"filler ".repeat(30)}communication settings`, "communi", "communication"],
+  ["prefix", `${"filler ".repeat(30)}communication settings`, "communi", "communication", false],
   [
     "multi-word prefix",
     `Early session note. ${"filler ".repeat(30)}Session communication starts Monday.`,
     "session communi",
     "Session communication",
+    false,
   ],
-  ["accented query", `${"filler ".repeat(30)}meet at the cafe later`, "café", "cafe"],
+  ["accented query", `${"filler ".repeat(30)}meet at the cafe later`, "café", "cafe", false],
   [
     "decomposed accent",
     `${"filler ".repeat(30)}Mu\u0308nchen travel guide`,
     "München",
     "Mu\u0308nchen",
+    false,
   ],
-  ["Greek sigma", `${"filler ".repeat(30)}περίοδος ος`, "οσ", "ος"],
-  ["case expansion before match", `${"İstanbul ".repeat(25)}restic backup`, "restic", "restic"],
+  ["Greek sigma", `${"filler ".repeat(30)}περίοδος ος`, "οσ", "ος", false],
   [
-    "partial words",
+    "case expansion before match",
+    `${"İstanbul ".repeat(25)}restic backup`,
+    "restic",
+    "restic",
+    false,
+  ],
+  [
+    "partial words (recovered)",
     `Court fees earlier. ${"filler ".repeat(30)}courtyard deposit due`,
     "court dep",
     "courtyard deposit",
+    true,
   ],
   [
-    "typo fallback",
+    "typo fallback (recovered)",
     `Early context here. ${"filler ".repeat(30)}communication guide`,
     "communicatoin",
     "communication",
+    true,
   ],
   [
-    "exact over typo",
+    "exact over typo (recovered)",
     `A rustic cabin note. ${"filler ".repeat(30)}restic nightly backup`,
     "restic",
     "restic",
+    true,
   ],
-  ["CJK substring", `${"filler ".repeat(30)}前置き日本語テスト完了`, "テスト", "テスト"],
-  ["narrow viewport match", `${"word ".repeat(20)}restic backup`, "restic", "restic"],
-  ["wide letters ending at 70", `${"W".repeat(63)} restic backup`, "restic", "restic"],
+  ["CJK substring", `${"filler ".repeat(30)}前置き日本語テスト完了`, "テスト", "テスト", false],
+  ["narrow viewport match", `${"word ".repeat(20)}restic backup`, "restic", "restic", false],
+  ["wide letters ending at 70", `${"W".repeat(63)} restic backup`, "restic", "restic", false],
   [
     "spaced wide letters ending at 70",
     `${"WWWW ".repeat(12)}WWW restic backup`,
     "restic",
     "restic",
+    false,
   ],
-])("shifts the excerpt window for %s", (_label, snippet, search, expected) => {
-  const description = messageExcerpt(snippet, search);
+])("shifts the excerpt window for %s", (_label, snippet, search, expected, recovered) => {
+  const description = messageExcerpt(snippet, search, false, recovered);
   expect(description).toContain(expected);
   expect(description!.indexOf(expected)).toBeLessThanOrEqual(22);
 });
@@ -289,7 +361,7 @@ it("applies the same excerpt window to archived message hits", () => {
 });
 
 it("never splits surrogate pairs when cropping either end of an excerpt", () => {
-  const aroundStart = messageExcerpt(`${"😀".repeat(100)}restic${"🚀".repeat(100)}`, "restic");
+  const aroundStart = messageExcerpt(`${"😀".repeat(100)}!restic${"🚀".repeat(100)}`, "restic");
   expect(aroundStart).toContain("restic");
   expect(aroundStart!.isWellFormed()).toBe(true);
   expect(aroundStart!.length).toBeLessThanOrEqual(160);

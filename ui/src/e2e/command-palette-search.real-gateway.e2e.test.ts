@@ -44,6 +44,49 @@ const targetMessage =
 const untitledKey = "agent:fifth:search-without-stored-title";
 const untitledFirstMessage = "Plan the observatory opening";
 const untitledMatch = "The starlamp arrives on Friday.";
+const excerptFixtures = [
+  {
+    key: "agent:fifth:excerpt-a",
+    label: "Photo backup script",
+    text: "… 3. **Monthly restore test.** Pick ten random photos and open them from the copy.\n\n## The nightly job\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\nsrc=/volume1/photos\ndst=/volume2/backup/photos\nrestic -r backup --tag nightly …",
+  },
+  {
+    key: "agent:fifth:excerpt-b",
+    label: "Nightly backup checklist",
+    text: "Review the backup checklist and confirm each step runs cleanly every night before we rotate old snapshots with restic backup.",
+  },
+  {
+    key: "agent:fifth:excerpt-c",
+    label: "Wide letter line test",
+    text: `${"W".repeat(32)} restic backup.`,
+  },
+  {
+    key: "agent:fifth:excerpt-d",
+    label: "Nonadjacent term order",
+    text: `Photos index. ${"checklist ".repeat(20)}restic protects photos.`,
+  },
+  {
+    key: "agent:fifth:excerpt-e",
+    label: "Interior CJK match",
+    text: `${"checklist ".repeat(20)}前置き青森県完了`,
+  },
+  {
+    key: "agent:fifth:excerpt-f",
+    label: "Recovered typo note",
+    text: `${"checklist ".repeat(20)}telemetrized backup check`,
+  },
+  {
+    key: "agent:fifth:excerpt-g",
+    label: "Markdown link preview",
+    text: `${"checklist ".repeat(25)}[Read these short notes about safely restoring backups using mdlinkword](https://example.com/guide)`,
+  },
+  {
+    key: "agent:fifth:excerpt-h",
+    label: "Archived backup note",
+    text: `${"checklist ".repeat(25)}archivelate backup note`,
+    archived: true,
+  },
+] as const;
 const scope = {
   includeGlobal: false,
   includeUnknown: false,
@@ -104,6 +147,14 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
       updatedAt: now - 8 * 86_400_000,
       text: untitledFirstMessage,
     },
+    ...excerptFixtures.map((fixture, index) => ({
+      agentId: "fifth",
+      key: fixture.key,
+      label: fixture.label,
+      updatedAt: now - (9 + index) * 86_400_000,
+      text: fixture.text,
+      archived: "archived" in fixture,
+    })),
   ];
   const fixturesByAgent = fixtures.toSorted(
     (left, right) => agentIds.indexOf(left.agentId) - agentIds.indexOf(right.agentId),
@@ -120,6 +171,7 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
           updatedAt: fixture.updatedAt,
           label: fixture.label,
           visibility: "shared",
+          ...("archived" in fixture && fixture.archived ? { archivedAt: fixture.updatedAt } : {}),
           ...(fixture.key === targetKey
             ? {
                 category: "HOME ASSISTANT",
@@ -808,5 +860,171 @@ suite.define(() => {
         ),
       );
     }
+  });
+
+  it("keeps matched words visible inside command palette excerpts across desktop, 390 px, and 320 px", async () => {
+    if (!instance) {
+      throw new Error("Gateway fixture is not running");
+    }
+    const owner = instance;
+    const handoff = await owner.cli(["dashboard", "--json"]);
+    const result = requireRecord(JSON.parse(handoff.stdout));
+    const browserUrl = result.browserUrl;
+    if (typeof browserUrl !== "string") {
+      throw new Error("Dashboard did not return a browser handoff");
+    }
+    const url = new URL("/chat/main", suite.server.baseUrl);
+    url.hash = new URL(browserUrl).hash;
+    await suite.withPage(
+      {
+        serviceWorkers: "block",
+        locale: "en-US",
+        viewport: { width: 1280, height: 900 },
+      },
+      async ({ page }) => {
+        expect((await page.goto(url.href))?.status()).toBe(404);
+        await enterControlUiSession(page);
+        await waitForControlUiGatewayReady(page);
+        await page.locator(".shell").waitFor({ state: "visible" });
+        await expect
+          .poll(async () => {
+            const probe = await client.request<SessionsSearchResult>("sessions.search", {
+              query: "archivelate",
+              limit: 1,
+              scope: { ...scope, archived: true },
+            });
+            return !probe.indexing && probe.results.length === 1;
+          })
+          .toBe(true);
+        await page.keyboard.press("ControlOrMeta+K");
+        const palette = page.locator(".cmd-palette");
+        const input = palette.getByRole("textbox", { name: "Search…", exact: true });
+        const results = palette.locator(".cmd-palette__results");
+        await input.waitFor();
+        const searchFor = async (query: string) => {
+          await input.fill(query);
+          await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
+        };
+        const matchVisible = async (title: string, expectedText: string) => {
+          const option = results.getByRole("option").filter({ hasText: title });
+          await option.waitFor();
+          const desc = option.locator(".cmd-palette__item-desc");
+          await expect
+            .poll(() =>
+              desc.evaluate((el, needle) => {
+                const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                const text = el.textContent ?? "";
+                const start = text.toLowerCase().indexOf(needle.toLowerCase());
+                if (start < 0) {
+                  return false;
+                }
+                const end = start + needle.length;
+                const range = el.ownerDocument.createRange();
+                let offset = 0;
+                let started = false;
+                for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                  const next = offset + (node.textContent?.length ?? 0);
+                  if (!started && start < next) {
+                    range.setStart(node, Math.max(0, start - offset));
+                    started = true;
+                  }
+                  if (started && end <= next) {
+                    range.setEnd(node, Math.max(0, end - offset));
+                    break;
+                  }
+                  offset = next;
+                }
+                const box = el.getBoundingClientRect();
+                const rects = [...range.getClientRects()].filter(
+                  (r) => r.width > 0 && r.height > 0,
+                );
+                return (
+                  rects.length > 0 &&
+                  rects.every((r) => r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5)
+                );
+              }, expectedText),
+            )
+            .toBe(true);
+          return (await desc.textContent()) ?? "";
+        };
+
+        for (const viewport of [
+          { width: 1280, height: 900 },
+          { width: 390, height: 844 },
+          { width: 320, height: 844 },
+        ]) {
+          await page.setViewportSize(viewport);
+          await searchFor("restic");
+          const late = await matchVisible("Photo backup script", "restic");
+          const opening = await matchVisible("Nightly backup checklist", "restic");
+          const wide = await matchVisible("Wide letter line test", "restic");
+          if (viewport.width === 1280) {
+            expect(opening).toContain("Review the backup checklist");
+            expect(wide).toContain("W".repeat(32));
+          }
+          expect(late).toContain("restic");
+          if (captureEnabled) {
+            await palette.screenshot({
+              animations: "disabled",
+              path: path.join(suite.artifactDir, `excerpt-restic-${viewport.width}.png`),
+            });
+          }
+        }
+
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await searchFor("restic photos");
+        const nonadj = await matchVisible("Nonadjacent term order", "restic");
+        expect(nonadj).toContain("photos");
+        if (captureEnabled) {
+          await palette.screenshot({
+            animations: "disabled",
+            path: path.join(suite.artifactDir, "excerpt-nonadjacent.png"),
+          });
+        }
+
+        await searchFor("青森");
+        await matchVisible("Interior CJK match", "青森");
+        if (captureEnabled) {
+          await palette.screenshot({
+            animations: "disabled",
+            path: path.join(suite.artifactDir, "excerpt-cjk.png"),
+          });
+        }
+
+        await searchFor("telemetrizde");
+        await matchVisible("Recovered typo note", "telemetrized");
+        if (captureEnabled) {
+          await palette.screenshot({
+            animations: "disabled",
+            path: path.join(suite.artifactDir, "excerpt-typo.png"),
+          });
+        }
+
+        await searchFor("mdlinkword");
+        const linkText = await matchVisible("Markdown link preview", "mdlinkword");
+        expect(linkText).not.toContain("](https://example.com/guide)");
+        expect(linkText).toContain("Read these short notes");
+        if (captureEnabled) {
+          await palette.screenshot({
+            animations: "disabled",
+            path: path.join(suite.artifactDir, "excerpt-markdown-link.png"),
+          });
+        }
+
+        await searchFor("archivelate");
+        const archivedOption = results
+          .getByRole("option")
+          .filter({ hasText: "Archived backup note" });
+        await archivedOption.waitFor();
+        expect(await archivedOption.textContent()).toContain("Archived");
+        await matchVisible("Archived backup note", "archivelate");
+        if (captureEnabled) {
+          await palette.screenshot({
+            animations: "disabled",
+            path: path.join(suite.artifactDir, "excerpt-archived.png"),
+          });
+        }
+      },
+    );
   });
 });

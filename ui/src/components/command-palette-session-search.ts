@@ -21,11 +21,10 @@ const SESSION_CANDIDATE_LIMIT = 25;
 export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
-const SESSION_SEARCH_SNIPPET_VISIBLE_START = 33;
 const SESSION_SEARCH_SNIPPET_LEAD_CHARS = 20;
-const SESSION_SEARCH_SNIPPET_PREFIX = "… ";
 const SUBSTRING_TERM_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const INLINE_MARKDOWN_LINK_RE = /!?\[[^[\]]*\]\([^)]*\)/gu;
 
 export type PaletteSessionListSource = "live" | "archived";
 type SessionList = ApplicationContext["sessions"]["list"];
@@ -56,7 +55,10 @@ export function listCommandPaletteSessions(
   };
 }
 
-type TranscriptPage = SessionsSearchResult & { sessions: readonly GatewaySessionRow[] };
+type TranscriptPage = SessionsSearchResult & {
+  sessions: readonly GatewaySessionRow[];
+  recovered?: boolean;
+};
 
 function matchesWord(word: string, term: string) {
   if (word.startsWith(term)) {
@@ -127,6 +129,7 @@ export async function searchPaletteWords(
       sessions: pages.flatMap((page) => page.sessions ?? []).filter((row) => keys.has(row.key)),
       indexing: pages.some((page) => page.indexing),
       truncated: results.length > 0 && pages.some((page) => page.truncated),
+      recovered: true,
     },
   };
 }
@@ -136,25 +139,53 @@ type SessionItem = CommandPaletteItem & {
   session: GatewaySessionRow;
 };
 
-function findPhraseMatch(
+function findTokenWindow(
   textTokens: readonly { term: string; start: number; end: number }[],
-  queryTokens: readonly string[],
-  matches: (word: string, term: string, offset: number) => boolean,
+  terms: readonly { term: string; prefix: boolean }[],
+  matches: (word: string, term: string, prefix: boolean) => boolean,
 ) {
-  for (let start = 0; start + queryTokens.length <= textTokens.length; start++) {
-    if (
-      queryTokens.every((term, offset) => matches(textTokens[start + offset]!.term, term, offset))
-    ) {
-      return {
-        start: textTokens[start]!.start,
-        end: textTokens[start + queryTokens.length - 1]!.end,
-      };
+  if (!terms.length) {
+    return null;
+  }
+  if (terms.length === 1) {
+    const first = terms[0]!;
+    return textTokens.find((token) => matches(token.term, first.term, first.prefix)) ?? null;
+  }
+  const seen = new Map<number, { start: number; end: number }>();
+  let best: { start: number; end: number } | null = null;
+  let bestSpan = Infinity;
+  for (const token of textTokens) {
+    let matched = false;
+    for (const [index, entry] of terms.entries()) {
+      if (matches(token.term, entry.term, entry.prefix)) {
+        seen.set(index, token);
+        matched = true;
+      }
+    }
+    if (matched && seen.size === terms.length) {
+      let start = Infinity;
+      let end = -Infinity;
+      for (const hit of seen.values()) {
+        start = Math.min(start, hit.start);
+        end = Math.max(end, hit.end);
+      }
+      const span = end - start;
+      if (span < bestSpan) {
+        best = { start, end };
+        bestSpan = span;
+      }
     }
   }
-  return null;
+  return (
+    best ??
+    textTokens.find((token) =>
+      terms.some((entry) => matches(token.term, entry.term, entry.prefix)),
+    ) ??
+    null
+  );
 }
 
-function findSnippetMatchRange(text: string, query: string) {
+export function findSnippetMatchRange(text: string, query: string, recovered = false) {
   const queryText = query.trim();
   if (!queryText) {
     return null;
@@ -166,21 +197,14 @@ function findSnippetMatchRange(text: string, query: string) {
   const queryTokens = tokenizeTranscriptSearchText(queryText).map((token) =>
     foldSearchCase(token.term),
   );
-  const lastToken = queryTokens.at(-1);
-  if (queryTokens.length > 1) {
-    const last = queryTokens.length - 1;
-    const phrase =
-      findPhraseMatch(textTokens, queryTokens, (word, term, offset) =>
-        offset === last ? word.startsWith(term) : word === term,
-      ) ?? findPhraseMatch(textTokens, queryTokens, (word, term) => word.startsWith(term));
-    if (phrase) {
-      return phrase;
-    }
+  const lastIndex = queryTokens.length - 1;
+  const termMap = new Map<string, boolean>();
+  for (const [index, term] of queryTokens.entries()) {
+    termMap.set(term, (termMap.get(term) ?? false) || (recovered ? true : index === lastIndex));
   }
-  const querySet = new Set(queryTokens);
-  const direct = textTokens.find(
-    (token) =>
-      querySet.has(token.term) || (lastToken !== undefined && token.term.startsWith(lastToken)),
+  const terms = [...termMap.entries()].map(([term, prefix]) => ({ term, prefix }));
+  const direct = findTokenWindow(textTokens, terms, (word, term, prefix) =>
+    prefix ? word.startsWith(term) : word === term,
   );
   if (direct) {
     return direct;
@@ -193,46 +217,50 @@ function findSnippetMatchRange(text: string, query: string) {
       }
     }
   }
-  const match =
-    textTokens.find((token) => queryTokens.some((term) => token.term.startsWith(term))) ??
-    textTokens.find((token) => queryTokens.some((term) => matchesWord(token.term, term)));
-  if (match) {
-    return match;
+  if (recovered) {
+    const fuzzy = findTokenWindow(textTokens, terms, (word, term) => matchesWord(word, term));
+    if (fuzzy) {
+      return fuzzy;
+    }
   }
   const literal = matchQuery(text, queryText);
   return literal ? { start: literal.index, end: literal.index + literal[0].length } : null;
 }
 
-function formatMessageSnippet(snippet: string, query: string) {
+function buildMessageSnippets(snippet: string, query: string, recovered: boolean) {
   const text = snippet.replace(/\s+/gu, " ").trim();
-  const match = findSnippetMatchRange(text, query);
-  if (!match || match.start <= SESSION_SEARCH_SNIPPET_VISIBLE_START) {
-    return clampText(text, SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  const opening = clampText(text, SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  const match = findSnippetMatchRange(text, query, recovered);
+  if (!match) {
+    return { description: opening };
   }
-  const maxLead = Math.max(
-    0,
-    Math.min(
-      SESSION_SEARCH_SNIPPET_LEAD_CHARS,
-      SESSION_SEARCH_SNIPPET_MAX_CHARS -
-        SESSION_SEARCH_SNIPPET_PREFIX.length -
-        1 -
-        (match.end - match.start),
-    ),
-  );
-  let start = Math.max(0, match.start - maxLead);
+  const trailing = match.end < text.length ? 1 : 0;
+  const room = SESSION_SEARCH_SNIPPET_MAX_CHARS - trailing - (match.end - match.start);
+  const prefix = room >= 2 ? "… " : "…";
+  const lead = Math.max(0, Math.min(SESSION_SEARCH_SNIPPET_LEAD_CHARS, room - prefix.length));
+  let start = Math.max(0, match.start - lead);
   if (start > 0 && text[start - 1] !== " ") {
     const nextSpace = text.indexOf(" ", start);
     if (nextSpace >= 0 && nextSpace < match.start) {
       start = nextSpace + 1;
     }
   }
-  if (start <= SESSION_SEARCH_SNIPPET_PREFIX.length) {
-    return clampText(text, SESSION_SEARCH_SNIPPET_MAX_CHARS);
-  }
-  return clampText(
-    `${SESSION_SEARCH_SNIPPET_PREFIX}${sliceUtf16Safe(text, start)}`,
-    SESSION_SEARCH_SNIPPET_MAX_CHARS,
+  const link = [...text.matchAll(INLINE_MARKDOWN_LINK_RE)].find(
+    ({ index, 0: source }) => index < start && index + source.length > start,
   );
+  if (link && match.start - link.index <= room - prefix.length) {
+    start = link.index;
+  }
+  const cropped =
+    start <= prefix.length
+      ? opening
+      : clampText(prefix + sliceUtf16Safe(text, start), SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  if (cropped === opening) {
+    return { description: opening };
+  }
+  return match.end > SESSION_SEARCH_SNIPPET_MAX_CHARS - trailing
+    ? { description: cropped }
+    : { description: opening, matchDescription: cropped };
 }
 
 function sessionItem(
@@ -240,7 +268,9 @@ function sessionItem(
   category: "chats" | "archived" | "messages",
   messageHit?: SessionItem["messageHit"],
   query = "",
+  recovered = false,
 ): SessionItem {
+  const snippets = messageHit ? buildMessageSnippets(messageHit.snippet, query, recovered) : null;
   return {
     id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
     label: resolveSessionDisplayName(session.key, session),
@@ -249,7 +279,9 @@ function sessionItem(
     messageHit,
     action: `${SESSION_ACTION_PREFIX}${session.key}`,
     session,
-    description: messageHit ? formatMessageSnippet(messageHit.snippet, query) : undefined,
+    description: snippets?.description,
+    matchDescription: snippets?.matchDescription,
+    ...(recovered && snippets?.matchDescription ? { matchRecovered: true } : {}),
   };
 }
 
@@ -336,7 +368,7 @@ function rankMessages(
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ row, hit }) => sessionItem(row, "messages", hit, query));
+    .map(({ row, hit }) => sessionItem(row, "messages", hit, query, Boolean(page.recovered)));
 }
 
 export function buildCommandPaletteSessionItems(params: {

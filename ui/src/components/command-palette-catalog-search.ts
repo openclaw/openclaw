@@ -61,6 +61,8 @@ export type CommandPaletteItem = {
   catalogId?: string;
   hasPluginIcon?: boolean;
   description?: string;
+  matchDescription?: string;
+  matchRecovered?: boolean;
   searchText?: string;
   primaryModel?: string;
 };

@@ -1,14 +1,16 @@
 import type { JSX } from "@solidjs/web";
 import MarkdownIt, { type Token } from "markdown-it";
-import { createMemo, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { matchQuery } from "../lib/text-match.ts";
 import { PluginArtTile } from "../pages/plugins/presentation.tsx";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
+import { findSnippetMatchRange } from "./command-palette-session-search.ts";
 import { Icon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
@@ -92,6 +94,36 @@ function renderSnippet(text: string, query: string) {
   return renderTokens((snippetParser.parseInline(text, {})[0]?.children ?? []).values()).parts;
 }
 
+function isSnippetMatchVisible(element: HTMLElement, query: string, recovered?: boolean) {
+  const match = findSnippetMatchRange(element.textContent ?? "", query, recovered);
+  if (!match) {
+    return true;
+  }
+  const range = document.createRange();
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let offset = 0;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const next = offset + (node.nodeValue?.length ?? 0);
+    if (match.start >= offset && match.start < next) {
+      range.setStart(node, match.start - offset);
+    }
+    if (match.end > offset && match.end <= next) {
+      range.setEnd(node, match.end - offset);
+    }
+    offset = next;
+  }
+  const box = element.getBoundingClientRect();
+  const clipped = element.scrollHeight > element.clientHeight;
+  const ellipsisWidth = Number.parseFloat(getComputedStyle(element).fontSize);
+  return [...range.getClientRects()].every(
+    (rect) =>
+      rect.bottom <= box.bottom + 1 &&
+      (!clipped ||
+        rect.bottom <= box.bottom - rect.height ||
+        rect.right <= box.right - ellipsisWidth),
+  );
+}
+
 export function CommandPaletteResult(props: {
   item: CommandPaletteItem;
   query: string;
@@ -106,13 +138,41 @@ export function CommandPaletteResult(props: {
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
-  const description = createMemo(() =>
-    props.item.description
-      ? session()
-        ? renderSnippet(props.item.description, props.query)
-        : highlightMatch(props.item.description, props.query)
-      : undefined,
+  let descriptionElement: HTMLSpanElement | undefined;
+  const snippetKey = () => JSON.stringify([props.item.description, props.query]);
+  const [croppedAt, setCroppedAt] = createSignal<{ key: string; width: number }>();
+  const cropped = () => croppedAt()?.key === snippetKey();
+  createLayoutMeasurement(
+    () => [snippetKey(), props.item.matchDescription, cropped()],
+    () => {
+      const width = descriptionElement?.clientWidth;
+      if (!descriptionElement || !width || !props.item.matchDescription) {
+        return;
+      }
+      if (cropped()) {
+        if (croppedAt()?.width !== width) {
+          setCroppedAt(undefined);
+        }
+      } else if (
+        !isSnippetMatchVisible(descriptionElement, props.query, props.item.matchRecovered)
+      ) {
+        setCroppedAt({ key: snippetKey(), width });
+      }
+    },
+    {
+      targets: () => (descriptionElement ? [descriptionElement] : []),
+      fonts: true,
+      changeTiming: "sync",
+    },
   );
+  const description = createMemo(() => {
+    const text = (cropped() && props.item.matchDescription) || props.item.description;
+    return text
+      ? session()
+        ? renderSnippet(text, props.query)
+        : highlightMatch(text, props.query)
+      : undefined;
+  });
   return (
     <>
       <Switch
@@ -189,7 +249,9 @@ export function CommandPaletteResult(props: {
           </span>
         </Show>{" "}
         <Show when={props.item.description}>
-          <span class="cmd-palette__item-desc">{description()}</span>
+          <span ref={(element) => (descriptionElement = element)} class="cmd-palette__item-desc">
+            {description()}
+          </span>
         </Show>
       </span>
     </>
