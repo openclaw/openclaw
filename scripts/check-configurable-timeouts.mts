@@ -1293,7 +1293,8 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     const api = timerMember(receiver.expression) ?? "";
     const server = /^https?\.createServer$/u.test(api);
     const stream = /^(?:net|tls|http2)\./u.test(api);
-    const callbacks: ts.Node[] = [];
+    const callbacks: (ts.Node | string)[] = [];
+    let uncertain = false;
     const block = blockOf(node);
     const owner = functionOwner(node);
     const suspension = suspensionPoints.get(owner)?.find((position) => position >= node.end);
@@ -1308,11 +1309,14 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         callback && ts.isIdentifier(callback)
           ? (resolveObjectInitializer(callback) ??
             checker.getSymbolAtLocation(callback)?.valueDeclaration?.resolve() ??
-            callback)
+            callback.text)
           : callback;
       const direct =
         registration === node ||
-        (registration.parent.parent === block && ts.isExpressionStatement(registration.parent));
+        (ts.isExpressionStatement(registration.parent) &&
+          (ts.isSourceFile(registration.parent.parent) || ts.isBlock(registration.parent.parent)) &&
+          registration.parent.parent.pos <= block.pos &&
+          registration.parent.parent.end >= block.end);
       const duration = registration.arguments[0];
       const removal =
         /^(?:off|removeListener|removeAllListeners)$/u.test(method.name.text) ||
@@ -1325,11 +1329,18 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         functionOwner(registration) !== owner ||
         (suspension !== undefined && registration.pos >= suspension)
       ) {
+        uncertain = true;
         continue;
       }
       if (!direct) {
         const scope = blockOf(registration);
-        if (!removal || !ts.isTryStatement(scope.parent) || scope.parent.finallyBlock !== scope) {
+        if (
+          !removal ||
+          !ts.isBlock(scope) ||
+          !ts.isTryStatement(scope.parent) ||
+          scope.parent.finallyBlock !== scope
+        ) {
+          uncertain = true;
           continue;
         }
       }
@@ -1347,9 +1358,12 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
     if (!callbacks.length) {
-      return server && registrations.length === 0;
+      return server && !uncertain;
     }
     return callbacks.some((handler) => {
+      if (typeof handler === "string") {
+        return false;
+      }
       if (ts.isIdentifier(handler) && isPromiseSettlement(handler)) {
         return true;
       }
