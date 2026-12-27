@@ -2044,6 +2044,29 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("joins verified overlapping CI approvals without a review assignment", async () => {
+    const h = forkRun(RECENT);
+    h.run.created_at = new Date(NOW - 12 * DAY).toISOString();
+    h.job.run_attempt = 2;
+    const newer = { ...blockedCi(), id: 901, created_at: new Date(NOW - 3 * DAY).toISOString() };
+    h.state.workflowRuns.push(newer);
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.attempt_number === 1 ? { data: { jobs: [], total_count: 0 } } : list(params);
+    actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+      assert.deepEqual([run_id, attempt_number], [h.run.id, 1]);
+      return { data: { ...h.run, run_attempt: 1, conclusion: "action_required" } };
+    };
+    const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
+    assert.partialDeepStrictEqual((await scan())[0], {
+      task: "authorize CI",
+      since: h.run.created_at,
+    });
+    h.job.started_at = new Date(NOW - 4 * DAY).toISOString();
+    assert.deepEqual(await scan(), []);
+  });
+
   it("keeps a continuous review reminder when an earlier CI approval ends first", async () => {
     const h = forkRun(RECENT);
     const start = new Date(NOW - 11 * DAY).toISOString();

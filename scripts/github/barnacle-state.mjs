@@ -593,7 +593,7 @@ async function uniqueCiSource(io, pr) {
   return matching.length === 1 && matching[0].number === pr.number;
 }
 
-async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource) {
+async function observedCiHandoff(io, pr, workflowRuns, verifiedSource) {
   const unexecuted = new Set();
   let uniqueSource = verifiedSource;
   const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
@@ -610,13 +610,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       continue;
     }
     const result = execution?.released ? execution : ci;
-    const checkOverlap =
-      checkApproval ||
-      (ci.task &&
-        timeline.some(
-          (entry) =>
-            entry.event === "labeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
-        ));
+    const checkOverlap = checkApproval || Boolean(ci.task);
     const checkRelease =
       result.released && pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id;
     if (!ci.approvalIntervals?.length || (!checkOverlap && !checkRelease)) {
@@ -912,9 +906,7 @@ export async function snapshotOf(
     )
       ? await uniqueCiSource(io, pr)
       : undefined;
-  const ci = inspectChecks
-    ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
-    : {};
+  const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns, uniqueSource) : {};
   const changeRequests = checkReview ? await outstandingChangeRequests(io, pr, reviews) : [];
   const { data: observed } = await get();
   const unstable =
