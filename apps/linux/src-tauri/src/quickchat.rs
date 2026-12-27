@@ -352,6 +352,19 @@ impl QuickChatState {
                 "openclawAbort": {"aborted": true, "runId": run_id},
             })]
         };
+        let source_reply_with_error = |mut recovered: Vec<Value>, receipt: Option<&Value>| {
+            if let Some(receipt) = receipt.filter(|receipt| receipt["status"] == "error") {
+                recovered.push(serde_json::json!({
+                    "role": "assistant",
+                    "content": [],
+                    "openclawRunError": {
+                        "runId": run_id,
+                        "summary": receipt["error"].as_str().unwrap_or("The task failed."),
+                    },
+                }));
+            }
+            recovered
+        };
         let mut run_receipt = None;
         if result.side_question || !result.completed_run() {
             if let Ok(receipt) = tokio::time::timeout_at(
@@ -425,8 +438,19 @@ impl QuickChatState {
             older.append(&mut messages);
             messages = older;
             match reply_recovery_candidate(&messages, run_id)? {
-                Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
-                Some(HistoryRecovery::CheckSourceReplyReceipt(mut recovered)) => {
+                Some(HistoryRecovery::Complete(recovered)) => {
+                    return Ok(
+                        if recovered
+                            .last()
+                            .is_some_and(|message| is_source_reply_history_message(message, run_id))
+                        {
+                            source_reply_with_error(recovered, run_receipt.as_ref())
+                        } else {
+                            recovered
+                        },
+                    );
+                }
+                Some(HistoryRecovery::CheckSourceReplyReceipt(recovered)) => {
                     let receipt = match run_receipt.take() {
                         Some(receipt)
                             if matches!(receipt["status"].as_str(), Some("ok" | "error")) =>
@@ -453,17 +477,7 @@ impl QuickChatState {
                     {
                         break;
                     }
-                    if receipt["status"] == "error" {
-                        recovered.push(serde_json::json!({
-                            "role": "assistant",
-                            "content": [],
-                            "openclawRunError": {
-                                "runId": run_id,
-                                "summary": receipt["error"].as_str().unwrap_or("The task failed."),
-                            },
-                        }));
-                    }
-                    return Ok(recovered);
+                    return Ok(source_reply_with_error(recovered, Some(&receipt)));
                 }
                 Some(HistoryRecovery::CheckTerminalReceipt) => {
                     // Other runs can be active in the same session. Only this run's
@@ -2263,7 +2277,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconnect_recovers_only_confirmed_empty_replies() {
+    async fn reconnect_recovers_only_confirmed_replies() {
         for (expected, mut receipt) in [
             (
                 "silent",
@@ -2271,6 +2285,10 @@ mod tests {
             ),
             ("stopped", json!({"status":"error","stopReason":"rpc"})),
             ("stopped", json!({"status":"error","stopReason":"stop"})),
+            (
+                "source-error",
+                json!({"status":"error","error":"The task failed."}),
+            ),
             ("interrupted", json!({"status":"ok","stopReason":"rpc"})),
             ("interrupted", json!({"status":"ok","stopReason":"stop"})),
             (
@@ -2321,14 +2339,28 @@ mod tests {
                 receipt["runId"] = json!(run);
             }
             let serve = async {
+                let delivered = expected == "source-error";
                 fixture
                     .request("agent.wait")
                     .await
                     .1
-                    .send(Ok(json!({"runId": run, "status": "timeout"})))
+                    .send(Ok(if delivered {
+                        receipt.clone()
+                    } else {
+                        json!({"runId": run, "status": "timeout"})
+                    }))
                     .unwrap();
-                let mut page =
-                    history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+                let mut history = vec![history_anchor(run, 1)];
+                if delivered {
+                    history.push(history_record(json!({
+                        "role": "assistant", "content": "Saved source answer", "stopReason": "stop",
+                        "api": "openclaw-transcript", "provider": "openclaw", "model": "delivery-mirror",
+                        "idempotencyKey": "stable-retry-key",
+                        "__openclaw": {"runId": run, "idempotencyKey": "stable-retry-key"},
+                        "openclawDeliveryMirror": {"kind": "message-tool-source-reply", "final": true, "sourceTurnId": run},
+                    }), 2));
+                }
+                let mut page = history_page(json!(history), "physical", false, None);
                 page["sessionInfo"] =
                     json!({"hasActiveRun": true, "activeRunIds": ["another-run"]});
                 fixture
@@ -2337,13 +2369,24 @@ mod tests {
                     .1
                     .send(Ok(page))
                     .unwrap();
-                let (wait, reply) = fixture.request("agent.wait").await;
-                assert_eq!(wait["params"]["runId"], run);
-                reply.send(Ok(receipt)).unwrap();
+                if !delivered {
+                    let (wait, reply) = fixture.request("agent.wait").await;
+                    assert_eq!(wait["params"]["runId"], run);
+                    reply.send(Ok(receipt)).unwrap();
+                }
             };
             let (messages, ()) = tokio::join!(recover, serve);
             match expected {
                 "silent" => assert!(messages.unwrap().is_empty()),
+                "source-error" => {
+                    let messages = messages.unwrap();
+                    assert_eq!(messages.len(), 2);
+                    assert_eq!(messages[0]["content"], "Saved source answer");
+                    assert_eq!(
+                        messages[1]["openclawRunError"]["summary"],
+                        "The task failed."
+                    );
+                }
                 "stopped" => {
                     let messages = messages.unwrap();
                     assert_eq!(messages.len(), 1);
