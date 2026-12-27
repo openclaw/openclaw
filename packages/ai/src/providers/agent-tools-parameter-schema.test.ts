@@ -261,6 +261,48 @@ describe("filtered Responses parameter constraints", () => {
     expect(validator.Check({ id: "1", extra: true })).toBe(false);
   });
 
+  it("counts pattern matches from a successful branch before closing the root", () => {
+    const validator = Compile(
+      project({
+        ...required({ id: text }),
+        unevaluatedProperties: false,
+        anyOf: [{}, { patternProperties: { "^x-": text } }],
+      }),
+    );
+    expect(validator.Check({ id: "1", "x-city": "Oslo" })).toBe(true);
+    expect(validator.Check({ id: "1", "x-city": 1 })).toBe(false);
+    expect(validator.Check({ id: "1", city: "Oslo" })).toBe(false);
+  });
+
+  it("accepts a name evaluated by a pattern even when a different branch narrows it", () => {
+    const validator = Compile(
+      project({
+        ...required({ id: text }),
+        unevaluatedProperties: false,
+        anyOf: [
+          { patternProperties: { "^ci": text } },
+          { properties: { city: { const: "Paris" } } },
+        ],
+      }),
+    );
+    expect(validator.Check({ id: "1", city: "Oslo" })).toBe(true);
+    expect(validator.Check({ id: "1", city: "Paris" })).toBe(true);
+    expect(validator.Check({ id: "1", other: "Oslo" })).toBe(false);
+  });
+
+  it("does not evaluate names from a failed branch", () => {
+    const validator = Compile(
+      project({
+        ...required({ id: text }),
+        unevaluatedProperties: false,
+        anyOf: [{}, required({ city: text, country: text })],
+      }),
+    );
+    expect(validator.Check({ id: "1", city: "Oslo" })).toBe(false);
+    expect(validator.Check({ id: "1", city: "Oslo", country: "NO" })).toBe(true);
+    expect(validator.Check({ id: "1" })).toBe(true);
+  });
+
   it("keeps both city patterns and the fallback for an unevaluated name", () => {
     const parameters = project({
       ...required({ id: text }),
@@ -287,21 +329,52 @@ describe("filtered Responses parameter constraints", () => {
     expect(Compile(parameters).Check({ language: "xx" })).toBe(false);
   });
 
-  it("keeps separate required and properties members of a closed allOf", () => {
-    const parameters = project({
-      ...required({ weather: { ...reference("place"), minProperties: 1 } }),
-      $defs: {
-        place: {
-          type: "object",
-          unevaluatedProperties: false,
-          allOf: [{ properties: { city: text } }, { required: ["city"] }],
+  it.each([{}, { description: "Location" }])(
+    "keeps split required and properties members with %j",
+    (meta) => {
+      const parameters = project({
+        ...required({ weather: { ...reference("place"), minProperties: 1 } }),
+        $defs: {
+          place: {
+            type: "object",
+            unevaluatedProperties: false,
+            allOf: [{ ...meta, properties: { city: text } }, { required: ["city"] }],
+          },
         },
-      },
+      });
+      expect(parameters).toHaveProperty("properties.weather.required", ["city"]);
+      const validator = Compile(parameters);
+      expect(validator.Check({ weather: { city: "Oslo" } })).toBe(true);
+      expect(validator.Check({ weather: { unit: "C" } })).toBe(false);
+    },
+  );
+
+  it.each(["additionalProperties", "unevaluatedProperties"])(
+    "keeps limits on known names when %s excludes an extension",
+    (closedBy) => {
+      const parameters = project({
+        ...required({
+          weather: { ...reference("place"), properties: { city: { maxLength: 2 }, unit: text } },
+        }),
+        $defs: { place: { ...required({ city: text }), [closedBy]: false } },
+      });
+      const validator = Compile(parameters);
+      expect(validator.Check({ weather: { city: "Oslo" } })).toBe(false);
+      expect(validator.Check({ weather: { city: "NY" } })).toBe(true);
+      expect(validator.Check({ weather: { city: "NY", unit: "C" } })).toBe(false);
+      expect(parameters).toHaveProperty("properties.weather.properties.city.maxLength", 2);
+    },
+  );
+
+  it("ignores Draft-07 sibling assertions when a recursive reference is cut off", () => {
+    const node = reference("Node", "definitions");
+    const parameters = project({
+      ...required({ node }),
+      $schema: "http://json-schema.org/draft-07/schema#",
+      definitions: { Node: object({ next: { ...node, required: ["city"], description: "Next" } }) },
     });
-    expect(parameters).toHaveProperty("properties.weather.required", ["city"]);
-    const validator = Compile(parameters);
-    expect(validator.Check({ weather: { city: "Oslo" } })).toBe(true);
-    expect(validator.Check({ weather: { unit: "C" } })).toBe(false);
+    expect(Compile(parameters).Check({ node: { next: {} } })).toBe(true);
+    expect(parameters).toHaveProperty("properties.node.properties.next", { description: "Next" });
   });
 
   it.each([

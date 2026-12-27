@@ -26,6 +26,7 @@ import {
 import { normalizeToolSchema } from "./tool-schema-normalization.js";
 import {
   assertInSeparateScope,
+  hasOnlyFieldDeclarations,
   setOwnSchemaProperty,
   inlineLocalToolSchemaRefs,
   intersectToolSchemas,
@@ -456,6 +457,13 @@ function normalizeToolParameterSchemaForPolicy(
     }
   }
 
+  const names = (map: Record<string, unknown>) =>
+    Object.fromEntries(Object.keys(map).map((key) => [key, true]));
+  const dynamic =
+    evaluatesNames &&
+    (isSchemaRecord(base.patternProperties) ||
+      variants.some((entry) => isSchemaRecord(entry) && !hasOnlyFieldDeclarations(entry)));
+
   // A new declaration exempts the field from additionalProperties. Let the
   // validator check the original names and patterns when such a field occurs.
   if (
@@ -467,8 +475,6 @@ function normalizeToolParameterSchemaForPolicy(
       (key) => !Object.hasOwn(rootProperties, key),
     );
     if (added.length) {
-      const names = (map: Record<string, unknown>) =>
-        Object.fromEntries(Object.keys(map).map((key) => [key, true]));
       Object.assign(
         root,
         assertInSeparateScope(
@@ -496,8 +502,15 @@ function normalizeToolParameterSchemaForPolicy(
       setOwnSchemaProperty(rootProperties, key, base.additionalProperties);
     }
     const declared = Object.hasOwn(rootProperties, key);
-    if (declared && alternatives.length !== variants.length) {
-      continue;
+    if (alternatives.length !== variants.length) {
+      if (declared) {
+        continue;
+      }
+      if (dynamic) {
+        // Another branch may also evaluate this name via a pattern.
+        setOwnSchemaProperty(mergedProperties, key, {});
+        continue;
+      }
     }
     // If a successful branch omits the field, its value can instead pass
     // the root's schema for names left unevaluated.
@@ -542,7 +555,21 @@ function normalizeToolParameterSchemaForPolicy(
     properties: mergedProperties,
     ...(required.length > 0 ? { required } : {}),
   });
-  if (unevaluatedProperties !== undefined) {
+  // A flat field list cannot tell which branch succeeded. Keep the original
+  // evaluation in a separate scope for correlated or dynamically named fields.
+  if (
+    evaluatesNames &&
+    (dynamic ||
+      propertyAlternatives.size > 1 ||
+      [...requiredCounts.keys()].some((key) => !propertyAlternatives.has(key)) ||
+      flattenableVariantKey === "oneOf")
+  ) {
+    // The outer object already validates root fields. Only their names
+    // contribute to the inner scope, so avoid copying large field schemas.
+    const scope = { ...schemaRecord, properties: names(rootProperties) };
+    Object.assign(projected, assertInSeparateScope(scope));
+  }
+  if (unevaluatedProperties !== undefined && !dynamic) {
     projected.unevaluatedProperties = unevaluatedProperties;
   }
   return applyProviderCleaning(projected);

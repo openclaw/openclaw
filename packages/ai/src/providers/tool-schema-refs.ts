@@ -39,6 +39,14 @@ export type SchemaDefs = {
 };
 
 const SCHEMA_META_KEYS = new Set(["title", "description", "default"]);
+const SCHEMA_ANNOTATIONS = new Set([
+  ...SCHEMA_META_KEYS,
+  "examples",
+  "$comment",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+]);
 
 function copySchemaMeta(from: Record<string, unknown>, to: Record<string, unknown>): void {
   for (const key of SCHEMA_META_KEYS) {
@@ -247,6 +255,18 @@ const tighterBound = new Map([
   ["maxProperties", Math.min],
 ]);
 
+function intersectProperty(base: unknown, other: unknown): unknown {
+  if (base === true || other === false) {
+    return other;
+  }
+  if (other === true || base === false) {
+    return base;
+  }
+  return isSchemaRecord(base) && isSchemaRecord(other)
+    ? intersectToolSchemas(base, other)
+    : undefined;
+}
+
 function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<string, unknown>) {
   if (
     needsSeparateScope(target, siblings) ||
@@ -284,17 +304,11 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
         if (!Object.hasOwn(original, name)) {
           continue;
         }
-        const base = original[name];
-        if (base === true || property === false) {
-          continue;
-        }
-        if (property === true || base === false) {
-          setOwnSchemaProperty(properties, name, base);
-        } else if (isSchemaRecord(base) && isSchemaRecord(property)) {
-          setOwnSchemaProperty(properties, name, intersectToolSchemas(base, property));
-        } else {
+        const combined = intersectProperty(original[name], property);
+        if (combined === undefined) {
           return undefined;
         }
+        setOwnSchemaProperty(properties, name, combined);
       }
       merged.properties = properties;
     } else {
@@ -302,6 +316,13 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
     }
   }
   return merged;
+}
+
+export function hasOnlyFieldDeclarations(schema: Record<string, unknown>): boolean {
+  return Object.keys(schema).every(
+    (key) =>
+      key === "type" || key === "properties" || key === "required" || SCHEMA_ANNOTATIONS.has(key),
+  );
 }
 
 // A closed definition can evaluate names through a plain allOf. Move only
@@ -314,21 +335,27 @@ function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, 
   let visible = base;
   const remaining: unknown[] = [];
   for (const part of allOf) {
-    // A properties declaration and its required list may be separate members.
-    // Leave unrelated assertions in their own scopes.
-    const compatible =
-      isSchemaRecord(part) &&
-      Object.keys(part).every(
-        (key) => key === "properties" || key === "required" || key === "type",
-      );
-    const next = compatible ? flattenRefSiblings(visible, part) : undefined;
-    if (next) {
-      visible = next;
-    } else {
+    if (!isSchemaRecord(part) || !hasOnlyFieldDeclarations(part)) {
       remaining.push(part);
+      continue;
+    }
+    // Keep member documentation in place without overriding the object title.
+    const fields = { ...part };
+    const annotations = Object.entries(part).filter(([key]) => SCHEMA_ANNOTATIONS.has(key));
+    for (const [key] of annotations) {
+      delete fields[key];
+    }
+    const next = flattenRefSiblings(visible, fields);
+    if (!next) {
+      remaining.push(part);
+      continue;
+    }
+    visible = next;
+    if (annotations.length) {
+      remaining.push(Object.fromEntries(annotations));
     }
   }
-  if (remaining.length === allOf.length) {
+  if (visible === base) {
     return schema;
   }
   return { ...visible, ...(remaining.length ? { allOf: remaining } : {}), unevaluatedProperties };
@@ -351,6 +378,41 @@ export function assertInSeparateScope(schema: Record<string, unknown>, forbidden
   return { not: forbidden === undefined ? failure : { anyOf: [forbidden, failure] } };
 }
 
+// New fields may need an independent object scope. A bound on an already
+// declared field can still be combined with that field in the visible target.
+function intersectKnownProperties(
+  target: Record<string, unknown>,
+  sibling: Record<string, unknown>,
+) {
+  if (!isSchemaRecord(target.properties) || !isSchemaRecord(sibling.properties)) {
+    return;
+  }
+  const declared = { ...target.properties };
+  const separate = { ...sibling.properties };
+  for (const [name, property] of Object.entries(separate)) {
+    if (!Object.hasOwn(declared, name)) {
+      continue;
+    }
+    const combined = intersectProperty(declared[name], property);
+    if (combined === undefined) {
+      continue;
+    }
+    setOwnSchemaProperty(declared, name, combined);
+    // additionalProperties only exempts names declared in its own scope.
+    if ("additionalProperties" in sibling) {
+      setOwnSchemaProperty(separate, name, true);
+    } else {
+      delete separate[name];
+    }
+  }
+  target.properties = declared;
+  if (Object.keys(separate).length > 0) {
+    sibling.properties = separate;
+  } else {
+    delete sibling.properties;
+  }
+}
+
 export function intersectToolSchemas(
   reference: Record<string, unknown>,
   constraints: Record<string, unknown>,
@@ -369,6 +431,7 @@ export function intersectToolSchemas(
 
   const result = { ...target };
   const inner = { ...siblings };
+  intersectKnownProperties(result, inner);
   // Counts and scalar assertions do not depend on which branch evaluates a
   // property. Keep compatible constraints from either side outside allOf.
   for (const [key, value] of Object.entries(inner)) {
@@ -499,6 +562,11 @@ function inlineLocalSchemaRefsWithDefs(
       budgeted || refValue !== undefined,
     );
   const result: Record<string, unknown> = {};
+  if (refValue && active.legacyRefs) {
+    // A cycle cuts off the target but does not turn legacy siblings into assertions.
+    copySchemaMeta(obj, result);
+    return result;
+  }
   for (const [key, value] of Object.entries(obj)) {
     if (
       (refValue && key === "$ref") ||
