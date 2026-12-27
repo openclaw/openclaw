@@ -176,7 +176,7 @@ const enOpenClawId = {
     joinRequestLater: "Later",
     joinRequestReview: "Review",
     memberUsedRecoveryKit: "{name} used a recovery kit",
-    memberRecoveryUseDetail: "{browser} was added. Review access in Access → People.",
+    memberRecoveryUseDetail: "{browser} was set up. Review access in Access → People.",
   },
 } satisfies TranslationMap;
 

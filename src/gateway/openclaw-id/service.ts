@@ -57,7 +57,7 @@ import {
 } from "./tunnel-principal.js";
 import type { TunnelRuntime } from "./tunnel-runtime.js";
 
-export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
+export type OpenClawIdConnectionCloseCause = "removed" | "keys-replaced" | "signed-out";
 
 export type OpenClawIdEffects = {
   captureConnections: (peerKeys: readonly string[]) => string[];
@@ -416,7 +416,10 @@ export function createOpenClawIdService(params: {
                     (n) =>
                       n.registration.grantId === s.registration.grantId &&
                       n.devices.some(
-                        (peer) => peer.peerKey === d.peerKey && peer.scopeDigest === d.scopeDigest,
+                        (peer) =>
+                          peer.peerKey === d.peerKey &&
+                          peer.keys.ed25519 === d.keys.ed25519 &&
+                          peer.scopeDigest === d.scopeDigest,
                       ),
                   ),
               )
@@ -427,9 +430,28 @@ export function createOpenClawIdService(params: {
             .map((n) => n.peerKey);
           const removed = [...gone, ...removedNodes];
           if (removed.length) {
+            const oldKeys = new Set(
+              previous.subjects.flatMap((s) => s.devices.map((d) => d.keys.ed25519)),
+            );
+            // A listed browser with new keys was not removed, so its old session gets its own reason.
+            const replaced = trust.subjects
+              .flatMap((s) => s.devices)
+              .filter((d) => gone.includes(d.peerKey) && !oldKeys.has(d.keys.ed25519))
+              .map((d) => d.peerKey);
+            const ended = removed.filter((peer) => !replaced.includes(peer));
+            const close = (sink: OpenClawIdEffects) => {
+              const endedIds = ended.length ? sink.captureConnections(ended) : [];
+              const replacedIds = replaced.length ? sink.captureConnections(replaced) : [];
+              if (ended.length) {
+                sink.closeConnections(endedIds);
+              }
+              if (replaced.length) {
+                sink.closeConnections(replacedIds, "keys-replaced");
+              }
+              return [...endedIds, ...replacedIds];
+            };
             const effects = browserEffects;
-            const ids = effects?.captureConnections(removed) ?? [];
-            effects?.closeConnections(ids);
+            const ids = effects ? close(effects) : [];
             if (admittedBrowser && admittedBrowser.isCurrent()) {
               admittedBrowser.admitted = admittedBrowser.admitted.filter(
                 (peer) => !removed.includes(peer),
@@ -439,7 +461,7 @@ export function createOpenClawIdService(params: {
             void (async () => {
               const sink = effects ?? (await getEffects());
               if (!effects && sink) {
-                sink.closeConnections(sink.captureConnections(removed));
+                close(sink);
               }
               if (removedNodes.length) {
                 await sink?.removeNodePairings?.(removedNodes);

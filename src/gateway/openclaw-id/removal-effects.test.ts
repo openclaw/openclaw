@@ -183,6 +183,19 @@ describe("removal effects", () => {
     });
   });
 
+  it("tells a browser with replaced keys to reload, not that it was removed", () => {
+    const effects = effectsOver([client("c-bob", BOB)]);
+    effects.closeConnections(effects.captureConnections([BOB]), "keys-replaced");
+    expect(mocks.invalidate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ connId: "c-bob" }),
+      {
+        reason: "openclaw-id-keys-replaced",
+        code: 1008,
+        message: "this browser was set up again with a recovery kit; reload to reconnect",
+      },
+    );
+  });
+
   it("forgets a closed connection once none of its runs is unsettled", () => {
     effectsOver([]);
     relayed("c-bob-old", BOB, true);
