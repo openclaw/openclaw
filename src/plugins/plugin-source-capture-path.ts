@@ -1,20 +1,21 @@
 import fs from "node:fs";
-import { userInfo } from "node:os";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
-import { readOwnerAndDacl } from "@openclaw/fs-safe/permissions";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import { tryReadDiskSpace } from "../infra/disk-space.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import {
   resolveIdentityPathViaExistingAncestor,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
-import { isPathStrictlyInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
-import { assertTrustedWindowsStagingAcl } from "../infra/windows-staging-acl.js";
+import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
-const compactBuildPrefix = "ocb-";
-const compactBuildPath = String.raw`[/\\]captures[/\\]p-[a-zA-Z0-9]{6}[/\\]${compactBuildPrefix}[a-zA-Z0-9]{6}`;
+const compactBuildPrefix = "b";
+const stateInstance = String.raw`tmp[/\\]pg[/\\][0-9a-z]{25}`;
+const tempInstance = String.raw`openclaw-plugin-captures-[0-9a-f]{32}-[a-zA-Z0-9]{6}`;
+const compactBuildPath = String.raw`[/\\](?:${stateInstance}|${tempInstance})[/\\]captures[/\\]p[a-zA-Z0-9]{6}[/\\]${compactBuildPrefix}[a-zA-Z0-9]{6}`;
 const compactBuildDirectory = new RegExp(String.raw`${compactBuildPath}(?:[/\\]|$)`, "u");
 
 // JSX loading and process diagnostics recognize the scoped leaf. A bare short name must
@@ -44,64 +45,71 @@ export function resolvePluginSourceCapturesDirectory(stateDir: string): string {
   return path.join(stateDir, "tmp", "plugin-captures");
 }
 
-function fallbackPrefixes(identity: string, platform: NodeJS.Platform): [string, ...string[]] {
-  const stateKey = sha256HexPrefixCore(identity, 32);
-  const standard = `openclaw-plugin-captures-${stateKey}-`;
-  return platform === "win32" ? [standard, `ocpc-${stateKey}-`] : [standard];
+export function resolvePluginGenerationDirectory(stateDir: string): string {
+  return path.join(stateDir, "tmp", "pg");
 }
 
-export function resolvePluginSourceCaptureFallbackPrefixes(
+export async function managedPluginCaptureRoots(
   stateDir: string,
   platform = process.platform,
-): [string, ...string[]] {
-  return fallbackPrefixes(resolveIdentityPathViaExistingAncestorSync(stateDir), platform);
+): Promise<
+  Array<{
+    directory: string;
+    admits?: (name: string) => boolean;
+  }>
+> {
+  const ordinary = { directory: resolvePluginSourceCapturesDirectory(stateDir) };
+  if (platform !== "win32") {
+    return [ordinary];
+  }
+  const directory = resolvePluginGenerationDirectory(stateDir);
+  const physical = await fsPromises.realpath(directory).catch(ignoreMissingPath);
+  if (
+    !physical ||
+    path.relative(
+      resolvePluginGenerationDirectory(await fsPromises.realpath(stateDir)),
+      physical,
+    ) !== ""
+  ) {
+    return [ordinary];
+  }
+  return [ordinary, { directory: physical, admits: (name) => /^[0-9a-z]{25}$/u.test(name) }];
+}
+
+export function createPluginGenerationParent(stateDir: string): string {
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  let physical = fs.realpathSync.native(stateDir);
+  // Keep generation storage and its reclaimer beneath the selected physical state root.
+  for (const name of ["tmp", "pg"]) {
+    const directory = path.join(physical, name);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    physical = fs.realpathSync.native(directory);
+    if (path.relative(directory, physical) !== "") {
+      throw createPluginSourceValidationError(
+        "Plugin generation storage must resolve inside the Gateway state directory.",
+      );
+    }
+  }
+  return physical;
+}
+
+export function compactPluginGenerationId(uuid: string): string {
+  // Keep every UUID bit in an alphabet that is unique on case-insensitive volumes.
+  return BigInt("0x" + uuid.replaceAll("-", ""))
+    .toString(36)
+    .padStart(25, "0");
 }
 
 export function resolvePluginSourceCaptureFallbackPrefix(stateDir: string): string {
-  return resolvePluginSourceCaptureFallbackPrefixes(stateDir)[0];
+  const identity = resolveIdentityPathViaExistingAncestorSync(stateDir);
+  return `openclaw-plugin-captures-${sha256HexPrefixCore(identity, 32)}-`;
 }
 
-export async function resolvePluginSourceCaptureFallbackPrefixesAsync(
+export async function resolvePluginSourceCaptureFallbackPrefixAsync(
   stateDir: string,
-): Promise<[string, ...string[]]> {
-  return fallbackPrefixes(await resolveIdentityPathViaExistingAncestor(stateDir), process.platform);
-}
-
-export function resolveAccountPluginPreparationTempRoot(
-  directory: string,
-  accountHome = () => userInfo().homedir,
-  inspect = readOwnerAndDacl,
-): string | undefined {
-  try {
-    const candidate = fs.realpathSync.native(directory);
-    const profile = fs.realpathSync.native(accountHome());
-    if (!isPathStrictlyInside(profile, candidate)) {
-      return undefined;
-    }
-    // A canonical profile descendant can still carry a shared DACL. Require private
-    // inherited access at the destination and protect the path back to its account root.
-    let current = candidate;
-    while (isPathStrictlyInside(profile, current)) {
-      assertTrustedWindowsStagingAcl(current, current === candidate, inspect(current));
-      current = path.dirname(current);
-    }
-    assertTrustedWindowsStagingAcl(profile, false, inspect(profile));
-    return candidate;
-  } catch {
-    return undefined;
-  }
-}
-
-// Both placements receive the same package tree. Win32 tools may apply MAX_PATH to an
-// ordinary image path; select the root giving every entry the most room. mkdtemp appends six.
-export function prefersTemporaryPluginPreparationRoot(
-  managedInstance: string,
-  temporaryPrefix: string,
-): boolean {
-  return (
-    normalizeWindowsPathPreservingCase(temporaryPrefix).length + 6 <
-    normalizeWindowsPathPreservingCase(managedInstance).length
-  );
+): Promise<string> {
+  const identity = await resolveIdentityPathViaExistingAncestor(stateDir);
+  return `openclaw-plugin-captures-${sha256HexPrefixCore(identity, 32)}-`;
 }
 
 export function isLegacyPluginSourceCaptureName(name: string): boolean {

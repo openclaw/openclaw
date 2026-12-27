@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
+  compactPluginGenerationId,
   isCompactPluginSourceBuildPath,
   isLegacyPluginSourceCaptureName,
   mkdtempPluginCaptureSync,
@@ -13,51 +14,68 @@ import {
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 
-it("keeps the installed SDK image within the Windows launch limit under a nested temp namespace", () => {
-  const operatorTemp = path.win32.join("C:\\", "x".repeat(52));
-  const captureParent = path.win32.join(
-    operatorTemp,
-    "oc-vt-aBc123",
+it("preserves the logical UUID and fits the installed SDK beneath the state owner", () => {
+  const state = path.win32.join("C:\\", "s".repeat(94));
+  const temp = path.win32.join("C:\\", "t".repeat(52), "oc-vt-aBc123");
+  expect(state).toHaveLength(97);
+  expect(temp).toHaveLength(68);
+  const uuid = "c8106fcc-d152-474b-84a7-c7061c1e9611";
+  const id = compactPluginGenerationId(uuid);
+  expect(id).toHaveLength(25);
+  expect(
+    [...id]
+      .reduce((value, digit) => value * 36n + BigInt(Number.parseInt(digit, 36)), 0n)
+      .toString(16)
+      .padStart(32, "0"),
+  ).toBe(uuid.replaceAll("-", ""));
+  const suffix = [
+    "node_modules",
+    "@openclaw",
+    "mxc-sandbox",
+    "node_modules",
+    "@microsoft",
+    "mxc-sdk",
+    "bin",
+    "arm64",
+    "wxc-exec.exe",
+  ];
+  const previous = path.win32.join(
+    temp,
     "ocpc-" + "f".repeat(32) + "-dEf456",
     "captures",
     "p-gHi789",
+    PLUGIN_SOURCE_CAPTURE_PREFIX + "jKl012",
+    "package-0",
+    ...suffix,
   );
-  const sdkImage = (prefix: string) =>
-    path.win32.join(
-      captureParent,
-      prefix + "jKl012",
-      "package-0",
-      "node_modules",
-      "@openclaw",
-      "mxc-sandbox",
-      "node_modules",
-      "@microsoft",
-      "mxc-sdk",
-      "bin",
-      "arm64",
-      "wxc-exec.exe",
-    );
-  expect(sdkImage(pluginSourceBuildDirectoryPrefix(undefined, "win32"))).toHaveLength(260);
-  expect(sdkImage(pluginSourceBuildDirectoryPrefix("module-preparation", "win32"))).toHaveLength(
-    242,
+  expect(previous).toHaveLength(260);
+  const compact = path.win32.join(
+    state,
+    "tmp",
+    "pg",
+    id,
+    "captures",
+    "pgHi789",
+    pluginSourceBuildDirectoryPrefix("module-preparation", "win32") + "jKl012",
   );
+  expect(path.win32.join(compact, "0", ...suffix)).toHaveLength(247);
+  expect(pluginSourceBuildDirectoryPrefix(undefined, "win32")).toBe(PLUGIN_SOURCE_CAPTURE_PREFIX);
   expect(pluginSourceBuildDirectoryPrefix("module-preparation", "linux")).toBe(
     PLUGIN_SOURCE_CAPTURE_PREFIX,
   );
-  const compact = path.win32.join(captureParent, "ocb-jKl012");
   expect(isCompactPluginSourceBuildPath(compact)).toBe(true);
   expect(isLegacyPluginSourceCaptureName(path.win32.basename(compact))).toBe(false);
   for (const sep of ["/", "\\"]) {
     const jsx = compact.replaceAll("\\", sep) + sep + "entry.tsx";
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(jsx)).toBe(true);
     expect(isCompactPluginSourceBuildPath(jsx)).toBe(true);
-    const unrelated = ["other", "p-gHi789", "ocb-jKl012", "entry.tsx"].join(sep);
+    const unrelated = ["other", "captures", "pgHi789", "bjKl012", "entry.tsx"].join(sep);
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(unrelated)).toBe(false);
     expect(isCompactPluginSourceBuildPath(unrelated)).toBe(false);
   }
   expect(
     PLUGIN_SOURCE_BUILD_JSX_PATH.test(
-      path.win32.join(captureParent, PLUGIN_SOURCE_CAPTURE_PREFIX + "old", "entry.jsx"),
+      path.win32.join(state, PLUGIN_SOURCE_CAPTURE_PREFIX + "old", "entry.jsx"),
     ),
   ).toBe(true);
 });

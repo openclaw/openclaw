@@ -135,7 +135,7 @@ test.each([259, 260])("explains a Windows image-path launch failure at %i charac
   mockHost(Object.assign(new Error("spawn failed"), { code: "ENOENT" }), undefined, binary);
   expect(refused.register).toThrow(
     length === 260
-      ? /259 characters.*shorter private TEMP.*mxcBinaryPath/u
+      ? /259 characters.*shorter Gateway state directory.*mxcBinaryPath/u
       : /MXC host check failed.*spawn failed/u,
   );
   expect(readBackend()).toEqual(refused.original);

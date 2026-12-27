@@ -297,12 +297,11 @@ openclaw config unset plugins.entries.mxc.config.mxcBinaryPath
 Restart the Gateway after changing the override. If the SDK executor also
 fails `--probe`, address the reported host-readiness error before retrying.
 
-OpenClaw prepares installed plugins under a private capture directory. On
-Windows it can select a shorter temporary location inside the Gateway
-account's profile for a new plugin generation. If the readiness error reports
-a long executor path, configure a shorter private `TEMP` directory inside
-that profile and restart the Gateway. For an explicit `mxcBinaryPath`, shorten
-that path.
+OpenClaw prepares installed Windows plugins under the Gateway state directory.
+If the readiness check reports that Windows could not launch the executor
+because its path was too long, use a shorter Gateway state directory or set
+`mxcBinaryPath` to a shorter path for a compatible installed executor. Restart
+the Gateway after changing either setting.
 
 Host preparation is advisory. If directory listing inside the sandbox fails with
 `Access is denied`, run this once from an elevated prompt:

@@ -32,10 +32,18 @@ function scriptFixture(entry: string, packageName = "openclaw") {
 }
 
 it("identifies compact Windows preparation artifacts through their managed parent", () => {
-  const capture = "C:\\fixture\\captures\\p-A12345\\ocb-B67890";
+  const capture = path.win32.join(
+    "C:\\fixture",
+    "tmp",
+    "pg",
+    "z".repeat(25),
+    "captures",
+    "pA12345",
+    "bB67890",
+  );
   expect(referencesRetainedArtifact(capture)).toBe(true);
   expectKind(["cmd.exe", path.win32.join(capture, "index.cjs")], "openclaw");
-  const unrelated = "C:\\fixture\\ocb-B67890\\index.cjs";
+  const unrelated = path.win32.join("C:\\fixture", "captures", "pA12345", "bB67890", "index.cjs");
   expect(referencesRetainedArtifact(unrelated)).toBe(false);
   expectKind(["cmd.exe", unrelated], "other");
 });

@@ -4,7 +4,6 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -18,7 +17,6 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { createWindowsAllowEntry } from "../test-utils/windows-acl.test-support.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { retainGatewayPluginMetadata } from "./plugin-metadata-lifecycle.js";
 import {
@@ -109,57 +107,6 @@ function captureFixture() {
   return { instance, capture, root, payload };
 }
 
-it("selects the physical Windows root with the most room for the same package tree", () => {
-  const prefix = String.raw`C:\Users\fixture\Temp\ocpc-0123456789abcdef0123456789abcdef-`;
-  const equal = prefix + "abcdef";
-  expect(capturePlacement.prefersTemporaryPluginPreparationRoot(equal, prefix)).toBe(false);
-  expect(capturePlacement.prefersTemporaryPluginPreparationRoot(equal + "x", prefix)).toBe(true);
-  expect(capturePlacement.prefersTemporaryPluginPreparationRoot("C:\\s\\instance", prefix)).toBe(
-    false,
-  );
-  expect(
-    capturePlacement.prefersTemporaryPluginPreparationRoot(
-      path.win32.toNamespacedPath(equal),
-      prefix,
-    ),
-  ).toBe(false);
-});
-
-it("uses an existing physical profile descendant for compact placement", () => {
-  const privateTemp = path.join(stateDir, "temp");
-  fs.mkdirSync(privateTemp);
-  const outside = path.join(stateDir, "redirect");
-  fs.symlinkSync(source, outside, "junction");
-  const accountHome = () => stateDir;
-  const current = "S-1-5-21-1000";
-  const facts = {
-    status: "supported",
-    currentUserSid: current,
-    ownerSid: current,
-    isLocal: true,
-    daclPresent: true,
-    complete: true,
-    unsupportedAceTypes: [],
-    aces: [createWindowsAllowEntry(current, 0x1f01ff)],
-  } satisfies OwnerAndDaclResult;
-  const inspect = vi.fn(() => facts);
-  expect(
-    capturePlacement.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspect),
-  ).toBe(fs.realpathSync(privateTemp));
-  for (const refused of [stateDir, source, outside, path.join(stateDir, "missing")]) {
-    expect(
-      capturePlacement.resolveAccountPluginPreparationTempRoot(refused, accountHome, inspect),
-    ).toBeUndefined();
-  }
-  const shared = { ...facts, aces: [...facts.aces, createWindowsAllowEntry("S-1-1-0", 0x1f01ff)] };
-  for (const target of [fs.realpathSync(privateTemp), fs.realpathSync(stateDir)]) {
-    const inspected = (dir: string) => (dir === target ? shared : facts);
-    expect(
-      capturePlacement.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspected),
-    ).toBeUndefined();
-  }
-});
-
 it.each(["generation-first", "native-first"] as const)(
   "keeps durable native custody independent of generation placement (%s)",
   async (order) => {
@@ -184,21 +131,17 @@ it.each(["generation-first", "native-first"] as const)(
     const managed = fs.realpathSync(capturePlacement.resolvePluginSourceCapturesDirectory(state));
     expect(admission.directory.startsWith(managed + path.sep)).toBe(true);
     const instance = path.dirname(path.dirname(source.directory));
-    if (
-      process.platform === "win32" &&
-      capturePlacement.resolveAccountPluginPreparationTempRoot(process.env.TEMP!)
-    ) {
-      const [, compact] = capturePlacement.resolvePluginSourceCaptureFallbackPrefixes(state);
-      expect(path.basename(instance).startsWith(compact!)).toBe(true);
-      expect(path.dirname(instance)).toBe(fs.realpathSync(process.env.TEMP!));
-      expect(path.basename(source.directory)).toMatch(/^p-.{6}$/u);
-      expect(source.managedRoot).toBe(instance);
-    } else {
-      expect(source.managedRoot).toBe(managed);
-      expect(path.basename(source.directory)).toMatch(
-        process.platform === "win32" ? /^p-.{6}$/u : /^plugin-preparation-.{6}$/u,
+    if (process.platform === "win32") {
+      expect(path.dirname(instance)).toBe(
+        fs.realpathSync(capturePlacement.resolvePluginGenerationDirectory(state)),
       );
+      expect(path.basename(instance)).toMatch(/^[0-9a-z]{25}$/u);
+      expect(path.basename(source.directory)).toMatch(/^p[a-zA-Z0-9]{6}$/u);
+    } else {
+      expect(path.dirname(instance)).toBe(managed);
+      expect(path.basename(source.directory)).toMatch(/^plugin-preparation-.{6}$/u);
     }
+    expect(source.managedRoot).toBe(path.dirname(instance));
     expect(fs.statSync(path.join(instance, "owner.sqlite")).isFile()).toBe(true);
     const allocateBuild = () =>
       withPluginSourceCaptureDirectory(
@@ -212,7 +155,7 @@ it.each(["generation-first", "native-first"] as const)(
     const otherBuild = allocateBuild();
     sourceOwner.defer(() => otherBuild.disposeAsync());
     const expectedLeaf =
-      process.platform === "win32" ? /^ocb-[a-zA-Z0-9]{6}$/u : /^openclaw-plugin-build-/u;
+      process.platform === "win32" ? /^b[a-zA-Z0-9]{6}$/u : /^openclaw-plugin-build-/u;
     expect(path.basename(firstBuild.directory)).toMatch(expectedLeaf);
     expect(path.dirname(firstBuild.directory)).toBe(source.directory);
     expect(firstBuild.directory).not.toBe(otherBuild.directory);
@@ -224,31 +167,39 @@ it.each(["generation-first", "native-first"] as const)(
   },
 );
 
-it("recovers both Windows capture names only for the selected state with a released token", async () => {
-  const resolve = capturePlacement.resolvePluginSourceCaptureFallbackPrefixes;
-  vi.spyOn(capturePlacement, "resolvePluginSourceCaptureFallbackPrefixes").mockImplementation(
-    (state) => resolve(state, "win32"),
+it("reclaims retired generation tokens from stable state after TEMP changes", async () => {
+  const roots = capturePlacement.managedPluginCaptureRoots;
+  vi.spyOn(capturePlacement, "managedPluginCaptureRoots").mockImplementation((state) =>
+    roots(state, "win32"),
   );
-  const [original, compact] = resolve(stateDir, "win32");
-  const other = resolve(temp.make("other-plugin-state-"), "win32")[1]!;
-  const create = (prefix: string) => fs.mkdtempSync(path.join(process.env.TEMP!, prefix));
-  const roots = [original, compact!, other].map((prefix) => {
-    const root = create(prefix);
-    fs.mkdirSync(path.join(root, "captures"));
-    acquireSqliteStagingToken(root, "create", { exclusiveCreate: true })(true);
-    return root;
-  });
-  const tokenless = create(compact!);
-  const live = create(compact!);
+  const parent = capturePlacement.resolvePluginGenerationDirectory(stateDir);
+  fs.mkdirSync(parent, { recursive: true });
+  const create = (name: string) => {
+    const directory = path.join(parent, name);
+    fs.mkdirSync(path.join(directory, "captures"), { recursive: true });
+    return directory;
+  };
+  const retired = create("1".repeat(25));
+  acquireSqliteStagingToken(retired, "create", { exclusiveCreate: true })(true);
+  const live = create("2".repeat(25));
   const release = acquireSqliteStagingToken(live, "create", { exclusiveCreate: true });
+  const tokenless = create("3".repeat(25));
+  const unrelated = create("unrelated");
+  const alternate = temp.make("changed-process-temp-");
+  for (const key of ["TMPDIR", "TEMP", "TMP"]) {
+    vi.stubEnv(key, alternate);
+  }
   try {
     const result = await prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
       startup: true,
     });
     expect(result.warnings).toEqual([]);
-    expect(roots.map((root) => fs.existsSync(root))).toEqual([false, false, true]);
-    expect(fs.existsSync(tokenless)).toBe(true);
-    expect(fs.existsSync(live)).toBe(true);
+    expect(fs.existsSync(retired)).toBe(false);
+    expect([live, tokenless, unrelated].map((dir) => fs.existsSync(dir))).toEqual([
+      true,
+      true,
+      true,
+    ]);
   } finally {
     release(true);
   }

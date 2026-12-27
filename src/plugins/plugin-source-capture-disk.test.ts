@@ -121,9 +121,8 @@ it("refuses snapshot staging before copying payload onto a low destination volum
   }
 });
 
-it("preserves the setup acquisition refusal when compact storage has no eligible TEMP", async () => {
+it("preserves the setup acquisition refusal when both capture placements are out of space", async () => {
   const stateDir = dirs.make("setup-disk-state-");
-  vi.spyOn(capturePlacement, "resolveAccountPluginPreparationTempRoot").mockReturnValue(undefined);
   vi.spyOn(fs, "statfsSync").mockReturnValue(createStatfsFixture({ bavail: 1 }));
   const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
   try {

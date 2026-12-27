@@ -3,19 +3,21 @@ import { tmpdir } from "node:os";
 import { resolveStateDir } from "../config/state-dir.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import {
-  resolvePluginSourceCaptureFallbackPrefixes,
-  resolvePluginSourceCapturesDirectory,
+  resolvePluginSourceCaptureFallbackPrefix,
+  managedPluginCaptureRoots,
 } from "../plugins/plugin-source-capture-path.js";
 import { isArtifactPreservingStateRead } from "../state/openclaw-state-db-readonly.js";
 
-async function hasCaptureDirectories(stateDir: string, directory: string): Promise<boolean> {
-  if (await fs.access(directory).then(() => true, ignoreMissingPath)) {
-    return true;
+async function hasCaptureDirectories(stateDir: string, directories: string[]): Promise<boolean> {
+  for (const directory of directories) {
+    if (await fs.access(directory).then(() => true, ignoreMissingPath)) {
+      return true;
+    }
   }
-  const prefixes = resolvePluginSourceCaptureFallbackPrefixes(stateDir);
+  const prefix = resolvePluginSourceCaptureFallbackPrefix(stateDir);
   try {
     for await (const entry of await fs.opendir(tmpdir())) {
-      if (entry.isDirectory() && prefixes.some((prefix) => entry.name.startsWith(prefix))) {
+      if (entry.isDirectory() && entry.name.startsWith(prefix)) {
         return true;
       }
     }
@@ -30,9 +32,9 @@ export async function cleanupStartupPluginSourceCaptures(env = process.env): Pro
     return;
   }
   const stateDir = resolveStateDir(env);
-  const directory = resolvePluginSourceCapturesDirectory(stateDir);
   try {
-    if (!(await hasCaptureDirectories(stateDir, directory))) {
+    const directories = (await managedPluginCaptureRoots(stateDir)).map((root) => root.directory);
+    if (!(await hasCaptureDirectories(stateDir, directories))) {
       return;
     }
     const [
@@ -47,7 +49,7 @@ export async function cleanupStartupPluginSourceCaptures(env = process.env): Pro
     const result = await withDoctorSqliteMaintenanceLock({
       env,
       operation: "plugin source cleanup",
-      protectedPaths: [directory],
+      protectedPaths: directories,
       run: (authority) =>
         pruneUnreferencedPluginNativeCaptures(stateDir, () => authority.assertCurrent(), env, {
           startup: true,
