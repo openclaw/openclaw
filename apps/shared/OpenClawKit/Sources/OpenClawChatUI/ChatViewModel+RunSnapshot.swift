@@ -64,7 +64,8 @@ extension OpenClawChatViewModel {
               let text = self.streamingAssistantText else { return "" }
         var unsaved = text.trimmingCharacters(in: .whitespacesAndNewlines)
         for message in self.messages
-            where message.role.lowercased() == "assistant" && !self.streamingPriorMessageIDs.contains(message.id)
+            where message.role.lowercased() == "assistant" && message.workRunID == runID &&
+            !self.streamingPriorMessageIDs.contains(message.id)
         {
             let saved = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             if saved.hasPrefix(unsaved) { return "" }

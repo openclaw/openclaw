@@ -3935,15 +3935,22 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: [
-        ("Another missed row", "before the gap"), ("before", "the gap"), ("before the gap and after it", nil),
-    ])
+        ("run-a", "before", "the gap"), ("run-a", "before the gap and after it", nil),
+        ("run-b", "before", "before the gap"), (nil, "before", "before the gap"),
+    ] as [(String?, String, String?)])
     @MainActor func `a snapshot without text keeps the reply until history saves it`(
-        missedRow: String, expected: String?) async
+        missedRunID: String?, missedText: String, expected: String?) async
     {
+        var missedRow: [String: Any] = [
+            "role": "assistant",
+            "content": [["type": "text", "text": missedText]],
+            "timestamp": 2,
+        ]
+        if let missedRunID { missedRow["__openclaw"] = ["runId": missedRunID] }
         let (_, vm) = await makeViewModel(historyResponses: [
             historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
             historyPayload(
-                messages: [assistantText(missedRow, at: 2)],
+                messages: [AnyCodable(missedRow)],
                 inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
         ])
         vm.load()
