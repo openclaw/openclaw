@@ -8,6 +8,7 @@ import type {
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
+import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import {
@@ -169,6 +170,36 @@ describe("plugin-owned CLI execution host boundary", () => {
       promptContext: context.promptContext,
       systemPrompt: "Follow host policy.\nKeep credentials private.",
     });
+  });
+
+  it("parses a Claude tool result that echoes a large image batch", async () => {
+    const { context } = await createExecution();
+    const parser = createCliJsonlStreamingParser({
+      backend: context.backendResolved.config,
+      providerId: context.backendResolved.id,
+      onAssistantDelta: () => {},
+    });
+    const images = Array.from({ length: 13 }, () => ({
+      type: "image",
+      source: { type: "base64", media_type: "image/jpeg", data: "A".repeat(475_000) },
+    }));
+    const execute: CliBackendExecuteV2 = async function* () {
+      yield {
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_images", content: images }],
+        },
+        tool_use_result: images,
+      };
+      yield { ...SUCCESS_RESULT, result: "inspected" };
+    };
+
+    await runPlugin(context, execute, { consumeStdout: (chunk) => parser.push(chunk) });
+    parser.finish();
+
+    expect(parser.getErrorText()).toBeNull();
+    expect(parser.getOutput()?.text).toBe("inspected");
   });
 
   it.each([
