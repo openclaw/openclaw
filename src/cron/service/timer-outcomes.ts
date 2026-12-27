@@ -75,7 +75,10 @@ function learningLimitOutcome(
     return rateLimitResetAt !== undefined || throughputRetryAt !== undefined ? pause : undefined;
   }
   const localCooldown =
-    throughputRetryAt === undefined && rateLimitResetAt !== undefined && pending > endedAt;
+    result.localModelCooldown &&
+    throughputRetryAt === undefined &&
+    rateLimitResetAt !== undefined &&
+    pending > endedAt;
   if (
     (!localCooldown && throughputRetryAt == null) ||
     result.deliveryError ||
@@ -505,7 +508,7 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (typeof learningLimit === "number" ||
-        (runFailed && pending > result.endedAt) ||
+        (result.status !== "ok" && pending > result.endedAt) ||
         (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))

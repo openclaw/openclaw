@@ -3,7 +3,11 @@ import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-tools.js"
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { readAgentTerminalSnapshot } from "../../agents/agent-terminal-snapshot.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
-import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  findErrorProperty,
+  isFailoverError,
+} from "../../agents/failover/error.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
@@ -667,6 +671,7 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
+                localModelCooldown: failover?.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE,
                 errorClassification,
                 ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,

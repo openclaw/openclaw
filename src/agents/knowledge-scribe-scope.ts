@@ -25,7 +25,9 @@ export function beginLearningCandidate() {
   if (progress) {
     progress.priorRetryAt =
       progress.priorRetryAt === undefined ? 0 : (progress.throughputRetryAt ?? null);
-    progress.throughputRetryAt = progress.priorRetryAt === null ? null : undefined;
+    if (progress.throughputRetryAt !== null) {
+      progress.throughputRetryAt = undefined;
+    }
   }
 }
 

@@ -189,40 +189,52 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
-  it.each(["local cooldown", "503"])("keeps a provider wait through a manual %s", async (kind) => {
-    const { storePath } = await makeStorePath();
-    let first = true;
-    const cron = restartService(storePath, {
-      runIsolatedAgentJob: async () => {
-        if (first) {
-          first = false;
-          await throttle(undefined, { "retry-after": "600" });
-        } else if (kind === "503") {
-          return { status: "error", error: "HTTP 503 Service Unavailable" };
-        }
-        return {
-          status: "error",
-          provider: "openai",
-          error: "429 Too Many Requests",
-          rateLimitResetAt: FIRST_RUN_AT + 60000,
-        };
-      },
-    });
-    try {
-      await cron.start();
-      const job = await cron.add(learning);
-      vi.setSystemTime(FIRST_RUN_AT);
-      await cron.run(job.id, "due");
-      vi.setSystemTime(FIRST_RUN_AT + 10000);
-      await cron.run(job.id, "if-enabled");
-      expect(await cron.readJob(job.id)).toMatchObject({
-        enabled: true,
-        state: { nextRunAtMs: FIRST_RUN_AT + 600000 },
+  it.each(["local cooldown", "503", "cancelled", "skipped"])(
+    "keeps a provider wait through a manual %s",
+    async (kind) => {
+      const { storePath } = await makeStorePath();
+      let first = true;
+      const cron = restartService(storePath, {
+        runIsolatedAgentJob: async () => {
+          if (first) {
+            first = false;
+            await throttle(undefined, { "retry-after": "600" });
+          } else if (kind === "503") {
+            return { status: "error", error: "HTTP 503 Service Unavailable" };
+          } else if (kind === "cancelled") {
+            return {
+              status: "error",
+              error: "cancelled",
+              errorClassification: { kind: "aborted" },
+            };
+          } else if (kind === "skipped") {
+            return { status: "skipped", executionStarted: false };
+          }
+          return {
+            status: "error",
+            provider: "openai",
+            error: "429 Too Many Requests",
+            localModelCooldown: kind === "local cooldown",
+            rateLimitResetAt: FIRST_RUN_AT + 60000,
+          };
+        },
       });
-    } finally {
-      cron.stop();
-    }
-  });
+      try {
+        await cron.start();
+        const job = await cron.add(learning);
+        vi.setSystemTime(FIRST_RUN_AT);
+        await cron.run(job.id, "due");
+        vi.setSystemTime(FIRST_RUN_AT + 10000);
+        await cron.run(job.id, "if-enabled");
+        expect(await cron.readJob(job.id)).toMatchObject({
+          enabled: true,
+          state: { nextRunAtMs: FIRST_RUN_AT + 600000 },
+        });
+      } finally {
+        cron.stop();
+      }
+    },
+  );
   it.each(["insufficient_quota", "unknown", "no-retry", "mixed", "late 503"])(
     "pauses on %s despite retry headers",
     async (kind) => {

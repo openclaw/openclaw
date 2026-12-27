@@ -206,6 +206,7 @@ export type CronRunOutcome = {
   parentUnavailable?: CronParentUnavailable;
   rateLimitResetAt?: number;
   learningSaved?: boolean;
+  localModelCooldown?: boolean;
   throughputRetryAt?: number | null;
 };
 

@@ -664,6 +664,7 @@ async function executeDetachedCronJob(
     diagnostics: res.diagnostics,
     failureNotificationDetail: res.failureNotificationDetail,
     rateLimitResetAt: res.rateLimitResetAt,
+    localModelCooldown: res.localModelCooldown,
     model: res.model,
     provider: res.provider,
     usage: res.usage,
