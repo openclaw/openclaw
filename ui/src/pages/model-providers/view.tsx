@@ -313,6 +313,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         loading={props.loading}
         providerQuery={props.providerQuery}
         providerFilter={accessQuery()}
+        pendingConfigActions={placement() === "search" ? providerDetails : undefined}
         searchRef={props.catalogSearchRef}
         onManage={(providerId) => {
           const provider = normalizeProviderId(providerId);
@@ -343,32 +344,36 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     </div>
   );
   const catalog = () => (props.renderCatalog ? settingsCatalog : makeCatalog(ProviderCatalog));
-  const providerDetails = () => (
-    <>
-      {placement() === "search" && !props.initialConfigPending ? props.modelPull : undefined}
-      <Show when={props.loading && placement() === "connected"}>
-        <SettingsLoadingSkeleton rows={2} />
-      </Show>
-      <Show
-        when={
-          !props.loading &&
-          (props.cards.length > 0 ||
-            props.error ||
-            props.providerUsageFailed ||
-            props.providerUsageStalled)
-        }
-      >
-        <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
-          <ProviderAccess {...props} filter={accessQuery()} manageRequest={manageRequest()} />
-        </div>
-      </Show>
-      {props.renderCatalog ? undefined : props.installedAgents}
-      {props.renderCatalog && (catalogFirst() || placement() === "pending")
-        ? undefined
-        : props.modelPull}
-      <Show when={hasDefaults() && !defaultsFirst()}>{defaults()}</Show>
-    </>
-  );
+  function providerDetails() {
+    return (
+      <>
+        {placement() === "search" && !props.initialConfigPending ? props.modelPull : undefined}
+        <Show when={props.loading && placement() === "connected"}>
+          <SettingsLoadingSkeleton rows={2} />
+        </Show>
+        <Show
+          when={
+            !props.loading &&
+            (props.cards.length > 0 ||
+              props.error ||
+              props.providerUsageFailed ||
+              props.providerUsageStalled)
+          }
+        >
+          <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
+            <ProviderAccess {...props} filter={accessQuery()} manageRequest={manageRequest()} />
+          </div>
+        </Show>
+        {props.renderCatalog ? undefined : props.installedAgents}
+        {props.renderCatalog && (catalogFirst() || placement() === "pending")
+          ? undefined
+          : props.modelPull}
+        <Show when={placement() !== "search" && hasDefaults() && !defaultsFirst()}>
+          {defaults()}
+        </Show>
+      </>
+    );
+  }
   return (
     <>
       <SettingsPage carapace>
@@ -385,13 +390,16 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           {props.renderCatalog && placement() === "new" ? props.modelPull : undefined}
           <For
             each={
-              catalogFirst()
-                ? [catalog, providerDetails]
-                : [providerDetails, placement() === "pending" ? loading : catalog]
+              placement() === "search"
+                ? [catalog]
+                : catalogFirst()
+                  ? [catalog, providerDetails]
+                  : [providerDetails, placement() === "pending" ? loading : catalog]
             }
           >
             {(renderSection) => renderSection()}
           </For>
+          <Show when={placement() === "search" && hasDefaults()}>{defaults()}</Show>
           {props.providerUsageStalled ? (
             <InlineAlert tone="warning" role="status">
               {t("usage.providerUsage.stalled")}

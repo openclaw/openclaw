@@ -126,8 +126,8 @@ export function ModelProvidersContent(props: {
             >
               <Loading
                 fallback={
-                  <div aria-busy="true">
-                    <h3>{t("modelProviders.catalog.local")}</h3>
+                  <div class="plugin-catalog-section" aria-busy="true">
+                    <h3 class="settings-section__heading">{t("modelProviders.catalog.local")}</h3>
                     <SettingsLoadingSkeleton rows={2} />
                   </div>
                 }

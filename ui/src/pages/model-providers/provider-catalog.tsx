@@ -105,17 +105,13 @@ function CatalogCard(props: {
           <div class="plugin-catalog-row__text">
             <div class="plugin-card-title-row">
               <h3>{props.label}</h3>
+              <Show when={props.status === "detected"}>
+                <SettingsStatus kind="warn" label={t("modelProviders.catalog.detected")} />
+              </Show>
             </div>
             <p class="installed-plugins-card__summary">
-              <Show when={props.status}>
-                <SettingsStatus
-                  kind={props.status === "connected" ? "ok" : "warn"}
-                  label={t(
-                    props.status === "connected"
-                      ? "modelProviders.catalog.connected"
-                      : "modelProviders.catalog.detected",
-                  )}
-                />
+              <Show when={props.status === "connected"}>
+                <SettingsStatus kind="ok" label={t("modelProviders.catalog.connected")} />
                 {props.description ? " · " : ""}
               </Show>
               {props.description}
@@ -173,6 +169,7 @@ export function ProviderCatalog(props: {
   /** A provider link from another page starts the search on it. */
   providerQuery?: string;
   providerFilter?: string;
+  pendingConfigActions?: () => JSX.Element;
   /** The page focuses the search when a link asks to connect a provider. */
   searchRef: (element: HTMLInputElement) => void;
   onConnect: (providerId: string, trigger: HTMLButtonElement, owner?: string) => void;
@@ -275,6 +272,7 @@ export function ProviderCatalog(props: {
     }
     return props.providers.length > 0 ? false : undefined;
   });
+  const laterResults = () => (localFirst() ? undefined : local);
   const content = () => (
     <section class="settings-section model-providers__catalog" data-models-catalog>
       <SettingsSectionHeader
@@ -386,7 +384,17 @@ export function ProviderCatalog(props: {
             )}
           />
         </Show>
-        {localFirst() ? undefined : local}
+        <For
+          each={
+            props.pendingConfigActions
+              ? needle() || !props.renderLocal
+                ? [laterResults, props.pendingConfigActions]
+                : [props.pendingConfigActions, laterResults]
+              : [laterResults]
+          }
+        >
+          {(renderSection) => renderSection()}
+        </For>
       </div>
     </section>
   );

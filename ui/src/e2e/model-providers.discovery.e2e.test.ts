@@ -2,7 +2,10 @@ import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import * as setup from "./model-setup-fixtures.test-support.ts";
 import { installSetupGateway, openModelSetup } from "./model-setup.test-support.ts";
 
@@ -176,6 +179,101 @@ suite.define(() => {
       expect(await page.getByRole("dialog").count()).toBe(0);
       expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
     });
+  });
+
+  it("keeps Pull and Remove in place when config follows search and precedes local discovery", async () => {
+    await suite.withPage(
+      setup.setupContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }),
+      async ({ page }) => {
+        const chunk = await holdModuleResponse(
+          page,
+          controlUiE2eBuiltModuleRequest("ui/src/pages/model-setup/model-setup-page.tsx"),
+        );
+        const detection = setup.makeDetection({ prepareOptions: setup.localPrepareOptions() });
+        const gateway = await installSetupGateway(page, {
+          defaultAgentId: "main",
+          featureMethods: ["ollama.pull.start", rpc.detect, rpc.prepare, "openclaw.setup.options"],
+          deferredMethods: ["config.get", rpc.detect, "openclaw.setup.options"],
+          methodResponses: {
+            "config.get": sourceConfigSnapshot({
+              models: {
+                providers: {
+                  lmstudio: { baseUrl: "https://example.test/v1", api: "openai-completions" },
+                },
+              },
+            }),
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: [
+                { provider: "anthropic", apiKeySupported: true, quickApiKeySetup: true },
+              ],
+            },
+            "models.list": { models: [] },
+            [rpc.detect]: detection,
+            "openclaw.setup.options": detection,
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        const search = page.locator("[data-models-catalog-search]");
+        const connect = page.getByRole("button", { name: "Connect: Anthropic", exact: true });
+        const pull = page.locator('.model-providers__inline-form input[aria-label="Model"]');
+        const remove = page.getByRole("button", {
+          name: "Remove provider: LM Studio",
+          exact: true,
+        });
+        await search.waitFor();
+        await gateway.waitForRequest("config.get");
+        expect(await connect.isDisabled()).toBe(true);
+        await gateway.resolveDeferred("config.get");
+        await pull.waitFor();
+        await remove.waitFor();
+        await expect.poll(() => chunk.requests()).toBeGreaterThan(0);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await pull.focus();
+        const positions = () =>
+          Promise.all([search, connect, pull, remove].map((control) => control.boundingBox()));
+        const before = await positions();
+        chunk.release();
+        await gateway.waitForRequest(rpc.detect);
+        await gateway.waitForRequest("openclaw.setup.options");
+        const refresh = page.getByRole("button", { name: "Refresh local models", exact: true });
+        await refresh.waitFor();
+        expect(await positions()).toEqual(before);
+        await gateway.resolveDeferred("openclaw.setup.options");
+        await page.locator('[data-models-catalog-provider="ollama"]').waitFor();
+        expect(await positions()).toEqual(before);
+        const studio = page.locator('[data-models-catalog-provider="lmstudio"]');
+        const descriptionStart = () =>
+          studio.getByText("Connect to LM Studio").evaluate((element) => {
+            const node = Array.from(element.childNodes).find(
+              (child) => child instanceof Text && child.data.includes("Connect to LM Studio"),
+            );
+            if (!node) {
+              throw new Error("Missing LM Studio description");
+            }
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const { x, y } = range.getBoundingClientRect();
+            return { x, y };
+          });
+        const start = await descriptionStart();
+        await gateway.resolveDeferred(rpc.detect, {
+          ...detection,
+          candidates: [setup.candidate("provider-auto:lmstudio", "LM Studio", "lmstudio/example")],
+        });
+        await studio.getByText("Detected", { exact: true }).waitFor();
+        await expect.poll(() => refresh.isEnabled()).toBe(true);
+        expect(await descriptionStart()).toEqual(start);
+        expect(await positions()).toEqual(before);
+        expect(await pull.evaluate((input) => document.activeElement === input)).toBe(true);
+        expect(await gateway.getRequests("ollama.pull.start")).toHaveLength(0);
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+        await search.fill("ollama");
+        await page.getByRole("heading", { name: "Ollama", exact: true }).waitFor();
+        expect(await connect.count()).toBe(0);
+      },
+    );
   });
 
   it("keeps Pull at its original click point as a pending provider becomes ready", async () => {
