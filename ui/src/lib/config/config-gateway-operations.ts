@@ -682,14 +682,17 @@ export async function patchConfig(
   state.chatError = null;
   const lifecycle = configPatchLifecycles.get(options);
   try {
-    lifecycle?.onDispatched?.();
-    const ack = await client.request<ConfigPatchAck>("config.patch", {
-      baseHash,
-      raw: typeof options.raw === "string" ? options.raw : JSON.stringify(options.raw),
-      sessionKey: state.applySessionKey,
-      note: options.note,
-      ...(options.replacePaths?.length ? { replacePaths: options.replacePaths } : {}),
-    });
+    const ack = await client.request<ConfigPatchAck>(
+      "config.patch",
+      {
+        baseHash,
+        raw: typeof options.raw === "string" ? options.raw : JSON.stringify(options.raw),
+        sessionKey: state.applySessionKey,
+        note: options.note,
+        ...(options.replacePaths?.length ? { replacePaths: options.replacePaths } : {}),
+      },
+      lifecycle?.onDispatched ? { onSent: () => lifecycle.onDispatched?.() } : undefined,
+    );
     const receipt = {
       config: ack.noop === true ? currentConfig : ack.config,
       hash: ack.noop === true ? baseHash : ack.hash,

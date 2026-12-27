@@ -88,6 +88,15 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
   let message: ModelProviderRowMessage | null = null;
   let settledSavedBase: DefaultsDraft | null = null;
   let settledSavedPayload: string | null = null;
+  let settledSavedSnapshotHash: string | null = null;
+  let hadRecoveryError = context.runtimeConfig.state.configRecoveryError !== null;
+  let observedSaveReceipts = context.runtimeConfig.state.configSaveReceipts;
+
+  const clearSettledBase = () => {
+    settledSavedBase = null;
+    settledSavedPayload = null;
+    settledSavedSnapshotHash = null;
+  };
 
   const resetAll = () => {
     inFlightEdits = [];
@@ -97,8 +106,7 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
     saving = false;
     savingField = null;
     message = null;
-    settledSavedBase = null;
-    settledSavedPayload = null;
+    clearSettledBase();
   };
 
   const syncGatewayIdentity = () => {
@@ -133,6 +141,35 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
     maybeResume();
   });
   context.runtimeConfig.subscribe(() => {
+    const runtimeState = context.runtimeConfig.state;
+    const currentRecoveryError = runtimeState.configRecoveryError !== null;
+    if (hadRecoveryError && !currentRecoveryError) {
+      // Operator cleared recovery via Discard changes (#146856): discard queued edits too.
+      hadRecoveryError = false;
+      resetAll();
+      notify();
+      return;
+    }
+    hadRecoveryError = currentRecoveryError;
+
+    const receiptsChanged = runtimeState.configSaveReceipts !== observedSaveReceipts;
+    observedSaveReceipts = runtimeState.configSaveReceipts;
+    if (
+      message !== null &&
+      !saving &&
+      (receiptsChanged ||
+        (runtimeState.configAutoSaveStatus === "saved" && runtimeState.lastError === null))
+    ) {
+      message = null;
+      notify();
+    }
+
+    if (
+      settledSavedSnapshotHash !== null &&
+      runtimeState.configSnapshot?.hash !== settledSavedSnapshotHash
+    ) {
+      clearSettledBase();
+    }
     maybeResume();
   });
 
@@ -151,7 +188,12 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
         const confirmed = readConfirmedDefaultsFromContext(context);
         if (!confirmed) {
           stoppedForRetry = true;
+          clearSettledBase();
           break;
+        }
+        const currentSnapshotHash = context.runtimeConfig.state.configSnapshot?.hash ?? null;
+        if (settledSavedSnapshotHash !== currentSnapshotHash) {
+          clearSettledBase();
         }
         const batchEdits = pendingEdits.splice(0);
         const base = settledSavedBase ?? confirmed;
@@ -160,8 +202,7 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
         const payload = JSON.stringify(mutation);
         if (settledSavedPayload !== null && payload === settledSavedPayload) {
           if (pendingEdits.length === 0) {
-            settledSavedBase = null;
-            settledSavedPayload = null;
+            clearSettledBase();
             notify();
           }
           continue;
@@ -192,6 +233,7 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
             if (gatewayIdentityKey(context) === startGatewayKey) {
               pendingEdits.unshift(...batchEdits);
             }
+            clearSettledBase();
             stoppedForRetry = true;
             break;
           }
@@ -239,8 +281,10 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
 
         if (!wasDispatched) {
           // Definitively unsent (e.g. disconnected before dispatch or refused during recovery):
-          // retain on the same Gateway so reconnect/recovery can send it.
+          // retain on the same Gateway and clear any stale pre-outage base so resume rebases
+          // on the fresh Gateway snapshot.
           pendingEdits.unshift(...batchEdits);
+          clearSettledBase();
           if (recoveryBlocked && runtimeError) {
             message = { kind: "error", text: runtimeError };
           }
@@ -251,9 +295,8 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
 
         if (recoveryBlocked) {
           // Partial publication or recovery error: surface recovery message and pause without
-          // dropping any newer queued edits in `pendingEdits`.
-          settledSavedBase = null;
-          settledSavedPayload = null;
+          // dropping any newer queued edits in `pendingEdits` until recovery or Discard changes.
+          clearSettledBase();
           message = {
             kind: "error",
             text: runtimeError ?? t("modelProviders.configUnavailable"),
@@ -265,9 +308,8 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
 
         if (disconnected) {
           // Write was dispatched before disconnect; do NOT re-queue `batchEdits` (reconciliation
-          // owns it). Keep any newer `pendingEdits` for after reconnect.
-          settledSavedBase = null;
-          settledSavedPayload = null;
+          // owns it). Keep any newer `pendingEdits` for after reconnect on the fresh snapshot.
+          clearSettledBase();
           stoppedForRetry = true;
           notify();
           break;
@@ -278,18 +320,17 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
             const { runtimeEdits: _savedRuntimeEdits, ...savedBase } = defaults;
             settledSavedBase = savedBase;
             settledSavedPayload = payload;
+            settledSavedSnapshotHash = context.runtimeConfig.state.configSnapshot?.hash ?? null;
             notify();
             continue;
           }
-          settledSavedBase = null;
-          settledSavedPayload = null;
+          clearSettledBase();
           notify();
           break;
         }
 
         // Write was dispatched and rejected/failed.
-        settledSavedBase = null;
-        settledSavedPayload = null;
+        clearSettledBase();
         if (pendingEdits.length > 0) {
           // Rebuild follow-up from the confirmed snapshot without flashing the superseded error.
           notify();
@@ -312,8 +353,7 @@ export function getModelDefaultsSaveQueue(context: ApplicationContext): ModelDef
       savingField = null;
       if (pendingEdits.length === 0) {
         autoResumeOnReconnect = false;
-        settledSavedBase = null;
-        settledSavedPayload = null;
+        clearSettledBase();
       }
       notify();
       if (!stoppedForRetry && pendingEdits.length > 0 && canStartDefaultsSave(context)) {

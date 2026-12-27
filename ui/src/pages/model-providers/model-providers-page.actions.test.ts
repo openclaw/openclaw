@@ -440,7 +440,7 @@ describe("ModelProvidersPage mutation presentation", () => {
     const patchCalls: unknown[] = [];
     const firstPatch = deferred<unknown>();
     const secondPatch = deferred<unknown>();
-    request.mockImplementation(async (method, params) => {
+    request.mockImplementation(async (method, params, options) => {
       if (method === "models.list") {
         return {
           models: [
@@ -455,21 +455,27 @@ describe("ModelProvidersPage mutation presentation", () => {
         };
       }
       if (method === "config.get") {
-        return {
-          config: {
-            agents: {
-              defaults: {
-                model: "openai/synthetic-model",
-                thinkingDefault: "low",
-                fastModeDefault: "auto",
-              },
+        const config = {
+          agents: {
+            defaults: {
+              model: "openai/synthetic-model",
+              thinkingDefault: "low",
+              fastModeDefault: "auto",
             },
           },
+        };
+        return {
+          config,
+          raw: JSON.stringify(config),
+          exists: true,
           hash: "hash-1",
           valid: true,
         };
       }
       if (method === "config.patch") {
+        (options as { onSent?: (id: string) => void } | undefined)?.onSent?.(
+          `req-${patchCalls.length + 1}`,
+        );
         patchCalls.push(params);
         if (patchCalls.length === 1) {
           return firstPatch.promise;
@@ -535,12 +541,16 @@ describe("ModelProvidersPage mutation presentation", () => {
       expect(JSON.parse(String((patchCalls[2] as { raw: string }).raw))).toMatchObject({
         agents: { defaults: { thinkingDefault: "medium" } },
       });
+      // After a successful shared sidebar Retry, the inline Models error is cleared.
+      await waitForSolid(() => {
+        expect(page.view.props.messages.defaults).toBeUndefined();
+      });
     } finally {
       liveConfig.dispose();
     }
   });
 
-  it("preserves configRecoveryError for a partially published write even when a newer choice is queued", async () => {
+  it("preserves configRecoveryError for a partially published write and discards queued edits on Discard changes", async () => {
     const { context, request } = createHarness("main");
     const { GatewayRequestError } = await import("../../api/gateway.ts");
     const { createRuntimeConfigCapability } =
@@ -548,7 +558,7 @@ describe("ModelProvidersPage mutation presentation", () => {
     const original = request.getMockImplementation()!;
     const patchCalls: unknown[] = [];
     const firstPatch = deferred<unknown>();
-    request.mockImplementation(async (method, params) => {
+    request.mockImplementation(async (method, params, options) => {
       if (method === "models.list") {
         return {
           models: [
@@ -563,21 +573,27 @@ describe("ModelProvidersPage mutation presentation", () => {
         };
       }
       if (method === "config.get") {
-        return {
-          config: {
-            agents: {
-              defaults: {
-                model: "openai/synthetic-model",
-                thinkingDefault: "low",
-                fastModeDefault: "auto",
-              },
+        const config = {
+          agents: {
+            defaults: {
+              model: "openai/synthetic-model",
+              thinkingDefault: "low",
+              fastModeDefault: "auto",
             },
           },
+        };
+        return {
+          config,
+          raw: JSON.stringify(config),
+          exists: true,
           hash: "hash-1",
           valid: true,
         };
       }
       if (method === "config.patch") {
+        (options as { onSent?: (id: string) => void } | undefined)?.onSent?.(
+          `req-${patchCalls.length + 1}`,
+        );
         patchCalls.push(params);
         return firstPatch.promise;
       }
@@ -623,33 +639,12 @@ describe("ModelProvidersPage mutation presentation", () => {
       expect(patchCalls).toHaveLength(1);
       expect(page.view.props.thinkingLevel).toBe("medium");
 
-      // Once config recovery completes, the waiting Medium choice resumes automatically.
-      request.mockImplementation(async (method, params) => {
-        if (method === "config.patch") {
-          patchCalls.push(params);
-          return {
-            ok: true,
-            hash: "hash-2",
-            config: {
-              agents: {
-                defaults: {
-                  model: "openai/synthetic-model",
-                  thinkingDefault: "medium",
-                  fastModeDefault: "auto",
-                },
-              },
-            },
-          };
-        }
-        return original(method);
-      });
-      liveConfig.state.configRecoveryError = null;
-      liveConfig.state.lastError = null;
-      await liveConfig.refresh();
-      await waitForSolid(() => expect(patchCalls).toHaveLength(2));
-      expect(JSON.parse(String((patchCalls[1] as { raw: string }).raw))).toMatchObject({
-        agents: { defaults: { thinkingDefault: "medium" } },
-      });
+      // Invoking Discard changes reloads the valid config and discards queued edits (#146856).
+      await liveConfig.discardDraft();
+      await drainPageUpdates(page);
+      expect(liveConfig.state.configRecoveryError).toBeNull();
+      expect(patchCalls).toHaveLength(1);
+      expect(page.view.props.thinkingLevel).toBe("low");
     } finally {
       liveConfig.dispose();
     }
@@ -730,7 +725,7 @@ describe("ModelProvidersPage mutation presentation", () => {
     const firstPatch = deferred<unknown>();
     let currentPrimary = "openai/initial-model";
     let currentHash = "hash-1";
-    request.mockImplementation(async (method, params) => {
+    request.mockImplementation(async (method, params, options) => {
       if (method === "models.list") {
         return {
           models: [
@@ -774,6 +769,9 @@ describe("ModelProvidersPage mutation presentation", () => {
         };
       }
       if (method === "config.patch") {
+        (options as { onSent?: (id: string) => void } | undefined)?.onSent?.(
+          `req-${patchCalls.length + 1}`,
+        );
         patchCalls.push(params);
         if (patchCalls.length === 1) {
           return firstPatch.promise;
