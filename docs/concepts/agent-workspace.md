@@ -250,33 +250,48 @@ On each machine, use the Gateway's profile and match its `OPENCLAW_STATE_DIR` an
 with the profile name. Use `--profile default` for the default profile.
 
 <Steps>
-  <Step title="Restore sessions and pause before startup (optional)">
+  <Step title="Restore sessions (optional)">
     To keep your chats, use the [backup and restore procedure](/install/backups).
     For [PostgreSQL stores](/gateway/postgresql#backup-and-restore), include
     the server data as well as the local files.
 
-    **Pause the restore** once the state, config, credentials, and workspaces
-    are in place on the new machine. Keep the destination Gateway stopped
-    while you update and verify the workspace below. If you moved the sign-ins,
+    Once the files are in place, keep the destination Gateway stopped through
+    the repairs and workspace checks below. If you moved the sign-ins,
     [keep the old Gateway stopped](/install/migrating) too.
 
   </Step>
-  <Step title="Locate the workspace">
-    Use the workspace folder you restored, or clone your workspace repo to the desired path.
+  <Step title="Check the destination config">
+    On the new machine, confirm that `openclaw --profile work config file`
+    prints the destination Gateway's config path. Use the same shell for the
+    remaining commands.
+
+    If you restored a backup, run `openclaw --profile work doctor` and complete
+    any required offline config repairs. Defer service starts and restarts
+    until you verify the workspace. Choose a [Doctor mode](/gateway/doctor/running)
+    that keeps the Gateway stopped.
+
+    For a legacy `agents.list` roster, follow
+    [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
+    A root `$include` or a roster split across files may need manual preparation.
+
+    Run `openclaw --profile work config validate`. Resolve any errors before
+    editing the workspace.
+
   </Step>
-  <Step title="Update config">
-    On the new machine, run `openclaw --profile work config file`. Confirm that
-    it prints the destination Gateway's config path. In that file, set
-    `agents.entries.<agentId>.workspace` to the folder on the new machine.
+  <Step title="Set the workspace">
+    Use the restored folder or clone your workspace repo to the desired path.
+    Set `agents.entries.<agentId>.workspace` to that folder in the config file
+    that defines the agent, which may be an [included file](/gateway/config-secrets-env).
   </Step>
   <Step title="Verify the workspace">
-    Run `openclaw --profile work agents list` in the same shell. Check that
-    the intended agent lists the new folder. If it still lists the old path,
-    correct the config and check again before starting the Gateway.
+    Run `openclaw --profile work config validate` again. Once it passes,
+    run `openclaw --profile work agents list` and check that the intended
+    agent lists the new folder. If the path is wrong, check the profile,
+    config path, and agent ID before starting the Gateway.
   </Step>
   <Step title="Finish the move">
-    Once the path is correct, resume the restore procedure where you paused
-    and follow its remaining steps, including Gateway startup. If you moved
+    Once the path is correct, resume the restore procedure after the Doctor
+    step and finish the remaining steps, including Gateway startup. If you moved
     only the workspace, start the destination Gateway now. You do not need
     to run onboarding again.
   </Step>
