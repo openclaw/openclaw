@@ -25,6 +25,11 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { XIAOMI_MIMO_2_5_PRO_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-5-pro.generated.js";
+import { XIAOMI_MIMO_2_5_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-5.generated.js";
+import { XIAOMI_MIMO_2_6_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-6-flash.generated.js";
+import { XIAOMI_MIMO_2_6_PRO_ULTRASPEED_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-6-pro-ultraspeed.generated.js";
+import { XIAOMI_MIMO_2_6_PRO_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-6-pro.generated.js";
 import {
   applyXiaomiConnectionConfig,
   applyXiaomiTokenPlanConfig,
@@ -52,12 +57,12 @@ const XIAOMI_WIZARD_GROUP = {
   groupHint: "Pay-as-you-go / Token Plan",
 };
 const MIMO_ULTRASPEED_MODEL_ID = "mimo-v2.6-pro-ultraspeed";
-const MIMO_REASONING_MODEL_IDS = new Set([
-  "mimo-v2.5",
-  "mimo-v2.5-pro",
-  "mimo-v2.6-flash",
-  "mimo-v2.6-pro",
-  MIMO_ULTRASPEED_MODEL_ID,
+const MIMO_DEFAULTS = new Map([
+  ...XIAOMI_MIMO_2_5_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_5_PRO_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_6_FLASH_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_6_PRO_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_6_PRO_ULTRASPEED_DEFAULT_THINKING_LEVELS,
 ]);
 
 const MIMO_THINKING_PROFILE = {
@@ -74,7 +79,7 @@ function isXiaomiProvider(provider: string) {
 function isMiMoRoute(provider: string, modelId: string) {
   return (
     isXiaomiProvider(provider) &&
-    MIMO_REASONING_MODEL_IDS.has(modelId) &&
+    MIMO_DEFAULTS.has(modelId) &&
     (modelId !== MIMO_ULTRASPEED_MODEL_ID || provider === XIAOMI_PROVIDER_ID)
   );
 }
@@ -128,10 +133,7 @@ function wrapMiMoStream({
     return undefined;
   }
   return (model, context, options) => {
-    if (
-      !isXiaomiProvider(model.provider) ||
-      !MIMO_REASONING_MODEL_IDS.has(model.id.toLowerCase())
-    ) {
+    if (!isXiaomiProvider(model.provider) || !MIMO_DEFAULTS.has(model.id.toLowerCase())) {
       return streamFn(model, context, options);
     }
     const level = options?.reasoning ?? thinkingLevel;
@@ -256,22 +258,26 @@ const XIAOMI_PROVIDER_HOOKS = {
   wrapStreamFn: wrapMiMoStream,
   wrapSimpleCompletionStreamFn: wrapMiMoSimpleCompletion,
   resolveThinkingProfile: (ctx: ProviderDefaultThinkingPolicyContext) => {
-    const modelId = ctx.modelId.toLowerCase();
-    if (!MIMO_REASONING_MODEL_IDS.has(modelId)) {
+    const defaultLevel = MIMO_DEFAULTS.get(ctx.modelId.toLowerCase());
+    if (!defaultLevel) {
       return undefined;
     }
+    if (
+      ctx.agentRuntime !== "openclaw" ||
+      ctx.api !== "openai-completions" ||
+      !isMiMoRoute(ctx.provider, ctx.modelId)
+    ) {
+      return MIMO_THINKING_PROFILE;
+    }
     const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
+    const profile = { ...MIMO_THINKING_PROFILE, defaultLevel };
     return requestedDefaultLevel !== undefined &&
-      isMiMoRoute(ctx.provider, ctx.modelId) &&
-      ctx.agentRuntime === "openclaw" &&
-      ctx.api === "openai-completions" &&
       (requestedDefaultLevel === "adaptive" ||
         ctx.thinkingLevelMap?.[requestedDefaultLevel] !== null)
-      ? { ...MIMO_THINKING_PROFILE, requestedDefaultLevel }
-      : MIMO_THINKING_PROFILE;
+      ? { ...profile, requestedDefaultLevel }
+      : profile;
   },
-  isModernModelRef: ({ modelId }: { modelId: string }) =>
-    MIMO_REASONING_MODEL_IDS.has(modelId.toLowerCase()),
+  isModernModelRef: ({ modelId }: { modelId: string }) => MIMO_DEFAULTS.has(modelId.toLowerCase()),
 };
 
 function assertCompatibleXiaomiKey(actualKey: string, expectedKind: "payg" | "token-plan"): void {
