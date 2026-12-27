@@ -97,6 +97,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   pluginRuntimeRefreshContinuation?: true;
   pluginRuntimeRefreshUserPrompt?: EmbeddedRunAttemptParams["pluginRuntimeRefreshUserPrompt"];
   pluginRuntimeRefreshMessages?: EmbeddedRunAttemptParams["pluginRuntimeRefreshMessages"];
+  initialSideEffectEvidence?: boolean;
   runCleanupSettlement?: Promise<void>;
   onDeferredLifecycleOwner?: (owner: DeferredEmbeddedRunLifecycleOwner) => void;
   onDeferredLifecycleAbort?: (reason?: "user_abort" | "restart" | "superseded") => void;

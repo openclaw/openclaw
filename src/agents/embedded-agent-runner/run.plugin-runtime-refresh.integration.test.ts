@@ -334,6 +334,85 @@ it("retains settled native work from an overloaded attempt through a later plugi
   expect(attempt).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+  { refreshed: "reload", tool: "write", asksToCheck: true },
+  { refreshed: "reload", tool: "read", asksToCheck: true },
+  { refreshed: "superseded attempt", tool: "write", asksToCheck: true },
+  { refreshed: "superseded attempt", tool: "read", asksToCheck: false },
+  { refreshed: "superseded request", tool: "write", asksToCheck: true },
+  { refreshed: "superseded request", tool: "read", asksToCheck: false },
+] as const)(
+  "words a timeout after $refreshed and $tool",
+  async ({ refreshed, tool, asksToCheck }) => {
+    const settled = {
+      messagesSnapshot: settledWrite(),
+      toolMetas: [
+        {
+          toolName: tool,
+          toolCallId: "committed-write",
+          isError: false,
+          replaySafe: tool === "read",
+        },
+      ],
+      itemLifecycle: completedItem,
+    };
+    if (refreshed === "reload") {
+      queueRefresh({ ...settled, toolMetas: [...settled.toolMetas, ...succeeded("plugins")] });
+    } else if (refreshed === "superseded attempt") {
+      const superseded = buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        content: [],
+        errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+      });
+      attempt.mockResolvedValueOnce(
+        emptyAttempt({
+          ...settled,
+          messagesSnapshot: [...settledWrite(), superseded],
+          lastAssistant: superseded,
+          currentAttemptAssistant: superseded,
+        }),
+      );
+    } else {
+      useOpenAIPlatformAuthFixture();
+      const overloaded = Object.assign(new Error("server_overloaded: server is overloaded"), {
+        status: 503,
+        code: "server_overloaded",
+      });
+      attempt.mockResolvedValueOnce(
+        emptyAttempt({
+          ...settled,
+          terminal: { kind: "failed", source: "prompt", error: overloaded },
+        }),
+      );
+      const refresh = supersededBeforeRequest(new InventoryRetiredError());
+      attempt.mockImplementationOnce(async () => {
+        throw refresh ?? new Error("a retired inventory should continue on a refreshed runtime");
+      });
+    }
+    attempt.mockResolvedValueOnce(
+      emptyAttempt({
+        terminal: { kind: "timeout", phase: "prompt", source: "runtime", aborted: true },
+      }),
+    );
+
+    const result = await run(
+      refreshed === "superseded request"
+        ? { agentHarnessId: "codex", provider: "openai", model: "gpt-5.6-luna" }
+        : {},
+    );
+
+    expect(attempt).toHaveBeenCalledTimes(refreshed === "superseded request" ? 3 : 2);
+    expect(result.payloads).toEqual([
+      {
+        text: asksToCheck
+          ? "This request timed out. Check what already happened before trying again."
+          : expect.stringContaining("the run reached its"),
+        isError: true,
+      },
+    ]);
+  },
+);
+
 it.each([true, false])("preserves refresh usage totals (CLI priced: %s)", async (priced) => {
   const cliDispatch = await import("./cli-backend-dispatch.js");
   const terminalUsage = tokenUsage(30, 3, priced ? 0.2 : undefined);

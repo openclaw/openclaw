@@ -27,6 +27,7 @@ import {
   type AttemptDeliveryState,
 } from "./run/attempt-delivery-state.js";
 import type { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
+import { hasExplicitSideEffectEvidence } from "./run/attempt-terminal-evidence.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./run/internal-params.js";
 import { createProviderRetryState } from "./run/retry-budget.js";
 import {
@@ -77,6 +78,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     options: {
       continueFromTranscript: boolean;
       prompt: string;
+      sideEffectEvidence: boolean;
     },
   ): EmbeddedAgentRunResult {
     assertActive();
@@ -102,6 +104,8 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         ...session.sessionWriterFence,
       },
       initialTurnTainted: isTurnTainted(),
+      initialSideEffectEvidence:
+        options.sideEffectEvidence || Boolean(attempt && hasExplicitSideEffectEvidence(attempt)),
       preparedRunAdmission: undefined,
       pluginGeneration: undefined,
       ...(options.continueFromTranscript
@@ -141,6 +145,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
     assertActive: () => void,
     isTurnTainted: () => boolean,
+    sideEffectEvidence: boolean,
   ): EmbeddedAgentRunResult | undefined {
     if (
       input.dispatchedAttempt.rawAttempt.terminal.kind !== "ok" ||
@@ -151,6 +156,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     return buildContinuation(input, assertActive, isTurnTainted, {
       continueFromTranscript: true,
       prompt: continuationPrompt(captureAgentPluginRuntimeRefresh().requestSource()),
+      sideEffectEvidence,
     });
   }
 
@@ -162,12 +168,14 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       continueFromTranscript: boolean;
       includeToolFailureInstruction?: boolean;
       prompt?: string;
+      sideEffectEvidence: boolean;
     },
   ): EmbeddedAgentRunResult {
     supersededRuntimeRetries += 1;
     const basePrompt = options.prompt ?? continuationPrompt("reload");
     return buildContinuation(input, assertActive, isTurnTainted, {
       continueFromTranscript: options.continueFromTranscript,
+      sideEffectEvidence: options.sideEffectEvidence,
       prompt: options.includeToolFailureInstruction
         ? `${basePrompt} ${TOOL_FAILURE_INSTRUCTION}`
         : basePrompt,

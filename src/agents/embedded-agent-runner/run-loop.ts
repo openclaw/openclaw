@@ -252,7 +252,9 @@ export async function runPreparedEmbeddedLoop(
     let accumulatedReplayState = createEmbeddedRunReplayState(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
     );
-    let sideEffectEvidence = transcriptContinuation?.sideEffectEvidence === true;
+    let sideEffectEvidence =
+      transcriptContinuation?.sideEffectEvidence === true ||
+      params.initialSideEffectEvidence === true;
     const attemptCarryover = createAttemptCarryover();
     while (true) {
       abortSignal?.throwIfAborted();
@@ -443,6 +445,7 @@ export async function runPreparedEmbeddedLoop(
                 includeToolFailureInstruction:
                   sessionPromptState.activePrompt.includeToolFailureInstruction,
                 prompt: sessionPromptState.activePrompt.override,
+                sideEffectEvidence,
               },
             ),
           );
@@ -497,6 +500,7 @@ export async function runPreparedEmbeddedLoop(
           normalization,
           assertAdmittedActive,
           turnTaintState.isTainted,
+          sideEffectEvidence,
         );
         if (continuation) {
           return providerReview.finish(continuation);
@@ -587,6 +591,7 @@ export async function runPreparedEmbeddedLoop(
                   attempt.messagesSnapshot,
                   persistedUserTurnKey(params.userTurnTranscriptRecorder),
                 ),
+              sideEffectEvidence,
             },
           );
           return providerReview.finish(supersededContinuation);
