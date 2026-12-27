@@ -52,7 +52,7 @@ export async function attestInstalledSkills(sandbox: SandboxContext, snapshot?: 
         name,
         sourceFile,
         containerRoot: path.dirname(usage.readPath),
-        assertCommand: attestation.assertCommand,
+        assertCommand: attestation.assertCommand.bind(attestation),
       });
     }
   }
