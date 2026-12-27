@@ -1,5 +1,5 @@
 import { CANCEL_SYMBOL } from "@clack/prompts";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxBrowserInfo, SandboxContainerInfo } from "../agents/sandbox/manage.js";
 
 const mocks = vi.hoisted(() => ({
@@ -59,12 +59,23 @@ function createBrowser(overrides: Partial<SandboxBrowserInfo>): SandboxBrowserIn
   };
 }
 
+let originalExitCode: typeof process.exitCode;
+let originalStdinIsTTY: typeof process.stdin.isTTY;
+
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
+  originalExitCode = process.exitCode;
+  originalStdinIsTTY = process.stdin.isTTY;
+  process.exitCode = undefined;
+  process.stdin.isTTY = true;
   mocks.listSandboxContainers.mockResolvedValue([]);
   mocks.listSandboxBrowsers.mockResolvedValue([]);
   clackConfirm.mockResolvedValue(true);
+});
+afterEach(() => {
+  process.exitCode = originalExitCode;
+  process.stdin.isTTY = originalStdinIsTTY;
 });
 
 function expectOutput(kind: "log" | "error", ...texts: string[]) {
@@ -177,6 +188,42 @@ describe("sandboxRecreateCommand", () => {
     expect(clackConfirm).toHaveBeenCalledOnce();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
   });
+
+  it.each(scopes)(
+    "refuses a non-TTY confirmation without --force (browser=$browser)",
+    async ({ browser, command }) => {
+      const container = createContainer();
+      const browserContainer = createBrowser({});
+      mocks.listSandboxContainers.mockResolvedValue([container]);
+      mocks.listSandboxBrowsers.mockResolvedValue([browserContainer]);
+      process.stdin.isTTY = false;
+
+      await recreate({ all: true, browser });
+
+      expect(clackConfirm).not.toHaveBeenCalled();
+      expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+      expect(mocks.removeSandboxBrowserContainer).not.toHaveBeenCalled();
+      expectOutput(
+        "error",
+        "Sandbox recreate needs an interactive terminal to confirm removal.",
+        `${command} to inspect active runtimes`,
+        "--force",
+      );
+      expect(runtime.exit).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+
+      runtime.error.mockClear();
+      runtime.exit.mockClear();
+      process.exitCode = undefined;
+      await recreate({ all: true, browser, force: true });
+      expect(clackConfirm).not.toHaveBeenCalled();
+      expect(
+        browser
+          ? mocks.removeSandboxBrowserContainer.mock.calls
+          : mocks.removeSandboxContainer.mock.calls,
+      ).toEqual([[browser ? browserContainer.containerName : container.containerName]]);
+    },
+  );
 
   it("should cancel on clack cancel symbol", async () => {
     mocks.listSandboxContainers.mockResolvedValue([createContainer()]);
