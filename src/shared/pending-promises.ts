@@ -10,6 +10,7 @@ export function createPendingPromiseTracker<Value>(pending: Set<Promise<Value>>)
 export function createKeyedPendingPromiseTracker<Value>() {
   const pendingByKey = new Map<string, Set<Promise<Value>>>();
   return {
+    keys: (): IterableIterator<string> => pendingByKey.keys(),
     pending: (key: string): Promise<Value>[] => [...(pendingByKey.get(key) ?? [])],
     track<T extends Value>(key: string, work: Promise<T>): Promise<T> {
       const pending = pendingByKey.get(key) ?? new Set<Promise<Value>>();
