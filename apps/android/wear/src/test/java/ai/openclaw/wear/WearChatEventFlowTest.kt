@@ -1149,6 +1149,7 @@ class WearChatEventFlowTest {
       flow.sendErrorCode = "unavailable"
       flow.send()
       val original = flow.runId
+      flow.connection(true)
       flow.sendErrorCode = "gateway_changed"
       val manager = flow.replyToNotification()
       flow.sendFails = false
