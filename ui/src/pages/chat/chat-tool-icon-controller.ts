@@ -155,8 +155,9 @@ export function createChatToolIcons(
         }
         requested.add(name);
         const retry = mode === "open" && !owner.loading;
-        if (!cached && !keys?.has(name) && (retry || !known.has(name))) {
-          if (retry && keys && owner.generation === undefined) {
+        const revalidate = retry && keys && owner.generation === undefined;
+        if (revalidate || (!cached && !keys?.has(name) && (retry || !known.has(name)))) {
+          if (revalidate) {
             owner.plugins = undefined;
           }
           const scheduled = pending.size > 0;
