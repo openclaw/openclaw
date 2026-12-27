@@ -734,6 +734,49 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("reads the rendered history only in support of a leased assignment date", async () => {
+    const h = harness(handOff(snapshot(), DECISION, firstProof));
+    h.state.timeline[0].created_at = "2026-09-01T00:00:00Z";
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = "2026-10-12T00:00:00.000Z";
+    const footer = marker.body
+      .replaceAll(firstProof, marker.updated_at)
+      .replace(" hold=blocked", ` handoff_since=${firstProof} hold=proof`);
+    const proof = "needs real behavior proof before merge.";
+    const history = [
+      "<details>",
+      "<!-- clawsweeper-review-history v=1 total=11 -->",
+      ...Array.from({ length: 8 }, (_, index) => {
+        const at = new Date(Date.parse(firstProof) + (index + 3) * DAY).toISOString();
+        return `- reviewed ${at} sha ${HEAD} :: ${proof} :: none`;
+      }),
+      "</details>",
+      "",
+    ].join("\n");
+    const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
+    marker.body = history + footer;
+    assert.equal((await scan())[0]?.since, firstProof);
+    marker.body = history.replace(proof, "needs changes before merge.") + footer;
+    assert.deepEqual(await scan(), []);
+    marker.body = history + footer.replace(` handoff_since=${firstProof}`, "");
+    assert.deepEqual(await scan(), []);
+    marker.body = history + footer.replace(` handoff=${proofKind} handoff_since=${firstProof}`, "");
+    assert.deepEqual(await scan(), []);
+    h.state.pr.labels = [WAITING];
+    h.state.timeline[0].label.name = WAITING;
+    marker.body =
+      history.replaceAll(proof, "ready, awaiting a maintainer decision.") +
+      footer
+        .replace(proofKind, "waiting_on_maintainer")
+        .replace("hold=proof", "hold=maintainer_decision")
+        .replace(" v=1 -->", " v=1 hold=maintainer_decision -->");
+    assert.partialDeepStrictEqual((await scan())[0], {
+      task: "maintainer decision",
+      since: firstProof,
+    });
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps the uninterrupted proof reminder through a same-head confirmation", async () => {
     const h = harness(handOff(snapshot(), DECISION, firstProof));
     const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;

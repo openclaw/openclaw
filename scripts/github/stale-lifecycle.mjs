@@ -387,6 +387,9 @@ function reviewHistory(body, head, reviewedAt) {
       at,
       ready: entry[3] === "passed.",
       blocked: entry[3] === "blocked before merge.",
+      decision:
+        entry[3] === "needs real behavior proof before merge." ||
+        entry[3] === "ready, awaiting a maintainer decision.",
       returned: entry[3].startsWith("needs changes"),
     });
     before = at;
@@ -424,7 +427,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
         marker.assignmentStart >= time(snapshot.pr.created_at) &&
         returned < start &&
         (!marker.previousHeadAt || marker.assignmentStart > marker.previousHeadAt) &&
-        !reviews.some((review) => review.at >= start && !review.blocked)
+        !reviews.some((review) => review.at >= start && !review.blocked && !review.decision)
       ) {
         return start;
       }
