@@ -613,11 +613,11 @@ export async function runAcpHarnessAttempt(params: {
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
-  const visibleText = () => {
+  const visibleText = (next = joinedText()) => {
     if (!antigravity) {
-      return joinedText();
+      return next;
     }
-    const joined = joinedText().trimEnd();
+    const joined = next.trimEnd();
     const notice = AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
@@ -1867,7 +1867,8 @@ export async function runAcpHarnessAttempt(params: {
             );
             const continueAcrossBoundary = Boolean(
               segmentText &&
-              !(event.messageId && segmentMessageId) &&
+              !event.messageId &&
+              !segmentMessageId &&
               fallbackBoundary &&
               continuesSilentSegment(event.text),
             );
@@ -1892,6 +1893,10 @@ export async function runAcpHarnessAttempt(params: {
               }
             }
             fallbackBoundary = false;
+            if (event.messageId && silentParts.length > 0) {
+              flushSilentParts(true);
+              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
+            }
             segmentMessageId = event.messageId ?? segmentMessageId;
             if (continueAcrossBoundary) {
               if (silentParts.length === 0) {
@@ -1915,6 +1920,15 @@ export async function runAcpHarnessAttempt(params: {
             }
           }
         } else {
+          // A tool call ends a deferred silent reply; stream any recovered preamble first.
+          if (silentParts.length > 0) {
+            const previousText = text;
+            finishSegment();
+            if (text !== previousText && !delivered?.aborted) {
+              await publishText(visibleText(text));
+              assertActive();
+            }
+          }
           fallbackBoundary = true;
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;

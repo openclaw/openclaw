@@ -1782,6 +1782,61 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "NO\n\n_REPLY",
     },
     {
+      name: "an anonymous chunk after an identified fragment and thought",
+      events: [chunk("NO", "one"), thought, chunk("_REPLY"), chunk(".", "two")],
+      text: "NO\n\n_REPLY.",
+      visible: "NO\n\n_REPLY.",
+    },
+    {
+      name: "an anonymous chunk after an identified fragment and usage_update",
+      agent: "antigravity",
+      events: [chunk("NO", "one"), usage, chunk("_REPLY"), chunk(".", "two")],
+      text: "NO\n\n_REPLY.",
+      visible: "NO\n\n_REPLY.",
+    },
+    {
+      name: "an identified chunk after an anonymous fragment and thought",
+      events: [chunk("NO"), thought, chunk("_REPLY", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY\n\n.",
+      visible: "NO\n\n_REPLY\n\n.",
+    },
+    {
+      name: "a late ID on a split silent token after a thought",
+      events: [chunk("NO"), thought, chunk("_RE"), chunk("PLY", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY\n\n.",
+      visible: "NO\n\n_REPLY\n\n.",
+    },
+    {
+      name: "a late ID on a trailing space after a thought",
+      events: [chunk("NO"), thought, chunk("_REPLY"), chunk(" ", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY \n\n.",
+      visible: "NO\n\n_REPLY \n\n.",
+    },
+    {
+      name: "a late ID on a split Liquid tag after a thought",
+      events: [
+        chunk("NO_REPLY{%"),
+        thought,
+        chunk(" "),
+        chunk("endraw %}", "one"),
+        chunk(".", "two"),
+      ],
+      text: "NO_REPLY{%\n\n endraw %}\n\n.",
+      visible: "NO_REPLY{%\n\n endraw %}\n\n.",
+    },
+    {
+      name: "a late ID after an empty chunk and a thought boundary",
+      events: [chunk("NO"), thought, chunk(""), chunk("_REPLY", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY\n\n.",
+      visible: "NO\n\n_REPLY\n\n.",
+    },
+    {
+      name: "a same-ID silent token split by a thought",
+      events: [chunk("NO", "one"), thought, chunk("_REPLY", "one")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
       name: "silent token followed by a split Liquid endraw tag",
       events: [chunk("NO_REPLY"), chunk("{% end"), chunk("raw %}")],
       text: "NO_REPLY",
@@ -2253,6 +2308,42 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     });
     expect(order.slice(0, 2)).toEqual(["commentary:Checking...", "tool:t-1"]);
     expect(result.assistantTexts).toEqual(["All set."]);
+  });
+  it.each([
+    { suffix: "_RE", preamble: "NO\n\n_RE" },
+    { suffix: "_REPLY", preamble: "" },
+  ])("resolves NO → thought → $suffix before a tool call", async ({ suffix, preamble }) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of [chunk("NO"), thought, chunk(suffix), tool, chunk("Done.")]) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const order: string[] = [];
+    const result = await runAttempt(
+      makeInput({
+        onPartialReply: ({ text }: { text: string }) => order.push(`partial:${text}`),
+        onCommentaryText: ({ text }: { text: string }) => order.push(`commentary:${text}`),
+        onAgentEvent: (event: { stream: string; data: { phase?: string } }) => {
+          if (event.stream === "tool" && event.data.phase === "start") {
+            order.push("tool");
+          }
+        },
+      }),
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["Done."]);
+    expect(order).toEqual([
+      ...(preamble ? [`partial:${preamble}`, `commentary:${preamble}`] : []),
+      "tool",
+      "partial:Done.",
+    ]);
   });
   it("routes pre-tool commentary through block streaming or commentary payloads depending on flush callback", async () => {
     const runWith = async (overrides: Record<string, unknown>) => {
